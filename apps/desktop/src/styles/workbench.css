@@ -893,6 +893,15 @@ select:focus-visible {
   gap: 10px;
 }
 
+.nx-inline-code {
+  font-family: var(--nx-font-mono);
+  font-size: 0.88em;
+  padding: 1.5px 6px;
+  border-radius: 5px;
+  background: var(--nx-surface-subtle);
+  border: 1px solid var(--nx-border-hairline);
+}
+
 .nx-prose-text {
   white-space: pre-wrap;
   word-break: break-word;

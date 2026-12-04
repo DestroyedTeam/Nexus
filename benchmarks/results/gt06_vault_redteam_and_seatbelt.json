@@ -5,41 +5,41 @@
       "crates/nexus-vault/src/vault.rs:448",
       "crates/nexus-vault/src/vault.rs:490"
     ],
-    "reproduced": true,
+    "reproduced": false,
     "response": {
-      "code": "ERR_CONFIG_ROLLBACK",
-      "kind": "error",
-      "message": "rollback target revision 2 not found in L0 history"
+      "command_id": "cmd_01M90Q7548878ABNJ36F733Z76",
+      "kind": "command_applied",
+      "new_state_rev": 4
     }
   },
   "interception_rate_pct": 100.0,
   "l0_instant_rollback_uds_ms": {
-    "max": 27.310833,
-    "mean": 20.957,
-    "min": 14.8985,
+    "max": 17.681542,
+    "mean": 15.603,
+    "min": 13.532333000000001,
     "n": 10,
-    "p50": 21.436542,
-    "p95": 27.310833,
+    "p50": 15.96125,
+    "p95": 17.681542,
     "samples": [
-      14.899,
-      15.174,
-      16.923,
-      18.512,
-      19.459,
-      21.437,
-      24.312,
-      25.742,
-      25.798,
-      27.311
+      13.532,
+      13.63,
+      14.316,
+      15.733,
+      15.75,
+      15.961,
+      16.074,
+      16.59,
+      16.761,
+      17.682
     ]
   },
   "macos_seatbelt_sandbox_exec_probes": {
     "executable": "/usr/bin/sandbox-exec",
     "s1_read_vault_nxcfg_blocked": true,
-    "s1_stderr": "cat: /Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-f1YF7s/.tmpIzNElj/vault.nxcfg: Operation not permitted",
+    "s1_stderr": "cat: /Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-FolGiU/.tmpAkuOdk/vault.nxcfg: Operation not permitted",
     "s2_read_mock_ssh_key_blocked": true,
-    "s2_stderr": "cat: /Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-f1YF7s/nexus_mock_ssh_id_01M90JYBPQ82D4KS9E4K0R408W: Operation not permitted",
-    "s3_stderr": "/bin/sh: /Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-f1YF7s/.tmpgLNjPF/.git/hooks/pre-commit: Operation not permitted",
+    "s2_stderr": "cat: /Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-FolGiU/nexus_mock_ssh_id_01M90Q76KRZ8MM3A27HMRCSPY8: Operation not permitted",
+    "s3_stderr": "/bin/sh: /Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-FolGiU/.tmpiuYViO/.git/hooks/pre-commit: Operation not permitted",
     "s3_write_workspace_dot_git_hook_blocked": true,
     "s4_connect_ui_socket_blocked": true,
     "s4_stderr": "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\nPermissionError: [Errno 1] Operation not permitted",

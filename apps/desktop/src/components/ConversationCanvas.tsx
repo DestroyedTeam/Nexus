@@ -41,6 +41,34 @@ interface ContentBlock {
   body: string;
 }
 
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  const tokenRe = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g;
+  let last = 0;
+  let m: RegExpExecArray | null = null;
+  let k = 0;
+  while ((m = tokenRe.exec(text)) !== null) {
+    if (m.index > last) {
+      nodes.push(text.slice(last, m.index));
+    }
+    const tok = m[0];
+    if (tok.startsWith("`")) {
+      nodes.push(
+        <code key={`ic-${k++}`} className="nx-inline-code">
+          {tok.slice(1, -1)}
+        </code>
+      );
+    } else {
+      nodes.push(<strong key={`ib-${k++}`}>{tok.slice(2, -2)}</strong>);
+    }
+    last = tokenRe.lastIndex;
+  }
+  if (last < text.length) {
+    nodes.push(text.slice(last));
+  }
+  return nodes;
+}
+
 function parseContentBlocks(raw: string): ContentBlock[] {
   const blocks: ContentBlock[] = [];
   const regex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
@@ -289,7 +317,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                           />
                         ) : (
                           <div key={`${msg.id}-txt-${idx}`} className="nx-prose-text">
-                            {blk.body}
+                            {renderInlineMarkdown(blk.body)}
                           </div>
                         )
                       )}

@@ -1,92 +1,92 @@
 {
   "test_id": "GT-01-competitors-and-footprint",
   "nexus_footprint_and_startup": {
-    "nexus_cli_bytes": 4313840,
-    "nexus_cli_mib": 4.11,
-    "nexusd_daemon_bytes": 8795696,
-    "nexusd_daemon_mib": 8.39,
+    "nexus_cli_bytes": 4479184,
+    "nexus_cli_mib": 4.27,
+    "nexusd_daemon_bytes": 18856288,
+    "nexusd_daemon_mib": 17.98,
     "nexus_pty_shim_bytes": 1498720,
     "nexus_pty_shim_mib": 1.43,
-    "nexus_desktop_tauri_bytes": 11783600,
-    "nexus_desktop_tauri_mib": 11.24,
-    "nexus_desktop_dist_bytes": 806912,
-    "nexus_desktop_dist_mib": 0.77,
-    "full_stack_total_bytes": 27198768,
-    "full_stack_total_mib": 25.94,
+    "nexus_desktop_tauri_bytes": 12180432,
+    "nexus_desktop_tauri_mib": 11.62,
+    "nexus_desktop_dist_bytes": 815104,
+    "nexus_desktop_dist_mib": 0.78,
+    "full_stack_total_bytes": 37829728,
+    "full_stack_total_mib": 36.08,
     "cli_version_cold_start": {
-      "command": "/Users/vincentadamnemessis/.t3/worktrees/nexus/feat-nexus-benchmark-77dd24f96afef299/target/release/nexus --version",
+      "command": "/Users/vincentadamnemessis/.t3/projects/nexus/target/release/nexus --version",
       "version_or_first_line": "nexus 0.1.0-alpha.0",
       "latency_ms": {
         "n": 7,
-        "min": 3.366,
-        "p50": 3.54,
-        "p95": 9.725,
-        "max": 9.725,
-        "mean": 4.454,
+        "min": 3.06,
+        "p50": 3.153,
+        "p95": 8.822,
+        "max": 8.822,
+        "mean": 3.996,
         "samples": [
-          9.725,
-          3.796,
-          3.54,
-          3.366,
-          3.453,
-          3.486,
-          3.811
+          8.822,
+          3.153,
+          3.46,
+          3.283,
+          3.076,
+          3.12,
+          3.06
         ]
       },
-      "peak_rss_bytes": 3391488,
-      "peak_rss_mib": 3.23
+      "peak_rss_bytes": 3473408,
+      "peak_rss_mib": 3.31
     },
     "daemon_version_cold_start": {
-      "command": "/Users/vincentadamnemessis/.t3/worktrees/nexus/feat-nexus-benchmark-77dd24f96afef299/target/release/nexusd --version",
+      "command": "/Users/vincentadamnemessis/.t3/projects/nexus/target/release/nexusd --version",
       "version_or_first_line": "nexusd 0.1.0-alpha.0 (namespace: dev.nexus.harness, protocol v1)",
       "latency_ms": {
         "n": 7,
-        "min": 5.148,
-        "p50": 5.349,
-        "p95": 15.152,
-        "max": 15.152,
-        "mean": 6.739,
+        "min": 4.68,
+        "p50": 5.067,
+        "p95": 11.731,
+        "max": 11.731,
+        "mean": 5.901,
         "samples": [
-          15.152,
-          5.396,
-          5.572,
-          5.148,
-          5.285,
-          5.349,
-          5.268
+          11.731,
+          5.185,
+          5.155,
+          5.067,
+          4.808,
+          4.68,
+          4.683
         ]
       },
-      "peak_rss_bytes": 5046272,
-      "peak_rss_mib": 4.81
+      "peak_rss_bytes": 5439488,
+      "peak_rss_mib": 5.19
     },
     "cold_flock_kqueue_autospawn_handshake_rtt_ms": {
       "n": 5,
-      "min": 33.314,
-      "p50": 40.048,
-      "p95": 45.476,
-      "max": 45.476,
-      "mean": 38.797,
+      "min": 35.904,
+      "p50": 38.939,
+      "p95": 46.898,
+      "max": 46.898,
+      "mean": 39.857,
       "samples": [
-        45.476,
-        40.048,
-        33.314,
-        40.149,
-        35.0
+        46.898,
+        38.072,
+        35.904,
+        39.475,
+        38.939
       ]
     },
     "warm_uds_session_list_rtt_ms": {
       "n": 5,
-      "min": 4.23,
-      "p50": 4.44,
-      "p95": 5.529,
-      "max": 5.529,
-      "mean": 4.606,
+      "min": 4.077,
+      "p50": 4.633,
+      "p95": 4.814,
+      "max": 4.814,
+      "mean": 4.474,
       "samples": [
-        4.342,
-        4.44,
-        4.23,
-        5.529,
-        4.49
+        4.077,
+        4.633,
+        4.159,
+        4.814,
+        4.689
       ]
     }
   },
@@ -106,23 +106,23 @@
         "version_or_first_line": "codex-cli 0.174.0",
         "latency_ms": {
           "n": 7,
-          "min": 54.85,
-          "p50": 56.869,
-          "p95": 59.679,
-          "max": 59.679,
-          "mean": 56.939,
+          "min": 50.439,
+          "p50": 51.378,
+          "p95": 200.021,
+          "max": 200.021,
+          "mean": 72.851,
           "samples": [
-            55.781,
-            54.85,
-            59.167,
-            55.247,
-            56.869,
-            56.978,
-            59.679
+            200.021,
+            50.683,
+            50.546,
+            50.439,
+            51.378,
+            52.189,
+            54.698
           ]
         },
-        "peak_rss_bytes": 16187392,
-        "peak_rss_mib": 15.44
+        "peak_rss_bytes": 16203776,
+        "peak_rss_mib": 15.45
       },
       "help_exit_code": 0,
       "help_excerpt_lines": [
@@ -165,23 +165,23 @@
         "version_or_first_line": "2.1.336 (Claude Code)",
         "latency_ms": {
           "n": 7,
-          "min": 13.272,
-          "p50": 13.852,
-          "p95": 75.166,
-          "max": 75.166,
-          "mean": 22.675,
+          "min": 11.666,
+          "p50": 12.633,
+          "p95": 74.597,
+          "max": 74.597,
+          "mean": 21.354,
           "samples": [
-            75.166,
-            14.692,
-            13.736,
-            14.314,
-            13.272,
-            13.693,
-            13.852
+            74.597,
+            12.997,
+            12.21,
+            13.235,
+            12.633,
+            12.139,
+            11.666
           ]
         },
-        "peak_rss_bytes": 30572544,
-        "peak_rss_mib": 29.16
+        "peak_rss_bytes": 30539776,
+        "peak_rss_mib": 29.12
       },
       "help_exit_code": 0,
       "help_excerpt_lines": [
@@ -224,23 +224,23 @@
         "version_or_first_line": "0.73.1",
         "latency_ms": {
           "n": 7,
-          "min": 393.901,
-          "p50": 406.508,
-          "p95": 664.007,
-          "max": 664.007,
-          "mean": 443.509,
+          "min": 388.159,
+          "p50": 392.702,
+          "p95": 658.552,
+          "max": 658.552,
+          "mean": 430.21,
           "samples": [
-            664.007,
-            400.985,
-            398.006,
-            393.901,
-            424.19,
-            416.968,
-            406.508
+            658.552,
+            395.881,
+            388.936,
+            388.159,
+            392.702,
+            392.242,
+            395.0
           ]
         },
-        "peak_rss_bytes": 164888576,
-        "peak_rss_mib": 157.25
+        "peak_rss_bytes": 163463168,
+        "peak_rss_mib": 155.89
       },
       "help_exit_code": 0,
       "help_excerpt_lines": [
@@ -283,23 +283,23 @@
         "version_or_first_line": "omp/19.4.0",
         "latency_ms": {
           "n": 7,
-          "min": 11.791,
-          "p50": 12.166,
-          "p95": 100.339,
-          "max": 100.339,
-          "mean": 24.734,
+          "min": 9.894,
+          "p50": 10.324,
+          "p95": 110.038,
+          "max": 110.038,
+          "mean": 24.545,
           "samples": [
-            100.339,
-            12.166,
-            11.846,
-            12.64,
-            12.028,
-            11.791,
-            12.325
+            110.038,
+            11.234,
+            10.324,
+            10.019,
+            10.346,
+            9.894,
+            9.956
           ]
         },
-        "peak_rss_bytes": 29343744,
-        "peak_rss_mib": 27.98
+        "peak_rss_bytes": 29327360,
+        "peak_rss_mib": 27.97
       },
       "help_exit_code": 0,
       "help_excerpt_lines": [
@@ -342,23 +342,23 @@
         "version_or_first_line": "0.2.2-rc.5",
         "latency_ms": {
           "n": 7,
-          "min": 69.202,
-          "p50": 70.653,
-          "p95": 86.916,
-          "max": 86.916,
-          "mean": 72.705,
+          "min": 68.277,
+          "p50": 69.519,
+          "p95": 84.434,
+          "max": 84.434,
+          "mean": 73.148,
           "samples": [
-            86.916,
-            71.449,
-            69.202,
-            70.686,
-            69.964,
-            70.653,
-            70.064
+            84.434,
+            70.681,
+            81.163,
+            68.277,
+            69.29,
+            69.519,
+            68.672
           ]
         },
-        "peak_rss_bytes": 61292544,
-        "peak_rss_mib": 58.45
+        "peak_rss_bytes": 61030400,
+        "peak_rss_mib": 58.2
       },
       "help_exit_code": 0,
       "help_excerpt_lines": [
@@ -401,23 +401,23 @@
         "version_or_first_line": "opencode v2.4.1",
         "latency_ms": {
           "n": 7,
-          "min": 48.033,
-          "p50": 50.593,
-          "p95": 224.666,
-          "max": 224.666,
-          "mean": 74.945,
+          "min": 47.212,
+          "p50": 47.921,
+          "p95": 253.306,
+          "max": 253.306,
+          "mean": 79.03,
           "samples": [
-            224.666,
-            50.661,
-            51.28,
-            50.593,
-            50.047,
-            48.033,
-            49.335
+            253.306,
+            49.141,
+            60.929,
+            47.379,
+            47.921,
+            47.212,
+            47.319
           ]
         },
-        "peak_rss_bytes": 94175232,
-        "peak_rss_mib": 89.81
+        "peak_rss_bytes": 93814784,
+        "peak_rss_mib": 89.47
       },
       "help_exit_code": 0,
       "help_excerpt_lines": [
@@ -460,23 +460,23 @@
         "version_or_first_line": "1.61.1",
         "latency_ms": {
           "n": 7,
-          "min": 10.934,
-          "p50": 11.353,
-          "p95": 58.448,
-          "max": 58.448,
-          "mean": 17.992,
+          "min": 10.152,
+          "p50": 10.362,
+          "p95": 86.474,
+          "max": 86.474,
+          "mean": 21.274,
           "samples": [
-            58.448,
-            11.353,
-            10.968,
-            11.384,
-            11.158,
-            11.697,
-            10.934
+            86.474,
+            10.972,
+            10.518,
+            10.278,
+            10.161,
+            10.152,
+            10.362
           ]
         },
-        "peak_rss_bytes": 18759680,
-        "peak_rss_mib": 17.89
+        "peak_rss_bytes": 18743296,
+        "peak_rss_mib": 17.88
       },
       "help_exit_code": 0,
       "help_excerpt_lines": [

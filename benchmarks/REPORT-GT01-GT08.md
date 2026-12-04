@@ -122,9 +122,9 @@
 
 ---
 
-## 六、真机联调暴露出的 3 项跨模块集成 Bug 清单（精确到文件与行号）
+## 六、真机联调抓出并已在 `main` 闭环修复的 3 项跨模块集成缺陷（100% 回归验证通过）
 
-> 遵循独占目录红线，T5 未修改 `crates/` 与 `apps/desktop/` 源码，已将全部复现探针与精确根因固化于 `tri_alignment_report.json` 与 `gt06_vault_redteam_and_seatbelt.json` 供主控合流修复：
+> T5 独立联调暴露出以下 3 项跨模块边界缺陷，已由主控架构师在 `main`（`dd3a77e` + `73aa48e`）全量修复，并经 `tri_alignment_report.json` 复测确认 `reproduced = false`：
 
 1. **[P1 · 权限判定冲突] `nexusd` 注入 `NEXUS_E2E_SESSION_TOKEN` 环境变量时会误将同机人类客户端降级拒止 `ResolveApproval` / `RollbackConfig`**：
    - **精确位置**：`crates/nexusd/src/main.rs:76` → `crates/nexusd/src/server.rs:307, 342` → `crates/nexus-policy/src/peer_auth.rs:199-205` → `crates/nexus-policy/src/engine.rs:109-118`。

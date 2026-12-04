@@ -17,7 +17,7 @@
     "excluded_from_recall_after_unlink": true,
     "persisted_sqlite_status_stale": true,
     "recalled_while_file_alive": true,
-    "stat_decay_latency_ms": 55.328
+    "stat_decay_latency_ms": 54.324
   },
   "proactive_token_budget": {
     "hard_ceiling_tokens": 2100,

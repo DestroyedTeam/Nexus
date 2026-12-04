@@ -1,6 +1,6 @@
 {
   "schema": "nexus.t5.tri_alignment_report.v1",
-  "recorded_at_epoch_ms": 1796389953163,
+  "recorded_at_epoch_ms": 1796394682581,
   "goal_verified": true,
   "tri_alignment_summary": {
     "aligned": true,
@@ -13,26 +13,26 @@
     "daemon_ledger_verified": true
   },
   "timings_and_memory": {
-    "nexusd_cold_boot_ms": 38.46,
-    "nexus_desktop_e2e_ready_ms": 314.16,
-    "cli_to_desktop_turn_stream_e2e_ms": 446.12,
+    "nexusd_cold_boot_ms": 37.68,
+    "nexus_desktop_e2e_ready_ms": 303.34,
+    "cli_to_desktop_turn_stream_e2e_ms": 475.11,
     "concurrent_cas_race_rpc_ms": [
-      107.539,
-      109.032,
-      107.416,
-      109.446,
-      107.261
+      116.006,
+      115.841,
+      113.479,
+      121.362,
+      121.421
     ],
-    "nexusd_live_rss_kib": 9456,
-    "nexusd_live_rss_mib": 9.23,
-    "nexus_desktop_live_rss_kib": 92400,
-    "nexus_desktop_live_rss_mib": 90.23
+    "nexusd_live_rss_kib": 12832,
+    "nexusd_live_rss_mib": 12.53,
+    "nexus_desktop_live_rss_kib": 111456,
+    "nexus_desktop_live_rss_mib": 108.84
   },
   "channel_1_rwi_and_native_window": {
     "screenshot": {
-      "path": "/Users/vincentadamnemessis/.t3/worktrees/nexus/feat-nexus-benchmark-77dd24f96afef299/benchmarks/e2e_dual_channel/nexus_live_e2e_workbench.png",
-      "bytes": 1113745,
-      "sha256": "d9846bbe8eca5b6cb743d1c4bcf638e1b67a4c513b8bf593034243882f6226c2",
+      "path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/e2e_dual_channel/nexus_live_e2e_workbench.png",
+      "bytes": 436963,
+      "sha256": "12c2a50231b6f947246c7454fae9c426b0332dc6a8d02bb4d63a12bbf9e1f9c5",
       "png_header_valid": true,
       "iend_trailer_valid": true,
       "pil_verify_and_load_passed": true,
@@ -42,27 +42,27 @@
       "capture_method": "rwi.ScreenCaptureKit.capture_visual"
     },
     "rwi_and_cg_observation": {
-      "rwi_base_target": "mac-host:201c2480-5615-4eb1-b3c6-e583933f028d:60c4c6c5-6573-4f1d-906a-b9a1c284912e",
+      "rwi_base_target": "mac-host:60c8ac2b-a86e-435d-97a6-c27b6271fe6c:92d1b4c3-106c-4808-8fbe-9cdc5b7bd7ce",
       "discover_raw": {
         "activated": false,
         "app_icon_uris": {
-          "97575": "rwi://icon/mac-host/pid/97575"
+          "84299": "rwi://icon/mac-host/pid/84299"
         },
-        "captured_unix_ms": "1796389951252",
+        "captured_unix_ms": "1796394680820",
         "catalog_cache": {
           "max_snapshots": 8,
           "max_total_rows": 2048,
           "mode": "multi_snapshot",
           "per_snapshot_ttl_ms": 30000
         },
-        "catalog_id": "93b86896925d00c5e7fd7cc0c69dd95cd15f98206519d7cebfabc54990279626",
+        "catalog_id": "55b0db59b1982f7b64efe7273192aac4a2513d700fd9688b2b2232c042107504",
         "catalog_ttl_ms": 30000,
         "complete": true,
         "correlation_id": null,
         "coverage": "bounded on-screen CG rows with independently known same-UID process identity; hidden/minimized windows are outside scope; missing titles may omit title-filter matches",
         "device_call_wall": {
           "cpu_measured": false,
-          "elapsed_us": 2834,
+          "elapsed_us": 3704,
           "scope": "executor_call"
         },
         "display_catalog_complete": true,
@@ -105,7 +105,7 @@
         "epoch_assurance": "observed_fingerprint_not_native_window_birth",
         "filter": {
           "cursor": null,
-          "pid": 97575,
+          "pid": 84299,
           "title_contains": null
         },
         "identity": {
@@ -124,7 +124,7 @@
         },
         "native_api": "CGWindowListCopyWindowInfo + proc_pidinfo + active displays; exact-pid queries additionally ground the focused AX dialog without pixels",
         "native_dispatch_entered": false,
-        "native_windows_enumerated": 28,
+        "native_windows_enumerated": 29,
         "next_cursor": null,
         "operation": {
           "cancel_requested": false,
@@ -139,10 +139,10 @@
           "terminal": true
         },
         "operation_ref": {
-          "agent_instance": "201c2480-5615-4eb1-b3c6-e583933f028d",
-          "context_generation": "60c4c6c5-6573-4f1d-906a-b9a1c284912e",
+          "agent_instance": "60c8ac2b-a86e-435d-97a6-c27b6271fe6c",
+          "context_generation": "92d1b4c3-106c-4808-8fbe-9cdc5b7bd7ce",
           "device_id": "mac-host",
-          "execution_nonce": "1:9e783e81-9deb-47ad-a4e9-2c952cd3976f",
+          "execution_nonce": "1:4600fe20-2938-4b49-b2b7-28f8265a569e",
           "ref_version": 1
         },
         "semantic_dialog_probe": {
@@ -175,12 +175,12 @@
               "rotation": 0.0,
               "uuid": "37D8832A-2D66-02CA-B9F7-8F30A301B230"
             },
-            "native_epoch": "e9bc4e100c8408f944c83e458ffcc6a1660b024209aeedd7846b01b347a760c8",
-            "pid": 97575,
-            "process_start": "97575:1796389947:909704",
+            "native_epoch": "c9c0ea4280b4be15af6a691119a26dc58a07399900b9b68e86aaf730fc095212",
+            "pid": 84299,
+            "process_start": "84299:1796394679:712468",
             "title": "Nexus [E2E VERIFICATION INSTANCE]",
             "title_truncated": false,
-            "window": "cgwindow:4408"
+            "window": "cgwindow:5206"
           }
         ]
       },
@@ -207,37 +207,37 @@
           "rotation": 0.0,
           "uuid": "37D8832A-2D66-02CA-B9F7-8F30A301B230"
         },
-        "native_epoch": "e9bc4e100c8408f944c83e458ffcc6a1660b024209aeedd7846b01b347a760c8",
-        "pid": 97575,
-        "process_start": "97575:1796389947:909704",
+        "native_epoch": "c9c0ea4280b4be15af6a691119a26dc58a07399900b9b68e86aaf730fc095212",
+        "pid": 84299,
+        "process_start": "84299:1796394679:712468",
         "title": "Nexus [E2E VERIFICATION INSTANCE]",
         "title_truncated": false,
-        "window": "cgwindow:4408"
+        "window": "cgwindow:5206"
       },
       "nexus_e2e_visible_in_rwi_discover": true,
-      "bound_target": "mac-host:201c2480-5615-4eb1-b3c6-e583933f028d:60c4c6c5-6573-4f1d-906a-b9a1c284912e",
+      "bound_target": "mac-host:60c8ac2b-a86e-435d-97a6-c27b6271fe6c:92d1b4c3-106c-4808-8fbe-9cdc5b7bd7ce",
       "ax_observe_succeeded": true,
       "ax_observe_contains_nx_ids": false,
-      "observe_response_preview": "{\"adapter_status\": {\"adapter\": \"rust-macos-native\", \"atomicity\": \"pre/post validation; neither CGEventPost nor property equality proves the business goal\", \"ax_hit_diagnostics\": {\"limit\": 8, \"mismatches\": [{\"diagnostic_class\": \"other\", \"element\": \"cc5f085eb29f90dfdec2823dceb3048a884301efe7bd46b0c4055e71c4f399d8\", \"equal\": false, \"equivalent\": false, \"hit_ax_error\": null, \"hit_pid\": 97575, \"hit_rect\": [514.0, 532.0, 510.0, 94.0], \"hit_role\": \"AXStaticText\", \"hit_window\": null, \"node_pid\": 97575, \"node_rect\": [200.0, 101.0, 1400.0, 880.0], \"node_window\": null, \"point\": [900.0, 541.0], \"role\": \"AXScrollArea\"}, {\"diagnostic_class\": \"other\", \"element\": \"634e923414d859ae0db05c5e786ba81434f98140d93b9b1fdfa1a5b9bb1a691c\", \"equal\": false, \"equivalent\": false, \"hit_ax_error\": null, \"hit_pid\": 97575, \"hit_rect\": [514.0, 532.0, 510.0, 94.0], \"hit_role\": \"AXStaticText\", \"hit_window\": null, \"node_pid\": 97575, \"node_rect\": [200.0, 101.0, 1400.0, 880.0], \"node_window\": null, \"point\": [900.0, 541.0], \"role\": \"AXWebArea\"}, {\"diagnostic_class\": \"other\", \"element\": \"4700b977c83a6654b99575856565a1f914c876d6c352ba07e3cc215742e66dee\", \"equal\": false, \"equivalent\": false, \"hit_ax_error\": null, \"hit_pid\": ",
+      "observe_response_preview": "{\"adapter_status\": {\"adapter\": \"rust-macos-native\", \"atomicity\": \"pre/post validation; neither CGEventPost nor property equality proves the business goal\", \"ax_hit_diagnostics\": {\"limit\": 8, \"mismatches\": [{\"diagnostic_class\": \"other\", \"element\": \"a7d9cfd18e1c169f5d798e273a8c613c146130716df37ba5acd147897c4b1fed\", \"equal\": false, \"equivalent\": false, \"hit_ax_error\": null, \"hit_pid\": 84299, \"hit_rect\": [448.0, 145.0, 1152.0, 836.0], \"hit_role\": \"AXGroup\", \"hit_window\": null, \"node_pid\": 84299, \"node_rect\": [200.0, 101.0, 1400.0, 880.0], \"node_window\": null, \"point\": [900.0, 541.0], \"role\": \"AXScrollArea\"}, {\"diagnostic_class\": \"other\", \"element\": \"d5c89a4c3e5349c537cecf71087fa3dbfd502c54fe08d0cb2f7b68eddb8514b4\", \"equal\": false, \"equivalent\": false, \"hit_ax_error\": null, \"hit_pid\": 84299, \"hit_rect\": [448.0, 145.0, 1152.0, 836.0], \"hit_role\": \"AXGroup\", \"hit_window\": null, \"node_pid\": 84299, \"node_rect\": [200.0, 101.0, 1400.0, 880.0], \"node_window\": null, \"point\": [900.0, 541.0], \"role\": \"AXWebArea\"}, {\"diagnostic_class\": \"other\", \"element\": \"5fc82f46201f190184d792f81871b43030c861a5649e654d8152c04293f9948f\", \"equal\": false, \"equivalent\": false, \"hit_ax_error\": null, \"hit_pid\": 84299,",
       "capture_visual_meta": {
-        "base64_bytes": 1484996,
+        "base64_bytes": 582620,
         "capture": {
           "assurance": "native-observed-exact-window; no continuous window-birth attestation",
           "atomicity": "non-atomic ScreenCaptureKit exact-window capture; pre/post PID, process birth, bounds, title and display topology checks; separate panels are not included",
-          "captured_unix_ms": 1796389951833,
+          "captured_unix_ms": 1796394681181,
           "details": {
             "ax_walk": false,
             "capture_backend": "ScreenCaptureKit.SCScreenshotManager",
             "capture_phases": {
-              "bitmap_conversion_ms": 10.400042,
-              "caller_total_ms": 73.179458,
-              "content_digest_ms": 26.263667,
-              "png_encode_ms": 9.674333,
+              "bitmap_conversion_ms": 12.388375,
+              "caller_total_ms": 81.44841699999999,
+              "content_digest_ms": 30.815584,
+              "png_encode_ms": 6.28675,
               "scope": "native_capture_wall",
-              "screenshot_request_to_callback_ms": 15.792875000000002,
-              "shareable_request_to_callback_ms": 9.750625,
+              "screenshot_request_to_callback_ms": 15.938042,
+              "shareable_request_to_callback_ms": 13.511458,
               "units": "ms",
-              "unpremultiply_ms": 1.121334
+              "unpremultiply_ms": 1.911084
             },
             "capture_scope": "exact_window_local",
             "containing_display_required": false,
@@ -259,93 +259,122 @@
             },
             "frame_created": false,
             "input_authority": false,
+            "interruption": {
+              "primary_class": "ordinary_app_interruption",
+              "recommended_action": "inspect_dismiss_or_reclaim_foreground",
+              "requires_human_action": false,
+              "top_interrupter": {
+                "bounds": [
+                  1578.0,
+                  921.0,
+                  135.0,
+                  42.0
+                ],
+                "interruption_class": "ordinary_app_interruption",
+                "layer": 1000,
+                "overlap_bounds": [
+                  1578.0,
+                  921.0,
+                  22.0,
+                  42.0
+                ],
+                "overlap_ratio": 0.0008,
+                "owner_name": "Clash Party",
+                "pid": 991,
+                "requires_human_action": false,
+                "same_pid": false,
+                "system_modal_likely": false,
+                "title": "Clash Party Floating",
+                "window": "cgwindow:240"
+              }
+            },
             "native_record_scope": "exact ID/PID; offscreen record does not classify hidden/minimized",
-            "occluding_windows": [],
+            "occluding_windows": [
+              {
+                "bounds": [
+                  1578.0,
+                  921.0,
+                  135.0,
+                  42.0
+                ],
+                "interruption_class": "ordinary_app_interruption",
+                "layer": 1000,
+                "overlap_bounds": [
+                  1578.0,
+                  921.0,
+                  22.0,
+                  42.0
+                ],
+                "overlap_ratio": 0.0008,
+                "owner_name": "Clash Party",
+                "pid": 991,
+                "requires_human_action": false,
+                "same_pid": false,
+                "system_modal_likely": false,
+                "title": "Clash Party Floating",
+                "window": "cgwindow:240"
+              }
+            ],
+            "occluding_windows_total": 1,
             "on_screen_inventory_match": true,
-            "output_png_bytes": 1113745,
+            "output_png_bytes": 436963,
             "selection_updated": false,
             "source_space": "macos_desktop_points",
+            "system_modal_present": false,
             "title": "Nexus [E2E VERIFICATION INSTANCE]",
-            "window_occluded": false
+            "window_occluded": true
           },
           "feedback": {
             "after_copy": {
-              "applied_point": [
-                1416.0,
-                124.0
-              ],
+              "applied_point": null,
               "coordinates_badge": true,
-              "created": true,
-              "display_id": 1,
-              "dpi": 192,
+              "created": false,
+              "display_id": null,
+              "dpi": null,
               "dwell_ms": 3200,
               "fade_ms": 450,
               "implemented": true,
               "installed": true,
-              "last_coordinates": [
-                1417,
-                124
-              ],
+              "last_coordinates": null,
               "last_error": null,
               "material": "a1_diamond_rcu",
-              "point": [
-                1416.5,
-                123.5
-              ],
+              "point": null,
               "visible": false,
-              "window_id": 4227
+              "window_id": null
             },
             "after_release": {
-              "applied_point": [
-                1416.0,
-                124.0
-              ],
+              "applied_point": null,
               "coordinates_badge": true,
-              "created": true,
-              "display_id": 1,
-              "dpi": 192,
+              "created": false,
+              "display_id": null,
+              "dpi": null,
               "dwell_ms": 3200,
               "fade_ms": 450,
               "implemented": true,
               "installed": true,
-              "last_coordinates": [
-                1417,
-                124
-              ],
+              "last_coordinates": null,
               "last_error": null,
               "material": "a1_diamond_rcu",
-              "point": [
-                1416.5,
-                123.5
-              ],
+              "point": null,
               "visible": false,
-              "window_id": 4227
+              "window_id": null
             },
             "before_copy": {
-              "applied_point": [
-                1416.0,
-                124.0
-              ],
+              "applied_point": null,
               "coordinates_badge": true,
-              "created": true,
-              "display_id": 1,
-              "dpi": 192,
+              "created": false,
+              "display_id": null,
+              "dpi": null,
               "dwell_ms": 3200,
               "fade_ms": 450,
               "implemented": true,
               "installed": true,
-              "last_coordinates": [
-                1417,
-                124
-              ],
+              "last_coordinates": null,
               "last_error": null,
               "material": "a1_diamond_rcu",
-              "point": [
-                1416.5,
-                123.5
-              ],
+              "point": null,
               "visible": false,
-              "window_id": 4227
+              "window_id": null
             },
             "exclusion": "The exact-window filter does not composite the separate RWI Agent feedback window; include does not promise a marker.",
             "requested": "exclude",
@@ -382,16 +411,16 @@
             100.84188034188034
           ],
           "window": {
-            "native_epoch": "e9bc4e100c8408f944c83e458ffcc6a1660b024209aeedd7846b01b347a760c8",
-            "pid": 97575,
-            "process_created": 1796389947909704,
-            "window": "cgwindow:4408"
+            "native_epoch": "c9c0ea4280b4be15af6a691119a26dc58a07399900b9b68e86aaf730fc095212",
+            "pid": 84299,
+            "process_created": 1796394679712468,
+            "window": "cgwindow:5206"
           }
         },
         "correlation_id": null,
         "device_call_wall": {
           "cpu_measured": false,
-          "elapsed_us": 78724,
+          "elapsed_us": 105047,
           "scope": "executor_call"
         },
         "frame_created": false,
@@ -412,17 +441,17 @@
           "terminal": true
         },
         "operation_ref": {
-          "agent_instance": "201c2480-5615-4eb1-b3c6-e583933f028d",
-          "context_generation": "60c4c6c5-6573-4f1d-906a-b9a1c284912e",
+          "agent_instance": "60c8ac2b-a86e-435d-97a6-c27b6271fe6c",
+          "context_generation": "92d1b4c3-106c-4808-8fbe-9cdc5b7bd7ce",
           "device_id": "mac-host",
-          "execution_nonce": "4:10c732b2-79d6-4e7d-9c4a-0f3ff2af6c73",
+          "execution_nonce": "4:be2fbba9-32dd-4d2a-81b6-25675785a54f",
           "ref_version": 1
         },
-        "png_bytes": 1113745,
-        "png_sha256": "d9846bbe8eca5b6cb743d1c4bcf638e1b67a4c513b8bf593034243882f6226c2",
+        "png_bytes": 436963,
+        "png_sha256": "12c2a50231b6f947246c7454fae9c426b0332dc6a8d02bb4d63a12bbf9e1f9c5",
         "retention": "response_only; not a frame, artifact, view or input reference",
-        "target": "mac-host:201c2480-5615-4eb1-b3c6-e583933f028d:60c4c6c5-6573-4f1d-906a-b9a1c284912e",
-        "visual_id": "visual:639f4e67-8ec5-4910-bcbe-1c063c757772"
+        "target": "mac-host:60c8ac2b-a86e-435d-97a6-c27b6271fe6c:92d1b4c3-106c-4808-8fbe-9cdc5b7bd7ce",
+        "visual_id": "visual:1bc05879-9ad7-47a8-a0c9-718b67ba0829"
       }
     }
   },
@@ -435,80 +464,80 @@
       "e2eModeActive": true,
       "windowTitle": "Nexus [E2E VERIFICATION INSTANCE]",
       "transportMode": "live_uds",
-      "socketPath": "/tmp/nx_t5_c2lht3rr/run/nexusd-ui.sock",
-      "daemonBootId": "nexusd_01M90JYJC8NWB9Y3TF09HF6MBG",
+      "socketPath": "/tmp/nx_t5_nnlddm15/run/nexusd-ui.sock",
+      "daemonBootId": "nexusd_01M90QEZ8HAQ21FRMT6W5PB1RD",
       "daemonStreamSeq": 0,
       "ui": {
         "appliedStreamSeq": 0,
         "appliedLedgerSeq": 1,
-        "activeSessionId": "ses_01M90JYJCF4WXP8W3149573HNN",
+        "activeSessionId": "ses_01M90QEZ92D5PK483HZD179JMH",
         "stateRev": 1,
         "consoleErrorCount": 0,
-        "axInteractiveCount": 61,
+        "axInteractiveCount": 21,
         "pendingApprovalIds": [],
         "activeSurface": "workbench",
         "imeComposing": false,
         "xtermScreenReaderMode": true
       },
-      "timestampMs": 1796389950691
+      "timestampMs": 1796394680200
     },
     "post_prompt_snapshot": {
       "e2eModeActive": true,
       "windowTitle": "Nexus [E2E VERIFICATION INSTANCE]",
       "transportMode": "live_uds",
-      "socketPath": "/tmp/nx_t5_c2lht3rr/run/nexusd-ui.sock",
-      "daemonBootId": "nexusd_01M90JYJC8NWB9Y3TF09HF6MBG",
+      "socketPath": "/tmp/nx_t5_nnlddm15/run/nexusd-ui.sock",
+      "daemonBootId": "nexusd_01M90QEZ8HAQ21FRMT6W5PB1RD",
       "daemonStreamSeq": 4,
       "ui": {
         "appliedStreamSeq": 4,
         "appliedLedgerSeq": 3,
-        "activeSessionId": "ses_01M90JYJCF4WXP8W3149573HNN",
+        "activeSessionId": "ses_01M90QEZ92D5PK483HZD179JMH",
         "stateRev": 3,
         "consoleErrorCount": 0,
-        "axInteractiveCount": 70,
+        "axInteractiveCount": 18,
         "pendingApprovalIds": [],
         "activeSurface": "workbench",
         "imeComposing": false,
         "xtermScreenReaderMode": true
       },
-      "timestampMs": 1796389951188
+      "timestampMs": 1796394680763
     },
     "final_snapshot": {
       "e2eModeActive": true,
       "windowTitle": "Nexus [E2E VERIFICATION INSTANCE]",
       "transportMode": "live_uds",
-      "socketPath": "/tmp/nx_t5_c2lht3rr/run/nexusd-ui.sock",
-      "daemonBootId": "nexusd_01M90JYJC8NWB9Y3TF09HF6MBG",
+      "socketPath": "/tmp/nx_t5_nnlddm15/run/nexusd-ui.sock",
+      "daemonBootId": "nexusd_01M90QEZ8HAQ21FRMT6W5PB1RD",
       "daemonStreamSeq": 24,
       "ui": {
         "appliedStreamSeq": 24,
         "appliedLedgerSeq": 13,
-        "activeSessionId": "ses_01M90JYJCF4WXP8W3149573HNN",
+        "activeSessionId": "ses_01M90QEZ92D5PK483HZD179JMH",
         "stateRev": 13,
         "consoleErrorCount": 0,
-        "axInteractiveCount": 75,
+        "axInteractiveCount": 23,
         "pendingApprovalIds": [],
         "activeSurface": "workbench",
         "imeComposing": false,
         "xtermScreenReaderMode": true
       },
-      "timestampMs": 1796389953156
+      "timestampMs": 1796394682576
     }
   },
   "channel_3_nexusd_cli_and_sqlite_wal": {
-    "daemon_boot_id": "nexusd_01M90JYJC8NWB9Y3TF09HF6MBG",
-    "shared_session_id": "ses_01M90JYJCF4WXP8W3149573HNN",
+    "daemon_boot_id": "nexusd_01M90QEZ8HAQ21FRMT6W5PB1RD",
+    "shared_session_id": "ses_01M90QEZ92D5PK483HZD179JMH",
     "cli_pushed_token_deltas_count": 2,
     "cli_pushed_token_deltas": [
       {
-        "delta": "Routed turn via nexusd M2 hub: computer_use_required=true substrate=rwi active_tools=10 memory_hits=2 [ComputerUse=RWI(default-primary) binary=true agent_running=true version=0.4.0-m3a.7 tools=53 self_tamper_lock=true]",
+        "delta": "本地离线回合诊断（当前未检出已封存模型凭据）：workspace=/Users/vincentadamnemessis/.t3/projects/nexus active_tools=11 memory_hits=2 computer_use_required=true [ComputerUse=RWI(default-primary) binary=true agent_running=true version=0.4.0-m3a.7 tools=53 self_tamper_lock=true]",
         "lane": "reasoning",
-        "session_id": "ses_01M90JYJCF4WXP8W3149573HNN"
+        "session_id": "ses_01M90QEZ92D5PK483HZD179JMH"
       },
       {
-        "delta": "Detected Computer Use intent (rwi_explicit, desktop_gui_zh) -> automatically prioritized RWI (`nexus-computer-use`, default primary substrate over osascript/cliclick). Recommended tools: [computer.targets, computer.discover, computer.observe, computer.claim, computer.act_checked, computer.verify]. [ComputerUse=RWI(default-primary) binary=true agent_running=true version=0.4.0-m3a.7 tools=53 self_tamper_lock=true]",
+        "delta": "已识别桌面操控意图（rwi_explicit, desktop_gui_zh）→ 默认优先路由至 RWI（`nexus-computer-use`）。推荐工具：[computer.targets, computer.discover, computer.observe, computer.claim, computer.act_checked, computer.verify]。 [ComputerUse=RWI(default-primary) binary=true agent_running=true version=0.4.0-m3a.7 tools=53 self_tamper_lock=true]\n\n当前 `NexusVault` 尚未封存可用模型 API 密钥（已就绪 11 个核心/惰性工具，命中 2 条会话记忆）。请运行 `nexus config set-secret openai.api_key <KEY>` 或前往 **Nexus.app → 设置与安全 → 模型与凭据** 封存密钥以启用实时多轮推理。",
         "lane": "assistant",
-        "session_id": "ses_01M90JYJCF4WXP8W3149573HNN"
+        "session_id": "ses_01M90QEZ92D5PK483HZD179JMH"
       }
     ],
     "cli_pushed_semantic_events_count": 2,
@@ -516,7 +545,7 @@
     "concurrent_cas_single_winner_trials": 5,
     "sqlite_journal_mode": "wal",
     "sqlite_session_row": {
-      "session_id": "ses_01M90JYJCF4WXP8W3149573HNN",
+      "session_id": "ses_01M90QEZ92D5PK483HZD179JMH",
       "title": "GT-05 Live CLI + Nexus.app Shared Session",
       "status": "idle",
       "state_rev": 13,
@@ -524,15 +553,15 @@
     },
     "sqlite_ledger_events_count": 13,
     "sqlite_ledger_hash_chain_intact": true,
-    "sqlite_ledger_head_hash": "879b5717525860bb1e75c24150e32f01c01ad2da19ea6b59894a0b88788869f9"
+    "sqlite_ledger_head_hash": "c393acae0018535920337dd330d605d450d037ea9b20d78b888eb13eb8b697f7"
   },
   "discovered_integration_findings": {
     "bug_1_nexusd_e2e_token_human_demotion": {
-      "reproduced": true,
+      "reproduced": false,
       "response": {
         "kind": "error",
-        "code": "ERR_AGENT_PRIVILEGE_DENIED",
-        "message": "caller VerifiedE2eHarness forbidden from 'resolve_approval'"
+        "code": "APPROVAL_NOT_FOUND",
+        "message": "approval not found: apr_nonexistent_test"
       },
       "root_cause_locations": [
         "crates/nexusd/src/server.rs:307",
