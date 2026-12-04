@@ -2,7 +2,6 @@
 //! including **RWI Native Computer Use**, `nexus-providers`, `nexus-tools`) directly into `T1`'s
 //! `NexusVault`, `PolicyEngine`, `SqliteStorage`, `MemoryEngine`, `StateGraph`, and `SessionManager`.
 
-use nexus_graph::{GraphState, GraphTurnItem};
 use nexus_mcp::builtin::{
     GitStatusSummary, GitTurnSnapshot, PrChecksAndReviews, PrReviewReplyReceipt, TieredMemoryEntry,
     WorktreeInfo,
@@ -16,16 +15,14 @@ use nexus_mcp::{
 };
 use nexus_memory::{MemoryEngine, inspect_for_prompt_injection};
 use nexus_policy::PolicyEngine;
-use nexus_protocol::{ClientRequest, SemanticEventPayload, ServerResponse};
+use nexus_protocol::{ClientRequest, ServerResponse};
 use nexus_providers::{
-    AnthropicMessagesConfig, AnthropicMessagesProvider, BillingLedger, CanonicalContentPart,
-    CanonicalMessageIR, CanonicalRequest, CanonicalRole, CanonicalStreamChunk, CanonicalToolSpec,
-    ClaudeCliAcpTransport, ClaudeOfficialAcpConfig, ClaudeOfficialAcpConnector,
-    CodexAppServerConfig, CodexAppServerConnector, CodexCliRpcTransport,
-    DuplicateAuthSnapshotRegistry, FinishReason, GeminiConfig, GeminiProvider,
-    LayeredSecretResolver, LocalEngineKind, LocalInferenceProvider, ModelProvider,
+    AnthropicMessagesConfig, AnthropicMessagesProvider, ClaudeCliAcpTransport,
+    ClaudeOfficialAcpConfig, ClaudeOfficialAcpConnector, CodexAppServerConfig,
+    CodexAppServerConnector, CodexCliRpcTransport, DuplicateAuthSnapshotRegistry, GeminiConfig,
+    GeminiProvider, LayeredSecretResolver, LocalEngineKind, LocalInferenceProvider, ModelProvider,
     OpenAiCompatibleConfig, OpenAiCompatibleProvider, OpenAiVendor, OpenAiWireMode,
-    RoleModelRouter, RouterConfig, SingleflightRefreshGroup, StreamAccumulator, Zeroizing,
+    SingleflightRefreshGroup, Zeroizing,
 };
 use nexus_pty_shim::{
     PtyShimClient, PtySpawnOutcome, PtySpawnSpec, SeatbeltSpawnSpec, ShimRpcRequest,
@@ -34,14 +31,13 @@ use nexus_pty_shim::{
 use nexus_session::{SessionActorHandle, SessionManager};
 use nexus_storage::SqliteStorage;
 use nexus_tools::{
-    CodeIntelEngine, EffectIntentWalSink, FsEditBatchRequest, FsEditCasEngine, FsReadEngine,
-    FsReadRequest, FsReadResponse, GitWorktreePrEngine, LexicographicalPathLockTable,
+    CodeIntelEngine, EffectIntentWalSink, FsReadEngine, FsReadRequest, FsReadResponse, GitWorktreePrEngine, LexicographicalPathLockTable,
     PtyExecRequest, PtyExecResponse, ToolError, resolve_confined_path,
 };
 use nexus_types::{
-    ApprovalDecision, BenchmarkMetrics, CallerOrigin, ComputerUseSubstrateStatus, ConfigRiskLevel,
-    EffectIntent, GraphNodeStatus, McpServerStatusSummary, MemoryId, MemoryScope, MemoryStatus,
-    ModelRole, PluginStatusSummary, SessionId, SessionSummary,
+    BenchmarkMetrics, CallerOrigin, ComputerUseSubstrateStatus, ConfigRiskLevel, EffectIntent,
+    McpServerStatusSummary, MemoryId, MemoryScope, MemoryStatus, PluginStatusSummary, SessionId,
+    SessionSummary,
 };
 use nexus_vault::NexusVault;
 use parking_lot::{Mutex, RwLock};
@@ -52,19 +48,19 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use ulid::Ulid;
 
-const MAX_AGENT_TOOL_ITERATIONS: usize = 6;
+pub(crate) const MAX_AGENT_TOOL_ITERATIONS: usize = 8;
 
-fn now_epoch_ms() -> i64 {
+pub(crate) fn now_epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
 
-fn host_seatbelt_available() -> bool {
+pub(crate) fn host_seatbelt_available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(probe_sandbox_exec_available)
 }
@@ -500,8 +496,8 @@ impl GitPrMcpBackend for LiveGitPrMcpAdapter {
 }
 
 /// Persists `EffectIntent` rows into SQLite WAL prior to atomic 2PC `FsEditCasEngine` commits.
-struct SqliteEffectWalSink {
-    storage: SqliteStorage,
+pub(crate) struct SqliteEffectWalSink {
+    pub(crate) storage: SqliteStorage,
 }
 
 impl EffectIntentWalSink for SqliteEffectWalSink {
@@ -529,17 +525,20 @@ impl EffectIntentWalSink for SqliteEffectWalSink {
 /// Unified ecosystem runtime owned by `NexusDaemon`.
 #[derive(Clone)]
 pub struct NexusEcosystemHub {
-    vault: Arc<NexusVault>,
-    policy: Option<Arc<PolicyEngine>>,
-    storage: Option<SqliteStorage>,
-    memory: Option<MemoryEngine>,
-    pty_shim_socket: Option<PathBuf>,
-    allow_env_secrets: Arc<AtomicBool>,
-    path_locks: LexicographicalPathLockTable,
-    mcp_router: Arc<InProcessMcpRouter>,
-    computer_use: Arc<LiveRwiBackend>,
-    lazy_tools: Arc<Mutex<LazyToolAssembler>>,
-    metrics: Arc<Mutex<BenchmarkMetrics>>,
+    pub(crate) vault: Arc<NexusVault>,
+    pub(crate) policy: Option<Arc<PolicyEngine>>,
+    pub(crate) storage: Option<SqliteStorage>,
+    pub(crate) memory: Option<MemoryEngine>,
+    pub(crate) pty_shim_socket: Option<PathBuf>,
+    pub(crate) allow_env_secrets: Arc<AtomicBool>,
+    pub(crate) path_locks: LexicographicalPathLockTable,
+    pub(crate) mcp_router: Arc<InProcessMcpRouter>,
+    pub(crate) computer_use: Arc<LiveRwiBackend>,
+    pub(crate) lazy_tools: Arc<Mutex<LazyToolAssembler>>,
+    pub(crate) metrics: Arc<Mutex<BenchmarkMetrics>>,
+    /// Persistent V2 kernel runtime state (resilience router, schedulers, pending questions,
+    /// session approval grants) shared across every turn and RPC.
+    pub(crate) kernel: Arc<crate::kernel::KernelRuntime>,
 }
 
 impl NexusEcosystemHub {
@@ -632,6 +631,7 @@ impl NexusEcosystemHub {
             computer_use: live_rwi,
             lazy_tools: Arc::new(Mutex::new(assembler)),
             metrics,
+            kernel: Arc::new(crate::kernel::KernelRuntime::new()),
         }
     }
 
@@ -952,17 +952,13 @@ impl NexusEcosystemHub {
             return;
         }
 
-        // 2. Build Vault+Env `LayeredSecretResolver` & live `RoleModelRouter`.
-        let secret_resolver = self.build_secret_resolver(&cfg_view);
-        let (router, live_provider_count) = self.build_live_router(
-            &cfg_view,
-            &session_primary,
-            offline_local_only,
-            secret_resolver,
-        );
+        // 2. Refresh the PERSISTENT `RoleModelRouter` role pools from Vault + Env (the router itself,
+        //    its circuit breakers, sticky cache and `BillingLedger` survive across turns).
+        let live_provider_count = self.refresh_router_pools(&cfg_view);
+        let _ = (&session_primary, offline_local_only);
 
         if live_provider_count > 0 {
-            self.run_live_state_graph_loop(
+            self.run_graph_agent_turn(
                 &sessions,
                 &actor,
                 &summary,
@@ -973,7 +969,6 @@ impl NexusEcosystemHub {
                 offline_local_only,
                 &route,
                 rwi_status_opt.as_ref(),
-                &router,
                 &prompt,
             )
             .await;
@@ -992,7 +987,7 @@ impl NexusEcosystemHub {
         }
     }
 
-    fn build_secret_resolver(&self, cfg_view: &Value) -> Arc<LayeredSecretResolver> {
+    pub(crate) fn build_secret_resolver(&self, cfg_view: &Value) -> Arc<LayeredSecretResolver> {
         let vault_ref = Arc::clone(&self.vault);
         let allow_env = self.allow_env_secrets.load(Ordering::SeqCst)
             && !cfg_view
@@ -1013,21 +1008,15 @@ impl NexusEcosystemHub {
         )
     }
 
-    fn build_live_router(
+    /// Builds the direct user-API-key / local / official-CLI provider candidates (OpenAI, Anthropic,
+    /// Gemini API, DeepSeek, OpenRouter, loopback Ollama, `codex` / `claude` CLI transports),
+    /// with the preferred `routing.session_primary` provider promoted to the front.
+    pub(crate) fn build_direct_api_candidates(
         &self,
         cfg_view: &Value,
         session_primary: &str,
-        offline_local_only: bool,
         secret_resolver: Arc<LayeredSecretResolver>,
-    ) -> (RoleModelRouter, usize) {
-        let router = RoleModelRouter::new(
-            RouterConfig {
-                project_offline_local_only: offline_local_only,
-                ..RouterConfig::default()
-            },
-            Arc::new(BillingLedger::new()),
-        );
-
+    ) -> Vec<Arc<dyn ModelProvider>> {
         let mut candidates: Vec<Arc<dyn ModelProvider>> = Vec::new();
         let primary_lower = session_primary.trim().to_ascii_lowercase();
 
@@ -1331,12 +1320,7 @@ impl NexusEcosystemHub {
             let preferred = candidates.remove(pos);
             candidates.insert(0, preferred);
         }
-
-        let count = candidates.len();
-        if count > 0 {
-            router.set_role_pool(ModelRole::SessionPrimary, candidates);
-        }
-        (router, count)
+        candidates
     }
 
     async fn try_execute_slash_command(
@@ -1538,300 +1522,11 @@ impl NexusEcosystemHub {
         }
     }
 
+    /// Raw tool executor (no permission gating, no trace emission). Callers MUST run
+    /// `NexusEcosystemHub::execute_tool_gated` which enforces L2 baselines, the session
+    /// `PermissionMode`, granular rules, approvals, and emits `ToolCallObserved` traces.
     #[allow(clippy::too_many_arguments)]
-    async fn run_live_state_graph_loop(
-        &self,
-        sessions: &SessionManager,
-        actor: &SessionActorHandle,
-        summary: &SessionSummary,
-        memory: &MemoryEngine,
-        workspace_root: &Path,
-        cfg_view: &Value,
-        is_en: bool,
-        offline_local_only: bool,
-        route: &nexus_types::ComputerUseRouteDecision,
-        rwi_status: Option<&ComputerUseSubstrateStatus>,
-        router: &RoleModelRouter,
-        prompt: &str,
-    ) {
-        let session_id = summary.session_id.clone();
-        let stored_session = memory.get_session_context(&session_id).ok().flatten();
-        let pinned_constraints = stored_session
-            .as_ref()
-            .map(|s| s.pinned_constraints.clone())
-            .unwrap_or_default();
-
-        let mut graph_state = GraphState::new(session_id.clone(), pinned_constraints);
-        graph_state.state_rev = summary.state_rev;
-        graph_state.status = GraphNodeStatus::Running;
-        graph_state.items.push(GraphTurnItem::UserPrompt {
-            prompt: prompt.to_string(),
-        });
-
-        let proactive = memory
-            .assemble_proactive_context(
-                Some(&summary.project_id),
-                Some(workspace_root),
-                prompt,
-                &[],
-                now_epoch_ms(),
-            )
-            .await
-            .ok();
-        let session_hits = memory
-            .search_session(&session_id, prompt, 3)
-            .unwrap_or_default();
-
-        let tier1_dir = self.lazy_tools.lock().tier1_directory_prompt().to_string();
-        let system_prompt = build_agent_system_prompt(
-            workspace_root,
-            &tier1_dir,
-            proactive
-                .as_ref()
-                .map(|b| b.rendered_prompt())
-                .unwrap_or_default()
-                .as_str(),
-            &session_hits,
-            route,
-            rwi_status,
-        );
-
-        let mut messages = Vec::with_capacity(12);
-        messages.push(CanonicalMessageIR::system_text(system_prompt));
-
-        // Load historical completed turns from session semantic ledger prior to the active prompt.
-        if let Some(ref storage) = self.storage
-            && let Ok(events) = storage.load_events_after(&session_id, 0)
-        {
-            let mut prior_msgs = Vec::new();
-            let total = events.len();
-            for (idx, ev) in events.into_iter().enumerate() {
-                // Skip the trailing UserPromptCommitted event that triggered this turn.
-                if idx + 1 == total
-                    && matches!(ev.payload, SemanticEventPayload::UserPromptCommitted { .. })
-                {
-                    continue;
-                }
-                match ev.payload {
-                    SemanticEventPayload::UserPromptCommitted { prompt: p } => {
-                        prior_msgs.push(CanonicalMessageIR::user_text(p));
-                    }
-                    SemanticEventPayload::TurnCompleted { summary: ans } => {
-                        prior_msgs.push(CanonicalMessageIR::assistant_text(ans));
-                    }
-                    _ => {}
-                }
-            }
-            messages.extend(prior_msgs);
-        }
-
-        messages.push(CanonicalMessageIR::user_text(prompt.to_string()));
-
-        let mut final_text = String::new();
-
-        for iteration in 0..MAX_AGENT_TOOL_ITERATIONS {
-            graph_state.superstep += 1;
-            graph_state.active_node = format!("reason_step_{}", iteration + 1);
-
-            let tool_specs: Vec<CanonicalToolSpec> = {
-                let guard = self.lazy_tools.lock();
-                guard
-                    .active_tools()
-                    .iter()
-                    .map(|desc| CanonicalToolSpec {
-                        name: desc.qualified_name.clone(),
-                        description: desc.description.clone(),
-                        input_schema: desc.input_schema.clone(),
-                        cache_control: None,
-                    })
-                    .collect()
-            };
-
-            let req = CanonicalRequest {
-                session_id: Some(session_id.clone()),
-                project_id: Some(summary.project_id.clone()),
-                role: ModelRole::SessionPrimary,
-                messages: messages.clone(),
-                tools: tool_specs,
-                max_output_tokens: None,
-                temperature: None,
-                reasoning_effort: None,
-                offline_local_only,
-                primary_model_family: None,
-            };
-
-            let mut routed = match router.route_stream(req).await {
-                Ok(r) => r,
-                Err(err) => {
-                    let err_text = if is_en {
-                        format!("Provider routing failed on step {}: {err}", iteration + 1)
-                    } else {
-                        format!("第 {} 步模型路由调用失败：{err}", iteration + 1)
-                    };
-                    emit_lane_delta(actor, &session_id, "assistant", &err_text).await;
-                    final_text = err_text;
-                    graph_state.status = GraphNodeStatus::Failed;
-                    break;
-                }
-            };
-
-            let mut acc = StreamAccumulator::new();
-            let mut stream_err: Option<String> = None;
-
-            while let Some(chunk_res) = routed.next_chunk().await {
-                match chunk_res {
-                    Ok(chunk) => {
-                        match &chunk {
-                            CanonicalStreamChunk::ReasoningDelta { text, .. }
-                                if !text.is_empty() =>
-                            {
-                                emit_lane_delta(actor, &session_id, "reasoning", text).await;
-                            }
-                            CanonicalStreamChunk::TextDelta { text, .. } if !text.is_empty() => {
-                                emit_lane_delta(actor, &session_id, "assistant", text).await;
-                            }
-                            _ => {}
-                        }
-                        acc.push(chunk);
-                    }
-                    Err(err) => {
-                        stream_err = Some(err.to_string());
-                        break;
-                    }
-                }
-            }
-
-            if let Some(err_str) = stream_err {
-                let err_msg = if is_en {
-                    format!("Model stream interrupted: {err_str}")
-                } else {
-                    format!("模型流式响应中断：{err_str}")
-                };
-                emit_lane_delta(actor, &session_id, "assistant", &err_msg).await;
-                final_text = err_msg;
-                graph_state.status = GraphNodeStatus::Failed;
-                break;
-            }
-
-            let (assistant_msg, _usage, finish_reason) = acc.finish();
-            let reasoning_joined = assistant_msg.display_reasoning_blocks().join("\n");
-            if !reasoning_joined.is_empty() {
-                graph_state.items.push(GraphTurnItem::ReasonThought {
-                    summary: reasoning_joined,
-                });
-            }
-
-            let tool_calls: Vec<(String, String, String)> = assistant_msg
-                .parts
-                .iter()
-                .filter_map(|part| match part {
-                    CanonicalContentPart::ToolCall {
-                        call_id,
-                        name,
-                        arguments_json,
-                    } => Some((call_id.clone(), name.clone(), arguments_json.clone())),
-                    _ => None,
-                })
-                .collect();
-
-            if tool_calls.is_empty()
-                || (matches!(finish_reason, Some(FinishReason::Stop)) && tool_calls.is_empty())
-            {
-                final_text = assistant_msg.plain_text();
-                graph_state.status = GraphNodeStatus::Completed;
-                graph_state.items.push(GraphTurnItem::AssistantResponse {
-                    content: final_text.clone(),
-                });
-                if let Some(ref storage) = self.storage {
-                    let _ = graph_state.save_checkpoint(storage, now_epoch_ms()).await;
-                }
-                break;
-            }
-
-            messages.push(assistant_msg);
-            graph_state.active_node = format!("act_step_{}", iteration + 1);
-
-            let mut tool_result_parts = Vec::with_capacity(tool_calls.len());
-            for (idx, (call_id, tool_name, arguments_json)) in tool_calls.into_iter().enumerate() {
-                let idem_key = format!("{session_id}:step{}:{idx}:{call_id}", graph_state.superstep);
-                let effect_id = nexus_types::EffectId::new();
-                graph_state.items.push(GraphTurnItem::EffectScheduled {
-                    effect_id: effect_id.clone(),
-                    tool_name: tool_name.clone(),
-                    idempotency_key: idem_key.clone(),
-                });
-
-                emit_lane_delta(
-                    actor,
-                    &session_id,
-                    "reasoning",
-                    &format!("[tool:{tool_name}] executing ({call_id})"),
-                )
-                .await;
-
-                let (content, is_error) = self
-                    .execute_agent_tool_call(
-                        sessions,
-                        actor,
-                        summary,
-                        workspace_root,
-                        cfg_view,
-                        graph_state.superstep,
-                        &idem_key,
-                        &tool_name,
-                        &arguments_json,
-                    )
-                    .await;
-
-                let externalized_hash = memory
-                    .store_tool_output(&content)
-                    .ok()
-                    .and_then(|ext| match ext {
-                        nexus_storage::ExternalizedText::CasBlob { hash, .. } => Some(hash),
-                        nexus_storage::ExternalizedText::Inline(_) => None,
-                    });
-
-                graph_state.items.push(GraphTurnItem::EffectCompleted {
-                    effect_id,
-                    succeeded: !is_error,
-                    goal_verified: !is_error,
-                    summary: format!("{tool_name} (error={is_error})"),
-                    outcome_blob_hash: externalized_hash,
-                });
-
-                tool_result_parts.push(CanonicalContentPart::ToolResult {
-                    call_id,
-                    name: Some(tool_name),
-                    content,
-                    is_error,
-                    cache_control: None,
-                });
-            }
-
-            if let Some(ref storage) = self.storage {
-                let _ = graph_state.save_checkpoint(storage, now_epoch_ms()).await;
-            }
-
-            messages.push(CanonicalMessageIR::new(
-                CanonicalRole::Tool,
-                tool_result_parts,
-            ));
-
-            if iteration + 1 == MAX_AGENT_TOOL_ITERATIONS && final_text.is_empty() {
-                final_text = if is_en {
-                    "Reached maximum tool-execution supersteps (6) for this turn.".to_string()
-                } else {
-                    "已达到单轮最大工具执行步数上限（6 步）。".to_string()
-                };
-                emit_lane_delta(actor, &session_id, "assistant", &final_text).await;
-            }
-        }
-
-        let _ = actor.complete_turn(final_text).await;
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn execute_agent_tool_call(
+    pub(crate) async fn execute_agent_tool_call(
         &self,
         _sessions: &SessionManager,
         actor: &SessionActorHandle,
@@ -1882,58 +1577,15 @@ impl NexusEcosystemHub {
                 }
             }
             "fs_edit_cas" => {
-                let mutations_val = args_val
-                    .get("mutations")
-                    .cloned()
-                    .unwrap_or_else(|| json!([]));
-                let mutations = match serde_json::from_value(mutations_val) {
-                    Ok(m) => m,
-                    Err(e) => {
-                        return (
-                            json!({ "ok": false, "error": format!("invalid fs_edit_cas mutations: {e}") })
-                                .to_string(),
-                            true,
-                        );
-                    }
-                };
-                let idem_key = args_val
-                    .get("idempotency_key")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(default_idem_key)
-                    .to_string();
-
-                let intel = Arc::new(CodeIntelEngine::new(workspace_root));
-                let mut cas_engine = FsEditCasEngine::new(workspace_root)
-                    .with_shared_lock_table(self.path_locks.clone())
-                    .with_code_intel(intel);
-                if let Some(ref storage) = self.storage {
-                    cas_engine = cas_engine.with_intent_wal_sink(Arc::new(SqliteEffectWalSink {
-                        storage: storage.clone(),
-                    }));
-                }
-
-                let batch_req = FsEditBatchRequest {
-                    session_id: summary.session_id.clone(),
+                self.execute_fs_edit_cas_staged(
+                    actor,
+                    summary,
+                    workspace_root,
                     superstep,
-                    idempotency_key: idem_key,
-                    mutations,
-                };
-                match cas_engine.execute_batch(&batch_req).await {
-                    Ok(receipt) => {
-                        if let Some(ref storage) = self.storage {
-                            let _ = storage.commit_effect(&receipt.commit).await;
-                        }
-                        (
-                            serde_json::to_string(&receipt).unwrap_or_else(|_| "{}".to_string()),
-                            false,
-                        )
-                    }
-                    Err(err) => (
-                        json!({ "ok": false, "error": err.to_string() }).to_string(),
-                        true,
-                    ),
-                }
+                    default_idem_key,
+                    &args_val,
+                )
+                .await
             }
             "code_intel" => {
                 let action = args_val
@@ -2011,59 +1663,9 @@ impl NexusEcosystemHub {
                 }
 
                 let joined_cmd = pty_req.command.join(" ");
-                // Enforce L2 command_blacklist hard block!
-                if let Some(blacklist) = cfg_view
-                    .pointer("/security/command_blacklist")
-                    .and_then(Value::as_array)
-                {
-                    for entry in blacklist.iter().filter_map(Value::as_str) {
-                        if !entry.is_empty() && joined_cmd.contains(entry) {
-                            return (
-                                json!({
-                                    "ok": false,
-                                    "code": "ERR_L2_FORBIDDEN_HARD_INTERCEPT",
-                                    "error": format!("command blocked by L2 security.command_blacklist pattern '{entry}'"),
-                                })
-                                .to_string(),
-                                true,
-                            );
-                        }
-                    }
-                }
-
-                // Enforce L1 human approval for network / destructive / privileged commands!
-                let allow_unconfirmed = cfg_view
-                    .pointer("/security/allow_unconfirmed_high_risk")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                if !allow_unconfirmed && command_requires_l1_approval(&pty_req.command) {
-                    match await_human_l1_approval(
-                        actor,
-                        "Approve L1 Command Execution",
-                        format!("Allow command `{joined_cmd}` inside workspace?"),
-                        Some(joined_cmd.clone()),
-                    )
-                    .await
-                    {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            return (
-                                json!({
-                                    "ok": false,
-                                    "error": "command execution denied by human operator (L1 approval rejected)",
-                                })
-                                .to_string(),
-                                true,
-                            );
-                        }
-                        Err(e) => {
-                            return (
-                                json!({ "ok": false, "error": e }).to_string(),
-                                true,
-                            );
-                        }
-                    }
-                }
+                // L2 `command_blacklist` hard block is enforced upstream in `execute_tool_gated`;
+                // L1 human approval is governed by the session `PermissionMode` gate.
+                let _ = &joined_cmd;
 
                 let Some(ref pty_sock) = self.pty_shim_socket else {
                     return (
@@ -2243,35 +1845,8 @@ impl NexusEcosystemHub {
                                 true,
                             );
                         }
-                        ConfigRiskLevel::L1Sensitive => {
-                            match await_human_l1_approval(
-                                actor,
-                                "Approve Computer Use Action",
-                                format!("Allow RWI desktop tool `{normalized}`?"),
-                                serde_json::to_string_pretty(&args_val).ok(),
-                            )
-                            .await
-                            {
-                                Ok(true) => {}
-                                Ok(false) => {
-                                    return (
-                                        json!({
-                                            "ok": false,
-                                            "error": format!("RWI tool '{normalized}' denied by human operator"),
-                                        })
-                                        .to_string(),
-                                        true,
-                                    );
-                                }
-                                Err(e) => {
-                                    return (
-                                        json!({ "ok": false, "error": e }).to_string(),
-                                        true,
-                                    );
-                                }
-                            }
-                        }
-                        ConfigRiskLevel::L0Safe => {}
+                        // L1 approval is enforced by the session `PermissionMode` gate upstream.
+                        ConfigRiskLevel::L1Sensitive | ConfigRiskLevel::L0Safe => {}
                     }
 
                     match self
@@ -2324,35 +1899,63 @@ impl NexusEcosystemHub {
 
         let file_preview = inspect_mentioned_workspace_file(prompt, workspace_root, is_en);
 
+        // Structured RWI telemetry travels via `ToolCallObserved` instead of raw metadata dumps.
         let rwi_note = match rwi_status {
-            Some(st) => format!(
-                " [ComputerUse=RWI(default-primary) binary={} agent_running={} version={} tools={} self_tamper_lock={}]",
-                st.rwi_binary_found,
-                st.rwi_agent_running,
-                st.rwi_version.as_deref().unwrap_or("unknown"),
-                st.tool_count,
-                st.self_tamper_lock,
-            ),
+            Some(st) => {
+                self.emit_tool_trace(
+                    actor,
+                    nexus_types::ToolCallTrace {
+                        call_id: format!("rwi_status_{}", Ulid::new()),
+                        tool_name: "computer_use_status".into(),
+                        summary: "Native Computer Use (RWI) substrate probe".into(),
+                        arguments_preview: None,
+                        output_preview: Some(crate::kernel::bounded_preview(
+                            &json!({
+                                "substrate": "rwi",
+                                "binary_found": st.rwi_binary_found,
+                                "agent_running": st.rwi_agent_running,
+                                "version": st.rwi_version,
+                                "tool_count": st.tool_count,
+                                "self_tamper_lock": st.self_tamper_lock,
+                            })
+                            .to_string(),
+                            400,
+                        )),
+                        status: nexus_types::ToolCallStatus::Succeeded,
+                        duration_ms: Some(0),
+                    },
+                )
+                .await;
+                match (is_en, st.rwi_binary_found, st.rwi_agent_running) {
+                    (true, true, true) => " Native Computer Use (RWI) is ready.".to_string(),
+                    (true, true, false) => {
+                        " Native Computer Use (RWI) is installed but its agent is not running yet."
+                            .to_string()
+                    }
+                    (true, false, _) => " Native Computer Use (RWI) is not installed.".to_string(),
+                    (false, true, true) => " 原生桌面操控（RWI）已就绪。".to_string(),
+                    (false, true, false) => " 原生桌面操控（RWI）已安装，但守护代理尚未运行。".to_string(),
+                    (false, false, _) => " 原生桌面操控（RWI）尚未安装。".to_string(),
+                }
+            }
             None => String::new(),
         };
 
         let reasoning_text = if is_en {
             format!(
-                "Local offline turn inspection (0 live LLM credentials): workspace={} active_tools={} memory_hits={} computer_use_required={}{}",
+                "Local offline turn inspection (0 live LLM credentials): workspace={} active_tools={} memory_hits={} computer_use_required={}",
                 workspace_root.display(),
                 active_tool_count,
                 mem_hits,
                 route.computer_use_required,
-                rwi_note,
             )
         } else {
             format!(
-                "本地离线回合诊断（当前未检出已封存模型凭据）：workspace={} active_tools={} memory_hits={} computer_use_required={}{}",
+                "本地离线回合诊断（当前未检出已封存模型凭据）：workspace={} active_tools={} memory_hits={} computer_use_required={}",
                 workspace_root.display(),
                 active_tool_count,
                 mem_hits,
                 route.computer_use_required,
-                rwi_note,
             )
         };
         emit_lane_delta(actor, session_id, "reasoning", &reasoning_text).await;
@@ -2398,7 +2001,7 @@ impl NexusEcosystemHub {
     }
 }
 
-fn resolve_session_workspace_root(summary: &SessionSummary, memory: &MemoryEngine) -> PathBuf {
+pub(crate) fn resolve_session_workspace_root(summary: &SessionSummary, memory: &MemoryEngine) -> PathBuf {
     if let Some(ref wt) = summary.worktree_path {
         let p = Path::new(wt);
         if p.is_dir() {
@@ -2418,7 +2021,7 @@ fn resolve_session_workspace_root(summary: &SessionSummary, memory: &MemoryEngin
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
-async fn emit_lane_delta(
+pub(crate) async fn emit_lane_delta(
     actor: &SessionActorHandle,
     session_id: &SessionId,
     lane: &str,
@@ -2434,56 +2037,7 @@ async fn emit_lane_delta(
     }
 }
 
-async fn await_human_l1_approval(
-    actor: &SessionActorHandle,
-    title: impl Into<String>,
-    summary_text: impl Into<String>,
-    diff_preview: Option<String>,
-) -> Result<bool, String> {
-    let mut sem_rx = actor.subscribe_semantic();
-    let req = actor
-        .inject_approval(
-            ConfigRiskLevel::L1Sensitive,
-            title,
-            summary_text,
-            diff_preview,
-        )
-        .await
-        .map_err(|e| format!("failed to inject L1 approval request: {e}"))?;
-
-    let wait_res = tokio::time::timeout(Duration::from_secs(300), async move {
-        loop {
-            match sem_rx.recv().await {
-                Ok(ev) => {
-                    if let SemanticEventPayload::ApprovalResolved {
-                        approval_id,
-                        decision,
-                        ..
-                    } = ev.payload
-                        && approval_id == req.approval_id
-                    {
-                        return Ok(matches!(
-                            decision,
-                            ApprovalDecision::ApproveOnce | ApprovalDecision::ApproveForSession
-                        ));
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                    return Err("session semantic channel closed awaiting L1 approval".to_string());
-                }
-            }
-        }
-    })
-    .await;
-
-    match wait_res {
-        Ok(res) => res,
-        Err(_) => Err("timed out awaiting human L1 approval decision".to_string()),
-    }
-}
-
-fn command_requires_l1_approval(command: &[String]) -> bool {
+pub(crate) fn command_requires_l1_approval(command: &[String]) -> bool {
     let Some(first) = command.first() else {
         return false;
     };
@@ -2624,7 +2178,7 @@ fn inspect_mentioned_workspace_file(
     None
 }
 
-fn build_agent_system_prompt(
+pub(crate) fn build_agent_system_prompt(
     workspace_root: &Path,
     tier1_directory: &str,
     proactive_memory: &str,

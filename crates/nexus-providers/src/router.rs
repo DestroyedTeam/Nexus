@@ -13,6 +13,7 @@ use parking_lot::RwLock;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -28,6 +29,18 @@ pub struct RouterConfig {
     pub base_backoff: Duration,
     pub max_backoff: Duration,
     pub heterogeneous_review: bool,
+    /// Per-candidate retries on transient errors (`429` / `5xx` / first-token timeout / transport)
+    /// before failing over to the next candidate. `0` preserves legacy immediate failover.
+    pub max_retries: u32,
+    /// Base delay of the exponential retry schedule (`base * 2^attempt`).
+    pub retry_base_delay: Duration,
+    /// Upper bound applied to every retry delay (including `retry_after_ms` floors).
+    pub retry_max_delay: Duration,
+    /// Applies equal jitter (`d/2 + rand(0..=d/2)`) to retry delays when `true`.
+    pub retry_jitter: bool,
+    /// Consecutive transient failures required before the provider's circuit breaker opens
+    /// (cooldown / sink). `1` preserves legacy immediate sink behaviour. Values `< 1` act as `1`.
+    pub circuit_breaker_threshold: u32,
 }
 
 impl Default for RouterConfig {
@@ -38,8 +51,78 @@ impl Default for RouterConfig {
             base_backoff: Duration::from_millis(500),
             max_backoff: Duration::from_secs(60),
             heterogeneous_review: true,
+            max_retries: 0,
+            retry_base_delay: Duration::from_millis(250),
+            retry_max_delay: Duration::from_secs(8),
+            retry_jitter: true,
+            circuit_breaker_threshold: 1,
         }
     }
+}
+
+impl RouterConfig {
+    /// Effective breaker threshold (never below `1`).
+    pub fn effective_breaker_threshold(&self) -> u32 {
+        self.circuit_breaker_threshold.max(1)
+    }
+
+    /// Computes the sleep before retry number `attempt + 1` (`attempt` is 0-based):
+    /// `min(retry_max_delay, retry_base_delay * 2^attempt)` with optional equal jitter, floored by a
+    /// `RateLimited.retry_after_ms` hint (still capped by `retry_max_delay`).
+    pub fn retry_delay_for(&self, attempt: u32, err: &ProviderError) -> Duration {
+        let factor = 1u32.checked_shl(attempt.min(20)).unwrap_or(u32::MAX);
+        let exp = self
+            .retry_base_delay
+            .saturating_mul(factor)
+            .min(self.retry_max_delay);
+        let jittered = if self.retry_jitter && !exp.is_zero() {
+            let half = exp / 2;
+            let span_nanos = (exp - half).as_nanos().min(u64::MAX as u128) as u64;
+            let extra = if span_nanos == 0 {
+                0
+            } else {
+                jitter_entropy() % (span_nanos + 1)
+            };
+            half + Duration::from_nanos(extra)
+        } else {
+            exp
+        };
+        let floored = match err {
+            ProviderError::RateLimited {
+                retry_after_ms: Some(ms),
+                ..
+            } => jittered.max(Duration::from_millis(*ms)),
+            _ => jittered,
+        };
+        floored.min(self.retry_max_delay)
+    }
+}
+
+/// Cheap non-cryptographic entropy for retry jitter (`blake3(SystemTime nanos || counter)`).
+fn jitter_entropy() -> u64 {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&nanos.to_le_bytes());
+    hasher.update(&n.to_le_bytes());
+    let out = hasher.finalize();
+    let mut buf = [0u8; 8];
+    buf.copy_from_slice(&out.as_bytes()[..8]);
+    u64::from_le_bytes(buf)
+}
+
+/// Per-provider durable health counters (keyed by `ModelProvider::id`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProviderHealthCounters {
+    pub consecutive_failures: u32,
+    pub total_requests: u64,
+    pub total_successes: u64,
+    pub total_failures: u64,
+    pub last_error: Option<String>,
 }
 
 /// Circuit-breaker / sink state recorded when an upstream fails before content emission.
@@ -58,7 +141,10 @@ pub struct RoutedStream {
     pub model_family: String,
     pub track: ProviderTrack,
     pub locality: ProviderLocality,
+    /// Number of candidates skipped before the serving provider was reached.
     pub failover_attempts: usize,
+    /// Total same-provider retries performed across all candidates during this routing call.
+    pub retry_attempts: usize,
     pub stream: ProviderStream,
 }
 
@@ -78,6 +164,7 @@ impl std::fmt::Debug for RoutedStream {
             .field("track", &self.track)
             .field("locality", &self.locality)
             .field("failover_attempts", &self.failover_attempts)
+            .field("retry_attempts", &self.retry_attempts)
             .finish_non_exhaustive()
     }
 }
@@ -88,6 +175,7 @@ struct RouterRuntimeState {
     role_pools: BTreeMap<ModelRole, Vec<Arc<dyn ModelProvider>>>,
     sticky_bindings: HashMap<(SessionId, ModelRole), String>,
     sinks: HashMap<String, SinkState>,
+    health: HashMap<String, ProviderHealthCounters>,
 }
 
 /// High-availability 5-role model router with sticky Prompt Cache affinity, privacy lock
@@ -111,6 +199,7 @@ impl RoleModelRouter {
                 role_pools: BTreeMap::new(),
                 sticky_bindings: HashMap::new(),
                 sinks: HashMap::new(),
+                health: HashMap::new(),
             }),
             billing,
         }
@@ -153,8 +242,100 @@ impl RoleModelRouter {
         self.state.read().sinks.get(provider_id).cloned()
     }
 
-    /// Routes `req` to the optimal healthy candidate for `req.role`, seamlessly failing over on
-    /// `FirstTokenTimeout`, `429 RateLimited`, `Upstream5xx`, or pre-token `Transport` errors.
+    /// Snapshot of the live router configuration.
+    pub fn config(&self) -> RouterConfig {
+        self.state.read().config.clone()
+    }
+
+    /// Mutates the live router configuration in place (applies to subsequent routing calls).
+    pub fn update_config(&self, f: impl FnOnce(&mut RouterConfig)) {
+        f(&mut self.state.write().config);
+    }
+
+    /// Ordered provider ids configured for `role`.
+    pub fn role_pool_ids(&self, role: ModelRole) -> Vec<String> {
+        self.state
+            .read()
+            .role_pools
+            .get(&role)
+            .map(|pool| pool.iter().map(|p| p.id().to_string()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Removes every role pool while preserving durable health / sink / sticky state so that a
+    /// rebuilt pool with the same provider ids keeps its resilience history.
+    pub fn clear_role_pools(&self) {
+        self.state.write().role_pools.clear();
+    }
+
+    /// Durable health counters for `provider_id` (if it has been attempted at least once).
+    pub fn provider_health(&self, provider_id: &str) -> Option<ProviderHealthCounters> {
+        self.state.read().health.get(provider_id).cloned()
+    }
+
+    /// One [`nexus_types::ProviderHealthEntry`] per `(role, provider)` across all role pools, in
+    /// `ModelRole` order then pool order. Token totals come from `BillingLedger` records filtered by
+    /// provider id and role.
+    pub fn health_snapshot(&self) -> Vec<nexus_types::ProviderHealthEntry> {
+        let now = Instant::now();
+        let records = self.billing.records();
+        let guard = self.state.read();
+        let threshold = guard.config.effective_breaker_threshold();
+        let mut out = Vec::new();
+        for (role, pool) in &guard.role_pools {
+            for provider in pool {
+                let pid = provider.id();
+                let counters = guard.health.get(pid).cloned().unwrap_or_default();
+                let (in_cooldown, cooldown_remaining_ms) = match guard.sinks.get(pid) {
+                    Some(sink) if now < sink.sink_until => (
+                        true,
+                        sink.sink_until
+                            .saturating_duration_since(now)
+                            .as_millis()
+                            .min(u64::MAX as u128) as u64,
+                    ),
+                    _ => (false, 0),
+                };
+                let (input, output) = records
+                    .iter()
+                    .filter(|r| r.provider_id == pid && r.role == *role)
+                    .fold((0u64, 0u64), |(i, o), r| {
+                        (
+                            i.saturating_add(r.usage.input_tokens),
+                            o.saturating_add(r.usage.output_tokens),
+                        )
+                    });
+                out.push(nexus_types::ProviderHealthEntry {
+                    provider_id: pid.to_string(),
+                    model_id: provider.model_id().to_string(),
+                    role: *role,
+                    healthy: !in_cooldown && counters.consecutive_failures < threshold,
+                    in_cooldown,
+                    cooldown_remaining_ms,
+                    consecutive_failures: counters.consecutive_failures,
+                    total_requests: counters.total_requests,
+                    total_input_tokens: input,
+                    total_output_tokens: output,
+                    last_error: counters.last_error,
+                });
+            }
+        }
+        out
+    }
+
+    /// Overall billed USD cost recorded in the attached `BillingLedger`.
+    pub fn total_cost_usd(&self) -> f64 {
+        self.billing.overall_totals().billed_cost_usd
+    }
+
+    /// Routes `req` to the optimal healthy candidate for `req.role`.
+    ///
+    /// Each ordered candidate gets up to `1 + max_retries` attempts. Transient errors
+    /// (`FirstTokenTimeout`, `429 RateLimited`, `Upstream5xx`, pre-token `Transport`) bump the
+    /// provider's consecutive-failure counter and are retried on the same provider after an
+    /// exponential, jittered delay. Once the provider's retries are exhausted it is skipped
+    /// (fail over); if its consecutive failures reached `circuit_breaker_threshold`, its breaker
+    /// opens (`SinkState` cooldown + sticky eviction). Non-transient errors return immediately.
     pub async fn route_stream(&self, req: CanonicalRequest) -> Result<RoutedStream, ProviderError> {
         let (candidates, first_token_timeout) = self.select_ordered_candidates(&req)?;
 
@@ -162,46 +343,73 @@ impl RoleModelRouter {
             return Err(ProviderError::NoHealthyProviderForRole { role: req.role });
         }
 
+        let cfg = self.config();
         let mut last_error: Option<ProviderError> = None;
+        let mut retry_attempts: usize = 0;
 
-        for (attempt_idx, provider) in candidates.into_iter().enumerate() {
-            match self
-                .attempt_provider_first_token(&provider, &req, first_token_timeout)
-                .await
-            {
-                Ok(buffered_and_stream) => {
-                    self.record_provider_healthy(&provider, req.session_id.as_ref(), req.role);
-                    let metered_stream: ProviderStream = Box::pin(BillingMeteredStream::new(
-                        buffered_and_stream.0,
-                        buffered_and_stream.1,
-                        Arc::clone(&self.billing),
-                        provider.id().to_string(),
-                        provider.model_id().to_string(),
-                        provider.track(),
-                        provider.locality(),
-                        req.role,
-                        req.session_id.clone(),
-                        req.project_id.clone(),
-                        estimate_request_input_tokens(&req),
-                    ));
+        for (candidate_idx, provider) in candidates.into_iter().enumerate() {
+            let mut attempt: u32 = 0;
+            loop {
+                self.record_attempt(&provider);
+                match self
+                    .attempt_provider_first_token(&provider, &req, first_token_timeout)
+                    .await
+                {
+                    Ok(buffered_and_stream) => {
+                        self.record_provider_healthy(&provider, req.session_id.as_ref(), req.role);
+                        let metered_stream: ProviderStream = Box::pin(BillingMeteredStream::new(
+                            buffered_and_stream.0,
+                            buffered_and_stream.1,
+                            Arc::clone(&self.billing),
+                            provider.id().to_string(),
+                            provider.model_id().to_string(),
+                            provider.track(),
+                            provider.locality(),
+                            req.role,
+                            req.session_id.clone(),
+                            req.project_id.clone(),
+                            estimate_request_input_tokens(&req),
+                        ));
 
-                    return Ok(RoutedStream {
-                        provider_id: provider.id().to_string(),
-                        model_id: provider.model_id().to_string(),
-                        model_family: provider.model_family().to_string(),
-                        track: provider.track(),
-                        locality: provider.locality(),
-                        failover_attempts: attempt_idx,
-                        stream: metered_stream,
-                    });
-                }
-                Err(err) => {
-                    if err.should_sink_and_failover() {
-                        self.mark_provider_sink(&provider, err.clone());
-                        last_error = Some(err);
-                        continue;
+                        return Ok(RoutedStream {
+                            provider_id: provider.id().to_string(),
+                            model_id: provider.model_id().to_string(),
+                            model_family: provider.model_family().to_string(),
+                            track: provider.track(),
+                            locality: provider.locality(),
+                            failover_attempts: candidate_idx,
+                            retry_attempts,
+                            stream: metered_stream,
+                        });
                     }
-                    return Err(err);
+                    Err(err) if err.should_sink_and_failover() => {
+                        let consecutive = self.record_transient_failure(&provider, &err);
+                        if attempt < cfg.max_retries {
+                            let delay = cfg.retry_delay_for(attempt, &err);
+                            tracing::debug!(
+                                provider_id = provider.id(),
+                                attempt = attempt + 1,
+                                delay_ms = delay.as_millis() as u64,
+                                error = %err,
+                                "retrying provider after transient error"
+                            );
+                            if !delay.is_zero() {
+                                tokio::time::sleep(delay).await;
+                            }
+                            attempt += 1;
+                            retry_attempts += 1;
+                            continue;
+                        }
+                        if consecutive >= cfg.effective_breaker_threshold() {
+                            self.mark_provider_sink(&provider, err.clone());
+                        }
+                        last_error = Some(err);
+                        break;
+                    }
+                    Err(err) => {
+                        self.record_hard_failure(&provider, &err);
+                        return Err(err);
+                    }
                 }
             }
         }
@@ -393,11 +601,39 @@ impl RoleModelRouter {
     ) {
         let mut guard = self.state.write();
         guard.sinks.remove(provider.id());
+        let counters = guard.health.entry(provider.id().to_string()).or_default();
+        counters.consecutive_failures = 0;
+        counters.total_successes = counters.total_successes.saturating_add(1);
         if let Some(sid) = session_id {
             guard
                 .sticky_bindings
                 .insert((sid.clone(), role), provider.id().to_string());
         }
+    }
+
+    fn record_attempt(&self, provider: &Arc<dyn ModelProvider>) {
+        let mut guard = self.state.write();
+        let counters = guard.health.entry(provider.id().to_string()).or_default();
+        counters.total_requests = counters.total_requests.saturating_add(1);
+    }
+
+    /// Records a transient failure and returns the updated consecutive-failure count.
+    fn record_transient_failure(&self, provider: &Arc<dyn ModelProvider>, err: &ProviderError) -> u32 {
+        let mut guard = self.state.write();
+        let counters = guard.health.entry(provider.id().to_string()).or_default();
+        counters.consecutive_failures = counters.consecutive_failures.saturating_add(1);
+        counters.total_failures = counters.total_failures.saturating_add(1);
+        counters.last_error = Some(err.to_string());
+        counters.consecutive_failures
+    }
+
+    /// Records a non-transient failure (request-level error, not provider unhealthiness): bumps
+    /// `total_failures` / `last_error` without touching the consecutive breaker counter.
+    fn record_hard_failure(&self, provider: &Arc<dyn ModelProvider>, err: &ProviderError) {
+        let mut guard = self.state.write();
+        let counters = guard.health.entry(provider.id().to_string()).or_default();
+        counters.total_failures = counters.total_failures.saturating_add(1);
+        counters.last_error = Some(err.to_string());
     }
 
     fn mark_provider_sink(&self, provider: &Arc<dyn ModelProvider>, err: ProviderError) {

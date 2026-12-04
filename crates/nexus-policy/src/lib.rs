@@ -7,6 +7,7 @@
 pub mod audit;
 pub mod engine;
 pub mod peer_auth;
+pub mod permissions;
 pub mod seatbelt;
 
 pub use audit::{
@@ -18,6 +19,11 @@ pub use engine::{
 pub use peer_auth::{
     AgentProcessRegistry, ProcessIdentity, ProcessNodeInfo, VerifiedPeerCredentials,
     inspect_process_node, walk_process_ancestry,
+};
+pub use permissions::{
+    PermissionContext, PermissionVerdict, SessionApprovalCache, ToolMutationClass,
+    approval_cache_key, classify_computer_use, classify_tool, evaluate_tool_permission, glob_match,
+    is_read_only_shell_command, match_permission_rule, parse_permission_mode, tool_argument_text,
 };
 pub use seatbelt::{
     CompiledSeatbeltInvocation, SANDBOX_EXEC_PATH, SeatbeltCompiler, SeatbeltConfig,

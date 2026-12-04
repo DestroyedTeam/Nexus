@@ -211,6 +211,8 @@ impl NexusDaemon {
             memory.clone(),
             Some(effective_pty_socket),
         );
+        // V2: the project list is never empty — register the daemon workspace root on boot.
+        let _ = ecosystem.register_boot_workspace_project().await;
 
         let (ui_listener, agent_listener) = match inherited {
             Some(fds) => {
@@ -492,7 +494,13 @@ async fn serve_connection(
                 };
 
                 let resp = if let Some(eco_resp) = ecosystem
-                    .try_handle_request(effective_origin, e2e_token.as_deref(), &req)
+                    .handle_client_request(
+                        &sessions,
+                        effective_origin,
+                        &client_label,
+                        e2e_token.as_deref(),
+                        &req,
+                    )
                     .await
                 {
                     eco_resp

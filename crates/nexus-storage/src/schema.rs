@@ -172,8 +172,73 @@ pub fn initialize_schema(conn: &Connection) -> Result<(), StorageError> {
              detail_json TEXT NOT NULL,
              prev_hmac TEXT NOT NULL,
              entry_hmac TEXT NOT NULL
-         );",
+         );
+
+         CREATE TABLE IF NOT EXISTS sections (
+             section_id TEXT PRIMARY KEY,
+             project_id TEXT NOT NULL,
+             name TEXT NOT NULL,
+             sort_order INTEGER NOT NULL,
+             collapsed INTEGER NOT NULL,
+             updated_at_ms INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_sections_project
+             ON sections(project_id, sort_order ASC);
+
+         CREATE TABLE IF NOT EXISTS session_meta (
+             session_id TEXT PRIMARY KEY,
+             section_id TEXT,
+             parent_session_id TEXT,
+             forked_from_ledger_seq INTEGER,
+             permission_mode TEXT NOT NULL,
+             pinned INTEGER NOT NULL,
+             updated_at_ms INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS permission_rules (
+             rule_id TEXT PRIMARY KEY,
+             tool_pattern TEXT NOT NULL,
+             argument_pattern TEXT,
+             decision TEXT NOT NULL,
+             scope TEXT NOT NULL,
+             note TEXT NOT NULL,
+             created_at_ms INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS artifacts (
+             artifact_id TEXT PRIMARY KEY,
+             session_id TEXT NOT NULL,
+             title TEXT NOT NULL,
+             kind TEXT NOT NULL,
+             language TEXT,
+             content TEXT NOT NULL,
+             created_at_ms INTEGER NOT NULL,
+             updated_at_ms INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_artifacts_session
+             ON artifacts(session_id, created_at_ms ASC);
+
+         CREATE TABLE IF NOT EXISTS staged_diff_batches (
+             batch_id TEXT PRIMARY KEY,
+             session_id TEXT NOT NULL,
+             label TEXT NOT NULL,
+             files_json TEXT NOT NULL,
+             snapshots_json TEXT NOT NULL,
+             rolled_back INTEGER NOT NULL DEFAULT 0,
+             created_at_ms INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_staged_diff_batches_session
+             ON staged_diff_batches(session_id, created_at_ms ASC);",
     )?;
+
+    // V2 migration: legacy `projects` rows gain an optional `git_branch` column.
+    if !table_has_column(conn, "projects", "git_branch")?
+        && let Err(err) = conn.execute_batch("ALTER TABLE projects ADD COLUMN git_branch TEXT")
+        // Tolerate a concurrent opener having added the column between check and ALTER.
+        && !table_has_column(conn, "projects", "git_branch")?
+    {
+        return Err(err.into());
+    }
 
     conn.execute(
         "INSERT INTO nexus_meta (key, value) VALUES ('schema_version', ?1)
@@ -187,6 +252,22 @@ pub fn initialize_schema(conn: &Connection) -> Result<(), StorageError> {
     )?;
 
     Ok(())
+}
+
+/// Return whether `table` currently has a column named `column` (via `PRAGMA table_info`).
+pub(crate) fn table_has_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+) -> Result<bool, StorageError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    for name in names {
+        if name?.eq_ignore_ascii_case(column) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Convert arbitrary raw user text or file paths (such as `crates/nexus-vault/src/lib.rs`,

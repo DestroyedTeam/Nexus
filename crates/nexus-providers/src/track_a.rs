@@ -248,6 +248,8 @@ pub enum OpenAiVendor {
     Kimi,
     MiniMax,
     OpenRouter,
+    /// Magpie OpenAI-compatible gateway (`auto/*`, `group/*`, `codex/*` model slots).
+    Magpie,
     Generic,
 }
 
@@ -260,6 +262,7 @@ impl OpenAiVendor {
             Self::Kimi => "moonshot-kimi",
             Self::MiniMax => "minimax",
             Self::OpenRouter => "openrouter",
+            Self::Magpie => "magpie-gateway",
             Self::Generic => "openai-compatible",
         }
     }
