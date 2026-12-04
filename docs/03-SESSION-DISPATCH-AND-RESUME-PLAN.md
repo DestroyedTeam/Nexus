@@ -46,7 +46,7 @@ flowchart TB
 每个顶层长期 Thread（`T1 ~ T5`、`TR`）维护各自领域的**长期上下文连续性**，但在其内部遇到以下场景时，主动通过临时 SubAgent（空上下文或最小切片）解决，绝不让脏日志或大段参考源码污染长期 Thread 上下文：
 1. **单点源码/Crate 核查**（如临时查 `codex-rs` Seatbelt 细节、`rmcp` API 签名、`WKWebView` IME 补丁细节）；
 2. **独立单元测试/红队越权测试编写**（给明确输入契约与断言规则，生成后回收）；
-3. **独立只读代码评审与防自嗨核验**（实现者不自批，每个里程碑合流前另起只读审查 SubAgent 核对协议、并发锁、安全旁路与 AX 树完整度）。
+3. **独立只读代码评审与 UI Quality OS 防自嗨核验**（实现者不自批；所有 UI/UX 涉及桌面端与 TUI 交互均须经过 **UI Quality OS** `uios-studio` / `uios-design-review` / `uios-verify` 独立闭环，必要时联动 `UI OS PLUGIN` 专项线程协助定制与评审）。
 
 ---
 

@@ -141,7 +141,8 @@ nexus/
 - **轨道 B（合规可插拔订阅 Connectors）**：ChatGPT Plus/Pro 走 Apache-2.0 `codex app-server` / PKCE 标准流 + `Singleflight` 单飞刷新锁防 `refresh_token_reused`；Claude Pro/Max 借鉴 T3 Code 走未篡改本机官方 `claude` CLI / ACP 桥接（绝不逆向盗取私有 OAuth Token 触发封号）。
 - **缓存粘滞故障转移 + 5 大语义角色槽位**：同 `session_id` 粘滞健康节点最大化 Prompt Cache 命中，遇 `429`/12s 首包超时自动沉底切流；预置 `role.session_primary`、`role.subagent_explore`、`role.subagent_implement`、`role.subagent_review`（支持异构模型交叉挑刺）、`role.background_utility`。
 
-### 3.6 macOS Desktop（Tauri v2）与「内置 MCP × RWI」双通道交叉验收
+### 3.6 macOS Desktop（Tauri v2）、UI Quality OS 体验治理与「内置 MCP × RWI」双通道交叉验收
+- **UI/UX 强制设计治理（UI Quality OS）**：所有涉及 Desktop GUI 及 TUI 体验的设计、视觉资产选型（2026 现代组件库、对称图标、CJK/英文字体、StylePack 与微工艺动效）均须遵循本机 **UI Quality OS** 工作流（`uios-orchestrate` / `uios-studio` / `uios-design` / 独立只读 `uios-design-review` + `DirectionLock` 冻结 / `uios-implement` / 独立只读 `uios-verify`），杜绝单靠零散直觉产出平庸 UI 或实现者自批自嗨。
 - **选型**：**Tauri v2 + React 19 + 虚拟化 Diff（Shiki/受控 Monaco）+ WebGL `xterm.js` + `objc2-local-authentication` (Touch ID)**，立项即植入 `WKWebView` CJK IME 防重发补丁。
 - **双通道零坐标验收契约**：
   1. 前端严禁无语义 `<div onClick>`，所有交互控件强制使用标准 HTML/ARIA 元素并带稳定 `id="nx-<surface>-<widget>-<key>"` + `aria-label`（WebKit 自动桥接为 macOS 原生 `AXDOMIdentifier` 与 `AXDescription`），Monaco 开启 `accessibilitySupport: "on"`、`xterm.js` 开启 `screenReaderMode: true`，确保外部独立进程 **`RWI`**（GPL 物理进程隔离）通过 `CGEventPostToPid` 后台不抢鼠标精准操控；
