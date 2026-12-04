@@ -15,27 +15,41 @@ import {
   type ApprovalRequest,
   type ArtifactKind,
   type ArtifactRecord,
+  type BackgroundTaskSummary,
   type ComputerUseSubstrateStatus,
   type ConfigRevisionSummary,
+  type ContextWindowBreakdown,
   type DecodedWireFrame,
+  type ExternalMcpServerConfig,
   FrameTag,
+  type GoalSpec,
   type L2SecurityPolicyState,
+  type McpPromptDescriptor,
+  type McpResourceDescriptor,
   type McpServerStatusSummary,
   type ModelRole,
   type PermissionMode,
+  type PlanDraftRecord,
   type PluginStatusSummary,
   type ProjectRecord,
+  type PromptAttachment,
   type ProviderHealthEntry,
+  type QueuedPromptRecord,
   type RagHitSummary,
   type RagIndexStats,
   type SecretSidecarSummary,
   type SectionRecord,
   type SemanticEvent,
+  type SessionAnnotation,
+  type SessionCostSummary,
   type SessionOrganizationMeta,
   type SessionSummary,
   type ShellBootstrapInfo,
+  type SkillSummary,
   type StagedDiffBatchSummary,
   type StagedFileDiff,
+  type SubAgentRunSummary,
+  type TodoStepItem,
   type ToolCallTrace,
   type ToolPermissionRule,
   type TouchIdUnlockReceipt,
@@ -51,6 +65,7 @@ import {
   ConversationCanvas,
 } from "./components/ConversationCanvas";
 import { InspectorDrawer } from "./components/InspectorDrawer";
+import { type BtwExchange, BtwSideDrawer } from "./components/BtwSideDrawer";
 import type {
   GraphTransitionRecord,
   SubAgentRunRecord,
@@ -215,6 +230,29 @@ export const App: React.FC = () => {
   const [currentConfigRev, setCurrentConfigRev] = useState<number>(1);
   const [mcpServers, setMcpServers] = useState<McpServerStatusSummary[]>([]);
   const [plugins, setPlugins] = useState<PluginStatusSummary[]>([]);
+  const [skills, setSkills] = useState<SkillSummary[]>([]);
+  const [mcpResources, setMcpResources] = useState<McpResourceDescriptor[]>([]);
+  const [mcpPrompts, setMcpPrompts] = useState<McpPromptDescriptor[]>([]);
+
+  // V3 Flagship Parity State
+  const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
+  const [btwOpen, setBtwOpen] = useState(false);
+  const [btwExchanges, setBtwExchanges] = useState<BtwExchange[]>([]);
+  const [queuedBySession, setQueuedBySession] = useState<Record<string, QueuedPromptRecord[]>>({});
+  const [annotationsBySession, setAnnotationsBySession] = useState<
+    Record<string, SessionAnnotation[]>
+  >({});
+  const [contextBudgetBySession, setContextBudgetBySession] = useState<
+    Record<string, ContextWindowBreakdown>
+  >({});
+  const [sessionCostBySession, setSessionCostBySession] = useState<
+    Record<string, SessionCostSummary>
+  >({});
+  const [planBySession, setPlanBySession] = useState<Record<string, PlanDraftRecord | null>>({});
+  const [todosBySession, setTodosBySession] = useState<Record<string, TodoStepItem[]>>({});
+  const [goalBySession, setGoalBySession] = useState<Record<string, GoalSpec | null>>({});
+  const [backgroundTasks, setBackgroundTasks] = useState<BackgroundTaskSummary[]>([]);
+  const [liveSubAgents, setLiveSubAgents] = useState<SubAgentRunSummary[]>([]);
 
   const [unlockReceipt, setUnlockReceipt] = useState<TouchIdUnlockReceipt | null>(null);
   const [policyState, setPolicyState] = useState<L2SecurityPolicyState>({
@@ -341,6 +379,35 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const refreshTasksAndSubAgents = useCallback(() => {
+    void Promise.all([
+      nexusBridge.listBackgroundTasks().catch(() => null),
+      nexusBridge.listSubAgents().catch(() => null),
+    ]).then(([tasksResp, subsResp]) => {
+      if (tasksResp?.kind === "background_task_list") {
+        setBackgroundTasks(tasksResp.tasks);
+      }
+      if (subsResp?.kind === "sub_agent_list") {
+        setLiveSubAgents(subsResp.runs);
+      }
+    });
+  }, []);
+
+  const refreshContextAndCost = useCallback((sessionId: string) => {
+    const sidTarget = sessionId || "default";
+    void Promise.all([
+      nexusBridge.getContextBudget(sidTarget).catch(() => null),
+      nexusBridge.getSessionCost(sidTarget).catch(() => null),
+    ]).then(([budgetResp, costResp]) => {
+      if (budgetResp?.kind === "context_budget_report") {
+        setContextBudgetBySession((prev) => ({ ...prev, [sidTarget]: budgetResp.breakdown }));
+      }
+      if (costResp?.kind === "session_cost_report") {
+        setSessionCostBySession((prev) => ({ ...prev, [sidTarget]: costResp.cost }));
+      }
+    });
+  }, []);
+
   const refreshVaultAndEcosystem = useCallback(async () => {
     const [
       histResp,
@@ -348,6 +415,11 @@ export const App: React.FC = () => {
       rwiResp,
       mcpResp,
       pluginResp,
+      skillsResp,
+      mcpResResp,
+      mcpPromptsResp,
+      tasksResp,
+      subAgentsResp,
       polState,
       rulesResp,
       healthResp,
@@ -358,6 +430,11 @@ export const App: React.FC = () => {
       nexusBridge.rwiStatus().catch(() => null),
       nexusBridge.listMcpServers().catch(() => null),
       nexusBridge.listPlugins().catch(() => null),
+      nexusBridge.listSkills().catch(() => null),
+      nexusBridge.listExternalMcpResources().catch(() => null),
+      nexusBridge.listExternalMcpPrompts().catch(() => null),
+      nexusBridge.listBackgroundTasks().catch(() => null),
+      nexusBridge.listSubAgents().catch(() => null),
       nexusBridge.getL2PolicyState().catch(() => null),
       nexusBridge.listPermissionRules().catch(() => null),
       nexusBridge.providerHealthStatus().catch(() => null),
@@ -380,6 +457,21 @@ export const App: React.FC = () => {
     if (pluginResp?.kind === "plugin_catalog") {
       setPlugins(pluginResp.plugins);
     }
+    if (skillsResp?.kind === "skill_catalog") {
+      setSkills(skillsResp.skills);
+    }
+    if (mcpResResp?.kind === "mcp_resource_list") {
+      setMcpResources(mcpResResp.resources);
+    }
+    if (mcpPromptsResp?.kind === "mcp_prompt_list") {
+      setMcpPrompts(mcpPromptsResp.prompts);
+    }
+    if (tasksResp?.kind === "background_task_list") {
+      setBackgroundTasks(tasksResp.tasks);
+    }
+    if (subAgentsResp?.kind === "sub_agent_list") {
+      setLiveSubAgents(subAgentsResp.runs);
+    }
     if (polState) {
       setPolicyState(polState);
     }
@@ -401,6 +493,10 @@ export const App: React.FC = () => {
       if (
         ev.payload.event !== "tool_call_observed" &&
         ev.payload.event !== "graph_node_transition" &&
+        ev.payload.event !== "context_budget_updated" &&
+        ev.payload.event !== "computer_use_status_changed" &&
+        ev.payload.event !== "todo_checklist_updated" &&
+        ev.payload.event !== "queue_updated" &&
         seenSemanticKeysRef.current.has(dedupeKey)
       ) {
         return;
@@ -422,7 +518,8 @@ export const App: React.FC = () => {
                         ev.payload.event === "user_prompt_committed" ||
                         ev.payload.event === "user_question_answered"
                       ? "running"
-                      : ev.payload.event === "turn_completed"
+                      : ev.payload.event === "turn_completed" ||
+                          ev.payload.event === "turn_cancelled"
                         ? "idle"
                         : s.status,
               }
@@ -623,9 +720,129 @@ export const App: React.FC = () => {
           });
           break;
         }
+        case "turn_cancelled": {
+          setMessagesBySession((prev) => {
+            const list = prev[ev.session_id];
+            if (!list) return prev;
+            return {
+              ...prev,
+              [ev.session_id]: list.map((m) => (m.streaming ? { ...m, streaming: false } : m)),
+            };
+          });
+          showToast(dictRef.current.v3.toastTurnCancelled);
+          break;
+        }
+        case "turn_steered": {
+          showToast(dictRef.current.v3.toastTurnSteered);
+          break;
+        }
+        case "queue_updated": {
+          const { queued } = ev.payload;
+          setQueuedBySession((prev) => ({
+            ...prev,
+            [ev.session_id]: queued,
+          }));
+          break;
+        }
+        case "annotation_updated": {
+          const { annotations } = ev.payload;
+          setAnnotationsBySession((prev) => ({
+            ...prev,
+            [ev.session_id]: annotations,
+          }));
+          break;
+        }
+        case "context_budget_updated": {
+          const { breakdown } = ev.payload;
+          setContextBudgetBySession((prev) => ({
+            ...prev,
+            [ev.session_id]: breakdown,
+          }));
+          break;
+        }
+        case "session_compacted": {
+          showToast(
+            dictRef.current.v3.toastCompacted(ev.payload.tokens_before, ev.payload.tokens_after)
+          );
+          break;
+        }
+        case "session_model_switched": {
+          const { new_model } = ev.payload;
+          setModelRoles((prev) => ({ ...prev, session_primary: new_model }));
+          showToast(dictRef.current.v3.toastModelSwitched(new_model));
+          break;
+        }
+        case "plan_proposed": {
+          const { plan } = ev.payload;
+          setPlanBySession((prev) => ({ ...prev, [ev.session_id]: plan }));
+          if (plan.steps.length > 0) {
+            setTodosBySession((prev) => ({ ...prev, [ev.session_id]: plan.steps }));
+          }
+          break;
+        }
+        case "plan_decision_recorded": {
+          const { plan_id, status } = ev.payload;
+          setPlanBySession((prev) => {
+            const cur = prev[ev.session_id];
+            if (!cur || cur.plan_id !== plan_id) return prev;
+            return { ...prev, [ev.session_id]: { ...cur, status } };
+          });
+          break;
+        }
+        case "todo_checklist_updated": {
+          const { steps } = ev.payload;
+          setTodosBySession((prev) => ({ ...prev, [ev.session_id]: steps }));
+          break;
+        }
+        case "goal_progress_updated": {
+          const { goal } = ev.payload;
+          setGoalBySession((prev) => ({ ...prev, [ev.session_id]: goal }));
+          break;
+        }
+        case "turn_rewound": {
+          showToast(dictRef.current.v3.toastTurnRewound(ev.payload.restored_files.length));
+          break;
+        }
+        case "skill_activated": {
+          showToast(dictRef.current.v3.toastSkillInvoked(ev.payload.name));
+          break;
+        }
+        case "mcp_catalog_changed": {
+          void refreshVaultAndEcosystem();
+          break;
+        }
+        case "computer_use_status_changed": {
+          const { active_leases, hud_active, last_action } = ev.payload;
+          setRwiStatus((prev) => {
+            const base: ComputerUseSubstrateStatus = prev ?? {
+              enabled: true,
+              preferred_substrate: "rwi",
+              rwi_binary_path: "",
+              rwi_profile_path: "",
+              rwi_binary_found: true,
+              rwi_profile_found: true,
+              rwi_agent_running: true,
+              rwi_version: null,
+              tool_count: 53,
+              paired_devices: [],
+              active_leases: [],
+              self_tamper_lock: true,
+              live_hud_default: true,
+              notes: [],
+            };
+            return {
+              ...base,
+              rwi_agent_running: base.rwi_agent_running || active_leases.length > 0 || hud_active,
+              active_leases,
+              live_hud_default: hud_active,
+              notes: last_action ? [last_action, ...base.notes.slice(0, 3)] : base.notes,
+            };
+          });
+          break;
+        }
       }
     },
-    [showToast]
+    [showToast, refreshVaultAndEcosystem]
   );
 
   const handleIncomingWireFrame = useCallback(
@@ -836,6 +1053,28 @@ export const App: React.FC = () => {
     }
   }, [settingsOpen, marketplaceOpen, ragOpen, refreshVaultAndEcosystem]);
 
+  useEffect(() => {
+    const sidTarget = activeSessionId || "default";
+    refreshContextAndCost(sidTarget);
+    if (!activeSessionId) return;
+    void Promise.all([
+      nexusBridge.listQueuedPrompts(activeSessionId).catch(() => null),
+      nexusBridge.listAnnotations(activeSessionId).catch(() => null),
+      nexusBridge.getSessionPlan(activeSessionId).catch(() => null),
+    ]).then(([qResp, aResp, pResp]) => {
+      if (qResp?.kind === "queued_prompt_list") {
+        setQueuedBySession((prev) => ({ ...prev, [activeSessionId]: qResp.items }));
+      }
+      if (aResp?.kind === "annotation_list") {
+        setAnnotationsBySession((prev) => ({ ...prev, [activeSessionId]: aResp.annotations }));
+      }
+      if (pResp?.kind === "session_plan_report") {
+        setPlanBySession((prev) => ({ ...prev, [activeSessionId]: pResp.plan }));
+        setTodosBySession((prev) => ({ ...prev, [activeSessionId]: pResp.steps }));
+      }
+    });
+  }, [activeSessionId, refreshContextAndCost]);
+
   // Global keyboard shortcuts with full CJK IME guard
   useEffect(() => {
     const globalIme = globalImeRef.current;
@@ -902,6 +1141,12 @@ export const App: React.FC = () => {
         } else if (ragOpen) {
           e.preventDefault();
           setRagOpen(false);
+        } else if (contextPopoverOpen) {
+          e.preventDefault();
+          setContextPopoverOpen(false);
+        } else if (btwOpen) {
+          e.preventDefault();
+          setBtwOpen(false);
         } else if (openApprovalId) {
           e.preventDefault();
           setOpenApprovalId(null);
@@ -921,7 +1166,7 @@ export const App: React.FC = () => {
       window.removeEventListener("blur", onWindowBlur);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [openApprovalId, paletteOpen, settingsOpen, marketplaceOpen, ragOpen]);
+  }, [openApprovalId, paletteOpen, settingsOpen, marketplaceOpen, ragOpen, contextPopoverOpen, btwOpen]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.session_id === activeSessionId) ?? sessions[0] ?? null,
@@ -1168,7 +1413,46 @@ export const App: React.FC = () => {
     [ensureActiveSession, showToast]
   );
 
-  const handleSubmitPrompt = async (prompt: string, opts?: { enableRwi?: boolean }) => {
+  const handleSubmitPrompt = async (
+    prompt: string,
+    opts?: { enableRwi?: boolean; attachments?: PromptAttachment[] }
+  ) => {
+    const trimmed = prompt.trim();
+
+    // Handle V3 interactive slash commands directly
+    if (trimmed.startsWith("/btw ")) {
+      setBtwOpen(true);
+      await handleAskSideQuestion(trimmed.slice(5).trim());
+      return;
+    }
+    if (trimmed === "/compact" || trimmed.startsWith("/compact ")) {
+      await handleCompactSession(trimmed.slice(8).trim() || null);
+      return;
+    }
+    if (trimmed === "/undo") {
+      await handleUndoLastTurn();
+      return;
+    }
+    if (trimmed.startsWith("/skill ")) {
+      const rest = trimmed.slice(7).trim();
+      const spaceIdx = rest.indexOf(" ");
+      const skillId = spaceIdx >= 0 ? rest.slice(0, spaceIdx) : rest;
+      const skillArgs = spaceIdx >= 0 ? rest.slice(spaceIdx + 1).trim() : null;
+      if (skillId) {
+        await handleInvokeSkill(skillId, skillArgs);
+        return;
+      }
+    }
+    if (trimmed.startsWith("/goal ")) {
+      const target = await ensureActiveSession(trimmed.slice(6));
+      if (!target) return;
+      const resp = await nexusBridge.startGoalLoop(target.session_id, trimmed.slice(6).trim());
+      if (resp.kind === "goal_status_report") {
+        setGoalBySession((prev) => ({ ...prev, [target.session_id]: resp.goal }));
+      }
+      return;
+    }
+
     if (opts?.enableRwi) {
       setRwiModeEnabled(true);
     }
@@ -1179,7 +1463,16 @@ export const App: React.FC = () => {
       void nexusBridge.rwiRoute(prompt).catch(() => {});
     }
 
-    const resp = await nexusBridge.submitPrompt(target.session_id, target.state_rev, prompt);
+    const resp =
+      opts?.attachments && opts.attachments.length > 0
+        ? await nexusBridge.submitPromptRich(
+            target.session_id,
+            target.state_rev,
+            prompt,
+            opts.attachments
+          )
+        : await nexusBridge.submitPrompt(target.session_id, target.state_rev, prompt);
+
     if (resp.kind === "command_applied") {
       setSessions((prev) =>
         prev.map((s) =>
@@ -1188,8 +1481,263 @@ export const App: React.FC = () => {
             : s
         )
       );
+      refreshContextAndCost(target.session_id);
     } else if (resp.kind === "error") {
       showToast(`${resp.code}: ${resp.message}`);
+    }
+  };
+
+  // --- V3 Flagship Parity Action Handlers ---
+
+  const handleCancelTurn = async () => {
+    const target = activeSession;
+    if (!target) return;
+    const resp = await nexusBridge.cancelTurn(target.session_id, "Stopped by user in Nexus Desktop");
+    if (resp.kind === "turn_cancel_ack") {
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.session_id === target.session_id
+            ? { ...s, status: "idle", state_rev: Math.max(s.state_rev, resp.new_state_rev) }
+            : s
+        )
+      );
+      showToast(dictRef.current.v3.toastTurnCancelled);
+    }
+  };
+
+  const handleSteerTurn = async (guidance: string) => {
+    const target = await ensureActiveSession(guidance);
+    if (!target) return;
+    const resp = await nexusBridge.steerTurn(target.session_id, guidance, 1.5);
+    if (resp.kind === "command_applied") {
+      showToast(dictRef.current.v3.toastTurnSteered);
+    }
+  };
+
+  const handleQueuePrompt = async (prompt: string, attachments?: PromptAttachment[]) => {
+    const target = await ensureActiveSession(prompt);
+    if (!target) return;
+    const resp = await nexusBridge.queuePrompt(target.session_id, prompt, attachments ?? []);
+    if (resp.kind === "queued_prompt_list") {
+      setQueuedBySession((prev) => ({ ...prev, [target.session_id]: resp.items }));
+      showToast(dictRef.current.v3.toastPromptQueued);
+    }
+  };
+
+  const handleEditQueuedPrompt = async (queueId: string, prompt: string) => {
+    if (!activeSession) return;
+    const resp = await nexusBridge.editQueuedPrompt(activeSession.session_id, queueId, prompt);
+    if (resp.kind === "queued_prompt_list") {
+      setQueuedBySession((prev) => ({ ...prev, [activeSession.session_id]: resp.items }));
+    }
+  };
+
+  const handleCancelQueuedPrompt = async (queueId: string) => {
+    if (!activeSession) return;
+    const resp = await nexusBridge.cancelQueuedPrompt(activeSession.session_id, queueId);
+    if (resp.kind === "queued_prompt_list") {
+      setQueuedBySession((prev) => ({ ...prev, [activeSession.session_id]: resp.items }));
+    }
+  };
+
+  const handleReorderQueuedPrompt = async (queueId: string, beforeQueueId?: string | null) => {
+    if (!activeSession) return;
+    const resp = await nexusBridge.reorderQueuedPrompt(
+      activeSession.session_id,
+      queueId,
+      beforeQueueId
+    );
+    if (resp.kind === "queued_prompt_list") {
+      setQueuedBySession((prev) => ({ ...prev, [activeSession.session_id]: resp.items }));
+    }
+  };
+
+  const handlePromoteQueuedPrompt = async (queueId: string) => {
+    if (!activeSession) return;
+    await nexusBridge.promoteQueuedPromptToSteer(activeSession.session_id, queueId);
+    const listResp = await nexusBridge.listQueuedPrompts(activeSession.session_id);
+    if (listResp.kind === "queued_prompt_list") {
+      setQueuedBySession((prev) => ({ ...prev, [activeSession.session_id]: listResp.items }));
+    }
+    showToast(dictRef.current.v3.toastTurnSteered);
+  };
+
+  const handleAskSideQuestion = async (question: string) => {
+    const sidTarget = activeSession?.session_id ?? "default";
+    const resp = await nexusBridge.askSideQuestion(sidTarget, question);
+    if (resp.kind === "side_question_answer") {
+      setBtwExchanges((prev) => [
+        ...prev,
+        {
+          id: `btw-${Date.now()}-${prev.length}`,
+          question: resp.question,
+          answer: resp.answer,
+          modelId: resp.model_id,
+        },
+      ]);
+    } else if (resp.kind === "error") {
+      showToast(`${resp.code}: ${resp.message}`);
+    }
+  };
+
+  const handleCompactSession = async (focusInstructions?: string | null) => {
+    const sidTarget = activeSession?.session_id ?? "default";
+    const resp = await nexusBridge.compactSession(sidTarget, focusInstructions);
+    if (resp.kind === "session_compacted_report") {
+      showToast(dictRef.current.v3.toastCompacted(resp.tokens_before, resp.tokens_after));
+      refreshContextAndCost(sidTarget);
+    } else if (resp.kind === "error") {
+      showToast(`${resp.code}: ${resp.message}`);
+    }
+  };
+
+  const handleSwitchSessionModel = async (modelId: string) => {
+    const sidTarget = activeSession?.session_id ?? "default";
+    setModelRoles((prev) => ({ ...prev, session_primary: modelId }));
+    const resp = await nexusBridge.switchSessionModel(sidTarget, modelId);
+    if (resp.kind === "session_model_switched_report") {
+      setContextBudgetBySession((prev) => ({ ...prev, [sidTarget]: resp.breakdown }));
+      showToast(dictRef.current.v3.toastModelSwitched(resp.new_model));
+    } else {
+      void nexusBridge.setConfig("routing.session_primary", modelId).catch(() => {});
+      showToast(dictRef.current.v3.toastModelSwitched(modelId));
+    }
+  };
+
+  const handleUpsertAnnotation = async (
+    text: string,
+    weight = 2.0,
+    pinned = true,
+    annotationId?: string | null
+  ) => {
+    const target = await ensureActiveSession(text.slice(0, 24));
+    if (!target) return;
+    const resp = await nexusBridge.upsertAnnotation(
+      target.session_id,
+      text,
+      weight,
+      pinned,
+      "session",
+      annotationId
+    );
+    if (resp.kind === "annotation_upserted") {
+      const listResp = await nexusBridge.listAnnotations(target.session_id);
+      if (listResp.kind === "annotation_list") {
+        setAnnotationsBySession((prev) => ({ ...prev, [target.session_id]: listResp.annotations }));
+      }
+      showToast(dictRef.current.v3.toastAnnotationSaved);
+    }
+  };
+
+  const handleDeleteAnnotation = async (annotationId: string) => {
+    if (!activeSession) return;
+    await nexusBridge.deleteAnnotation(activeSession.session_id, annotationId);
+    setAnnotationsBySession((prev) => ({
+      ...prev,
+      [activeSession.session_id]: (prev[activeSession.session_id] ?? []).filter(
+        (a) => a.annotation_id !== annotationId
+      ),
+    }));
+  };
+
+  const handleApprovePlan = async (planId: string, targetMode: PermissionMode) => {
+    if (!activeSession) return;
+    const resp = await nexusBridge.approvePlan(activeSession.session_id, planId, targetMode);
+    if (resp.kind === "command_applied") {
+      setPlanBySession((prev) => {
+        const cur = prev[activeSession.session_id];
+        if (!cur) return prev;
+        return { ...prev, [activeSession.session_id]: { ...cur, status: "approved" } };
+      });
+      showToast(dictRef.current.v3.toastPlanApproved);
+    }
+  };
+
+  const handleRejectPlan = async (planId: string, feedback: string) => {
+    if (!activeSession) return;
+    const resp = await nexusBridge.rejectPlan(activeSession.session_id, planId, feedback);
+    if (resp.kind === "command_applied") {
+      setPlanBySession((prev) => {
+        const cur = prev[activeSession.session_id];
+        if (!cur) return prev;
+        return { ...prev, [activeSession.session_id]: { ...cur, status: "rejected" } };
+      });
+      showToast(dictRef.current.v3.toastPlanRejected);
+    }
+  };
+
+  const handleUndoLastTurn = async () => {
+    if (!activeSession) return;
+    const resp = await nexusBridge.undoLastTurn(activeSession.session_id);
+    if (resp.kind === "turn_rewound_report") {
+      showToast(dictRef.current.v3.toastTurnRewound(resp.restored_files.length));
+    } else if (resp.kind === "error") {
+      showToast(`${resp.code}: ${resp.message}`);
+    }
+  };
+
+  const handleInvokeSkill = async (skillId: string, argsText?: string | null) => {
+    const target = await ensureActiveSession(skillId);
+    if (!target) return;
+    const resp = await nexusBridge.invokeSkill(target.session_id, skillId, argsText);
+    if (resp.kind === "skill_invoked") {
+      showToast(dictRef.current.v3.toastSkillInvoked(resp.name));
+    } else if (resp.kind === "error") {
+      showToast(`${resp.code}: ${resp.message}`);
+    }
+  };
+
+  const handleUpsertExternalMcp = async (config: ExternalMcpServerConfig) => {
+    const resp = await nexusBridge.upsertExternalMcpServer(config);
+    if (resp.kind === "external_mcp_server_saved") {
+      showToast(dictRef.current.v3.toastMcpSaved(config.server_id));
+      await refreshVaultAndEcosystem();
+    } else if (resp.kind === "error") {
+      showToast(`${resp.code}: ${resp.message}`);
+    }
+  };
+
+  const handleRestartExternalMcp = async (serverId: string) => {
+    const resp = await nexusBridge.restartExternalMcpServer(serverId);
+    if (resp.kind === "command_applied") {
+      showToast(dictRef.current.v3.toastMcpRestarted(serverId));
+      await refreshVaultAndEcosystem();
+    } else if (resp.kind === "error") {
+      showToast(`${resp.code}: ${resp.message}`);
+    }
+  };
+
+  const handleRemoveExternalMcp = async (serverId: string) => {
+    const resp = await nexusBridge.removeExternalMcpServer(serverId);
+    if (resp.kind === "command_applied") {
+      showToast(dictRef.current.v3.toastMcpRemoved(serverId));
+      await refreshVaultAndEcosystem();
+    } else if (resp.kind === "error") {
+      showToast(`${resp.code}: ${resp.message}`);
+    }
+  };
+
+  const handleKillBackgroundTask = async (taskId: string) => {
+    const resp = await nexusBridge.killBackgroundTask(taskId);
+    if (resp.kind === "command_applied") {
+      showToast(dictRef.current.v3.toastTaskKilled(taskId));
+      refreshTasksAndSubAgents();
+    }
+  };
+
+  const handleMessageSubAgent = async (runId: string, message: string) => {
+    const resp = await nexusBridge.messageSubAgent(runId, message);
+    if (resp.kind === "command_applied") {
+      showToast(dictRef.current.v3.toastSubAgentMessaged(runId));
+      refreshTasksAndSubAgents();
+    }
+  };
+
+  const handleKillSubAgent = async (runId: string) => {
+    const resp = await nexusBridge.killSubAgent(runId);
+    if (resp.kind === "command_applied") {
+      showToast(dictRef.current.v3.toastSubAgentKilled(runId));
+      refreshTasksAndSubAgents();
     }
   };
 
@@ -1356,10 +1904,13 @@ export const App: React.FC = () => {
         setInspectorTab(tab);
         setInspectorOpen(true);
         if (tab === "rwi") refreshRwiStatus();
-        if (tab === "trace") refreshHealthStatus();
+        if (tab === "trace") {
+          refreshHealthStatus();
+          refreshTasksAndSubAgents();
+        }
       }
     },
-    [inspectorOpen, inspectorTab, refreshRwiStatus, refreshHealthStatus]
+    [inspectorOpen, inspectorTab, refreshRwiStatus, refreshHealthStatus, refreshTasksAndSubAgents]
   );
 
   const handleOpenInspectorTab = useCallback(
@@ -1367,9 +1918,12 @@ export const App: React.FC = () => {
       setInspectorTab(tab);
       setInspectorOpen(true);
       if (tab === "rwi") refreshRwiStatus();
-      if (tab === "trace") refreshHealthStatus();
+      if (tab === "trace") {
+        refreshHealthStatus();
+        refreshTasksAndSubAgents();
+      }
     },
-    [refreshRwiStatus, refreshHealthStatus]
+    [refreshRwiStatus, refreshHealthStatus, refreshTasksAndSubAgents]
   );
 
   const handleEmergencyStopRwi = useCallback(() => {
@@ -1495,6 +2049,14 @@ export const App: React.FC = () => {
   const activeArtifacts = sid ? (artifactsBySession[sid] ?? []) : [];
   const activeGraphTransitions = sid ? (graphTransitionsBySession[sid] ?? []) : [];
   const activeSubAgentRuns = sid ? (subAgentRunsBySession[sid] ?? []) : [];
+  const activeQueuedPrompts = sid ? (queuedBySession[sid] ?? []) : [];
+  const activeAnnotations = sid ? (annotationsBySession[sid] ?? []) : [];
+  const activeContextBreakdown = contextBudgetBySession[sid || "default"] ?? null;
+  const activeSessionCost = sessionCostBySession[sid || "default"] ?? null;
+  const activePlan = sid ? (planBySession[sid] ?? null) : null;
+  const activeTodos = sid ? (todosBySession[sid] ?? []) : [];
+  const _activeGoal = sid ? (goalBySession[sid] ?? null) : null;
+  void _activeGoal;
   const branchLabel = activeSession?.branch ?? activeProject?.git_branch ?? "main";
 
   return (
@@ -1551,6 +2113,11 @@ export const App: React.FC = () => {
             inspectorTab={inspectorTab}
             diffCount={activeStagedBatches.length + stagedDiffs.length}
             artifactCount={activeArtifacts.length}
+            contextPopoverOpen={contextPopoverOpen}
+            contextBreakdown={activeContextBreakdown}
+            sessionCost={activeSessionCost}
+            selectedModel={modelRoles.session_primary}
+            btwOpen={btwOpen}
             onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
             onToggleInspector={() => setInspectorOpen((v) => !v)}
             onEmergencyStopRwi={handleEmergencyStopRwi}
@@ -1560,12 +2127,24 @@ export const App: React.FC = () => {
               }
             }}
             onToggleInspectorTab={handleToggleInspectorTab}
+            onToggleContextPopover={() => {
+              setContextPopoverOpen((v) => {
+                const next = !v;
+                if (next) refreshContextAndCost(sid || "default");
+                return next;
+              });
+            }}
+            onCloseContextPopover={() => setContextPopoverOpen(false)}
+            onCompactSession={() => handleCompactSession(null)}
+            onSwitchSessionModel={handleSwitchSessionModel}
+            onToggleBtw={() => setBtwOpen((v) => !v)}
           />
 
           <div className="nx-workspace-body">
             <ConversationCanvas
               dict={dict}
               sessionId={sid}
+              sessionStatus={activeSession?.status ?? "idle"}
               projectName={activeProject?.name ?? "nexus"}
               projectRootPath={activeProject?.root_path ?? null}
               branchLabel={branchLabel}
@@ -1575,6 +2154,10 @@ export const App: React.FC = () => {
               pendingQuestions={activeQuestions}
               answeredQuestionIds={answeredQuestionIds}
               plugins={plugins}
+              skills={skills}
+              queuedPrompts={activeQueuedPrompts}
+              activePlan={activePlan}
+              todoSteps={activeTodos}
               selectedModel={modelRoles.session_primary}
               permissionMode={activePermissionMode}
               fontSizePx={fontSizePx}
@@ -1591,6 +2174,17 @@ export const App: React.FC = () => {
                 });
               }}
               onSubmitPrompt={handleSubmitPrompt}
+              onCancelTurn={handleCancelTurn}
+              onSteerTurn={handleSteerTurn}
+              onQueuePrompt={handleQueuePrompt}
+              onEditQueuedPrompt={handleEditQueuedPrompt}
+              onCancelQueuedPrompt={handleCancelQueuedPrompt}
+              onReorderQueuedPrompt={handleReorderQueuedPrompt}
+              onPromoteQueuedPrompt={handlePromoteQueuedPrompt}
+              onApprovePlan={handleApprovePlan}
+              onRejectPlan={handleRejectPlan}
+              onPinAnnotation={(text) => handleUpsertAnnotation(text, 2.5, true, null)}
+              onUndoLastTurn={handleUndoLastTurn}
               onForkAtMessage={(seq) => {
                 if (activeSession) void handleForkSession(activeSession, seq);
               }}
@@ -1605,6 +2199,15 @@ export const App: React.FC = () => {
               onInspectDiffBatch={() => handleOpenInspectorTab("diff")}
               onRollbackDiffBatch={handleRollbackDiffBatch}
               onAnswerUserQuestion={handleAnswerUserQuestion}
+            />
+
+            <BtwSideDrawer
+              open={btwOpen}
+              dict={dict}
+              exchanges={btwExchanges}
+              onClose={() => setBtwOpen(false)}
+              onClear={() => setBtwExchanges([])}
+              onAsk={handleAskSideQuestion}
             />
 
             {inspectorOpen && (
@@ -1631,13 +2234,19 @@ export const App: React.FC = () => {
               rwiStatus={rwiStatus}
               graphTransitions={activeGraphTransitions}
               subAgentRuns={activeSubAgentRuns}
+              liveSubAgents={liveSubAgents}
+              backgroundTasks={backgroundTasks}
+              annotations={activeAnnotations}
               providerHealth={providerHealth}
               totalCostUsd={totalCostUsd}
               terminalRef={terminalRef}
               onSelectTab={(tab) => {
                 setInspectorTab(tab);
                 if (tab === "rwi") refreshRwiStatus();
-                if (tab === "trace") refreshHealthStatus();
+                if (tab === "trace") {
+                  refreshHealthStatus();
+                  refreshTasksAndSubAgents();
+                }
               }}
               onClose={() => setInspectorOpen(false)}
               onSelectArtifact={(id) => setSelectedArtifactId(id)}
@@ -1654,6 +2263,12 @@ export const App: React.FC = () => {
               onRefreshRwi={refreshRwiStatus}
               onEmergencyStopRwi={handleEmergencyStopRwi}
               onRefreshHealth={refreshHealthStatus}
+              onRefreshTasks={refreshTasksAndSubAgents}
+              onKillBackgroundTask={handleKillBackgroundTask}
+              onMessageSubAgent={handleMessageSubAgent}
+              onKillSubAgent={handleKillSubAgent}
+              onUpsertAnnotation={handleUpsertAnnotation}
+              onDeleteAnnotation={handleDeleteAnnotation}
             />
           </div>
         </div>
@@ -1708,9 +2323,16 @@ export const App: React.FC = () => {
         open={marketplaceOpen}
         dict={dict}
         plugins={plugins}
+        skills={skills}
         mcpServers={mcpServers}
+        mcpResources={mcpResources}
+        mcpPrompts={mcpPrompts}
         onClose={() => setMarketplaceOpen(false)}
         onTogglePlugin={handleTogglePlugin}
+        onInvokeSkill={(skillId) => handleInvokeSkill(skillId)}
+        onUpsertExternalMcp={handleUpsertExternalMcp}
+        onRestartExternalMcp={handleRestartExternalMcp}
+        onRemoveExternalMcp={handleRemoveExternalMcp}
       />
 
       <RagView

@@ -5,31 +5,47 @@ import {
   type ApprovalRequest,
   type ArtifactKind,
   type ArtifactRecord,
+  type BackgroundTaskSummary,
   type ComputerUseSubstrateStatus,
   type ConfigFieldMeta,
   type ConfigRevisionSummary,
+  type ContextWindowBreakdown,
   type DecodedWireFrame,
+  type ExternalMcpServerConfig,
   FrameTag,
+  type GoalSpec,
   type GraphNodeStatus,
   type L2SecurityPolicyState,
+  type McpPromptDescriptor,
+  type McpResourceDescriptor,
   type McpServerStatusSummary,
   type ModelRole,
   type PermissionMode,
+  type PlanDraftRecord,
   type PluginStatusSummary,
   type ProjectRecord,
+  type PromptAttachment,
   type ProviderHealthEntry,
+  type QueuedPromptRecord,
   type RagHitSummary,
   type RagIndexStats,
+  type RewindScope,
   type SecretPresenceRecord,
   type SecretSidecarSummary,
   type SectionRecord,
   type SemanticEvent,
   type ServerResponse,
+  type SessionAnnotation,
+  type SessionCostSummary,
   type SessionOrganizationMeta,
+  type SessionSearchHit,
   type SessionSummary,
   type ShellBootstrapInfo,
+  type SkillSummary,
   type StagedDiffBatchSummary,
   type SubAgentRequest,
+  type SubAgentRunSummary,
+  type TodoStepItem,
   type TokenDeltaPacket,
   type ToolCallTrace,
   type ToolPermissionRule,
@@ -399,6 +415,66 @@ class BrowserPreviewFallbackDaemon {
     live_hud_default: true,
     notes: ["Loopback preview mode; connect to live nexusd for hardware RWI Computer Use."],
   };
+
+  // V3 Fallback State
+  private queuedPromptsBySession = new Map<string, QueuedPromptRecord[]>();
+  private annotationsBySession = new Map<string, SessionAnnotation[]>();
+  private contextBudgetBySession = new Map<string, ContextWindowBreakdown>();
+  private sessionCostBySession = new Map<string, SessionCostSummary>();
+  private planBySession = new Map<string, PlanDraftRecord>();
+  private todosBySession = new Map<string, TodoStepItem[]>();
+  private goalBySession = new Map<string, GoalSpec>();
+  private activeTurnTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private skills: SkillSummary[] = [
+    {
+      id: "uios-studio",
+      name: "UIOS Creative Studio",
+      description: "macOS Tahoe & high-density engineering UI direction and micro-craft",
+      source_format: "SKILL.md",
+      source_path: "~/.agents/skills/uios-studio/SKILL.md",
+      allowed_tools: ["fs_read", "fs_edit_cas", "grep", "glob"],
+      enabled: true,
+    },
+    {
+      id: "apple-design",
+      name: "Apple Fluid Motion",
+      description: "Interruptible springs, spatial consistency, and macOS typography guidance",
+      source_format: "SKILL.md",
+      source_path: "~/.agents/skills/apple-design/SKILL.md",
+      allowed_tools: ["fs_read", "grep"],
+      enabled: true,
+    },
+    {
+      id: "strict-audit",
+      name: "Strict Security Audit",
+      description: "Read-only boundary, Seatbelt sandbox, and zero-trust vault audit",
+      source_format: "SKILL.md",
+      source_path: ".claude/skills/strict-audit/SKILL.md",
+      allowed_tools: ["fs_read", "grep", "glob"],
+      enabled: true,
+    },
+  ];
+  private mcpServers: McpServerStatusSummary[] = structuredClone(PREVIEW_MCP_SERVERS);
+  private externalMcpConfigs = new Map<string, ExternalMcpServerConfig>();
+  private mcpResources: McpResourceDescriptor[] = [
+    {
+      server_id: "nexus-rag",
+      uri: "rag://workspace/index",
+      name: "Workspace RAG Index",
+      description: "Local hybrid BM25 + Vector knowledge index stats",
+      mime_type: "application/json",
+    },
+  ];
+  private mcpPrompts: McpPromptDescriptor[] = [
+    {
+      server_id: "nexus-memory",
+      name: "summarize_session_constraints",
+      description: "Summarize pinned session annotations and workspace rules",
+      arguments: ["session_id"],
+    },
+  ];
+  private backgroundTasks: BackgroundTaskSummary[] = [];
+  private subAgentRuns: SubAgentRunSummary[] = [];
 
   subscribe(cb: (raw: Uint8Array) => void): () => void {
     this.listeners.add(cb);
@@ -1266,7 +1342,741 @@ class BrowserPreviewFallbackDaemon {
   }
 
   listMcpServers(): ServerResponse {
-    return { kind: "mcp_server_list", servers: structuredClone(PREVIEW_MCP_SERVERS) };
+    return { kind: "mcp_server_list", servers: structuredClone(this.mcpServers) };
+  }
+
+  // --- V3 Flagship Parity Fallback Implementations ---
+
+  private ensureContextBudget(sessionId: string): ContextWindowBreakdown {
+    const existing = this.contextBudgetBySession.get(sessionId);
+    if (existing) return existing;
+    const modelId = String(this.configState["routing.session_primary"] ?? "auto/deepseek-v4-pro");
+    const maxTokens = modelId.includes("1m") ? 1_000_000 : 200_000;
+    const breakdown: ContextWindowBreakdown = {
+      model_id: modelId,
+      max_context_tokens: maxTokens,
+      system_prompt_tokens: 1850,
+      pinned_and_annotations_tokens: 320,
+      skills_and_memory_tokens: 640,
+      tools_and_mcp_tokens: 2480,
+      conversation_history_tokens: 4120,
+      tool_outputs_tokens: 1680,
+      reserved_output_headroom: 8192,
+      total_used_tokens: 11_090,
+      utilization_pct: Number((((11_090 + 8192) / maxTokens) * 100).toFixed(1)),
+      compaction_threshold_pct: 80,
+      compaction_epoch: 0,
+      compacted_through_ledger_seq: 0,
+      instruction_sources: ["~/.nexus/AGENTS.md", "AGENTS.md", "CLAUDE.md"],
+    };
+    this.contextBudgetBySession.set(sessionId, breakdown);
+    return breakdown;
+  }
+
+  private ensureSessionCost(sessionId: string): SessionCostSummary {
+    const existing = this.sessionCostBySession.get(sessionId);
+    if (existing) return existing;
+    const modelId = String(this.configState["routing.session_primary"] ?? "auto/deepseek-v4-pro");
+    const cost: SessionCostSummary = {
+      session_id: sessionId,
+      total_input_tokens: 11_090,
+      total_output_tokens: 2_840,
+      total_cache_read_tokens: 6_200,
+      total_cache_creation_tokens: 1_850,
+      estimated_cost_usd: 0.0184,
+      by_model_tokens: { [modelId]: 13_930 },
+    };
+    this.sessionCostBySession.set(sessionId, cost);
+    return cost;
+  }
+
+  submitPromptRich(
+    sessionId: string,
+    expectedRev: number,
+    prompt: string,
+    attachments: PromptAttachment[] = []
+  ): ServerResponse {
+    const suffix =
+      attachments.length > 0
+        ? `\n[Attachments: ${attachments.map((a) => a.name).join(", ")}]`
+        : "";
+    return this.submitPrompt(sessionId, expectedRev, `${prompt}${suffix}`);
+  }
+
+  cancelTurn(sessionId: string, reason?: string | null): ServerResponse {
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    const timer = this.activeTurnTimers.get(sessionId);
+    if (timer) {
+      clearTimeout(timer);
+      this.activeTurnTimers.delete(sessionId);
+    }
+    if (!s) {
+      return {
+        kind: "turn_cancel_ack",
+        command_id: "cmd_cancel",
+        cancelled: false,
+        new_state_rev: 1,
+      };
+    }
+    const wasRunning = s.status === "running";
+    s.status = "idle";
+    s.state_rev += 1;
+    s.last_ledger_seq += 1;
+    this.broadcastSemanticEvent({
+      session_id: sessionId,
+      ledger_seq: s.last_ledger_seq,
+      state_rev: s.state_rev,
+      payload: {
+        event: "turn_cancelled",
+        reason: reason || "Interrupted by user",
+        partial_summary: wasRunning ? "Stopped active turn cleanly" : null,
+      },
+    });
+    return {
+      kind: "turn_cancel_ack",
+      command_id: "cmd_cancel",
+      cancelled: true,
+      new_state_rev: s.state_rev,
+    };
+  }
+
+  steerTurn(sessionId: string, guidance: string, weight = 1.5): ServerResponse {
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    const rev = s ? ++s.state_rev : 1;
+    if (s) {
+      s.last_ledger_seq += 1;
+      this.broadcastSemanticEvent({
+        session_id: sessionId,
+        ledger_seq: s.last_ledger_seq,
+        state_rev: s.state_rev,
+        payload: {
+          event: "turn_steered",
+          guidance,
+          weight,
+          steered_by: "Nexus.app",
+        },
+      });
+    }
+    return { kind: "command_applied", command_id: "cmd_steer", new_state_rev: rev };
+  }
+
+  queuePrompt(
+    sessionId: string,
+    prompt: string,
+    attachments: PromptAttachment[] = []
+  ): ServerResponse {
+    const list = [...(this.queuedPromptsBySession.get(sessionId) ?? [])];
+    const item: QueuedPromptRecord = {
+      queue_id: `que_${Math.random().toString(36).slice(2, 10).toUpperCase()}`,
+      session_id: sessionId,
+      prompt,
+      attachments,
+      position: list.length,
+      created_at_ms: Date.now(),
+    };
+    list.push(item);
+    this.queuedPromptsBySession.set(sessionId, list);
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    if (s) {
+      s.last_ledger_seq += 1;
+      this.broadcastSemanticEvent({
+        session_id: sessionId,
+        ledger_seq: s.last_ledger_seq,
+        state_rev: s.state_rev,
+        payload: { event: "queue_updated", queued: structuredClone(list) },
+      });
+    }
+    return { kind: "queued_prompt_list", items: structuredClone(list) };
+  }
+
+  listQueuedPrompts(sessionId: string): ServerResponse {
+    const list = this.queuedPromptsBySession.get(sessionId) ?? [];
+    return { kind: "queued_prompt_list", items: structuredClone(list) };
+  }
+
+  editQueuedPrompt(sessionId: string, queueId: string, prompt: string): ServerResponse {
+    const list = (this.queuedPromptsBySession.get(sessionId) ?? []).map((item) =>
+      item.queue_id === queueId ? { ...item, prompt } : item
+    );
+    this.queuedPromptsBySession.set(sessionId, list);
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    if (s) {
+      s.last_ledger_seq += 1;
+      this.broadcastSemanticEvent({
+        session_id: sessionId,
+        ledger_seq: s.last_ledger_seq,
+        state_rev: s.state_rev,
+        payload: { event: "queue_updated", queued: structuredClone(list) },
+      });
+    }
+    return { kind: "queued_prompt_list", items: structuredClone(list) };
+  }
+
+  cancelQueuedPrompt(sessionId: string, queueId: string): ServerResponse {
+    const list = (this.queuedPromptsBySession.get(sessionId) ?? [])
+      .filter((item) => item.queue_id !== queueId)
+      .map((item, idx) => ({ ...item, position: idx }));
+    this.queuedPromptsBySession.set(sessionId, list);
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    if (s) {
+      s.last_ledger_seq += 1;
+      this.broadcastSemanticEvent({
+        session_id: sessionId,
+        ledger_seq: s.last_ledger_seq,
+        state_rev: s.state_rev,
+        payload: { event: "queue_updated", queued: structuredClone(list) },
+      });
+    }
+    return { kind: "queued_prompt_list", items: structuredClone(list) };
+  }
+
+  reorderQueuedPrompt(
+    sessionId: string,
+    queueId: string,
+    beforeQueueId?: string | null
+  ): ServerResponse {
+    const list = [...(this.queuedPromptsBySession.get(sessionId) ?? [])];
+    const idx = list.findIndex((i) => i.queue_id === queueId);
+    if (idx >= 0) {
+      const [moved] = list.splice(idx, 1);
+      if (beforeQueueId) {
+        const targetIdx = list.findIndex((i) => i.queue_id === beforeQueueId);
+        if (targetIdx >= 0) {
+          list.splice(targetIdx, 0, moved);
+        } else {
+          list.push(moved);
+        }
+      } else {
+        list.push(moved);
+      }
+    }
+    const normalized = list.map((item, pos) => ({ ...item, position: pos }));
+    this.queuedPromptsBySession.set(sessionId, normalized);
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    if (s) {
+      s.last_ledger_seq += 1;
+      this.broadcastSemanticEvent({
+        session_id: sessionId,
+        ledger_seq: s.last_ledger_seq,
+        state_rev: s.state_rev,
+        payload: { event: "queue_updated", queued: structuredClone(normalized) },
+      });
+    }
+    return { kind: "queued_prompt_list", items: structuredClone(normalized) };
+  }
+
+  promoteQueuedPromptToSteer(sessionId: string, queueId: string): ServerResponse {
+    const list = [...(this.queuedPromptsBySession.get(sessionId) ?? [])];
+    const found = list.find((i) => i.queue_id === queueId);
+    const remaining = list
+      .filter((i) => i.queue_id !== queueId)
+      .map((item, pos) => ({ ...item, position: pos }));
+    this.queuedPromptsBySession.set(sessionId, remaining);
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    if (s) {
+      s.last_ledger_seq += 1;
+      this.broadcastSemanticEvent({
+        session_id: sessionId,
+        ledger_seq: s.last_ledger_seq,
+        state_rev: s.state_rev,
+        payload: { event: "queue_updated", queued: structuredClone(remaining) },
+      });
+      if (found) {
+        this.steerTurn(sessionId, found.prompt, 2.0);
+      }
+    }
+    return { kind: "command_applied", command_id: "cmd_promote", new_state_rev: s?.state_rev ?? 1 };
+  }
+
+  askSideQuestion(sessionId: string, question: string): ServerResponse {
+    const modelId = String(this.configState["routing.background_utility"] ?? "auto/deepseek-v4.1-flash");
+    return {
+      kind: "side_question_answer",
+      session_id: sessionId,
+      question,
+      answer: `[BTW · 0 ledger writes] Quick side answer for "${question.trim()}": inspected active session state without mutating conversation history.`,
+      model_id: modelId,
+      ledger_mutated: false,
+    };
+  }
+
+  getContextBudget(sessionId: string): ServerResponse {
+    return {
+      kind: "context_budget_report",
+      breakdown: structuredClone(this.ensureContextBudget(sessionId)),
+    };
+  }
+
+  getSessionCost(sessionId: string): ServerResponse {
+    return {
+      kind: "session_cost_report",
+      cost: structuredClone(this.ensureSessionCost(sessionId)),
+    };
+  }
+
+  compactSession(sessionId: string, focusInstructions?: string | null): ServerResponse {
+    const bd = this.ensureContextBudget(sessionId);
+    const before = bd.total_used_tokens;
+    const after = Math.max(2400, Math.round(before * 0.42));
+    bd.conversation_history_tokens = Math.max(800, Math.round(bd.conversation_history_tokens * 0.35));
+    bd.tool_outputs_tokens = Math.max(200, Math.round(bd.tool_outputs_tokens * 0.2));
+    bd.total_used_tokens = after;
+    bd.utilization_pct = Number(
+      (((after + bd.reserved_output_headroom) / bd.max_context_tokens) * 100).toFixed(1)
+    );
+    bd.compaction_epoch += 1;
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    if (s) {
+      bd.compacted_through_ledger_seq = s.last_ledger_seq;
+      s.last_ledger_seq += 1;
+      this.broadcastSemanticEvent({
+        session_id: sessionId,
+        ledger_seq: s.last_ledger_seq,
+        state_rev: s.state_rev,
+        payload: {
+          event: "context_budget_updated",
+          breakdown: structuredClone(bd),
+        },
+      });
+    }
+    return {
+      kind: "session_compacted_report",
+      epoch: bd.compaction_epoch,
+      compacted_through_ledger_seq: bd.compacted_through_ledger_seq,
+      summary_preview: focusInstructions
+        ? `Compacted with focus: ${focusInstructions}`
+        : "Rolling summary compacted; pinned constraints preserved.",
+      tokens_before: before,
+      tokens_after: after,
+    };
+  }
+
+  switchSessionModel(
+    sessionId: string,
+    modelId: string,
+    reasoningEffort?: string | null
+  ): ServerResponse {
+    const bd = this.ensureContextBudget(sessionId);
+    const previous = bd.model_id;
+    bd.model_id = modelId;
+    bd.max_context_tokens = modelId.includes("1m") ? 1_000_000 : 200_000;
+    bd.utilization_pct = Number(
+      (((bd.total_used_tokens + bd.reserved_output_headroom) / bd.max_context_tokens) * 100).toFixed(
+        1
+      )
+    );
+    this.configState["routing.session_primary"] = modelId;
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    if (s) {
+      s.last_ledger_seq += 1;
+      this.broadcastSemanticEvent({
+        session_id: sessionId,
+        ledger_seq: s.last_ledger_seq,
+        state_rev: s.state_rev,
+        payload: {
+          event: "session_model_switched",
+          previous_model: previous,
+          new_model: modelId,
+          reasoning_effort: reasoningEffort ?? null,
+          auto_compacted: false,
+        },
+      });
+    }
+    return {
+      kind: "session_model_switched_report",
+      previous_model: previous,
+      new_model: modelId,
+      reasoning_effort: reasoningEffort ?? null,
+      auto_compacted: false,
+      breakdown: structuredClone(bd),
+    };
+  }
+
+  upsertAnnotation(
+    sessionId: string,
+    text: string,
+    weight: number,
+    pinned: boolean,
+    scope = "session",
+    annotationId?: string | null
+  ): ServerResponse {
+    const now = Date.now();
+    const list = [...(this.annotationsBySession.get(sessionId) ?? [])];
+    const id = annotationId || `ann_${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
+    const existing = list.find((a) => a.annotation_id === id);
+    const record: SessionAnnotation = {
+      annotation_id: id,
+      session_id: sessionId,
+      text,
+      weight,
+      pinned,
+      scope,
+      created_at_ms: existing?.created_at_ms ?? now,
+      updated_at_ms: now,
+    };
+    const next = existing
+      ? list.map((a) => (a.annotation_id === id ? record : a))
+      : [record, ...list];
+    next.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.weight - a.weight);
+    this.annotationsBySession.set(sessionId, next);
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    if (s) {
+      s.last_ledger_seq += 1;
+      this.broadcastSemanticEvent({
+        session_id: sessionId,
+        ledger_seq: s.last_ledger_seq,
+        state_rev: s.state_rev,
+        payload: { event: "annotation_updated", annotations: structuredClone(next) },
+      });
+    }
+    return { kind: "annotation_upserted", annotation: structuredClone(record) };
+  }
+
+  deleteAnnotation(sessionId: string, annotationId: string): ServerResponse {
+    const next = (this.annotationsBySession.get(sessionId) ?? []).filter(
+      (a) => a.annotation_id !== annotationId
+    );
+    this.annotationsBySession.set(sessionId, next);
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    if (s) {
+      s.last_ledger_seq += 1;
+      this.broadcastSemanticEvent({
+        session_id: sessionId,
+        ledger_seq: s.last_ledger_seq,
+        state_rev: s.state_rev,
+        payload: { event: "annotation_updated", annotations: structuredClone(next) },
+      });
+    }
+    return { kind: "command_applied", command_id: "cmd_ann_del", new_state_rev: s?.state_rev ?? 1 };
+  }
+
+  listAnnotations(sessionId: string): ServerResponse {
+    return {
+      kind: "annotation_list",
+      annotations: structuredClone(this.annotationsBySession.get(sessionId) ?? []),
+    };
+  }
+
+  getSessionPlan(sessionId: string): ServerResponse {
+    return {
+      kind: "session_plan_report",
+      plan: structuredClone(this.planBySession.get(sessionId) ?? null),
+      steps: structuredClone(this.todosBySession.get(sessionId) ?? []),
+    };
+  }
+
+  approvePlan(
+    sessionId: string,
+    planId: string,
+    targetMode?: PermissionMode | null
+  ): ServerResponse {
+    const plan = this.planBySession.get(sessionId);
+    if (plan && plan.plan_id === planId) {
+      plan.status = "approved";
+      if (targetMode) plan.target_execution_mode = targetMode;
+      plan.updated_at_ms = Date.now();
+    }
+    if (targetMode) {
+      this.setSessionPermissionMode(sessionId, targetMode);
+    }
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    if (s) {
+      s.last_ledger_seq += 1;
+      this.broadcastSemanticEvent({
+        session_id: sessionId,
+        ledger_seq: s.last_ledger_seq,
+        state_rev: s.state_rev,
+        payload: {
+          event: "plan_decision_recorded",
+          plan_id: planId,
+          status: "approved",
+          feedback: null,
+        },
+      });
+    }
+    return { kind: "command_applied", command_id: "cmd_plan_ok", new_state_rev: s?.state_rev ?? 1 };
+  }
+
+  rejectPlan(sessionId: string, planId: string, feedback: string): ServerResponse {
+    const plan = this.planBySession.get(sessionId);
+    if (plan && plan.plan_id === planId) {
+      plan.status = "rejected";
+      plan.updated_at_ms = Date.now();
+    }
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    if (s) {
+      s.last_ledger_seq += 1;
+      this.broadcastSemanticEvent({
+        session_id: sessionId,
+        ledger_seq: s.last_ledger_seq,
+        state_rev: s.state_rev,
+        payload: {
+          event: "plan_decision_recorded",
+          plan_id: planId,
+          status: "rejected",
+          feedback,
+        },
+      });
+    }
+    return { kind: "command_applied", command_id: "cmd_plan_rej", new_state_rev: s?.state_rev ?? 1 };
+  }
+
+  startGoalLoop(
+    sessionId: string,
+    objective: string,
+    verificationCommand?: string | null,
+    maxIterations = 8
+  ): ServerResponse {
+    const goal: GoalSpec = {
+      goal_id: `gol_${Math.random().toString(36).slice(2, 10).toUpperCase()}`,
+      session_id: sessionId,
+      objective,
+      verification_command: verificationCommand ?? null,
+      max_iterations: maxIterations,
+      current_iteration: 1,
+      active: true,
+      achieved: false,
+      last_evidence: null,
+    };
+    this.goalBySession.set(sessionId, goal);
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    if (s) {
+      s.last_ledger_seq += 1;
+      this.broadcastSemanticEvent({
+        session_id: sessionId,
+        ledger_seq: s.last_ledger_seq,
+        state_rev: s.state_rev,
+        payload: { event: "goal_progress_updated", goal: structuredClone(goal) },
+      });
+    }
+    return { kind: "goal_status_report", goal: structuredClone(goal) };
+  }
+
+  stopGoalLoop(sessionId: string): ServerResponse {
+    const goal = this.goalBySession.get(sessionId) ?? null;
+    if (goal) {
+      goal.active = false;
+      const s = this.sessions.find((x) => x.session_id === sessionId);
+      if (s) {
+        s.last_ledger_seq += 1;
+        this.broadcastSemanticEvent({
+          session_id: sessionId,
+          ledger_seq: s.last_ledger_seq,
+          state_rev: s.state_rev,
+          payload: { event: "goal_progress_updated", goal: structuredClone(goal) },
+        });
+      }
+    }
+    return { kind: "goal_status_report", goal: structuredClone(goal) };
+  }
+
+  undoLastTurn(
+    sessionId: string,
+    targetLedgerSeq?: number | null,
+    scope: RewindScope = "code_and_conversation"
+  ): ServerResponse {
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    const seq = targetLedgerSeq ?? Math.max(0, (s?.last_ledger_seq ?? 1) - 1);
+    const restoredFiles = scope === "conversation_only" ? [] : ["apps/desktop/src/App.tsx"];
+    if (s) {
+      s.state_rev += 1;
+      this.broadcastSemanticEvent({
+        session_id: sessionId,
+        ledger_seq: s.last_ledger_seq + 1,
+        state_rev: s.state_rev,
+        payload: {
+          event: "turn_rewound",
+          target_ledger_seq: seq,
+          scope,
+          restored_files: restoredFiles,
+        },
+      });
+    }
+    return {
+      kind: "turn_rewound_report",
+      target_ledger_seq: seq,
+      scope,
+      restored_files: restoredFiles,
+    };
+  }
+
+  listSkills(): ServerResponse {
+    return { kind: "skill_catalog", skills: structuredClone(this.skills) };
+  }
+
+  invokeSkill(sessionId: string, skillId: string): ServerResponse {
+    const found = this.skills.find((sk) => sk.id === skillId);
+    const name = found?.name ?? skillId;
+    const allowedTools = found?.allowed_tools ?? [];
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    if (s) {
+      s.last_ledger_seq += 1;
+      this.broadcastSemanticEvent({
+        session_id: sessionId,
+        ledger_seq: s.last_ledger_seq,
+        state_rev: s.state_rev,
+        payload: {
+          event: "skill_activated",
+          skill_id: skillId,
+          name,
+          allowed_tools: allowedTools,
+        },
+      });
+    }
+    return { kind: "skill_invoked", skill_id: skillId, name, allowed_tools: allowedTools };
+  }
+
+  upsertExternalMcpServer(config: ExternalMcpServerConfig): ServerResponse {
+    this.externalMcpConfigs.set(config.server_id, structuredClone(config));
+    const transportLabel =
+      config.transport.type === "stdio"
+        ? `stdio:${config.transport.command}`
+        : `http:${config.transport.url}`;
+    const summaryEntry: McpServerStatusSummary = {
+      name: config.server_id,
+      transport: transportLabel,
+      lazy_tier: "external-user",
+      status: config.enabled ? "healthy" : "disabled",
+      tool_count: 3,
+      summary: config.description || `External MCP (${transportLabel})`,
+    };
+    const exists = this.mcpServers.some((m) => m.name === config.server_id);
+    this.mcpServers = exists
+      ? this.mcpServers.map((m) => (m.name === config.server_id ? summaryEntry : m))
+      : [summaryEntry, ...this.mcpServers];
+    return {
+      kind: "external_mcp_server_saved",
+      config: structuredClone(config),
+      tool_count: summaryEntry.tool_count,
+      status: summaryEntry.status,
+    };
+  }
+
+  removeExternalMcpServer(serverId: string): ServerResponse {
+    this.externalMcpConfigs.delete(serverId);
+    this.mcpServers = this.mcpServers.filter((m) => m.name !== serverId);
+    return { kind: "command_applied", command_id: "cmd_mcp_rm", new_state_rev: 1 };
+  }
+
+  restartExternalMcpServer(serverId: string): ServerResponse {
+    this.mcpServers = this.mcpServers.map((m) =>
+      m.name === serverId ? { ...m, status: "healthy" } : m
+    );
+    return { kind: "command_applied", command_id: "cmd_mcp_restart", new_state_rev: 1 };
+  }
+
+  listExternalMcpResources(serverId?: string | null): ServerResponse {
+    const list = serverId
+      ? this.mcpResources.filter((r) => r.server_id === serverId)
+      : this.mcpResources;
+    return { kind: "mcp_resource_list", resources: structuredClone(list) };
+  }
+
+  readExternalMcpResource(serverId: string, uri: string): ServerResponse {
+    return {
+      kind: "mcp_resource_content",
+      server_id: serverId,
+      uri,
+      mime_type: "text/plain",
+      text: `Resource content for ${serverId}:${uri}`,
+    };
+  }
+
+  listExternalMcpPrompts(serverId?: string | null): ServerResponse {
+    const list = serverId
+      ? this.mcpPrompts.filter((p) => p.server_id === serverId)
+      : this.mcpPrompts;
+    return { kind: "mcp_prompt_list", prompts: structuredClone(list) };
+  }
+
+  getExternalMcpPrompt(serverId: string, name: string): ServerResponse {
+    return {
+      kind: "mcp_prompt_content",
+      server_id: serverId,
+      name,
+      messages: [{ role: "user", content: `Prompt ${name} from ${serverId}` }],
+    };
+  }
+
+  listBackgroundTasks(sessionId?: string | null): ServerResponse {
+    const list = sessionId
+      ? this.backgroundTasks.filter((t) => !t.session_id || t.session_id === sessionId)
+      : this.backgroundTasks;
+    return { kind: "background_task_list", tasks: structuredClone(list) };
+  }
+
+  readBackgroundTask(taskId: string): ServerResponse {
+    const found = this.backgroundTasks.find((t) => t.task_id === taskId);
+    if (!found) {
+      return { kind: "error", code: "NOT_FOUND", message: `Task ${taskId} not found` };
+    }
+    return { kind: "background_task_output", task: structuredClone(found) };
+  }
+
+  sendBackgroundTaskInput(taskId: string, input: string): ServerResponse {
+    this.backgroundTasks = this.backgroundTasks.map((t) =>
+      t.task_id === taskId ? { ...t, output_tail: `${t.output_tail}\n> ${input}` } : t
+    );
+    return { kind: "command_applied", command_id: "cmd_bgt_in", new_state_rev: 1 };
+  }
+
+  killBackgroundTask(taskId: string): ServerResponse {
+    this.backgroundTasks = this.backgroundTasks.map((t) =>
+      t.task_id === taskId ? { ...t, running: false, exit_code: 130 } : t
+    );
+    return { kind: "command_applied", command_id: "cmd_bgt_kill", new_state_rev: 1 };
+  }
+
+  listSubAgents(parentSessionId?: string | null): ServerResponse {
+    const list = parentSessionId
+      ? this.subAgentRuns.filter((r) => r.parent_session_id === parentSessionId)
+      : this.subAgentRuns;
+    return { kind: "sub_agent_list", runs: structuredClone(list) };
+  }
+
+  messageSubAgent(runId: string, message: string): ServerResponse {
+    this.subAgentRuns = this.subAgentRuns.map((r) =>
+      r.run_id === runId ? { ...r, summary: `Message delivered: ${message}` } : r
+    );
+    return { kind: "command_applied", command_id: "cmd_sub_msg", new_state_rev: 1 };
+  }
+
+  killSubAgent(runId: string): ServerResponse {
+    this.subAgentRuns = this.subAgentRuns.map((r) =>
+      r.run_id === runId ? { ...r, status: "cancelled", finished_at_ms: Date.now() } : r
+    );
+    return { kind: "command_applied", command_id: "cmd_sub_kill", new_state_rev: 1 };
+  }
+
+  searchSessions(query: string, limit = 20): ServerResponse {
+    const q = query.trim().toLowerCase();
+    const hits: SessionSearchHit[] = this.sessions
+      .filter((s) => !q || s.title.toLowerCase().includes(q))
+      .slice(0, limit)
+      .map((s) => ({
+        session_id: s.session_id,
+        title: s.title,
+        ledger_seq: s.last_ledger_seq,
+        snippet: s.title,
+        score: 1.0,
+      }));
+    return { kind: "session_search_results", hits };
+  }
+
+  renameSession(sessionId: string, title: string): ServerResponse {
+    this.sessions = this.sessions.map((s) =>
+      s.session_id === sessionId ? { ...s, title, updated_at_ms: Date.now() } : s
+    );
+    return { kind: "command_applied", command_id: "cmd_rename", new_state_rev: 1 };
+  }
+
+  exportSession(sessionId: string, format = "markdown"): ServerResponse {
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    const content =
+      format === "json"
+        ? JSON.stringify({ session: s ?? null }, null, 2)
+        : `# ${s?.title ?? sessionId}\n\nExported from Nexus Desktop.`;
+    return { kind: "session_exported", session_id: sessionId, format, content };
   }
 
   listPlugins(query?: string): ServerResponse {
@@ -1882,5 +2692,426 @@ export const nexusBridge = {
     if (isTauriRuntime()) {
       await invoke("report_ui_telemetry", { report });
     }
+  },
+
+  // --- V3 Flagship Parity Bridge Methods ---
+
+  async submitPromptRich(
+    sessionId: string,
+    expectedStateRev: number,
+    prompt: string,
+    attachments: PromptAttachment[] = [],
+    outputSchema?: unknown
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_submit_prompt_rich", {
+        sessionId,
+        expectedStateRev,
+        prompt,
+        attachments,
+        outputSchema: outputSchema ?? null,
+      });
+    }
+    return previewFallback.submitPromptRich(sessionId, expectedStateRev, prompt, attachments);
+  },
+
+  async cancelTurn(sessionId: string, reason?: string | null): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_cancel_turn", { sessionId, reason: reason ?? null });
+    }
+    return previewFallback.cancelTurn(sessionId, reason);
+  },
+
+  async steerTurn(
+    sessionId: string,
+    guidance: string,
+    weight?: number | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_steer_turn", {
+        sessionId,
+        guidance,
+        weight: weight ?? null,
+      });
+    }
+    return previewFallback.steerTurn(sessionId, guidance, weight ?? 1.5);
+  },
+
+  async queuePrompt(
+    sessionId: string,
+    prompt: string,
+    attachments: PromptAttachment[] = []
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_queue_prompt", { sessionId, prompt, attachments });
+    }
+    return previewFallback.queuePrompt(sessionId, prompt, attachments);
+  },
+
+  async listQueuedPrompts(sessionId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_list_queued_prompts", { sessionId });
+    }
+    return previewFallback.listQueuedPrompts(sessionId);
+  },
+
+  async editQueuedPrompt(
+    sessionId: string,
+    queueId: string,
+    prompt: string
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_edit_queued_prompt", { sessionId, queueId, prompt });
+    }
+    return previewFallback.editQueuedPrompt(sessionId, queueId, prompt);
+  },
+
+  async cancelQueuedPrompt(sessionId: string, queueId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_cancel_queued_prompt", { sessionId, queueId });
+    }
+    return previewFallback.cancelQueuedPrompt(sessionId, queueId);
+  },
+
+  async reorderQueuedPrompt(
+    sessionId: string,
+    queueId: string,
+    beforeQueueId?: string | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_reorder_queued_prompt", {
+        sessionId,
+        queueId,
+        beforeQueueId: beforeQueueId ?? null,
+      });
+    }
+    return previewFallback.reorderQueuedPrompt(sessionId, queueId, beforeQueueId);
+  },
+
+  async promoteQueuedPromptToSteer(sessionId: string, queueId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_promote_queued_to_steer", { sessionId, queueId });
+    }
+    return previewFallback.promoteQueuedPromptToSteer(sessionId, queueId);
+  },
+
+  async askSideQuestion(sessionId: string, question: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_ask_side_question", { sessionId, question });
+    }
+    return previewFallback.askSideQuestion(sessionId, question);
+  },
+
+  async getContextBudget(sessionId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_get_context_budget", { sessionId });
+    }
+    return previewFallback.getContextBudget(sessionId);
+  },
+
+  async getSessionCost(sessionId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_get_session_cost", { sessionId });
+    }
+    return previewFallback.getSessionCost(sessionId);
+  },
+
+  async compactSession(
+    sessionId: string,
+    focusInstructions?: string | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_compact_session", {
+        sessionId,
+        focusInstructions: focusInstructions ?? null,
+      });
+    }
+    return previewFallback.compactSession(sessionId, focusInstructions);
+  },
+
+  async switchSessionModel(
+    sessionId: string,
+    modelId: string,
+    reasoningEffort?: string | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_switch_session_model", {
+        sessionId,
+        modelId,
+        reasoningEffort: reasoningEffort ?? null,
+      });
+    }
+    return previewFallback.switchSessionModel(sessionId, modelId, reasoningEffort);
+  },
+
+  async upsertAnnotation(
+    sessionId: string,
+    text: string,
+    weight = 1.5,
+    pinned = true,
+    scope = "session",
+    annotationId?: string | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_upsert_annotation", {
+        sessionId,
+        annotationId: annotationId ?? null,
+        text,
+        weight,
+        pinned,
+        scope,
+      });
+    }
+    return previewFallback.upsertAnnotation(sessionId, text, weight, pinned, scope, annotationId);
+  },
+
+  async deleteAnnotation(sessionId: string, annotationId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_delete_annotation", { sessionId, annotationId });
+    }
+    return previewFallback.deleteAnnotation(sessionId, annotationId);
+  },
+
+  async listAnnotations(sessionId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_list_annotations", { sessionId });
+    }
+    return previewFallback.listAnnotations(sessionId);
+  },
+
+  async getSessionPlan(sessionId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_get_session_plan", { sessionId });
+    }
+    return previewFallback.getSessionPlan(sessionId);
+  },
+
+  async getSessionTodos(sessionId: string): Promise<TodoStepItem[]> {
+    const resp = await this.getSessionPlan(sessionId);
+    if (resp.kind === "session_plan_report") {
+      return resp.steps;
+    }
+    return [];
+  },
+
+  async approvePlan(
+    sessionId: string,
+    planId: string,
+    targetMode?: PermissionMode | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_approve_plan", {
+        sessionId,
+        planId,
+        targetMode: targetMode ?? null,
+      });
+    }
+    return previewFallback.approvePlan(sessionId, planId, targetMode);
+  },
+
+  async rejectPlan(
+    sessionId: string,
+    planId: string,
+    feedback: string
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_reject_plan", { sessionId, planId, feedback });
+    }
+    return previewFallback.rejectPlan(sessionId, planId, feedback);
+  },
+
+  async startGoalLoop(
+    sessionId: string,
+    objective: string,
+    verificationCommand?: string | null,
+    maxIterations = 8
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_set_session_goal", {
+        sessionId,
+        objective,
+        verificationCommand: verificationCommand ?? null,
+        maxIterations,
+      });
+    }
+    return previewFallback.startGoalLoop(sessionId, objective, verificationCommand, maxIterations);
+  },
+
+  async stopGoalLoop(sessionId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_stop_session_goal", { sessionId });
+    }
+    return previewFallback.stopGoalLoop(sessionId);
+  },
+
+  async undoLastTurn(
+    sessionId: string,
+    targetLedgerSeq?: number | null,
+    scope: RewindScope = "code_and_conversation"
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_undo_last_turn", {
+        sessionId,
+        targetLedgerSeq: targetLedgerSeq ?? null,
+        scope,
+      });
+    }
+    return previewFallback.undoLastTurn(sessionId, targetLedgerSeq, scope);
+  },
+
+  async listSkills(): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("rpc_list_skills");
+    return previewFallback.listSkills();
+  },
+
+  async invokeSkill(
+    sessionId: string,
+    skillId: string,
+    argumentsText?: string | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_invoke_skill", {
+        sessionId,
+        skillId,
+        arguments: argumentsText ?? null,
+      });
+    }
+    return previewFallback.invokeSkill(sessionId, skillId);
+  },
+
+  async listExternalMcpServers(): Promise<ServerResponse> {
+    return this.listMcpServers();
+  },
+
+  async upsertExternalMcpServer(config: ExternalMcpServerConfig): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_upsert_external_mcp_server", { config });
+    }
+    return previewFallback.upsertExternalMcpServer(config);
+  },
+
+  async removeExternalMcpServer(serverId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_remove_external_mcp_server", { serverId });
+    }
+    return previewFallback.removeExternalMcpServer(serverId);
+  },
+
+  async restartExternalMcpServer(serverId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_restart_external_mcp_server", { serverId });
+    }
+    return previewFallback.restartExternalMcpServer(serverId);
+  },
+
+  async listExternalMcpResources(serverId?: string | null): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_mcp_list_resources", { serverId: serverId ?? null });
+    }
+    return previewFallback.listExternalMcpResources(serverId);
+  },
+
+  async readExternalMcpResource(serverId: string, uri: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_mcp_read_resource", { serverId, uri });
+    }
+    return previewFallback.readExternalMcpResource(serverId, uri);
+  },
+
+  async listExternalMcpPrompts(serverId?: string | null): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_mcp_list_prompts", { serverId: serverId ?? null });
+    }
+    return previewFallback.listExternalMcpPrompts(serverId);
+  },
+
+  async getExternalMcpPrompt(
+    serverId: string,
+    name: string,
+    argumentsMap?: Record<string, string>
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_mcp_get_prompt", {
+        serverId,
+        name,
+        arguments: argumentsMap ?? null,
+      });
+    }
+    return previewFallback.getExternalMcpPrompt(serverId, name);
+  },
+
+  async listBackgroundTasks(sessionId?: string | null): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_list_background_tasks", { sessionId: sessionId ?? null });
+    }
+    return previewFallback.listBackgroundTasks(sessionId);
+  },
+
+  async readBackgroundTask(taskId: string, tailLines?: number | null): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_read_background_task", {
+        taskId,
+        tailLines: tailLines ?? null,
+      });
+    }
+    return previewFallback.readBackgroundTask(taskId);
+  },
+
+  async sendBackgroundTaskInput(taskId: string, input: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_send_background_task_input", { taskId, input });
+    }
+    return previewFallback.sendBackgroundTaskInput(taskId, input);
+  },
+
+  async killBackgroundTask(taskId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_kill_background_task", { taskId });
+    }
+    return previewFallback.killBackgroundTask(taskId);
+  },
+
+  async listSubAgents(parentSessionId?: string | null): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_list_sub_agents", {
+        parentSessionId: parentSessionId ?? null,
+      });
+    }
+    return previewFallback.listSubAgents(parentSessionId);
+  },
+
+  async messageSubAgent(runId: string, message: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_message_sub_agent", { runId, message });
+    }
+    return previewFallback.messageSubAgent(runId, message);
+  },
+
+  async killSubAgent(runId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_kill_sub_agent", { runId });
+    }
+    return previewFallback.killSubAgent(runId);
+  },
+
+  async searchSessions(query: string, limit = 20): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_search_sessions", { query, limit });
+    }
+    return previewFallback.searchSessions(query, limit);
+  },
+
+  async renameSession(sessionId: string, title: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_rename_session", { sessionId, title });
+    }
+    return previewFallback.renameSession(sessionId, title);
+  },
+
+  async exportSession(sessionId: string, format = "markdown"): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_export_session", { sessionId, format });
+    }
+    return previewFallback.exportSession(sessionId, format);
   },
 };

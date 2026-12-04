@@ -2,9 +2,11 @@ import React from "react";
 import {
   Activity,
   FileDiff,
+  Gauge,
   GitBranch,
   Globe,
   Layers,
+  MessageCircleQuestion,
   MonitorSmartphone,
   OctagonX,
   PanelLeftOpen,
@@ -14,7 +16,12 @@ import {
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
-import type { ComputerUseSubstrateStatus } from "../lib/wireProtocol";
+import type {
+  ComputerUseSubstrateStatus,
+  ContextWindowBreakdown,
+  SessionCostSummary,
+} from "../lib/wireProtocol";
+import { ContextBudgetPopover } from "./ContextBudgetPopover";
 
 export type InspectorTab = "artifacts" | "preview" | "diff" | "terminal" | "rwi" | "trace";
 
@@ -30,11 +37,21 @@ export interface TopHeaderBarProps {
   inspectorTab: InspectorTab;
   diffCount: number;
   artifactCount: number;
+  contextPopoverOpen: boolean;
+  contextBreakdown: ContextWindowBreakdown | null;
+  sessionCost: SessionCostSummary | null;
+  selectedModel: string;
+  btwOpen: boolean;
   onToggleSidebar: () => void;
   onToggleInspector: () => void;
   onEmergencyStopRwi: () => void;
   onOpenPendingApproval: () => void;
   onToggleInspectorTab: (tab: InspectorTab) => void;
+  onToggleContextPopover: () => void;
+  onCloseContextPopover: () => void;
+  onCompactSession: () => Promise<void>;
+  onSwitchSessionModel: (modelId: string) => Promise<void>;
+  onToggleBtw: () => void;
 }
 
 export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
@@ -49,14 +66,25 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
   inspectorTab,
   diffCount,
   artifactCount,
+  contextPopoverOpen,
+  contextBreakdown,
+  sessionCost,
+  selectedModel,
+  btwOpen,
   onToggleSidebar,
   onToggleInspector,
   onEmergencyStopRwi,
   onOpenPendingApproval,
   onToggleInspectorTab,
+  onToggleContextPopover,
+  onCloseContextPopover,
+  onCompactSession,
+  onSwitchSessionModel,
+  onToggleBtw,
 }) => {
   const activeLeaseCount = rwiStatus?.active_leases.length ?? 0;
   const showAmbientRwiHud = rwiModeEnabled || activeLeaseCount > 0;
+  const ctxPct = Math.round(contextBreakdown?.utilization_pct ?? 9);
 
   return (
     <header
@@ -129,6 +157,44 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
         )}
 
         <div className="nx-topbar-drawer-toggles">
+          <div className="nx-context-trigger-wrap">
+            <button
+              type="button"
+              aria-expanded={contextPopoverOpen}
+              className={`nx-topbar-toggle-btn nx-context-pill-btn ${
+                contextPopoverOpen ? "is-active" : ""
+              } ${ctxPct >= 80 ? "is-warn" : ""}`}
+              onClick={onToggleContextPopover}
+              {...axProps("nx-topbar-btn-context-budget", dict.v3.contextBtnAria)}
+            >
+              <Gauge size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+              <span>{dict.v3.contextBtnLabel}</span>
+              <span className="nx-count-badge">{ctxPct}%</span>
+            </button>
+
+            <ContextBudgetPopover
+              open={contextPopoverOpen}
+              dict={dict}
+              breakdown={contextBreakdown}
+              cost={sessionCost}
+              selectedModel={selectedModel}
+              onClose={onCloseContextPopover}
+              onCompact={onCompactSession}
+              onSwitchModel={onSwitchSessionModel}
+            />
+          </div>
+
+          <button
+            type="button"
+            aria-pressed={btwOpen}
+            className={`nx-topbar-toggle-btn ${btwOpen ? "is-active" : ""}`}
+            onClick={onToggleBtw}
+            {...axProps("nx-topbar-btn-btw", dict.v3.btwBtnAria)}
+          >
+            <MessageCircleQuestion size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+            <span>{dict.v3.btwBtnLabel}</span>
+          </button>
+
           <button
             type="button"
             aria-pressed={inspectorOpen && inspectorTab === "artifacts"}

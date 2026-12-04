@@ -17,10 +17,13 @@ import type { Dictionary } from "../lib/i18n";
 import type {
   ArtifactKind,
   ArtifactRecord,
+  BackgroundTaskSummary,
   ComputerUseSubstrateStatus,
   ProviderHealthEntry,
+  SessionAnnotation,
   StagedDiffBatchSummary,
   StagedFileDiff,
+  SubAgentRunSummary,
 } from "../lib/wireProtocol";
 import type { InspectorTab } from "./TopHeaderBar";
 import { ArtifactsPanel } from "./ArtifactsPanel";
@@ -47,6 +50,9 @@ export interface InspectorDrawerProps {
   rwiStatus: ComputerUseSubstrateStatus | null;
   graphTransitions: GraphTransitionRecord[];
   subAgentRuns: SubAgentRunRecord[];
+  liveSubAgents: SubAgentRunSummary[];
+  backgroundTasks: BackgroundTaskSummary[];
+  annotations: SessionAnnotation[];
   providerHealth: ProviderHealthEntry[];
   totalCostUsd: number;
   terminalRef: React.Ref<XtermHandle>;
@@ -71,6 +77,17 @@ export interface InspectorDrawerProps {
   onRefreshRwi: () => void;
   onEmergencyStopRwi: () => void;
   onRefreshHealth: () => void;
+  onRefreshTasks: () => void;
+  onKillBackgroundTask: (taskId: string) => Promise<void>;
+  onMessageSubAgent: (runId: string, message: string) => Promise<void>;
+  onKillSubAgent: (runId: string) => Promise<void>;
+  onUpsertAnnotation: (
+    text: string,
+    weight: number,
+    pinned: boolean,
+    annotationId?: string | null
+  ) => Promise<void>;
+  onDeleteAnnotation: (annotationId: string) => Promise<void>;
 }
 
 export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
@@ -87,6 +104,9 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   rwiStatus,
   graphTransitions,
   subAgentRuns,
+  liveSubAgents,
+  backgroundTasks,
+  annotations,
   providerHealth,
   totalCostUsd,
   terminalRef,
@@ -102,6 +122,12 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   onRefreshRwi,
   onEmergencyStopRwi,
   onRefreshHealth,
+  onRefreshTasks,
+  onKillBackgroundTask,
+  onMessageSubAgent,
+  onKillSubAgent,
+  onUpsertAnnotation,
+  onDeleteAnnotation,
 }) => {
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
@@ -441,9 +467,18 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
             dict={dict}
             graphTransitions={graphTransitions}
             subAgentRuns={subAgentRuns}
+            liveSubAgents={liveSubAgents}
+            backgroundTasks={backgroundTasks}
+            annotations={annotations}
             providerHealth={providerHealth}
             totalCostUsd={totalCostUsd}
             onRefreshHealth={onRefreshHealth}
+            onRefreshTasks={onRefreshTasks}
+            onKillBackgroundTask={onKillBackgroundTask}
+            onMessageSubAgent={onMessageSubAgent}
+            onKillSubAgent={onKillSubAgent}
+            onUpsertAnnotation={onUpsertAnnotation}
+            onDeleteAnnotation={onDeleteAnnotation}
           />
         )}
       </div>

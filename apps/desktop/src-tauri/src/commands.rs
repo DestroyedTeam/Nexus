@@ -10,12 +10,13 @@ use crate::uds_client::{TransportMode, UdsMultiplexClient};
 use bytes::Bytes;
 use nexus_protocol::{AttachCursor, ClientRequest, ServerResponse};
 use nexus_types::{
-    ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactKind, CommandId, ConfigPatchOp,
-    DiffBatchId, PROTOCOL_VERSION, PermissionMode, PermissionRuleId, ProjectId, QuestionId,
-    SectionId, SessionId, SubAgentRequest, ToolPermissionRule, UserQuestionAnswer,
+    AnnotationId, ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactKind, CommandId,
+    ConfigPatchOp, DiffBatchId, ExternalMcpServerConfig, PROTOCOL_VERSION, PermissionMode,
+    PermissionRuleId, PlanId, ProjectId, PromptAttachment, QuestionId, QueuedPromptId, RewindScope,
+    SectionId, SessionId, SubAgentRequest, SubAgentRunId, ToolPermissionRule, UserQuestionAnswer,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -836,6 +837,620 @@ pub async fn dispatch_subagent(
     uds.send_rpc(ClientRequest::DispatchSubAgent {
         command_id: CommandId::new(),
         request,
+    })
+    .await
+}
+
+// ============================================================================
+// V3 Flagship Parity RPC Commands (Direct pass-through via UdsMultiplexClient)
+// ============================================================================
+
+#[tauri::command]
+pub async fn rpc_submit_prompt_rich(
+    session_id: String,
+    expected_state_rev: u64,
+    prompt: String,
+    attachments: Option<Vec<PromptAttachment>>,
+    output_schema: Option<serde_json::Value>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::SubmitPromptRich {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        expected_state_rev,
+        prompt,
+        attachments: attachments.unwrap_or_default(),
+        output_schema,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_cancel_turn(
+    session_id: String,
+    reason: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::CancelTurn {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        reason,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_steer_turn(
+    session_id: String,
+    guidance: String,
+    weight: Option<f32>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::SteerTurn {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        guidance,
+        weight,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_queue_prompt(
+    session_id: String,
+    prompt: String,
+    attachments: Option<Vec<PromptAttachment>>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::QueuePrompt {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        prompt,
+        attachments: attachments.unwrap_or_default(),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_list_queued_prompts(
+    session_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListQueuedPrompts {
+        session_id: SessionId(session_id),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_edit_queued_prompt(
+    session_id: String,
+    queue_id: String,
+    prompt: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::EditQueuedPrompt {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        queue_id: QueuedPromptId(queue_id),
+        prompt,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_reorder_queued_prompt(
+    session_id: String,
+    queue_id: String,
+    before_queue_id: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ReorderQueuedPrompt {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        queue_id: QueuedPromptId(queue_id),
+        before_queue_id: before_queue_id.map(QueuedPromptId),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_cancel_queued_prompt(
+    session_id: String,
+    queue_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::CancelQueuedPrompt {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        queue_id: QueuedPromptId(queue_id),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_promote_queued_to_steer(
+    session_id: String,
+    queue_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::PromoteQueuedToSteer {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        queue_id: QueuedPromptId(queue_id),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_ask_side_question(
+    session_id: String,
+    question: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::AskSideQuestion {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        question,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_upsert_annotation(
+    session_id: String,
+    annotation_id: Option<String>,
+    text: String,
+    weight: f32,
+    pinned: bool,
+    scope: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::UpsertAnnotation {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        annotation_id: annotation_id.map(AnnotationId),
+        text,
+        weight,
+        pinned,
+        scope,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_delete_annotation(
+    session_id: String,
+    annotation_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::DeleteAnnotation {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        annotation_id: AnnotationId(annotation_id),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_list_annotations(
+    session_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListAnnotations {
+        session_id: SessionId(session_id),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_get_context_budget(
+    session_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GetContextBudget {
+        session_id: SessionId(session_id),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_get_session_cost(
+    session_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GetSessionCost {
+        session_id: SessionId(session_id),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_compact_session(
+    session_id: String,
+    focus_instructions: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::CompactSession {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        focus_instructions,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_switch_session_model(
+    session_id: String,
+    model_id: String,
+    reasoning_effort: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::SwitchSessionModel {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        model_id,
+        reasoning_effort,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_get_session_plan(
+    session_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GetSessionPlan {
+        session_id: SessionId(session_id),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_approve_plan(
+    session_id: String,
+    plan_id: String,
+    target_mode: Option<PermissionMode>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ApprovePlan {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        plan_id: PlanId(plan_id),
+        target_mode,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_reject_plan(
+    session_id: String,
+    plan_id: String,
+    feedback: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::RejectPlan {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        plan_id: PlanId(plan_id),
+        feedback,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_set_session_goal(
+    session_id: String,
+    objective: String,
+    verification_command: Option<String>,
+    max_iterations: u32,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::SetSessionGoal {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        objective,
+        verification_command,
+        max_iterations,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_stop_session_goal(
+    session_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::StopSessionGoal {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_undo_last_turn(
+    session_id: String,
+    target_ledger_seq: Option<u64>,
+    scope: Option<RewindScope>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::UndoLastTurn {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        target_ledger_seq,
+        scope: scope.unwrap_or_default(),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_list_skills(
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListSkills).await
+}
+
+#[tauri::command]
+pub async fn rpc_invoke_skill(
+    session_id: String,
+    skill_id: String,
+    arguments: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::InvokeSkill {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        skill_id,
+        arguments,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_upsert_external_mcp_server(
+    config: ExternalMcpServerConfig,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::UpsertExternalMcpServer {
+        command_id: CommandId::new(),
+        config,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_remove_external_mcp_server(
+    server_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::RemoveExternalMcpServer {
+        command_id: CommandId::new(),
+        server_id,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_restart_external_mcp_server(
+    server_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::RestartExternalMcpServer {
+        command_id: CommandId::new(),
+        server_id,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_mcp_list_resources(
+    server_id: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::McpListResources { server_id })
+        .await
+}
+
+#[tauri::command]
+pub async fn rpc_mcp_read_resource(
+    server_id: String,
+    uri: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::McpReadResource { server_id, uri })
+        .await
+}
+
+#[tauri::command]
+pub async fn rpc_mcp_list_prompts(
+    server_id: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::McpListPrompts { server_id })
+        .await
+}
+
+#[tauri::command]
+pub async fn rpc_mcp_get_prompt(
+    server_id: String,
+    name: String,
+    arguments: Option<BTreeMap<String, String>>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::McpGetPrompt {
+        server_id,
+        name,
+        arguments: arguments.unwrap_or_default(),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_list_background_tasks(
+    session_id: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListBackgroundTasks {
+        session_id: session_id.map(SessionId),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_read_background_task(
+    task_id: String,
+    tail_lines: Option<usize>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ReadBackgroundTask {
+        task_id,
+        tail_lines,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_send_background_task_input(
+    task_id: String,
+    input: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::SendBackgroundTaskInput {
+        command_id: CommandId::new(),
+        task_id,
+        input,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_kill_background_task(
+    task_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::KillBackgroundTask {
+        command_id: CommandId::new(),
+        task_id,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_list_sub_agents(
+    parent_session_id: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListSubAgents {
+        parent_session_id: parent_session_id.map(SessionId),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_message_sub_agent(
+    run_id: String,
+    message: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::MessageSubAgent {
+        command_id: CommandId::new(),
+        run_id: SubAgentRunId(run_id),
+        message,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_kill_sub_agent(
+    run_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::KillSubAgent {
+        command_id: CommandId::new(),
+        run_id: SubAgentRunId(run_id),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_search_sessions(
+    query: String,
+    limit: Option<usize>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::SearchSessions {
+        query,
+        limit: limit.unwrap_or(20).clamp(1, 100),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_rename_session(
+    session_id: String,
+    title: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::RenameSession {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        title,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_export_session(
+    session_id: String,
+    format: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ExportSession {
+        session_id: SessionId(session_id),
+        format,
     })
     .await
 }

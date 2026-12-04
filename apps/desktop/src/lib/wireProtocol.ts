@@ -248,6 +248,185 @@ export interface ApprovalRequest {
   expires_at_ms: number | null;
 }
 
+// ============================================================================
+// V3 Flagship Parity Types
+// ============================================================================
+
+export interface PromptAttachment {
+  kind: "image" | "file" | string;
+  name: string;
+  mime_type: string;
+  data_base64?: string | null;
+  file_path?: string | null;
+}
+
+export interface QueuedPromptRecord {
+  queue_id: string;
+  session_id: string;
+  prompt: string;
+  attachments: PromptAttachment[];
+  position: number;
+  created_at_ms: number;
+}
+
+export interface SessionAnnotation {
+  annotation_id: string;
+  session_id: string;
+  text: string;
+  weight: number;
+  pinned: boolean;
+  scope: "session" | "project" | string;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface ContextWindowBreakdown {
+  model_id: string;
+  max_context_tokens: number;
+  system_prompt_tokens: number;
+  pinned_and_annotations_tokens: number;
+  skills_and_memory_tokens: number;
+  tools_and_mcp_tokens: number;
+  conversation_history_tokens: number;
+  tool_outputs_tokens: number;
+  reserved_output_headroom: number;
+  total_used_tokens: number;
+  utilization_pct: number;
+  compaction_threshold_pct: number;
+  compaction_epoch: number;
+  compacted_through_ledger_seq: number;
+  instruction_sources: string[];
+}
+
+export interface SessionCostSummary {
+  session_id: string;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_cache_read_tokens: number;
+  total_cache_creation_tokens: number;
+  estimated_cost_usd: number;
+  by_model_tokens: Record<string, number>;
+}
+
+export type TodoStepStatus = "pending" | "in_progress" | "completed" | "skipped" | "failed";
+
+export interface TodoStepItem {
+  id: string;
+  title: string;
+  status: TodoStepStatus;
+  detail?: string | null;
+}
+
+export type PlanStatus =
+  | "draft"
+  | "awaiting_approval"
+  | "approved"
+  | "rejected"
+  | "executing"
+  | "completed";
+
+export interface PlanDraftRecord {
+  plan_id: string;
+  session_id: string;
+  title: string;
+  markdown: string;
+  steps: TodoStepItem[];
+  target_execution_mode: PermissionMode;
+  status: PlanStatus;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface GoalSpec {
+  goal_id: string;
+  session_id: string;
+  objective: string;
+  verification_command?: string | null;
+  max_iterations: number;
+  current_iteration: number;
+  active: boolean;
+  achieved: boolean;
+  last_evidence?: string | null;
+}
+
+export type RewindScope = "code_and_conversation" | "code_only" | "conversation_only";
+
+export interface SkillSummary {
+  id: string;
+  name: string;
+  description: string;
+  source_format: string;
+  source_path: string;
+  allowed_tools: string[];
+  enabled: boolean;
+}
+
+export type ExternalMcpTransport =
+  | {
+      type: "stdio";
+      command: string;
+      args: string[];
+      env: Record<string, string>;
+    }
+  | {
+      type: "streamable_http";
+      url: string;
+      headers: Record<string, string>;
+    };
+
+export interface ExternalMcpServerConfig {
+  server_id: string;
+  transport: ExternalMcpTransport;
+  enabled: boolean;
+  auto_start: boolean;
+  description: string;
+}
+
+export interface McpResourceDescriptor {
+  server_id: string;
+  uri: string;
+  name: string;
+  description?: string | null;
+  mime_type?: string | null;
+}
+
+export interface McpPromptDescriptor {
+  server_id: string;
+  name: string;
+  description?: string | null;
+  arguments: string[];
+}
+
+export interface BackgroundTaskSummary {
+  task_id: string;
+  session_id?: string | null;
+  command: string;
+  running: boolean;
+  exit_code?: number | null;
+  started_at_ms: number;
+  output_tail: string;
+}
+
+export interface SubAgentRunSummary {
+  run_id: string;
+  parent_session_id: string;
+  role: ModelRole;
+  objective: string;
+  status: string;
+  write_paths: string[];
+  started_at_ms: number;
+  finished_at_ms?: number | null;
+  summary?: string | null;
+}
+
+export interface SessionSearchHit {
+  session_id: string;
+  title: string;
+  ledger_seq: number;
+  snippet: string;
+  score: number;
+}
+
 export type SemanticEventPayload =
   | { event: "session_created"; title: string }
   | { event: "user_prompt_committed"; prompt: string }
@@ -293,6 +472,86 @@ export type SemanticEventPayload =
       event: "permission_mode_changed";
       mode: PermissionMode;
       changed_by: string;
+    }
+  | {
+      event: "turn_cancelled";
+      reason: string;
+      partial_summary: string | null;
+    }
+  | {
+      event: "turn_steered";
+      guidance: string;
+      weight: number;
+      steered_by: string;
+    }
+  | {
+      event: "queue_updated";
+      queued: QueuedPromptRecord[];
+    }
+  | {
+      event: "annotation_updated";
+      annotations: SessionAnnotation[];
+    }
+  | {
+      event: "context_budget_updated";
+      breakdown: ContextWindowBreakdown;
+    }
+  | {
+      event: "session_compacted";
+      epoch: number;
+      compacted_through_ledger_seq: number;
+      summary_preview: string;
+      tokens_before: number;
+      tokens_after: number;
+    }
+  | {
+      event: "session_model_switched";
+      previous_model: string | null;
+      new_model: string;
+      reasoning_effort: string | null;
+      auto_compacted: boolean;
+    }
+  | {
+      event: "plan_proposed";
+      plan: PlanDraftRecord;
+    }
+  | {
+      event: "plan_decision_recorded";
+      plan_id: string;
+      status: PlanStatus;
+      feedback: string | null;
+    }
+  | {
+      event: "todo_checklist_updated";
+      steps: TodoStepItem[];
+    }
+  | {
+      event: "goal_progress_updated";
+      goal: GoalSpec;
+    }
+  | {
+      event: "turn_rewound";
+      target_ledger_seq: number;
+      scope: RewindScope;
+      restored_files: string[];
+    }
+  | {
+      event: "skill_activated";
+      skill_id: string;
+      name: string;
+      allowed_tools: string[];
+    }
+  | {
+      event: "mcp_catalog_changed";
+      server_id: string;
+      tool_count: number;
+      status: string;
+    }
+  | {
+      event: "computer_use_status_changed";
+      active_leases: string[];
+      hud_active: boolean;
+      last_action: string | null;
     };
 
 export interface SemanticEvent {
@@ -498,6 +757,72 @@ export type ServerResponse =
   | { kind: "web_search_results"; results: WebSearchResultItem[]; provider: string }
   | { kind: "web_fetch_result"; url: string; title: string; markdown: string; truncated: boolean }
   | { kind: "sub_agent_dispatched"; run_id: string; status: string }
+  | { kind: "turn_cancel_ack"; command_id: string; cancelled: boolean; new_state_rev: number }
+  | { kind: "queued_prompt_list"; items: QueuedPromptRecord[] }
+  | {
+      kind: "side_question_answer";
+      session_id: string;
+      question: string;
+      answer: string;
+      model_id: string;
+      ledger_mutated: boolean;
+    }
+  | { kind: "annotation_list"; annotations: SessionAnnotation[] }
+  | { kind: "annotation_upserted"; annotation: SessionAnnotation }
+  | { kind: "context_budget_report"; breakdown: ContextWindowBreakdown }
+  | { kind: "session_cost_report"; cost: SessionCostSummary }
+  | {
+      kind: "session_compacted_report";
+      epoch: number;
+      compacted_through_ledger_seq: number;
+      summary_preview: string;
+      tokens_before: number;
+      tokens_after: number;
+    }
+  | {
+      kind: "session_model_switched_report";
+      previous_model: string | null;
+      new_model: string;
+      reasoning_effort: string | null;
+      auto_compacted: boolean;
+      breakdown: ContextWindowBreakdown;
+    }
+  | { kind: "session_plan_report"; plan: PlanDraftRecord | null; steps: TodoStepItem[] }
+  | { kind: "goal_status_report"; goal: GoalSpec | null }
+  | {
+      kind: "turn_rewound_report";
+      target_ledger_seq: number;
+      scope: RewindScope;
+      restored_files: string[];
+    }
+  | { kind: "skill_catalog"; skills: SkillSummary[] }
+  | { kind: "skill_invoked"; skill_id: string; name: string; allowed_tools: string[] }
+  | {
+      kind: "external_mcp_server_saved";
+      config: ExternalMcpServerConfig;
+      tool_count: number;
+      status: string;
+    }
+  | { kind: "mcp_resource_list"; resources: McpResourceDescriptor[] }
+  | {
+      kind: "mcp_resource_content";
+      server_id: string;
+      uri: string;
+      mime_type: string | null;
+      text: string;
+    }
+  | { kind: "mcp_prompt_list"; prompts: McpPromptDescriptor[] }
+  | {
+      kind: "mcp_prompt_content";
+      server_id: string;
+      name: string;
+      messages: unknown[];
+    }
+  | { kind: "background_task_list"; tasks: BackgroundTaskSummary[] }
+  | { kind: "background_task_output"; task: BackgroundTaskSummary }
+  | { kind: "sub_agent_list"; runs: SubAgentRunSummary[] }
+  | { kind: "session_search_results"; hits: SessionSearchHit[] }
+  | { kind: "session_exported"; session_id: string; format: string; content: string }
   | { kind: "error"; code: string; message: string };
 
 export interface BiometricCapabilityInfo {

@@ -432,6 +432,115 @@ export interface Dictionary {
     ragIndexed: (docs: number, chunks: number) => string;
     pluginToggled: (id: string, enabled: boolean) => string;
   };
+  v3: {
+    contextBtnLabel: string;
+    contextBtnAria: string;
+    contextTitle: string;
+    contextBucketSystem: string;
+    contextBucketInstructions: string;
+    contextBucketTools: string;
+    contextBucketMemory: string;
+    contextBucketHistory: string;
+    contextBucketAttachments: string;
+    contextBucketReserved: string;
+    contextInstructionsHeading: string;
+    contextCostHeading: string;
+    contextCompactBtn: string;
+    contextCompactingBtn: string;
+    contextSwitchModelLabel: string;
+    contextEpochBadge: (epoch: number) => string;
+    btwBtnLabel: string;
+    btwBtnAria: string;
+    btwTitle: string;
+    btwSubtitle: string;
+    btwZeroMutationBadge: string;
+    btwPlaceholder: string;
+    btwSendBtn: string;
+    btwClearBtn: string;
+    btwEmptyHint: string;
+    btwCloseAria: string;
+    midTurnRunningBadge: string;
+    stopTurnBtn: string;
+    stopTurnAria: string;
+    steerTurnBtn: string;
+    steerTurnAria: string;
+    queuePromptBtn: string;
+    queuePromptAria: string;
+    queueDrawerTitle: (count: number) => string;
+    queueEditBtn: string;
+    queueSaveBtn: string;
+    queueCancelEditBtn: string;
+    queuePromoteBtn: string;
+    queueRemoveBtn: string;
+    queueMoveUpAria: string;
+    queueMoveDownAria: string;
+    planBadge: string;
+    planApproveAutoEdit: string;
+    planApproveFullAuto: string;
+    planRequestChanges: string;
+    planFeedbackPlaceholder: string;
+    planSendFeedback: string;
+    planStatusLabels: Record<string, string>;
+    todoStripTitle: (done: number, total: number) => string;
+    annotationsHeading: string;
+    annotationsPlaceholder: string;
+    annotationsAddBtn: string;
+    annotationsPinBtn: string;
+    annotationsUnpinBtn: string;
+    annotationsDeleteBtn: string;
+    annotationsWeightLabel: string;
+    annotationsEmpty: string;
+    actionPinAnnotation: string;
+    actionUndoTurn: string;
+    attachMediaAria: string;
+    attachDropHint: string;
+    removeAttachmentAria: string;
+    mcpAddBtn: string;
+    mcpServerIdPlaceholder: string;
+    mcpTransportLabel: string;
+    mcpTransportStdio: string;
+    mcpTransportHttp: string;
+    mcpCommandPlaceholder: string;
+    mcpArgsPlaceholder: string;
+    mcpUrlPlaceholder: string;
+    mcpEnvPlaceholder: string;
+    mcpDescPlaceholder: string;
+    mcpSaveBtn: string;
+    mcpCancelBtn: string;
+    mcpRestartBtn: string;
+    mcpRemoveBtn: string;
+    mcpResourcesBadge: (count: number) => string;
+    mcpPromptsBadge: (count: number) => string;
+    skillsHeading: string;
+    skillsEmpty: string;
+    skillsRunBtn: string;
+    skillsRunningBtn: string;
+    tasksHeading: string;
+    tasksEmpty: string;
+    tasksRefreshBtn: string;
+    tasksKillBtn: string;
+    tasksRunning: string;
+    tasksExited: (code: number) => string;
+    subagentsMessagePlaceholder: string;
+    subagentsSendBtn: string;
+    subagentsKillBtn: string;
+    toastTurnCancelled: string;
+    toastTurnSteered: string;
+    toastPromptQueued: string;
+    toastCompacted: (before: number, after: number) => string;
+    toastModelSwitched: (model: string) => string;
+    toastAnnotationSaved: string;
+    toastPlanApproved: string;
+    toastPlanRejected: string;
+    toastTurnRewound: (files: number) => string;
+    toastSkillInvoked: (name: string) => string;
+    toastMcpSaved: (id: string) => string;
+    toastMcpRestarted: (id: string) => string;
+    toastMcpRemoved: (id: string) => string;
+    toastTaskKilled: (id: string) => string;
+    toastSubAgentMessaged: (id: string) => string;
+    toastSubAgentKilled: (id: string) => string;
+  };
 }
 
 export const DICTIONARIES: Record<Locale, Dictionary> = {
@@ -881,6 +990,122 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       ragIndexed: (docs, chunks) => `知识库索引完成：${docs} 篇文档，${chunks} 个切片`,
       pluginToggled: (id, enabled) => `扩展 ${id} 已${enabled ? "启用" : "停用"}`,
     },
+    v3: {
+      contextBtnLabel: "上下文",
+      contextBtnAria: "查看上下文窗口与费用明细",
+      contextTitle: "上下文窗口与实时费用",
+      contextBucketSystem: "系统提示词",
+      contextBucketInstructions: "项目指令",
+      contextBucketTools: "工具定义",
+      contextBucketMemory: "记忆与批注",
+      contextBucketHistory: "对话历史",
+      contextBucketAttachments: "附件",
+      contextBucketReserved: "输出预留",
+      contextInstructionsHeading: "已加载指令源",
+      contextCostHeading: "会话 Token 与估算成本 (/cost)",
+      contextCompactBtn: "立即压缩",
+      contextCompactingBtn: "压缩中…",
+      contextSwitchModelLabel: "切换模型",
+      contextEpochBadge: (epoch) => `压缩纪元 #${epoch}`,
+      btwBtnLabel: "边路",
+      btwBtnAria: "打开边路提问抽屉 (/btw)",
+      btwTitle: "边路提问 (/btw)",
+      btwSubtitle: "结合当前上下文快速解答，不写入主会话账本",
+      btwZeroMutationBadge: "0 账本写入",
+      btwPlaceholder: "输入边路问题（不污染主会话历史）…",
+      btwSendBtn: "发送边路提问",
+      btwClearBtn: "清空",
+      btwEmptyHint: "在此询问语法、路径或临时方案，不会中断当前轮次或污染对话历史。",
+      btwCloseAria: "关闭边路提问抽屉",
+      midTurnRunningBadge: "本轮执行中",
+      stopTurnBtn: "停止",
+      stopTurnAria: "立即停止当前轮次",
+      steerTurnBtn: "纠偏",
+      steerTurnAria: "向当前执行轮次注入纠偏指令",
+      queuePromptBtn: "排队",
+      queuePromptAria: "将输入加入后续待执行队列",
+      queueDrawerTitle: (count) => `待执行队列 (${count})`,
+      queueEditBtn: "编辑",
+      queueSaveBtn: "保存",
+      queueCancelEditBtn: "取消",
+      queuePromoteBtn: "转为纠偏",
+      queueRemoveBtn: "移除",
+      queueMoveUpAria: "上移排队提示词",
+      queueMoveDownAria: "下移排队提示词",
+      planBadge: "执行方案待确认",
+      planApproveAutoEdit: "批准 (Auto-Edit)",
+      planApproveFullAuto: "批准 (Full 自动)",
+      planRequestChanges: "要求修改",
+      planFeedbackPlaceholder: "输入希望调整的方案细节…",
+      planSendFeedback: "提交修改意见",
+      planStatusLabels: {
+        draft: "草稿",
+        awaiting_approval: "待批准",
+        approved: "已批准",
+        rejected: "已驳回",
+        executing: "执行中",
+        completed: "已完成",
+      },
+      todoStripTitle: (done, total) => `实时步骤清单 ${done}/${total}`,
+      annotationsHeading: "加权会话批注与固定约束",
+      annotationsPlaceholder: "添加高权重约束或批注（如：严禁修改测试断言）…",
+      annotationsAddBtn: "添加批注",
+      annotationsPinBtn: "置顶",
+      annotationsUnpinBtn: "取消置顶",
+      annotationsDeleteBtn: "删除",
+      annotationsWeightLabel: "权重",
+      annotationsEmpty: "暂无会话批注，可在消息操作栏置顶或在此新增。",
+      actionPinAnnotation: "固定为批注",
+      actionUndoTurn: "撤销本轮 (/undo)",
+      attachMediaAria: "添加图片或文件附件",
+      attachDropHint: "拖拽图片或文件至输入框可随提示词一并发送",
+      removeAttachmentAria: "移除附件",
+      mcpAddBtn: "+ 添加外部 MCP",
+      mcpServerIdPlaceholder: "服务 ID（例如 sqlite-local）",
+      mcpTransportLabel: "传输协议",
+      mcpTransportStdio: "Stdio 本地进程",
+      mcpTransportHttp: "Streamable HTTP",
+      mcpCommandPlaceholder: "命令（如 npx / python3）",
+      mcpArgsPlaceholder: "参数（空格分隔，如 -y @modelcontextprotocol/server-sqlite）",
+      mcpUrlPlaceholder: "服务 URL（如 http://127.0.0.1:8080/mcp）",
+      mcpEnvPlaceholder: "环境变量 KEY=VALUE（可选，逗号分隔）",
+      mcpDescPlaceholder: "服务说明（可选）",
+      mcpSaveBtn: "保存并挂载",
+      mcpCancelBtn: "取消",
+      mcpRestartBtn: "重启",
+      mcpRemoveBtn: "移除",
+      mcpResourcesBadge: (count) => `${count} 资源`,
+      mcpPromptsBadge: (count) => `${count} 提示模板`,
+      skillsHeading: "可执行技能目录 (SKILL.md)",
+      skillsEmpty: "暂无已发现的本地技能。",
+      skillsRunBtn: "运行技能",
+      skillsRunningBtn: "执行中…",
+      tasksHeading: "后台 PTY 任务管理",
+      tasksEmpty: "当前无运行中的后台任务。",
+      tasksRefreshBtn: "刷新任务",
+      tasksKillBtn: "终止",
+      tasksRunning: "运行中",
+      tasksExited: (code) => `已退出 (${code})`,
+      subagentsMessagePlaceholder: "向此子代理发送补充指令…",
+      subagentsSendBtn: "发送",
+      subagentsKillBtn: "终止",
+      toastTurnCancelled: "已停止当前执行轮次",
+      toastTurnSteered: "已注入纠偏引导至下一超步",
+      toastPromptQueued: "已加入会话待执行队列",
+      toastCompacted: (before, after) => `上下文已压缩：${before.toLocaleString()} → ${after.toLocaleString()} tokens`,
+      toastModelSwitched: (model) => `会话模型已切换为 ${model}`,
+      toastAnnotationSaved: "已保存加权会话批注",
+      toastPlanApproved: "已批准方案并切换执行模式",
+      toastPlanRejected: "已提交方案修改意见",
+      toastTurnRewound: (files) => `已撤销最近一轮改动（恢复 ${files} 个文件）`,
+      toastSkillInvoked: (name) => `已激活技能「${name}」`,
+      toastMcpSaved: (id) => `外部 MCP「${id}」已保存并挂载`,
+      toastMcpRestarted: (id) => `已重启 MCP 服务「${id}」`,
+      toastMcpRemoved: (id) => `已移除外部 MCP「${id}」`,
+      toastTaskKilled: (id) => `已终止后台任务 ${id}`,
+      toastSubAgentMessaged: (id) => `已向子代理 ${id} 发送消息`,
+      toastSubAgentKilled: (id) => `已终止子代理 ${id}`,
+    },
   },
   "en-US": {
     app: {
@@ -1327,6 +1552,122 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       approvalIdempotent: (by, rev) => `Already resolved by ${by} (rev #${rev})`,
       ragIndexed: (docs, chunks) => `Indexed ${docs} documents (${chunks} chunks)`,
       pluginToggled: (id, enabled) => `Extension ${id} ${enabled ? "enabled" : "disabled"}`,
+    },
+    v3: {
+      contextBtnLabel: "Context",
+      contextBtnAria: "Inspect Context Window and Cost",
+      contextTitle: "Context Window & Live Cost",
+      contextBucketSystem: "System Prompt",
+      contextBucketInstructions: "Instructions",
+      contextBucketTools: "Tools",
+      contextBucketMemory: "Memory & Annotations",
+      contextBucketHistory: "History",
+      contextBucketAttachments: "Attachments",
+      contextBucketReserved: "Reserved",
+      contextInstructionsHeading: "Loaded Instruction Sources",
+      contextCostHeading: "Session Tokens & Cost (/cost)",
+      contextCompactBtn: "Compact Now",
+      contextCompactingBtn: "Compacting…",
+      contextSwitchModelLabel: "Switch Model",
+      contextEpochBadge: (epoch) => `Epoch #${epoch}`,
+      btwBtnLabel: "BTW",
+      btwBtnAria: "Open Side Question (BTW) Drawer",
+      btwTitle: "Side Question (/btw)",
+      btwSubtitle: "Ask using live session context with zero ledger mutation",
+      btwZeroMutationBadge: "0 Ledger Writes",
+      btwPlaceholder: "Ask a side question without polluting main session…",
+      btwSendBtn: "Ask BTW",
+      btwClearBtn: "Clear",
+      btwEmptyHint: "Ask quick side questions without interrupting active turns or mutating main history.",
+      btwCloseAria: "Close Side Question Drawer",
+      midTurnRunningBadge: "Turn Running",
+      stopTurnBtn: "Stop",
+      stopTurnAria: "Stop active turn immediately",
+      steerTurnBtn: "Steer",
+      steerTurnAria: "Inject mid-turn steering guidance",
+      queuePromptBtn: "Queue",
+      queuePromptAria: "Queue follow-up prompt",
+      queueDrawerTitle: (count) => `Queued Prompts (${count})`,
+      queueEditBtn: "Edit",
+      queueSaveBtn: "Save",
+      queueCancelEditBtn: "Cancel",
+      queuePromoteBtn: "Promote to Steer",
+      queueRemoveBtn: "Remove",
+      queueMoveUpAria: "Move queued prompt up",
+      queueMoveDownAria: "Move queued prompt down",
+      planBadge: "Plan Proposal",
+      planApproveAutoEdit: "Approve (AutoEdit)",
+      planApproveFullAuto: "Approve (FullAuto)",
+      planRequestChanges: "Request Changes",
+      planFeedbackPlaceholder: "Describe requested plan changes…",
+      planSendFeedback: "Send Feedback",
+      planStatusLabels: {
+        draft: "Draft",
+        awaiting_approval: "Awaiting Approval",
+        approved: "Approved",
+        rejected: "Rejected",
+        executing: "Executing",
+        completed: "Completed",
+      },
+      todoStripTitle: (done, total) => `Live Steps ${done}/${total}`,
+      annotationsHeading: "Weighted Annotations & Pinned Rules",
+      annotationsPlaceholder: "Add weighted constraint or note (e.g. never weaken tests)…",
+      annotationsAddBtn: "Add Note",
+      annotationsPinBtn: "Pin",
+      annotationsUnpinBtn: "Unpin",
+      annotationsDeleteBtn: "Delete",
+      annotationsWeightLabel: "Weight",
+      annotationsEmpty: "No session annotations yet. Pin a message or add a constraint here.",
+      actionPinAnnotation: "Pin as Note",
+      actionUndoTurn: "Undo Turn (/undo)",
+      attachMediaAria: "Attach image or file",
+      attachDropHint: "Drop images or files here to attach",
+      removeAttachmentAria: "Remove attachment",
+      mcpAddBtn: "+ Add External MCP",
+      mcpServerIdPlaceholder: "server_id (e.g. sqlite-local)",
+      mcpTransportLabel: "Transport",
+      mcpTransportStdio: "Stdio Process",
+      mcpTransportHttp: "Streamable HTTP",
+      mcpCommandPlaceholder: "Command (e.g. npx / python3)",
+      mcpArgsPlaceholder: "Args (space-separated)",
+      mcpUrlPlaceholder: "Server URL (e.g. http://127.0.0.1:8080/mcp)",
+      mcpEnvPlaceholder: "Env KEY=VALUE (optional, comma-separated)",
+      mcpDescPlaceholder: "Description (optional)",
+      mcpSaveBtn: "Save & Mount",
+      mcpCancelBtn: "Cancel",
+      mcpRestartBtn: "Restart",
+      mcpRemoveBtn: "Remove",
+      mcpResourcesBadge: (count) => `${count} res`,
+      mcpPromptsBadge: (count) => `${count} prompts`,
+      skillsHeading: "Executable Skills (SKILL.md)",
+      skillsEmpty: "No installed skills discovered.",
+      skillsRunBtn: "Run Skill",
+      skillsRunningBtn: "Running…",
+      tasksHeading: "Background PTY Tasks",
+      tasksEmpty: "No background tasks running.",
+      tasksRefreshBtn: "Refresh",
+      tasksKillBtn: "Kill",
+      tasksRunning: "Running",
+      tasksExited: (code) => `Exited (${code})`,
+      subagentsMessagePlaceholder: "Message this subagent…",
+      subagentsSendBtn: "Send",
+      subagentsKillBtn: "Kill",
+      toastTurnCancelled: "Stopped active turn",
+      toastTurnSteered: "Injected steering guidance into active turn",
+      toastPromptQueued: "Added prompt to FIFO queue",
+      toastCompacted: (before, after) => `Compacted context: ${before.toLocaleString()} → ${after.toLocaleString()} tokens`,
+      toastModelSwitched: (model) => `Switched session model to ${model}`,
+      toastAnnotationSaved: "Saved weighted session annotation",
+      toastPlanApproved: "Plan approved; switching to execution",
+      toastPlanRejected: "Submitted plan feedback",
+      toastTurnRewound: (files) => `Undid last turn (restored ${files} file(s))`,
+      toastSkillInvoked: (name) => `Activated skill "${name}"`,
+      toastMcpSaved: (id) => `Saved & mounted external MCP "${id}"`,
+      toastMcpRestarted: (id) => `Restarted MCP server "${id}"`,
+      toastMcpRemoved: (id) => `Removed external MCP "${id}"`,
+      toastTaskKilled: (id) => `Terminated background task ${id}`,
+      toastSubAgentMessaged: (id) => `Sent message to subagent ${id}`,
+      toastSubAgentKilled: (id) => `Terminated subagent ${id}`,
     },
   },
 };

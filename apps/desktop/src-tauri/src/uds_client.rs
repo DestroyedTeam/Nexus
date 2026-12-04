@@ -626,6 +626,9 @@ async fn spawn_embedded_loopback_wire_server(
                                             let prompt_stream_target = match &req {
                                                 ClientRequest::SubmitPrompt {
                                                     session_id, prompt, ..
+                                                }
+                                                | ClientRequest::SubmitPromptRich {
+                                                    session_id, prompt, ..
                                                 } => Some((session_id.clone(), prompt.clone())),
                                                 _ => None,
                                             };
@@ -1251,5 +1254,181 @@ mod tests {
             saw_tool && saw_question && saw_graph && saw_subagent && saw_diff && saw_artifact,
             "missing V2 semantic event variant(s)"
         );
+    }
+
+    #[tokio::test]
+    async fn v3_semantic_event_forwarder_covers_all_15_v3_payloads() {
+        use nexus_types::{
+            AnnotationId, ContextWindowBreakdown, GoalId, GoalSpec, PlanDraftRecord, PlanId,
+            PlanStatus, QueuedPromptId, QueuedPromptRecord, RewindScope, SessionAnnotation,
+            TodoStepItem, TodoStepStatus,
+        };
+
+        let (shared_tx, _) = broadcast::channel::<Bytes>(256);
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<SemanticEvent>();
+        let mut rx = shared_tx.subscribe();
+        tokio::spawn(async move {
+            while let Ok(raw_bytes) = rx.recv().await {
+                let mut buf = BytesMut::from(&raw_bytes[..]);
+                while let Ok(Some(frame)) = WireFrame::try_decode(&mut buf) {
+                    if frame.tag == FrameTag::SemanticEvent
+                        && let Ok(event) = serde_json::from_slice::<SemanticEvent>(&frame.payload)
+                    {
+                        let _ = ev_tx.send(event);
+                    }
+                }
+            }
+        });
+
+        let sid = SessionId::new();
+        let v3_payloads = vec![
+            SemanticEventPayload::TurnCancelled {
+                reason: "user_stop".into(),
+                partial_summary: Some("partial".into()),
+            },
+            SemanticEventPayload::TurnSteered {
+                guidance: "focus on tests".into(),
+                weight: 2.0,
+                steered_by: "Nexus.app".into(),
+            },
+            SemanticEventPayload::QueueUpdated {
+                queued: vec![QueuedPromptRecord {
+                    queue_id: QueuedPromptId::new(),
+                    session_id: sid.clone(),
+                    prompt: "follow up".into(),
+                    attachments: Vec::new(),
+                    position: 0,
+                    created_at_ms: 1,
+                }],
+            },
+            SemanticEventPayload::AnnotationUpdated {
+                annotations: vec![SessionAnnotation {
+                    annotation_id: AnnotationId::new(),
+                    session_id: sid.clone(),
+                    text: "zero antigravity models".into(),
+                    weight: 3.0,
+                    pinned: true,
+                    scope: "session".into(),
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                }],
+            },
+            SemanticEventPayload::ContextBudgetUpdated {
+                breakdown: ContextWindowBreakdown {
+                    model_id: "auto/deepseek-v4-pro".into(),
+                    max_context_tokens: 200_000,
+                    system_prompt_tokens: 1800,
+                    pinned_and_annotations_tokens: 400,
+                    skills_and_memory_tokens: 600,
+                    tools_and_mcp_tokens: 2200,
+                    conversation_history_tokens: 8000,
+                    tool_outputs_tokens: 3000,
+                    reserved_output_headroom: 8192,
+                    total_used_tokens: 16_000,
+                    utilization_pct: 8.0,
+                    compaction_threshold_pct: 80,
+                    compaction_epoch: 0,
+                    compacted_through_ledger_seq: 0,
+                    instruction_sources: vec!["AGENTS.md".into()],
+                },
+            },
+            SemanticEventPayload::SessionCompacted {
+                epoch: 1,
+                compacted_through_ledger_seq: 12,
+                summary_preview: "compacted".into(),
+                tokens_before: 120_000,
+                tokens_after: 18_000,
+            },
+            SemanticEventPayload::SessionModelSwitched {
+                previous_model: Some("auto/deepseek-v4-pro".into()),
+                new_model: "group/kimi-k3.1-pro".into(),
+                reasoning_effort: Some("high".into()),
+                auto_compacted: false,
+            },
+            SemanticEventPayload::PlanProposed {
+                plan: PlanDraftRecord {
+                    plan_id: PlanId::new(),
+                    session_id: sid.clone(),
+                    title: "V3 Plan".into(),
+                    markdown: "## Steps".into(),
+                    steps: Vec::new(),
+                    target_execution_mode: PermissionMode::AutoEdit,
+                    status: PlanStatus::AwaitingApproval,
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                },
+            },
+            SemanticEventPayload::PlanDecisionRecorded {
+                plan_id: PlanId::new(),
+                status: PlanStatus::Approved,
+                feedback: None,
+            },
+            SemanticEventPayload::TodoChecklistUpdated {
+                steps: vec![TodoStepItem {
+                    id: "s1".into(),
+                    title: "Wire V3".into(),
+                    status: TodoStepStatus::InProgress,
+                    detail: None,
+                }],
+            },
+            SemanticEventPayload::GoalProgressUpdated {
+                goal: GoalSpec {
+                    goal_id: GoalId::new(),
+                    session_id: sid.clone(),
+                    objective: "Pass T10".into(),
+                    verification_command: Some("bun test".into()),
+                    max_iterations: 5,
+                    current_iteration: 1,
+                    active: true,
+                    achieved: false,
+                    last_evidence: None,
+                },
+            },
+            SemanticEventPayload::TurnRewound {
+                target_ledger_seq: 4,
+                scope: RewindScope::CodeAndConversation,
+                restored_files: vec!["apps/desktop/src/App.tsx".into()],
+            },
+            SemanticEventPayload::SkillActivated {
+                skill_id: "apple-design".into(),
+                name: "Apple Design".into(),
+                allowed_tools: vec!["fs_read".into()],
+            },
+            SemanticEventPayload::McpCatalogChanged {
+                server_id: "sqlite-local".into(),
+                tool_count: 5,
+                status: "healthy".into(),
+            },
+            SemanticEventPayload::ComputerUseStatusChanged {
+                active_leases: vec!["window:Safari".into()],
+                hud_active: true,
+                last_action: Some("computer.observe".into()),
+            },
+        ];
+
+        for (i, payload) in v3_payloads.into_iter().enumerate() {
+            let ev = SemanticEvent {
+                session_id: sid.clone(),
+                ledger_seq: 200 + i as u64,
+                state_rev: 200 + i as u64,
+                payload,
+            };
+            let frame = WireFrame {
+                tag: FrameTag::SemanticEvent,
+                channel_id: 0,
+                payload: Bytes::from(serde_json::to_vec(&ev).unwrap()),
+            };
+            let _ = shared_tx.send(frame.encode().unwrap());
+        }
+
+        let mut count = 0usize;
+        for _ in 0..15 {
+            if let Ok(Some(_)) =
+                tokio::time::timeout(std::time::Duration::from_millis(500), ev_rx.recv()).await
+            {
+                count += 1;
+            }
+        }
+        assert_eq!(count, 15, "all 15 V3 semantic event variants must roundtrip cleanly");
     }
 }

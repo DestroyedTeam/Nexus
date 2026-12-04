@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
   ArrowUp,
   AtSign,
   BookmarkPlus,
@@ -7,17 +8,29 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Circle,
+  ClipboardList,
+  Compass,
   Copy,
+  Edit3,
   FileCode2,
   FileDiff,
   GitBranch,
   GitFork,
+  Image as ImageIcon,
+  ListOrdered,
   Loader2,
+  Paperclip,
+  Pin,
   RotateCcw,
   Shield,
   Slash,
+  Square,
   Terminal,
+  Trash2,
+  Undo2,
   Wrench,
+  X,
   XCircle,
   Zap,
 } from "lucide-react";
@@ -28,8 +41,14 @@ import { nexusBridge } from "../lib/tauriBridge";
 import type {
   ComputerUseSubstrateStatus,
   PermissionMode,
+  PlanDraftRecord,
   PluginStatusSummary,
+  PromptAttachment,
+  QueuedPromptRecord,
+  SessionStatus,
+  SkillSummary,
   StagedDiffBatchSummary,
+  TodoStepItem,
   ToolCallTrace,
   UserQuestionAnswer,
   UserQuestionRequest,
@@ -50,6 +69,7 @@ export interface ConversationMessage {
 export interface ConversationCanvasProps {
   dict: Dictionary;
   sessionId: string;
+  sessionStatus: SessionStatus;
   projectName: string;
   projectRootPath: string | null;
   branchLabel: string;
@@ -59,6 +79,10 @@ export interface ConversationCanvasProps {
   pendingQuestions: UserQuestionRequest[];
   answeredQuestionIds: string[];
   plugins: PluginStatusSummary[];
+  skills: SkillSummary[];
+  queuedPrompts: QueuedPromptRecord[];
+  activePlan: PlanDraftRecord | null;
+  todoSteps: TodoStepItem[];
   selectedModel: string;
   permissionMode: PermissionMode;
   fontSizePx: number;
@@ -68,7 +92,21 @@ export interface ConversationCanvasProps {
   onSelectModel: (modelId: string) => void;
   onSelectPermissionMode: (mode: PermissionMode) => void;
   onToggleRwiMode: () => void;
-  onSubmitPrompt: (prompt: string, opts?: { enableRwi?: boolean }) => Promise<void>;
+  onSubmitPrompt: (
+    prompt: string,
+    opts?: { enableRwi?: boolean; attachments?: PromptAttachment[] }
+  ) => Promise<void>;
+  onCancelTurn: () => Promise<void>;
+  onSteerTurn: (guidance: string) => Promise<void>;
+  onQueuePrompt: (prompt: string, attachments?: PromptAttachment[]) => Promise<void>;
+  onEditQueuedPrompt: (queueId: string, prompt: string) => Promise<void>;
+  onCancelQueuedPrompt: (queueId: string) => Promise<void>;
+  onReorderQueuedPrompt: (queueId: string, beforeQueueId?: string | null) => Promise<void>;
+  onPromoteQueuedPrompt: (queueId: string) => Promise<void>;
+  onApprovePlan: (planId: string, targetMode: PermissionMode) => Promise<void>;
+  onRejectPlan: (planId: string, feedback: string) => Promise<void>;
+  onPinAnnotation: (text: string) => Promise<void>;
+  onUndoLastTurn: () => Promise<void>;
   onForkAtMessage: (ledgerSeq?: number) => void;
   onSaveMessageAsArtifact: (content: string) => void;
   onCopyCliRelay: () => void;
@@ -97,6 +135,11 @@ const PERMISSION_MODES: ReadonlyArray<PermissionMode> = [
 
 const BUILTIN_SLASH_COMMANDS: ReadonlyArray<{ id: string; descZh: string; descEn: string }> = [
   { id: "/plan", descZh: "只读调研与架构方案规划", descEn: "Read-only research & architecture plan" },
+  { id: "/btw", descZh: "边路提问（不污染主会话账本）", descEn: "Ephemeral side question (0 ledger writes)" },
+  { id: "/compact", descZh: "立即压缩历史上下文并保留固定约束", descEn: "Compact context while keeping pinned rules" },
+  { id: "/undo", descZh: "撤销最近一轮改动与文件状态", descEn: "Undo last turn edits and ledger point" },
+  { id: "/goal", descZh: "启动带验证命令的自主目标闭环", descEn: "Start autonomous verified goal loop" },
+  { id: "/skill", descZh: "激活本地 SKILL.md 技能指令", descEn: "Invoke an installed SKILL.md skill" },
   { id: "/review", descZh: "审阅当前分支改动与安全边界", descEn: "Review current branch diff & boundaries" },
   { id: "/diff", descZh: "检查 2PC 暂存补丁与回滚状态", descEn: "Inspect 2PC staged patches & rollback" },
   { id: "/rag", descZh: "使用本地混合 RAG 检索知识库", descEn: "Query local Hybrid RAG knowledge base" },
@@ -319,6 +362,7 @@ const NexusMonochromeMark: React.FC = () => (
 export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   dict,
   sessionId,
+  sessionStatus,
   projectName,
   projectRootPath,
   branchLabel,
@@ -328,6 +372,10 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   pendingQuestions,
   answeredQuestionIds,
   plugins,
+  skills,
+  queuedPrompts,
+  activePlan,
+  todoSteps,
   selectedModel,
   permissionMode,
   fontSizePx,
@@ -338,6 +386,17 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   onSelectPermissionMode,
   onToggleRwiMode,
   onSubmitPrompt,
+  onCancelTurn,
+  onSteerTurn,
+  onQueuePrompt,
+  onEditQueuedPrompt,
+  onCancelQueuedPrompt,
+  onReorderQueuedPrompt,
+  onPromoteQueuedPrompt,
+  onApprovePlan,
+  onRejectPlan,
+  onPinAnnotation,
+  onUndoLastTurn,
   onForkAtMessage,
   onSaveMessageAsArtifact,
   onCopyCliRelay,
@@ -353,6 +412,16 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [permMenuOpen, setPermMenuOpen] = useState(false);
 
+  // V3 Mid-Turn Queue, Plan Feedback, Todo Strip & Multimodal Attachments
+  const [queueDrawerOpen, setQueueDrawerOpen] = useState(true);
+  const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
+  const [editingQueueDraft, setEditingQueueDraft] = useState("");
+  const [planRejecting, setPlanRejecting] = useState(false);
+  const [planFeedback, setPlanFeedback] = useState("");
+  const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
+  const [dragOverComposer, setDragOverComposer] = useState(false);
+  const filePickerRef = useRef<HTMLInputElement | null>(null);
+
   // Live @file and /skill popovers
   const [popoverMode, setPopoverMode] = useState<"file" | "skill" | null>(null);
   const [popoverQuery, setPopoverQuery] = useState("");
@@ -361,11 +430,16 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const ime = useWkWebViewImeGuard();
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
+  const isRunning = sessionStatus === "running";
+
   const hasConversationActivity =
     messages.length > 0 ||
     toolTraces.length > 0 ||
     stagedBatches.length > 0 ||
-    pendingQuestions.length > 0;
+    pendingQuestions.length > 0 ||
+    Boolean(activePlan) ||
+    todoSteps.length > 0 ||
+    queuedPrompts.length > 0;
 
   useEffect(() => {
     if (hasConversationActivity) {
@@ -398,18 +472,24 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   }, [popoverMode, popoverQuery, projectRootPath]);
 
   const skillItems = useMemo(() => {
-    const pluginEntries = plugins.map((p) => ({
-      id: `/${p.id}`,
-      desc: p.description,
+    const liveSkills = skills.map((sk) => ({
+      id: `/skill ${sk.id}`,
+      desc: sk.description,
     }));
+    const pluginEntries = plugins
+      .filter((p) => !skills.some((sk) => sk.id === p.id))
+      .map((p) => ({
+        id: `/${p.id}`,
+        desc: p.description,
+      }));
     const builtinEntries = BUILTIN_SLASH_COMMANDS.map((cmd) => ({
       id: cmd.id,
       desc: dict.app.newThreadTitlePrefix === "新会话" ? cmd.descZh : cmd.descEn,
     }));
-    const all = [...builtinEntries, ...pluginEntries];
+    const all = [...builtinEntries, ...liveSkills, ...pluginEntries];
     const q = popoverQuery.toLowerCase();
     return q ? all.filter((x) => x.id.toLowerCase().includes(q) || x.desc.toLowerCase().includes(q)) : all;
-  }, [plugins, popoverQuery, dict.app.newThreadTitlePrefix]);
+  }, [skills, plugins, popoverQuery, dict.app.newThreadTitlePrefix]);
 
   const handleDraftChange = (val: string) => {
     setDraft(val);
@@ -443,14 +523,76 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     requestAnimationFrame(() => composerInputRef.current?.focus());
   };
 
+  const readFilesIntoAttachments = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    const added: PromptAttachment[] = [];
+    for (const file of files) {
+      const isImage = file.type.startsWith("image/");
+      const dataBase64 = await new Promise<string | null>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = typeof reader.result === "string" ? reader.result : "";
+          const comma = result.indexOf(",");
+          resolve(comma >= 0 ? result.slice(comma + 1) : result || null);
+        };
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(file);
+      });
+      added.push({
+        kind: isImage ? "image" : "file",
+        name: file.name,
+        mime_type: file.type || (isImage ? "image/png" : "application/octet-stream"),
+        data_base64: dataBase64,
+        file_path: null,
+      });
+    }
+    if (added.length > 0) {
+      setAttachments((prev) => [...prev, ...added]);
+    }
+  };
+
   const handleSend = async () => {
+    const trimmed = draft.trim();
+    if ((!trimmed && attachments.length === 0) || submitting) return;
+    setSubmitting(true);
+    const pendingAttachments = [...attachments];
+    setDraft("");
+    setAttachments([]);
+    setPopoverMode(null);
+    try {
+      if (isRunning) {
+        await onQueuePrompt(trimmed || "[Attachments]", pendingAttachments);
+      } else {
+        await onSubmitPrompt(trimmed || "[Attachments]", { attachments: pendingAttachments });
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSteerClick = async () => {
     const trimmed = draft.trim();
     if (!trimmed || submitting) return;
     setSubmitting(true);
     setDraft("");
     setPopoverMode(null);
     try {
-      await onSubmitPrompt(trimmed);
+      await onSteerTurn(trimmed);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleQueueClick = async () => {
+    const trimmed = draft.trim();
+    if ((!trimmed && attachments.length === 0) || submitting) return;
+    setSubmitting(true);
+    const pendingAttachments = [...attachments];
+    setDraft("");
+    setAttachments([]);
+    setPopoverMode(null);
+    try {
+      await onQueuePrompt(trimmed || "[Attachments]", pendingAttachments);
     } finally {
       setSubmitting(false);
     }
@@ -495,8 +637,160 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
 
   const currentPermInfo = dict.permissions[permissionMode];
 
+  const todoCompletedCount = todoSteps.filter((s) => s.status === "completed").length;
+
   const composerElement = (
     <div className="nx-composer-wrap">
+      {/* Live Todo Checklist Progress Strip above Composer */}
+      {todoSteps.length > 0 && (
+        <section className="nx-todo-strip" aria-label={dict.v3.todoStripTitle(todoCompletedCount, todoSteps.length)}>
+          <div className="nx-todo-strip-head">
+            <ClipboardList size={12} strokeWidth={1.8} aria-hidden="true" />
+            <span>{dict.v3.todoStripTitle(todoCompletedCount, todoSteps.length)}</span>
+          </div>
+          <ul className="nx-todo-strip-list">
+            {todoSteps.map((step) => (
+              <li key={step.id} className={`nx-todo-step-pill is-${step.status}`}>
+                {step.status === "completed" ? (
+                  <CheckCircle2 size={11} strokeWidth={2} aria-hidden="true" />
+                ) : step.status === "in_progress" ? (
+                  <Loader2 size={11} className="nx-spin" aria-hidden="true" />
+                ) : step.status === "failed" ? (
+                  <XCircle size={11} strokeWidth={2} aria-hidden="true" />
+                ) : (
+                  <Circle size={11} strokeWidth={1.8} aria-hidden="true" />
+                )}
+                <span>{step.title}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {/* Collapsible Mid-Turn Queued Prompts Drawer */}
+      {queuedPrompts.length > 0 && (
+        <section className="nx-queue-drawer" aria-label={dict.v3.queueDrawerTitle(queuedPrompts.length)}>
+          <button
+            type="button"
+            className="nx-queue-drawer-toggle"
+            aria-expanded={queueDrawerOpen}
+            onClick={() => setQueueDrawerOpen((v) => !v)}
+          >
+            {queueDrawerOpen ? (
+              <ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" />
+            ) : (
+              <ChevronRight size={12} strokeWidth={1.8} aria-hidden="true" />
+            )}
+            <ListOrdered size={12} strokeWidth={1.8} aria-hidden="true" />
+            <span>{dict.v3.queueDrawerTitle(queuedPrompts.length)}</span>
+          </button>
+
+          {queueDrawerOpen && (
+            <ul className="nx-queue-list">
+              {queuedPrompts.map((item, idx) => {
+                const isEditing = editingQueueId === item.queue_id;
+                return (
+                  <li key={item.queue_id} className="nx-queue-item">
+                    <span className="nx-queue-pos">#{idx + 1}</span>
+                    {isEditing ? (
+                      <div className="nx-queue-edit-row">
+                        <input
+                          type="text"
+                          value={editingQueueDraft}
+                          className="nx-queue-edit-input"
+                          onChange={(e) => setEditingQueueDraft(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="nx-mini-btn"
+                          onClick={() => {
+                            const next = editingQueueDraft.trim();
+                            if (next) void onEditQueuedPrompt(item.queue_id, next);
+                            setEditingQueueId(null);
+                          }}
+                        >
+                          {dict.v3.queueSaveBtn}
+                        </button>
+                        <button
+                          type="button"
+                          className="nx-mini-btn"
+                          onClick={() => setEditingQueueId(null)}
+                        >
+                          {dict.v3.queueCancelEditBtn}
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <span className="nx-queue-text">{item.prompt}</span>
+                        <div className="nx-queue-actions">
+                          {idx > 0 && (
+                            <button
+                              type="button"
+                              className="nx-mini-btn"
+                              aria-label={dict.v3.queueMoveUpAria}
+                              onClick={() =>
+                                void onReorderQueuedPrompt(
+                                  item.queue_id,
+                                  queuedPrompts[idx - 1].queue_id
+                                )
+                              }
+                            >
+                              <ArrowUp size={10} aria-hidden="true" />
+                            </button>
+                          )}
+                          {idx < queuedPrompts.length - 1 && (
+                            <button
+                              type="button"
+                              className="nx-mini-btn"
+                              aria-label={dict.v3.queueMoveDownAria}
+                              onClick={() =>
+                                void onReorderQueuedPrompt(
+                                  item.queue_id,
+                                  queuedPrompts[idx + 2]?.queue_id ?? null
+                                )
+                              }
+                            >
+                              <ArrowDown size={10} aria-hidden="true" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="nx-mini-btn"
+                            onClick={() => {
+                              setEditingQueueId(item.queue_id);
+                              setEditingQueueDraft(item.prompt);
+                            }}
+                          >
+                            <Edit3 size={10} aria-hidden="true" />
+                            <span>{dict.v3.queueEditBtn}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="nx-mini-btn"
+                            onClick={() => void onPromoteQueuedPrompt(item.queue_id)}
+                          >
+                            <Compass size={10} aria-hidden="true" />
+                            <span>{dict.v3.queuePromoteBtn}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="nx-mini-btn is-danger"
+                            onClick={() => void onCancelQueuedPrompt(item.queue_id)}
+                          >
+                            <Trash2 size={10} aria-hidden="true" />
+                            <span>{dict.v3.queueRemoveBtn}</span>
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+
       {/* Floating @file or /skill Autocomplete Popover */}
       {popoverMode && (
         <div
@@ -543,7 +837,59 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
         </div>
       )}
 
-      <div className="nx-composer-card">
+      <div
+        className={`nx-composer-card ${dragOverComposer ? "is-drag-over" : ""}`}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOverComposer(true);
+        }}
+        onDragLeave={() => setDragOverComposer(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOverComposer(false);
+          if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            void readFilesIntoAttachments(e.dataTransfer.files);
+          }
+        }}
+      >
+        {/* Multimodal Attachment Pills */}
+        {attachments.length > 0 && (
+          <div className="nx-attachment-pills">
+            {attachments.map((att, idx) => (
+              <span key={`${att.name}-${idx}`} className="nx-attachment-pill">
+                {att.kind === "image" ? (
+                  <ImageIcon size={11} strokeWidth={1.8} aria-hidden="true" />
+                ) : (
+                  <Paperclip size={11} strokeWidth={1.8} aria-hidden="true" />
+                )}
+                <span className="nx-attachment-name">{att.name}</span>
+                <button
+                  type="button"
+                  className="nx-attachment-remove"
+                  aria-label={`${dict.v3.removeAttachmentAria}: ${att.name}`}
+                  onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                >
+                  <X size={10} strokeWidth={2} aria-hidden="true" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        <input
+          ref={filePickerRef}
+          type="file"
+          multiple
+          hidden
+          accept="image/*,.txt,.md,.json,.ts,.tsx,.rs,.py,.toml,.yaml,.yml,.html,.css"
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0) {
+              void readFilesIntoAttachments(e.target.files);
+              e.target.value = "";
+            }
+          }}
+        />
+
         <textarea
           ref={composerInputRef}
           rows={1}
@@ -560,6 +906,16 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
 
         <div className="nx-composer-toolbar">
           <div className="nx-composer-controls-left">
+            <button
+              type="button"
+              className="nx-composer-icon-pill"
+              title={dict.v3.attachMediaAria}
+              onClick={() => filePickerRef.current?.click()}
+              {...axProps("nx-composer-btn-attach-media", dict.v3.attachMediaAria)}
+            >
+              <Paperclip size={13} strokeWidth={1.8} aria-hidden="true" />
+            </button>
+
             <button
               type="button"
               className="nx-composer-icon-pill"
@@ -670,16 +1026,52 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
             </button>
           </div>
 
-          {/* High-Contrast Monochrome Circular Send Button */}
-          <button
-            type="button"
-            disabled={!draft.trim() || submitting}
-            className="nx-composer-send-btn"
-            onClick={() => void handleSend()}
-            {...axProps("nx-composer-btn-send", dict.canvas.sendAria)}
-          >
-            <ArrowUp size={15} strokeWidth={2.2} aria-hidden="true" focusable="false" />
-          </button>
+          {/* Mid-Turn Stop / Steer / Queue Controls + High-Contrast Monochrome Send Button */}
+          <div className="nx-composer-controls-right">
+            {isRunning && (
+              <>
+                <button
+                  type="button"
+                  className="nx-midturn-btn is-stop"
+                  onClick={() => void onCancelTurn()}
+                  {...axProps("nx-composer-btn-stop-turn", dict.v3.stopTurnAria)}
+                >
+                  <Square size={11} strokeWidth={2.2} aria-hidden="true" />
+                  <span>{dict.v3.stopTurnBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!draft.trim() || submitting}
+                  className="nx-midturn-btn is-steer"
+                  onClick={() => void handleSteerClick()}
+                  {...axProps("nx-composer-btn-steer-turn", dict.v3.steerTurnAria)}
+                >
+                  <Compass size={11} strokeWidth={2} aria-hidden="true" />
+                  <span>{dict.v3.steerTurnBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={(!draft.trim() && attachments.length === 0) || submitting}
+                  className="nx-midturn-btn is-queue"
+                  onClick={() => void handleQueueClick()}
+                  {...axProps("nx-composer-btn-queue-prompt", dict.v3.queuePromptAria)}
+                >
+                  <ListOrdered size={11} strokeWidth={2} aria-hidden="true" />
+                  <span>{dict.v3.queuePromptBtn}</span>
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              disabled={(!draft.trim() && attachments.length === 0) || submitting}
+              className="nx-composer-send-btn"
+              onClick={() => void handleSend()}
+              {...axProps("nx-composer-btn-send", dict.canvas.sendAria)}
+            >
+              <ArrowUp size={15} strokeWidth={2.2} aria-hidden="true" focusable="false" />
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -868,6 +1260,32 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                             <span>{dict.canvas.actionSaveArtifact}</span>
                           </button>
 
+                          <button
+                            type="button"
+                            className="nx-msg-action-btn"
+                            onClick={() =>
+                              void onPinAnnotation(
+                                sanitizeAssistantText(msg.content).slice(0, 220)
+                              )
+                            }
+                            {...axProps(`nx-msg-pin-${slug}`, dict.v3.actionPinAnnotation)}
+                          >
+                            <Pin size={12} strokeWidth={1.8} aria-hidden="true" />
+                            <span>{dict.v3.actionPinAnnotation}</span>
+                          </button>
+
+                          {sessionId && (
+                            <button
+                              type="button"
+                              className="nx-msg-action-btn"
+                              onClick={() => void onUndoLastTurn()}
+                              {...axProps(`nx-msg-undo-${slug}`, dict.v3.actionUndoTurn)}
+                            >
+                              <Undo2 size={12} strokeWidth={1.8} aria-hidden="true" />
+                              <span>{dict.v3.actionUndoTurn}</span>
+                            </button>
+                          )}
+
                           {sessionId && (
                             <button
                               type="button"
@@ -884,6 +1302,82 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                     </article>
                   );
                 })}
+
+                {/* Interactive Plan Approval Card (`PlanProposed`) */}
+                {activePlan && (
+                  <section
+                    className="nx-plan-card"
+                    {...axProps("nx-canvas-plan-card", activePlan.title || dict.v3.planBadge)}
+                  >
+                    <header className="nx-plan-card-head">
+                      <div className="nx-plan-card-ident">
+                        <ClipboardList size={14} strokeWidth={1.8} aria-hidden="true" />
+                        <span className="nx-plan-card-title">{activePlan.title}</span>
+                      </div>
+                      <span className={`nx-rwi-pill ${activePlan.status === "approved" ? "is-ok" : "is-warn"}`}>
+                        {dict.v3.planStatusLabels[activePlan.status] ?? activePlan.status}
+                      </span>
+                    </header>
+
+                    <div className="nx-plan-card-body">
+                      <ProseTextView body={activePlan.markdown} />
+                    </div>
+
+                    {activePlan.status === "awaiting_approval" || activePlan.status === "draft" ? (
+                      <div className="nx-plan-card-actions">
+                        <button
+                          type="button"
+                          className="nx-primary-btn"
+                          onClick={() => void onApprovePlan(activePlan.plan_id, "auto_edit")}
+                          {...axProps("nx-plan-btn-approve-autoedit", dict.v3.planApproveAutoEdit)}
+                        >
+                          {dict.v3.planApproveAutoEdit}
+                        </button>
+                        <button
+                          type="button"
+                          className="nx-secondary-btn"
+                          onClick={() => void onApprovePlan(activePlan.plan_id, "full_access")}
+                          {...axProps("nx-plan-btn-approve-fullauto", dict.v3.planApproveFullAuto)}
+                        >
+                          {dict.v3.planApproveFullAuto}
+                        </button>
+                        <button
+                          type="button"
+                          className="nx-mini-btn is-danger"
+                          onClick={() => setPlanRejecting((v) => !v)}
+                          {...axProps("nx-plan-btn-request-changes", dict.v3.planRequestChanges)}
+                        >
+                          {dict.v3.planRequestChanges}
+                        </button>
+                      </div>
+                    ) : null}
+
+                    {planRejecting && (
+                      <form
+                        className="nx-plan-feedback-form"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const fb = planFeedback.trim();
+                          if (!fb) return;
+                          void onRejectPlan(activePlan.plan_id, fb);
+                          setPlanFeedback("");
+                          setPlanRejecting(false);
+                        }}
+                      >
+                        <input
+                          type="text"
+                          value={planFeedback}
+                          placeholder={dict.v3.planFeedbackPlaceholder}
+                          className="nx-plan-feedback-input"
+                          onChange={(e) => setPlanFeedback(e.target.value)}
+                        />
+                        <button type="submit" className="nx-primary-btn">
+                          {dict.v3.planSendFeedback}
+                        </button>
+                      </form>
+                    )}
+                  </section>
+                )}
 
                 {/* Inline Collapsible Tool Step Chains */}
                 {toolTraces.length > 0 && (
