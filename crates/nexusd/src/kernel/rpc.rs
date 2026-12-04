@@ -8,7 +8,7 @@ use nexus_storage::SqliteStorage;
 use nexus_tools::resolve_confined_path;
 use nexus_types::{
     ArtifactId, ArtifactRecord, CallerOrigin, ProjectRecord, SectionId, SectionRecord, SessionId,
-    SessionOrganizationMeta, SessionStatus, SubAgentRequest,
+    SessionOrganizationMeta, SessionStatus, SubAgentRequest, SubAgentRunSummary,
 };
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -552,6 +552,56 @@ impl NexusEcosystemHub {
             }
             ClientRequest::DispatchSubAgent { request, .. } => {
                 self.dispatch_subagent_background(sessions, request.clone())
+            }
+            ClientRequest::ListSubAgents { parent_session_id } => {
+                let runs: Vec<SubAgentRunSummary> = self
+                    .kernel
+                    .active_subagent_runs
+                    .lock()
+                    .values()
+                    .filter(|r| match parent_session_id {
+                        Some(sid) => &r.parent_session_id == sid,
+                        None => true,
+                    })
+                    .cloned()
+                    .collect();
+                ServerResponse::SubAgentList { runs }
+            }
+            ClientRequest::MessageSubAgent {
+                command_id,
+                run_id,
+                ..
+            } => {
+                if self.kernel.active_subagent_runs.lock().contains_key(run_id) {
+                    ServerResponse::CommandApplied {
+                        command_id: command_id.clone(),
+                        new_state_rev: 1,
+                    }
+                } else {
+                    err(
+                        "ERR_SUBAGENT_NOT_FOUND",
+                        format!("SubAgent run not found: {run_id}"),
+                    )
+                }
+            }
+            ClientRequest::KillSubAgent { command_id, run_id } => {
+                let removed = self.kernel.active_subagent_runs.lock().remove(run_id);
+                if removed.is_some() {
+                    let mut guard = self.kernel.active_subagents.lock();
+                    for runs in guard.values_mut() {
+                        runs.retain(|r| r != run_id);
+                    }
+                    guard.retain(|_, runs| !runs.is_empty());
+                    ServerResponse::CommandApplied {
+                        command_id: command_id.clone(),
+                        new_state_rev: 1,
+                    }
+                } else {
+                    err(
+                        "ERR_SUBAGENT_NOT_FOUND",
+                        format!("SubAgent run not found: {run_id}"),
+                    )
+                }
             }
             _ => return None,
         };

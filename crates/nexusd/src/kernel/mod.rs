@@ -16,7 +16,7 @@ pub(crate) mod turn;
 use nexus_graph::CleanRoomSubAgentScheduler;
 use nexus_policy::SessionApprovalCache;
 use nexus_providers::{BillingLedger, RoleModelRouter, RouterConfig};
-use nexus_types::{QuestionId, SessionId, SubAgentRunId, UserQuestionAnswer};
+use nexus_types::{QuestionId, SessionId, SubAgentRunId, SubAgentRunSummary, UserQuestionAnswer};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -43,6 +43,8 @@ pub(crate) struct KernelRuntime {
     pub approval_grants: Mutex<HashMap<SessionId, SessionApprovalCache>>,
     /// Live SubAgent runs per parent session (surfaced via `SessionOrganizationMeta`).
     pub active_subagents: Mutex<HashMap<SessionId, Vec<SubAgentRunId>>>,
+    /// Full live SubAgent descriptors keyed by run id, served by `ListSubAgents`.
+    pub active_subagent_runs: Mutex<HashMap<SubAgentRunId, SubAgentRunSummary>>,
 }
 
 impl KernelRuntime {
@@ -58,6 +60,7 @@ impl KernelRuntime {
             pending_questions: Mutex::new(HashMap::new()),
             approval_grants: Mutex::new(HashMap::new()),
             active_subagents: Mutex::new(HashMap::new()),
+            active_subagent_runs: Mutex::new(HashMap::new()),
         }
     }
 }

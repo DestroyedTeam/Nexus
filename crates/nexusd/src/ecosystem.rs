@@ -3,16 +3,17 @@
 //! `NexusVault`, `PolicyEngine`, `SqliteStorage`, `MemoryEngine`, `StateGraph`, and `SessionManager`.
 
 use nexus_mcp::builtin::{
-    DEFAULT_FETCH_MAX_BYTES, GitStatusSummary, GitTurnSnapshot, HttpWebBackend,
-    PrChecksAndReviews, PrReviewReplyReceipt, RagMcpBackend, TieredMemoryEntry, WebMcpBackend,
-    WorktreeInfo, html_to_markdown,
+    ControlledPreviewTab, DEFAULT_FETCH_MAX_BYTES, GitStatusSummary, GitTurnSnapshot,
+    HttpWebBackend, PrChecksAndReviews, PrReviewReplyReceipt, RagMcpBackend, TieredMemoryEntry,
+    WebMcpBackend, WorktreeInfo, html_to_markdown,
 };
 use nexus_mcp::{
-    BuiltinBackends, ComputerUseIntentRouter, ComputerUseMcpBackend, GitPrMcpBackend,
-    InProcessMcpRouter, LazyToolAssembler, LiveRwiBackend, McpCallContext, McpError,
-    McpToolDescriptor, MemoryMcpBackend, MemoryTier, RwiDiscoveryConfig, SERVER_ID_COMPUTER_USE,
-    SUBSTRATE_RWI, SecretPresenceSidecar, SecretVaultSink, classify_rwi_tool_risk,
-    discover_local_ecosystem, normalize_rwi_tool_name, probe_sandbox_exec_available,
+    ArtifactStore, ArtifactsMcpBackend, BuiltinBackends, ComputerUseIntentRouter,
+    ComputerUseMcpBackend, GitPrMcpBackend, InProcessMcpRouter, LazyToolAssembler, LiveRwiBackend,
+    McpCallContext, McpError, McpToolDescriptor, MemoryMcpBackend, MemoryTier, RwiDiscoveryConfig,
+    SERVER_ID_COMPUTER_USE, SUBSTRATE_RWI, SecretPresenceSidecar, SecretVaultSink,
+    classify_rwi_tool_risk, discover_local_ecosystem, normalize_rwi_tool_name,
+    probe_sandbox_exec_available,
 };
 use nexus_rag::{
     DeterministicHashEmbeddingProvider, EmbeddingProvider, LexicalProximityReranker,
@@ -40,7 +41,7 @@ use nexus_tools::{
     PtyExecResponse, ToolError, resolve_confined_path,
 };
 use nexus_types::{
-    BackgroundTaskSummary, BenchmarkMetrics, CallerOrigin, ComputerUseSubstrateStatus,
+    ArtifactRecord, BackgroundTaskSummary, BenchmarkMetrics, CallerOrigin, ComputerUseSubstrateStatus,
     ConfigRiskLevel, EffectIntent, McpServerStatusSummary, MemoryId, MemoryScope, MemoryStatus,
     PluginStatusSummary, SessionId, SessionSummary, SkillSummary,
 };
@@ -57,6 +58,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ulid::Ulid;
 
 pub(crate) const MAX_AGENT_TOOL_ITERATIONS: usize = 8;
+
+/// Returns `true` when a qualified MCP tool name is one of the `nexus-artifacts` publish tools that
+/// produce an `ArtifactRecord` (and therefore warrant an `ArtifactPublished` semantic event).
+fn is_artifact_publish_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "mcp__nexus-artifacts__create_artifact"
+            | "mcp__nexus-artifacts__artifact_publish_markdown"
+            | "mcp__nexus-artifacts__artifact_publish_html_card"
+    )
+}
 
 pub(crate) fn now_epoch_ms() -> i64 {
     SystemTime::now()
@@ -685,8 +697,12 @@ pub(crate) struct LiveRagMcpAdapter {
 }
 
 impl LiveRagMcpAdapter {
-    fn build_default(offline_local_only: bool) -> Self {
-        let store = VectorStore::open_in_memory().expect("in-memory SQLite RAG vector store");
+    fn build_default(offline_local_only: bool, rag_db_path: PathBuf) -> Self {
+        // Durable on-disk vector store so the RAG index survives daemon restarts (T7).
+        if let Some(parent) = rag_db_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let store = VectorStore::open(&rag_db_path).expect("durable SQLite RAG vector store");
         let embedder: Arc<dyn EmbeddingProvider> = if offline_local_only {
             Arc::new(DeterministicHashEmbeddingProvider::default())
         } else if let Some(magpie) = OpenAiCompatibleEmbeddingProvider::from_magpie_env() {
@@ -823,6 +839,53 @@ impl RagMcpBackend for LiveRagMcpAdapter {
     }
 }
 
+/// SQLite-backed artifacts backend: persists `ArtifactRecord`s into `nexus-storage` so LLM-created
+/// artifacts survive daemon reboots (T7), while keeping controlled preview tabs in-memory.
+struct SqliteArtifactsBackend {
+    storage: Option<SqliteStorage>,
+    tabs: RwLock<BTreeMap<String, ControlledPreviewTab>>,
+}
+
+impl SqliteArtifactsBackend {
+    fn new(storage: Option<SqliteStorage>) -> Self {
+        Self {
+            storage,
+            tabs: RwLock::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl ArtifactStore for SqliteArtifactsBackend {
+    fn save(&self, record: &ArtifactRecord) -> Result<(), McpError> {
+        match &self.storage {
+            Some(s) => s
+                .upsert_artifact_blocking(record)
+                .map_err(|e| McpError::BackendError(e.to_string())),
+            None => Ok(()),
+        }
+    }
+
+    fn list(&self, session_id: &SessionId) -> Result<Vec<ArtifactRecord>, McpError> {
+        match &self.storage {
+            Some(s) => s
+                .list_artifacts(Some(session_id))
+                .map_err(|e| McpError::BackendError(e.to_string())),
+            None => Ok(Vec::new()),
+        }
+    }
+}
+
+impl ArtifactsMcpBackend for SqliteArtifactsBackend {
+    fn open_preview(&self, tab: ControlledPreviewTab) -> Result<ControlledPreviewTab, McpError> {
+        self.tabs.write().insert(tab.tab_id.clone(), tab.clone());
+        Ok(tab)
+    }
+
+    fn close_preview(&self, tab_id: &str) -> Result<bool, McpError> {
+        Ok(self.tabs.write().remove(tab_id).is_some())
+    }
+}
+
 /// Live registry of a background PTY task spawned via `pty_exec` with a non-zero `yield_time_ms`.
 #[derive(Clone)]
 pub(crate) struct BackgroundTaskRecord {
@@ -940,8 +1003,19 @@ impl NexusEcosystemHub {
             .ok()
             .and_then(|v| v.pointer("/security/offline_local_only").and_then(Value::as_bool))
             .unwrap_or(false);
+        let data_dir = vault
+            .vault_path()
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let user_home = std::env::var("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/tmp"));
         let live_rwi = Arc::new(LiveRwiBackend::new(rwi_cfg, metrics.clone()));
-        let live_rag = Arc::new(LiveRagMcpAdapter::build_default(offline_lock));
+        let live_rag = Arc::new(LiveRagMcpAdapter::build_default(
+            offline_lock,
+            data_dir.join("rag.sqlite"),
+        ));
         let live_web = Arc::new(HttpWebBackend::new());
         live_web.set_offline_local_only(offline_lock);
         let mut backends = BuiltinBackends::default()
@@ -951,7 +1025,8 @@ impl NexusEcosystemHub {
             .with_git_pr(Arc::new(LiveGitPrMcpAdapter::new()))
             .with_computer_use(live_rwi.clone())
             .with_rag(live_rag.clone())
-            .with_web(live_web.clone());
+            .with_web(live_web.clone())
+            .with_artifacts(Arc::new(SqliteArtifactsBackend::new(storage.clone())));
 
         if let Some(ref mem_engine) = memory {
             backends = backends.with_memory(Arc::new(LiveMemoryMcpAdapter::new(mem_engine.clone())));
@@ -961,14 +1036,6 @@ impl NexusEcosystemHub {
         let mut assembler = LazyToolAssembler::new();
         assembler.register_tools(mcp_router.all_tools());
         let plugin_overrides = Arc::new(RwLock::new(load_plugin_overrides(&vault)));
-        let data_dir = vault
-            .vault_path()
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let user_home = std::env::var("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("/tmp"));
         let external_mcp = Arc::new(crate::external_mcp::ExternalMcpRegistry::new(
             data_dir, user_home,
         ));
@@ -2923,7 +2990,24 @@ impl NexusEcosystemHub {
                                 .call_qualified(&mcp_ctx, other, args_val)
                                 .await
                             {
-                                Ok(out) => (out.to_string(), false),
+                                Ok(out) => {
+                                    // LLM-published artifacts must surface as `ArtifactPublished`
+                                    // semantic events so the desktop workbench updates live.
+                                    if is_artifact_publish_tool(other)
+                                        && let Ok(record) =
+                                            serde_json::from_value::<ArtifactRecord>(out.clone())
+                                    {
+                                        let _ = actor
+                                            .commit_event(
+                                                SemanticEventPayload::ArtifactPublished {
+                                                    artifact: record,
+                                                },
+                                                None,
+                                            )
+                                            .await;
+                                    }
+                                    (out.to_string(), false)
+                                }
                                 Err(err) => (
                                     json!({ "ok": false, "code": err.code(), "error": err.to_string() })
                                         .to_string(),
@@ -3653,6 +3737,78 @@ mod persistence_tests {
             overrides.get("claude-plugin/git-worktree-pr"),
             Some(&false),
             "TogglePlugin disabled state must survive a daemon restart"
+        );
+    }
+
+    /// Proves the durable SQLite RAG index (`rag.sqlite`) survives a full daemon reboot: index a
+    /// document on daemon_v1, drop it (flock released), re-boot on the same data dir, and assert
+    /// the index stats are still populated (T7 durability).
+    #[tokio::test]
+    async fn rag_index_survives_daemon_reboot() {
+        let data = TempDir::new().unwrap();
+        let sock = TempDir::new_in("/tmp").unwrap();
+        let keys: Arc<InMemoryKeyProvider> = Arc::new(InMemoryKeyProvider::new());
+        let doc = data.path().join("persist.md");
+        std::fs::write(&doc, "# Durable RAG\n\nZetaOrchidV7 is the durable token.\n").unwrap();
+
+        {
+            let daemon = boot_daemon(&data, &sock, keys.clone()).await;
+            let eco = daemon.ecosystem();
+            let stats = eco
+                .rag
+                .index_path_or_dir(&doc.to_string_lossy())
+                .await
+                .expect("index doc");
+            assert!(stats.total_documents >= 1 && stats.total_chunks >= 1);
+        } // daemon_v1 fully dropped here -> flock released + SQLite WAL committed.
+
+        let daemon2 = boot_daemon(&data, &sock, keys.clone()).await;
+        let stats = daemon2.ecosystem().rag.current_stats();
+        assert!(
+            stats.total_documents >= 1 && stats.total_chunks >= 1,
+            "RAG index must survive a daemon restart, got {stats:?}"
+        );
+    }
+
+    /// Proves SQLite-backed artifacts survive a full daemon reboot: save an `ArtifactRecord` via
+    /// the production `SqliteArtifactsBackend`, drop the daemon, re-boot on the same data dir, and
+    /// assert `list_artifacts` still finds it (T7 durability).
+    #[tokio::test]
+    async fn artifacts_survive_daemon_reboot() {
+        let data = TempDir::new().unwrap();
+        let sock = TempDir::new_in("/tmp").unwrap();
+        let keys: Arc<InMemoryKeyProvider> = Arc::new(InMemoryKeyProvider::new());
+        let record = ArtifactRecord {
+            artifact_id: nexus_types::ArtifactId::new(),
+            session_id: SessionId::new(),
+            title: "Durable Artifact".to_string(),
+            kind: nexus_types::ArtifactKind::Mermaid,
+            language: Some("mermaid".to_string()),
+            content: "flowchart LR\nA-->B".to_string(),
+            created_at_ms: now_epoch_ms(),
+            updated_at_ms: now_epoch_ms(),
+        };
+
+        {
+            let daemon = boot_daemon(&data, &sock, keys.clone()).await;
+            let eco = daemon.ecosystem();
+            let backend = SqliteArtifactsBackend::new(eco.storage.clone());
+            backend.save(&record).expect("save artifact");
+        } // daemon_v1 fully dropped here -> flock released.
+
+        let daemon2 = boot_daemon(&data, &sock, keys.clone()).await;
+        let artifacts = daemon2
+            .ecosystem()
+            .storage
+            .as_ref()
+            .expect("durable storage")
+            .list_artifacts(None)
+            .expect("list artifacts");
+        assert!(
+            artifacts
+                .iter()
+                .any(|a| a.artifact_id == record.artifact_id && a.title == "Durable Artifact"),
+            "artifact must survive a daemon restart, got {artifacts:?}"
         );
     }
 }
