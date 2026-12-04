@@ -33,7 +33,10 @@ use tokio::sync::oneshot;
 use tracing::warn;
 
 mod v2;
+mod v3;
 pub use v2::{StagedDiffBatchRecord, StagedFileSnapshot};
+pub use v3::{SessionDocKind, SessionFtsHit};
+pub(crate) use v3::v3_schema_sql;
 
 /// Configuration for `SqliteStorage`.
 #[derive(Debug, Clone)]
@@ -236,6 +239,8 @@ enum WriteOp {
     /// V2 workspace organization writes (projects/sections/session meta/permission rules/
     /// artifacts/staged diff batches), executed by `v2::execute_v2_op`.
     V2(Box<v2::V2WriteOp>),
+    /// V3 per-session runtime documents, executed by `v3::execute_v3_op`.
+    V3(Box<v3::V3WriteOp>),
     FlushBarrier,
 }
 
@@ -1983,6 +1988,7 @@ fn execute_single_op(conn: &Connection, op: WriteOp) -> Result<WriteReply, Stora
             Ok(WriteReply::AuditSeq(seq))
         }
         WriteOp::V2(op) => v2::execute_v2_op(conn, *op),
+        WriteOp::V3(op) => v3::execute_v3_op(conn, *op),
         WriteOp::FlushBarrier => Ok(WriteReply::Unit),
     }
 }

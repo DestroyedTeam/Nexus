@@ -22,7 +22,7 @@ pub use ledger::{GENESIS_PREV_HASH, compute_ledger_event_hash, default_event_ind
 pub use schema::{SCHEMA_VERSION, initialize_schema, sanitize_fts5_query};
 pub use storage::{
     AuditRowInsert, CheckpointRecord, EffectRecordStatus, MailboxEnvelope, ProjectRecord,
-    SqliteStorage, StagedDiffBatchRecord, StagedFileSnapshot, StorageConfig, StoredAuditRow,
+    SessionDocKind, SessionFtsHit, SqliteStorage, StagedDiffBatchRecord, StagedFileSnapshot, StorageConfig, StoredAuditRow,
     StoredEffect, StoredSession,
 };
 

@@ -1,0 +1,1157 @@
+//! V3 structured Plan mode (`propose_plan` → `ApprovePlan` / `RejectPlan` → automatic
+//! permission-mode transition), live `todo_write` checklist, autonomous `/goal` verification
+//! loop contract, turn-level `/undo` (`UndoLastTurn`), and structured `output_schema` validation.
+
+use crate::ecosystem::{NexusEcosystemHub, now_epoch_ms};
+use crate::kernel::tools::ToolExecCtx;
+use crate::kernel::{bounded_preview, is_human_origin};
+use nexus_protocol::{ClientRequest, SemanticEventPayload, ServerResponse};
+use nexus_providers::CanonicalToolSpec;
+use nexus_session::SessionManager;
+use nexus_storage::SessionDocKind;
+use nexus_types::{
+    CallerOrigin, DiffBatchId, GoalId, GoalSpec, PermissionMode, PlanDraftRecord, PlanId,
+    PlanStatus, RewindScope, SessionId, TodoStepItem, TodoStepStatus, ToolCallStatus,
+    ToolCallTrace,
+};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+pub(crate) const TOOL_PROPOSE_PLAN: &str = "propose_plan";
+pub(crate) const TOOL_TODO_WRITE: &str = "todo_write";
+pub(crate) const PLAN_CURRENT_KEY: &str = "current";
+pub(crate) const TODOS_KEY: &str = "current";
+pub(crate) const RUNTIME_GOAL_KEY: &str = "goal";
+const DEFAULT_GOAL_ITERATIONS: u32 = 5;
+const MAX_GOAL_ITERATIONS: u32 = 50;
+const VERIFY_TIMEOUT_SECS: u64 = 600;
+const VERIFY_PREVIEW_CHARS: usize = 2_000;
+
+/// Kernel-intercepted V3 tool specs (deduplicated by name against V3-B Tier-0 specs).
+pub(crate) fn v3_kernel_tool_specs() -> Vec<CanonicalToolSpec> {
+    let step_schema = json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string" },
+            "title": { "type": "string" },
+            "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "skipped", "failed"] },
+            "detail": { "type": "string" }
+        },
+        "required": ["title"]
+    });
+    vec![
+        CanonicalToolSpec {
+            name: TOOL_PROPOSE_PLAN.into(),
+            description: "Plan mode: submit a structured implementation plan (markdown + ordered steps) for human review. Execution tools stay blocked until the human approves; approval switches the session to target_execution_mode.".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string" },
+                    "markdown": { "type": "string" },
+                    "steps": { "type": "array", "items": step_schema.clone() },
+                    "target_execution_mode": { "type": "string", "enum": ["ask", "auto_edit", "full_access"] }
+                },
+                "required": ["title", "markdown"]
+            }),
+            cache_control: None,
+        },
+        CanonicalToolSpec {
+            name: TOOL_TODO_WRITE.into(),
+            description: "Replace the live task checklist shown to the user (full list every call). Keep exactly one step in_progress while working; mark steps completed as soon as they are done.".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "steps": { "type": "array", "items": step_schema } },
+                "required": ["steps"]
+            }),
+            cache_control: None,
+        },
+    ]
+}
+
+/// Appends V3 kernel tools not already offered (by name).
+pub(crate) fn merge_v3_kernel_tools(tools: &mut Vec<CanonicalToolSpec>) {
+    for spec in v3_kernel_tool_specs() {
+        if !tools.iter().any(|t| t.name == spec.name) {
+            tools.push(spec);
+        }
+    }
+}
+
+pub(crate) fn is_v3_kernel_tool(name: &str) -> bool {
+    let bare = name.rsplit("__").next().unwrap_or(name);
+    bare == TOOL_PROPOSE_PLAN || bare == TOOL_TODO_WRITE
+}
+
+fn parse_step_status(raw: Option<&str>) -> TodoStepStatus {
+    match raw
+        .unwrap_or("pending")
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "in_progress" | "active" | "running" | "doing" => TodoStepStatus::InProgress,
+        "completed" | "complete" | "done" | "succeeded" => TodoStepStatus::Completed,
+        "skipped" | "cancelled" | "canceled" => TodoStepStatus::Skipped,
+        "failed" | "error" => TodoStepStatus::Failed,
+        _ => TodoStepStatus::Pending,
+    }
+}
+
+/// Lenient checklist parser (`steps` / `todos` / `items`; string or object entries).
+pub(crate) fn parse_todo_steps(args: &Value) -> Vec<TodoStepItem> {
+    let arr = args
+        .get("steps")
+        .or_else(|| args.get("todos"))
+        .or_else(|| args.get("items"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    arr.iter()
+        .enumerate()
+        .filter_map(|(i, v)| match v {
+            Value::String(s) if !s.trim().is_empty() => Some(TodoStepItem {
+                id: (i + 1).to_string(),
+                title: s.trim().to_string(),
+                status: TodoStepStatus::Pending,
+                detail: None,
+            }),
+            Value::Object(_) => {
+                let title = v
+                    .get("title")
+                    .or_else(|| v.get("content"))
+                    .or_else(|| v.get("text"))
+                    .and_then(Value::as_str)?
+                    .trim()
+                    .to_string();
+                if title.is_empty() {
+                    return None;
+                }
+                Some(TodoStepItem {
+                    id: v
+                        .get("id")
+                        .map(|id| match id {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        })
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| (i + 1).to_string()),
+                    title,
+                    status: parse_step_status(v.get("status").and_then(Value::as_str)),
+                    detail: v
+                        .get("detail")
+                        .or_else(|| v.get("description"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn parse_mode(raw: Option<&str>) -> Option<PermissionMode> {
+    serde_json::from_value(Value::String(raw?.trim().to_ascii_lowercase())).ok()
+}
+
+// ===========================================================================================
+// JSON Schema (structured output) validation
+// ===========================================================================================
+
+/// Extracts a JSON value from model output (raw, fenced, or embedded in prose).
+pub(crate) fn extract_json_value(text: &str) -> Option<Value> {
+    let t = text.trim();
+    if let Ok(v) = serde_json::from_str::<Value>(t) {
+        return Some(v);
+    }
+    if let Some(inner) = t
+        .strip_prefix("```json")
+        .or_else(|| t.strip_prefix("```"))
+        .and_then(|s| s.trim_end().strip_suffix("```"))
+        && let Ok(v) = serde_json::from_str::<Value>(inner.trim())
+    {
+        return Some(v);
+    }
+    for (open, close) in [('{', '}'), ('[', ']')] {
+        if let (Some(s), Some(e)) = (t.find(open), t.rfind(close))
+            && s < e
+            && let Ok(v) = serde_json::from_str::<Value>(&t[s..=e])
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn type_matches(v: &Value, ty: &str) -> bool {
+    match ty {
+        "object" => v.is_object(),
+        "array" => v.is_array(),
+        "string" => v.is_string(),
+        "integer" => v.is_i64() || v.is_u64(),
+        "number" => v.is_number(),
+        "boolean" => v.is_boolean(),
+        "null" => v.is_null(),
+        _ => true,
+    }
+}
+
+fn validate_at(v: &Value, schema: &Value, path: &str, errors: &mut Vec<String>) {
+    let Some(obj) = schema.as_object() else {
+        return;
+    };
+    if let Some(ty) = obj.get("type") {
+        let ok = match ty {
+            Value::String(t) => type_matches(v, t),
+            Value::Array(ts) => ts.iter().filter_map(Value::as_str).any(|t| type_matches(v, t)),
+            _ => true,
+        };
+        if !ok {
+            errors.push(format!("{path}: expected type {ty}, found {}", short_type(v)));
+            return;
+        }
+    }
+    if let Some(Value::Array(options)) = obj.get("enum")
+        && !options.contains(v)
+    {
+        errors.push(format!("{path}: value {v} not in enum {}", Value::Array(options.clone())));
+    }
+    if let Some(map) = v.as_object() {
+        if let Some(Value::Array(req)) = obj.get("required") {
+            for key in req.iter().filter_map(Value::as_str) {
+                if !map.contains_key(key) {
+                    errors.push(format!("{path}: missing required property `{key}`"));
+                }
+            }
+        }
+        if let Some(Value::Object(props)) = obj.get("properties") {
+            for (k, sub) in props {
+                if let Some(child) = map.get(k) {
+                    validate_at(child, sub, &format!("{path}.{k}"), errors);
+                }
+            }
+            if obj.get("additionalProperties") == Some(&Value::Bool(false)) {
+                for k in map.keys() {
+                    if !props.contains_key(k) {
+                        errors.push(format!("{path}: unexpected property `{k}`"));
+                    }
+                }
+            }
+        }
+    }
+    if let (Some(items), Some(arr)) = (obj.get("items"), v.as_array()) {
+        for (i, child) in arr.iter().enumerate() {
+            validate_at(child, items, &format!("{path}[{i}]"), errors);
+        }
+    }
+}
+
+fn short_type(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(n) if n.is_i64() || n.is_u64() => "integer",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// Validates model output text against a JSON Schema subset (type / required / properties /
+/// items / enum / additionalProperties=false). Returns the parsed value or the violations.
+pub(crate) fn validate_structured_output(text: &str, schema: &Value) -> Result<Value, Vec<String>> {
+    let Some(v) = extract_json_value(text) else {
+        return Err(vec!["output is not valid JSON".to_string()]);
+    };
+    let mut errors = Vec::new();
+    validate_at(&v, schema, "$", &mut errors);
+    if errors.is_empty() { Ok(v) } else { Err(errors) }
+}
+
+/// Runs a `/goal` verification command via `sh -c` in the workspace (bounded, kill-on-drop).
+pub(crate) async fn run_verification_command(cmd: &str, cwd: &Path) -> (bool, Option<i32>, String) {
+    let fut = tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg(cmd)
+        .current_dir(cwd)
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(Duration::from_secs(VERIFY_TIMEOUT_SECS), fut).await {
+        Ok(Ok(out)) => {
+            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if !stderr.trim().is_empty() {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&stderr);
+            }
+            (
+                out.status.success(),
+                out.status.code(),
+                bounded_preview(text.trim(), VERIFY_PREVIEW_CHARS),
+            )
+        }
+        Ok(Err(e)) => (false, None, format!("failed to spawn verification command: {e}")),
+        Err(_) => (
+            false,
+            None,
+            format!("verification command timed out after {VERIFY_TIMEOUT_SECS}s"),
+        ),
+    }
+}
+
+fn err(code: &str, message: impl Into<String>) -> ServerResponse {
+    ServerResponse::Error {
+        code: code.to_string(),
+        message: message.into(),
+    }
+}
+
+impl NexusEcosystemHub {
+    pub(crate) fn session_goal(&self, session_id: &SessionId) -> Option<GoalSpec> {
+        self.load_doc(SessionDocKind::RuntimeState, session_id, RUNTIME_GOAL_KEY)
+    }
+
+    pub(crate) async fn save_goal(&self, goal: &GoalSpec) -> bool {
+        self.save_doc(
+            SessionDocKind::RuntimeState,
+            &goal.session_id,
+            RUNTIME_GOAL_KEY,
+            goal,
+        )
+        .await
+    }
+
+    fn session_todos(&self, session_id: &SessionId) -> Vec<TodoStepItem> {
+        self.load_doc(SessionDocKind::Todos, session_id, TODOS_KEY)
+            .unwrap_or_default()
+    }
+
+    fn current_plan(&self, session_id: &SessionId) -> Option<PlanDraftRecord> {
+        self.load_doc(SessionDocKind::Plan, session_id, PLAN_CURRENT_KEY)
+    }
+
+    async fn store_plan(&self, plan: &PlanDraftRecord) {
+        self.save_doc(SessionDocKind::Plan, &plan.session_id, plan.plan_id.as_str(), plan)
+            .await;
+        self.save_doc(SessionDocKind::Plan, &plan.session_id, PLAN_CURRENT_KEY, plan)
+            .await;
+    }
+
+    /// Intercepts kernel-owned V3 tools (`propose_plan`, `todo_write`) inside the agent turn.
+    pub(crate) async fn execute_v3_kernel_tool(
+        &self,
+        exec: &ToolExecCtx,
+        call_id: &str,
+        name: &str,
+        arguments_json: &str,
+    ) -> (String, bool) {
+        let started = Instant::now();
+        let bare = name.rsplit("__").next().unwrap_or(name);
+        let args: Value = serde_json::from_str(arguments_json).unwrap_or_else(|_| json!({}));
+        let session_id = exec.summary.session_id.clone();
+        let (content, is_error) = match bare {
+            TOOL_PROPOSE_PLAN => {
+                let title = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Implementation plan")
+                    .to_string();
+                let markdown = args
+                    .get("markdown")
+                    .or_else(|| args.get("plan"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                if markdown.trim().is_empty() {
+                    (
+                        json!({ "ok": false, "error": "propose_plan requires non-empty `markdown`" })
+                            .to_string(),
+                        true,
+                    )
+                } else {
+                    let now = now_epoch_ms();
+                    let target = parse_mode(args.get("target_execution_mode").and_then(Value::as_str))
+                        .filter(|m| *m != PermissionMode::Plan)
+                        .unwrap_or(PermissionMode::AutoEdit);
+                    let plan = PlanDraftRecord {
+                        plan_id: PlanId::new(),
+                        session_id: session_id.clone(),
+                        title,
+                        markdown,
+                        steps: parse_todo_steps(&args),
+                        target_execution_mode: target,
+                        status: PlanStatus::AwaitingApproval,
+                        created_at_ms: now,
+                        updated_at_ms: now,
+                    };
+                    self.store_plan(&plan).await;
+                    let _ = exec
+                        .actor
+                        .commit_event(SemanticEventPayload::PlanProposed { plan: plan.clone() }, None)
+                        .await;
+                    (
+                        json!({
+                            "ok": true,
+                            "plan_id": plan.plan_id,
+                            "status": "awaiting_approval",
+                            "note": "Plan recorded and shown to the human for approval. Do not start editing until it is approved; summarize the plan and stop.",
+                        })
+                        .to_string(),
+                        false,
+                    )
+                }
+            }
+            _ => {
+                let steps = parse_todo_steps(&args);
+                if steps.is_empty() {
+                    (
+                        json!({ "ok": false, "error": "todo_write requires a non-empty `steps` array" })
+                            .to_string(),
+                        true,
+                    )
+                } else {
+                    self.save_doc(SessionDocKind::Todos, &session_id, TODOS_KEY, &steps)
+                        .await;
+                    let _ = exec
+                        .actor
+                        .commit_event(
+                            SemanticEventPayload::TodoChecklistUpdated {
+                                steps: steps.clone(),
+                            },
+                            None,
+                        )
+                        .await;
+                    let done = steps
+                        .iter()
+                        .filter(|s| s.status == TodoStepStatus::Completed)
+                        .count();
+                    (
+                        json!({ "ok": true, "steps": steps.len(), "completed": done }).to_string(),
+                        false,
+                    )
+                }
+            }
+        };
+        self.emit_tool_trace(
+            &exec.actor,
+            ToolCallTrace {
+                call_id: call_id.to_string(),
+                tool_name: name.to_string(),
+                summary: if bare == TOOL_PROPOSE_PLAN {
+                    "Propose plan".into()
+                } else {
+                    "Update checklist".into()
+                },
+                arguments_preview: Some(bounded_preview(arguments_json, 240)),
+                output_preview: Some(bounded_preview(&content, 400)),
+                status: if is_error {
+                    ToolCallStatus::Failed
+                } else {
+                    ToolCallStatus::Succeeded
+                },
+                duration_ms: Some(started.elapsed().as_millis() as u64),
+            },
+        )
+        .await;
+        (content, is_error)
+    }
+
+    /// Batches staged in the most recent turn that still has live (un-rolled-back) edits.
+    fn undo_candidates(
+        &self,
+        session_id: &SessionId,
+        target_ledger_seq: Option<u64>,
+    ) -> (u64, Vec<DiffBatchId>) {
+        let Some(storage) = self.storage.as_ref() else {
+            return (0, Vec::new());
+        };
+        let events = storage.load_events_after(session_id, 0).unwrap_or_default();
+        // (turn_prompt_seq, batches in commit order)
+        let mut turns: Vec<(u64, Vec<DiffBatchId>)> = Vec::new();
+        for ev in &events {
+            match &ev.payload {
+                SemanticEventPayload::UserPromptCommitted { .. } => {
+                    turns.push((ev.ledger_seq, Vec::new()));
+                }
+                SemanticEventPayload::StagedDiffBatch { batch } if batch.rollback_available => {
+                    if turns.is_empty() {
+                        turns.push((0, Vec::new()));
+                    }
+                    if let Some(last) = turns.last_mut()
+                        && !last.1.contains(&batch.batch_id)
+                    {
+                        last.1.push(batch.batch_id.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let live = |ids: &[DiffBatchId]| -> Vec<DiffBatchId> {
+            ids.iter()
+                .filter(|id| {
+                    storage
+                        .get_staged_diff_batch(id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|r| !r.rolled_back)
+                })
+                .cloned()
+                .collect()
+        };
+        if let Some(target) = target_ledger_seq {
+            let ids: Vec<DiffBatchId> = turns
+                .iter()
+                .filter(|(seq, _)| *seq > target)
+                .flat_map(|(_, ids)| live(ids))
+                .collect();
+            return (target, ids);
+        }
+        for (seq, ids) in turns.iter().rev() {
+            let l = live(ids);
+            if !l.is_empty() {
+                return (seq.saturating_sub(1), l);
+            }
+        }
+        let last_prompt = turns.last().map(|(s, _)| s.saturating_sub(1)).unwrap_or(0);
+        if let Ok(all_batches) = storage.list_staged_diff_batches(session_id) {
+            let fallback: Vec<DiffBatchId> = all_batches
+                .into_iter()
+                .filter(|b| b.rollback_available)
+                .map(|b| b.batch_id)
+                .collect();
+            if !fallback.is_empty() {
+                return (last_prompt, fallback);
+            }
+        }
+        (last_prompt, Vec::new())
+    }
+
+    pub(crate) async fn handle_v3_plan_request(
+        &self,
+        sessions: &SessionManager,
+        caller_origin: CallerOrigin,
+        client_label: &str,
+        req: &ClientRequest,
+    ) -> Option<ServerResponse> {
+        let resp = match req {
+            ClientRequest::GetSessionPlan { session_id } => {
+                if sessions.get_actor(session_id).is_err() {
+                    return Some(err("SESSION_NOT_FOUND", format!("session not found: {session_id}")));
+                }
+                let plan = self.current_plan(session_id);
+                let mut steps = self.session_todos(session_id);
+                if steps.is_empty()
+                    && let Some(p) = &plan
+                {
+                    steps = p.steps.clone();
+                }
+                ServerResponse::SessionPlanReport { plan, steps }
+            }
+            ClientRequest::ApprovePlan {
+                command_id,
+                session_id,
+                plan_id,
+                target_mode,
+            } => {
+                if !is_human_origin(caller_origin) {
+                    return Some(err(
+                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "'approve_plan' requires a verified human surface (CLI / Desktop)",
+                    ));
+                }
+                let Ok(actor) = sessions.get_actor(session_id) else {
+                    return Some(err("SESSION_NOT_FOUND", format!("session not found: {session_id}")));
+                };
+                let Some(storage) = self.storage.clone() else {
+                    return Some(err("ERR_STORAGE_UNAVAILABLE", "plans require SQLite storage"));
+                };
+                let Some(mut plan) =
+                    self.load_doc::<PlanDraftRecord>(SessionDocKind::Plan, session_id, plan_id.as_str())
+                else {
+                    return Some(err("ERR_PLAN_NOT_FOUND", format!("plan not found: {plan_id}")));
+                };
+                if !matches!(plan.status, PlanStatus::AwaitingApproval | PlanStatus::Draft) {
+                    return Some(err(
+                        "ERR_PLAN_NOT_PENDING",
+                        format!("plan {plan_id} is {:?}, not awaiting approval", plan.status),
+                    ));
+                }
+                let mode = target_mode
+                    .filter(|m| *m != PermissionMode::Plan)
+                    .unwrap_or(plan.target_execution_mode);
+                plan.status = PlanStatus::Approved;
+                plan.target_execution_mode = mode;
+                plan.updated_at_ms = now_epoch_ms();
+                self.store_plan(&plan).await;
+                if self.session_todos(session_id).is_empty() && !plan.steps.is_empty() {
+                    self.save_doc(SessionDocKind::Todos, session_id, TODOS_KEY, &plan.steps)
+                        .await;
+                }
+                let _ = actor
+                    .commit_event(
+                        SemanticEventPayload::PlanDecisionRecorded {
+                            plan_id: plan_id.clone(),
+                            status: PlanStatus::Approved,
+                            feedback: None,
+                        },
+                        None,
+                    )
+                    .await;
+                let mut meta = storage
+                    .get_session_meta(session_id)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| self.default_session_meta(session_id));
+                meta.permission_mode = mode;
+                if let Err(e) = storage.upsert_session_meta(&meta, now_epoch_ms()).await {
+                    return Some(err("ERR_STORAGE", e.to_string()));
+                }
+                match actor
+                    .commit_event(
+                        SemanticEventPayload::PermissionModeChanged {
+                            mode,
+                            changed_by: format!("{client_label} (plan approved)"),
+                        },
+                        None,
+                    )
+                    .await
+                {
+                    Ok(ev) => ServerResponse::CommandApplied {
+                        command_id: command_id.clone(),
+                        new_state_rev: ev.state_rev,
+                    },
+                    Err(e) => e.to_server_error_response(),
+                }
+            }
+            ClientRequest::RejectPlan {
+                command_id,
+                session_id,
+                plan_id,
+                feedback,
+            } => {
+                if !is_human_origin(caller_origin) {
+                    return Some(err(
+                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "'reject_plan' requires a verified human surface (CLI / Desktop)",
+                    ));
+                }
+                let Ok(actor) = sessions.get_actor(session_id) else {
+                    return Some(err("SESSION_NOT_FOUND", format!("session not found: {session_id}")));
+                };
+                let Some(mut plan) =
+                    self.load_doc::<PlanDraftRecord>(SessionDocKind::Plan, session_id, plan_id.as_str())
+                else {
+                    return Some(err("ERR_PLAN_NOT_FOUND", format!("plan not found: {plan_id}")));
+                };
+                plan.status = PlanStatus::Rejected;
+                plan.updated_at_ms = now_epoch_ms();
+                self.store_plan(&plan).await;
+                match actor
+                    .commit_event(
+                        SemanticEventPayload::PlanDecisionRecorded {
+                            plan_id: plan_id.clone(),
+                            status: PlanStatus::Rejected,
+                            feedback: Some(feedback.clone()).filter(|f| !f.trim().is_empty()),
+                        },
+                        None,
+                    )
+                    .await
+                {
+                    Ok(ev) => ServerResponse::CommandApplied {
+                        command_id: command_id.clone(),
+                        new_state_rev: ev.state_rev,
+                    },
+                    Err(e) => e.to_server_error_response(),
+                }
+            }
+            ClientRequest::SetSessionGoal {
+                session_id,
+                objective,
+                verification_command,
+                max_iterations,
+                ..
+            } => {
+                if !is_human_origin(caller_origin) {
+                    return Some(err(
+                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "'set_session_goal' runs verification commands and requires a verified human surface",
+                    ));
+                }
+                let Ok(actor) = sessions.get_actor(session_id) else {
+                    return Some(err("SESSION_NOT_FOUND", format!("session not found: {session_id}")));
+                };
+                if objective.trim().is_empty() {
+                    return Some(err("ERR_INVALID_GOAL", "objective must not be empty"));
+                }
+                let goal = GoalSpec {
+                    goal_id: GoalId::new(),
+                    session_id: session_id.clone(),
+                    objective: objective.trim().to_string(),
+                    verification_command: verification_command
+                        .clone()
+                        .filter(|c| !c.trim().is_empty()),
+                    max_iterations: if *max_iterations == 0 {
+                        DEFAULT_GOAL_ITERATIONS
+                    } else {
+                        (*max_iterations).min(MAX_GOAL_ITERATIONS)
+                    },
+                    current_iteration: 0,
+                    active: true,
+                    achieved: false,
+                    last_evidence: None,
+                };
+                if !self.save_goal(&goal).await {
+                    return Some(err("ERR_STORAGE", "failed to persist goal"));
+                }
+                let _ = actor
+                    .commit_event(
+                        SemanticEventPayload::GoalProgressUpdated { goal: goal.clone() },
+                        None,
+                    )
+                    .await;
+                ServerResponse::GoalStatusReport { goal: Some(goal) }
+            }
+            ClientRequest::StopSessionGoal { session_id, .. } => {
+                let Ok(actor) = sessions.get_actor(session_id) else {
+                    return Some(err("SESSION_NOT_FOUND", format!("session not found: {session_id}")));
+                };
+                let goal = match self.session_goal(session_id) {
+                    Some(mut g) => {
+                        if g.active {
+                            g.active = false;
+                            g.last_evidence = Some(format!("stopped by {client_label}"));
+                            self.save_goal(&g).await;
+                            let _ = actor
+                                .commit_event(
+                                    SemanticEventPayload::GoalProgressUpdated { goal: g.clone() },
+                                    None,
+                                )
+                                .await;
+                        }
+                        Some(g)
+                    }
+                    None => None,
+                };
+                ServerResponse::GoalStatusReport { goal }
+            }
+            ClientRequest::UndoLastTurn {
+                session_id,
+                target_ledger_seq,
+                scope,
+                ..
+            } => {
+                if !is_human_origin(caller_origin) {
+                    return Some(err(
+                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "'undo_last_turn' requires a verified human surface (CLI / Desktop)",
+                    ));
+                }
+                let Ok(actor) = sessions.get_actor(session_id) else {
+                    return Some(err("SESSION_NOT_FOUND", format!("session not found: {session_id}")));
+                };
+                let Some(storage) = self.storage.clone() else {
+                    return Some(err("ERR_STORAGE_UNAVAILABLE", "undo requires SQLite storage"));
+                };
+                if self.has_active_turn(session_id) {
+                    return Some(err(
+                        "ERR_TURN_ACTIVE",
+                        "cannot undo while a turn is running; cancel it first",
+                    ));
+                }
+                let (target, batches) = self.undo_candidates(session_id, *target_ledger_seq);
+                if batches.is_empty() && *scope == RewindScope::CodeOnly {
+                    return Some(err("ERR_NOTHING_TO_UNDO", "no staged file edits to undo"));
+                }
+                let mut restored: Vec<String> = Vec::new();
+                if *scope != RewindScope::ConversationOnly {
+                    // Newest first: each batch's pre-image is the previous batch's post-image.
+                    for batch_id in batches.iter().rev() {
+                        match self
+                            .rollback_diff_batch(sessions, &storage, session_id, batch_id)
+                            .await
+                        {
+                            ServerResponse::DiffBatchRolledBack { restored_files, .. } => {
+                                for f in restored_files {
+                                    if !restored.contains(&f) {
+                                        restored.push(f);
+                                    }
+                                }
+                            }
+                            other => return Some(other),
+                        }
+                    }
+                }
+                let _ = actor
+                    .commit_event(
+                        SemanticEventPayload::TurnRewound {
+                            target_ledger_seq: target,
+                            scope: *scope,
+                            restored_files: restored.clone(),
+                        },
+                        None,
+                    )
+                    .await;
+                ServerResponse::TurnRewoundReport {
+                    target_ledger_seq: target,
+                    scope: *scope,
+                    restored_files: restored,
+                }
+            }
+            _ => return None,
+        };
+        Some(resp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn todo_parser_is_lenient() {
+        let steps = parse_todo_steps(&json!({
+            "steps": [
+                {"id": "1", "title": "Write red tests", "status": "completed"},
+                {"id": 2, "content": "Implement", "status": "in-progress"},
+                "plain string step",
+                {"status": "pending"}
+            ]
+        }));
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].status, TodoStepStatus::Completed);
+        assert_eq!(steps[1].id, "2");
+        assert_eq!(steps[1].status, TodoStepStatus::InProgress);
+        assert_eq!(steps[2].title, "plain string step");
+    }
+
+    #[test]
+    fn structured_output_validation() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "verdict": { "type": "string", "enum": ["pass", "fail"] },
+                "score": { "type": "integer" },
+                "tags": { "type": "array", "items": { "type": "string" } }
+            },
+            "required": ["verdict", "score"]
+        });
+        assert!(validate_structured_output("not valid json", &schema).is_err());
+        let ok = validate_structured_output("```json\n{\"verdict\":\"pass\",\"score\":98}\n```", &schema)
+            .unwrap();
+        assert_eq!(ok["score"], 98);
+        let errs = validate_structured_output(r#"{"verdict":"maybe","score":1.5,"tags":[1]}"#, &schema)
+            .unwrap_err();
+        assert_eq!(errs.len(), 3, "{errs:?}");
+        assert!(validate_structured_output(r#"Here: {"verdict":"fail","score":3} done"#, &schema).is_ok());
+        let missing = validate_structured_output(r#"{"verdict":"pass"}"#, &schema).unwrap_err();
+        assert!(missing[0].contains("score"));
+    }
+
+    #[test]
+    fn kernel_tool_merge_is_deduplicated() {
+        let mut tools = v3_kernel_tool_specs();
+        merge_v3_kernel_tools(&mut tools);
+        assert_eq!(tools.len(), 2);
+        assert!(is_v3_kernel_tool("todo_write"));
+        assert!(is_v3_kernel_tool("mcp__nexus-kernel__propose_plan"));
+        assert!(!is_v3_kernel_tool("fs_read"));
+    }
+
+    #[tokio::test]
+    async fn verification_command_reports_exit_status() {
+        let dir = std::env::temp_dir();
+        let (ok, code, _) = run_verification_command("true", &dir).await;
+        assert!(ok);
+        assert_eq!(code, Some(0));
+        let (ok, code, out) = run_verification_command("echo boom >&2; exit 3", &dir).await;
+        assert!(!ok);
+        assert_eq!(code, Some(3));
+        assert!(out.contains("boom"));
+    }
+
+    #[tokio::test]
+    async fn goal_loop_iterates_with_fs_edit_cas_and_undo_restores_exact_bytes() {
+        use crate::{DaemonConfig, NexusDaemon};
+        use async_trait::async_trait;
+        use futures_util::stream;
+        use nexus_providers::{
+            CanonicalRequest, CanonicalStreamChunk, FinishReason, ModelProvider, ProviderError,
+            ProviderLocality, ProviderStream, ProviderTrack,
+        };
+        use nexus_types::{CommandId, ModelRole, ProjectId};
+        use nexus_vault::InMemoryKeyProvider;
+        use parking_lot::Mutex;
+        use std::collections::VecDeque;
+        use std::sync::Arc;
+        use tempfile::TempDir;
+
+        enum Step {
+            Tool(String, Value),
+            Text(String),
+        }
+        struct ScriptProvider(Mutex<VecDeque<Step>>);
+        #[async_trait]
+        impl ModelProvider for ScriptProvider {
+            fn id(&self) -> &str {
+                "auto/deepseek-v4-pro"
+            }
+            fn model_id(&self) -> &str {
+                "auto/deepseek-v4-pro"
+            }
+            fn model_family(&self) -> &str {
+                "deepseek"
+            }
+            fn track(&self) -> ProviderTrack {
+                ProviderTrack::TrackADirectHttp
+            }
+            fn locality(&self) -> ProviderLocality {
+                ProviderLocality::RemoteCloud
+            }
+            async fn stream_completion(
+                &self,
+                _req: CanonicalRequest,
+            ) -> Result<ProviderStream, ProviderError> {
+                let step = self
+                    .0
+                    .lock()
+                    .pop_front()
+                    .unwrap_or_else(|| Step::Text("done".into()));
+                match step {
+                    Step::Text(t) => Ok(Box::pin(stream::iter(vec![
+                        Ok(CanonicalStreamChunk::TextDelta { index: 0, text: t }),
+                        Ok(CanonicalStreamChunk::Finish {
+                            reason: FinishReason::Stop,
+                        }),
+                    ]))),
+                    Step::Tool(name, args) => {
+                        let cid = format!("call_{}", ulid::Ulid::new());
+                        Ok(Box::pin(stream::iter(vec![
+                            Ok(CanonicalStreamChunk::ToolCallStart {
+                                index: 0,
+                                call_id: cid.clone(),
+                                name,
+                            }),
+                            Ok(CanonicalStreamChunk::ToolCallArgumentsDelta {
+                                index: 0,
+                                call_id: Some(cid),
+                                arguments_delta: args.to_string(),
+                            }),
+                            Ok(CanonicalStreamChunk::Finish {
+                                reason: FinishReason::ToolCalls,
+                            }),
+                        ])))
+                    }
+                }
+            }
+            async fn health_probe(&self) -> Result<(), ProviderError> {
+                Ok(())
+            }
+        }
+
+        let sock = TempDir::new_in("/tmp").unwrap();
+        let data = TempDir::new().unwrap();
+        let ws = TempDir::new().unwrap();
+        let target = ws.path().join("goal_target.txt");
+        let v0 = b"INITIAL_V0\n";
+        let v1 = b"ATTEMPT_1\n";
+        std::fs::write(&target, v0).unwrap();
+        let h0 = blake3::hash(v0).to_hex().to_string();
+        let h1 = blake3::hash(v1).to_hex().to_string();
+
+        let daemon = NexusDaemon::boot(
+            DaemonConfig::new(data.path(), sock.path()),
+            Arc::new(InMemoryKeyProvider::new()),
+            None,
+        )
+        .await
+        .unwrap();
+        daemon.ecosystem().set_env_secret_fallback(false);
+
+        let provider: Arc<dyn ModelProvider> = Arc::new(ScriptProvider(Mutex::new(VecDeque::from(
+            vec![
+                Step::Tool(
+                    "fs_edit_cas".into(),
+                    json!({
+                        "mutations": [{
+                            "kind": "replace_full",
+                            "path": "goal_target.txt",
+                            "expected_blake3": h0,
+                            "content": "ATTEMPT_1\n"
+                        }]
+                    }),
+                ),
+                Step::Text("First attempt written.".into()),
+                Step::Tool(
+                    "fs_edit_cas".into(),
+                    json!({
+                        "mutations": [{
+                            "kind": "replace_full",
+                            "path": "goal_target.txt",
+                            "expected_blake3": h1,
+                            "content": "GOAL_ACHIEVED\n"
+                        }]
+                    }),
+                ),
+                Step::Text("Goal achieved!".into()),
+            ],
+        ))));
+        daemon
+            .ecosystem()
+            .install_manual_role_pools(vec![(ModelRole::SessionPrimary, vec![provider])]);
+
+        let proj_id = match daemon
+            .ecosystem()
+            .handle_client_request(
+                daemon.sessions(),
+                CallerOrigin::VerifiedHumanSurface,
+                "unit",
+                None,
+                &ClientRequest::RegisterProject {
+                    command_id: CommandId::new(),
+                    name: "goal-ws".into(),
+                    root_path: ws.path().to_string_lossy().into_owned(),
+                },
+            )
+            .await
+            .unwrap()
+        {
+            ServerResponse::ProjectRegistered { project } => project.project_id,
+            other => panic!("RegisterProject failed: {other:?}"),
+        };
+
+        let summary = match daemon
+            .sessions()
+            .handle_client_request(
+                CallerOrigin::VerifiedHumanSurface,
+                std::process::id(),
+                "unit",
+                ClientRequest::CreateSession {
+                    command_id: CommandId::new(),
+                    project_id: ProjectId(proj_id.0),
+                    title: "Goal+Undo".into(),
+                },
+            )
+            .await
+        {
+            ServerResponse::SessionCreated { summary } => summary,
+            other => panic!("CreateSession failed: {other:?}"),
+        };
+        let sid = summary.session_id.clone();
+
+        let _ = daemon
+            .ecosystem()
+            .handle_client_request(
+                daemon.sessions(),
+                CallerOrigin::VerifiedHumanSurface,
+                "unit",
+                None,
+                &ClientRequest::SetSessionPermissionMode {
+                    command_id: CommandId::new(),
+                    session_id: sid.clone(),
+                    mode: PermissionMode::AutoEdit,
+                },
+            )
+            .await;
+
+        let verify_cmd = format!("grep -q GOAL_ACHIEVED '{}'", target.display());
+        let g = daemon
+            .ecosystem()
+            .handle_client_request(
+                daemon.sessions(),
+                CallerOrigin::VerifiedHumanSurface,
+                "unit",
+                None,
+                &ClientRequest::SetSessionGoal {
+                    command_id: CommandId::new(),
+                    session_id: sid.clone(),
+                    objective: "Write GOAL_ACHIEVED".into(),
+                    verification_command: Some(verify_cmd),
+                    max_iterations: 4,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(g, ServerResponse::GoalStatusReport { .. }));
+
+        let mut rx = daemon.sessions().subscribe_all_semantic_events();
+        let rev = daemon
+            .sessions()
+            .get_actor(&sid)
+            .unwrap()
+            .summary()
+            .await
+            .unwrap()
+            .state_rev;
+        let _ = daemon
+            .sessions()
+            .handle_client_request(
+                CallerOrigin::VerifiedHumanSurface,
+                std::process::id(),
+                "unit",
+                ClientRequest::SubmitPrompt {
+                    command_id: CommandId::new(),
+                    session_id: sid.clone(),
+                    expected_state_rev: rev,
+                    prompt: "Achieve goal".into(),
+                },
+            )
+            .await;
+        daemon.ecosystem().spawn_turn_execution(
+            daemon.sessions().clone(),
+            daemon.memory().clone(),
+            sid.clone(),
+            "Achieve goal".into(),
+        );
+
+        let mut achieved = false;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while let Ok(ev) = rx.recv().await {
+                if ev.session_id != sid {
+                    continue;
+                }
+                if let SemanticEventPayload::GoalProgressUpdated { goal } = &ev.payload
+                    && goal.achieved
+                {
+                    achieved = true;
+                }
+                if matches!(ev.payload, SemanticEventPayload::TurnCompleted { .. }) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("goal turn timed out");
+        assert!(achieved, "goal must succeed on iteration 2");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "GOAL_ACHIEVED\n");
+
+        let undo = daemon
+            .ecosystem()
+            .handle_client_request(
+                daemon.sessions(),
+                CallerOrigin::VerifiedHumanSurface,
+                "unit",
+                None,
+                &ClientRequest::UndoLastTurn {
+                    command_id: CommandId::new(),
+                    session_id: sid.clone(),
+                    target_ledger_seq: None,
+                    scope: RewindScope::CodeAndConversation,
+                },
+            )
+            .await
+            .unwrap();
+        match undo {
+            ServerResponse::TurnRewoundReport { restored_files, .. } => {
+                assert!(!restored_files.is_empty());
+            }
+            other => panic!("expected TurnRewoundReport, got {other:?}"),
+        }
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "INITIAL_V0\n");
+    }
+}

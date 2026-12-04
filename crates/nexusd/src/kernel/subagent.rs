@@ -106,13 +106,38 @@ impl NexusEcosystemHub {
                 .await;
         }
 
-        let res = self
+        // Tracked + cooperatively cancellable (`ListSubAgents` / `MessageSubAgent` / `KillSubAgent`).
+        let cancel = self.register_subagent_run(&req);
+        let dispatch = self
             .kernel
             .subagents
             .dispatch(caller_depth, req, &storage, |r| {
                 self.subagent_executor(sessions, r)
-            })
-            .await;
+            });
+        let res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(GraphError::JoinFailure(
+                "SubAgent cancelled by KillSubAgent".into(),
+            )),
+            r = dispatch => r,
+        };
+        match &res {
+            Ok(r) => self.finish_subagent_run(
+                &run_id,
+                if r.succeeded { "completed" } else { "failed" },
+                Some(
+                    r.structured_output
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| r.structured_output.to_string()),
+                ),
+            ),
+            Err(e) if cancel.is_cancelled() => {
+                self.finish_subagent_run(&run_id, "cancelled", Some(e.to_string()))
+            }
+            Err(e) => self.finish_subagent_run(&run_id, "failed", Some(e.to_string())),
+        }
         {
             let mut guard = self.kernel.active_subagents.lock();
             if let Some(runs) = guard.get_mut(&parent_id) {
@@ -256,6 +281,11 @@ impl NexusEcosystemHub {
         let mut succeeded = false;
 
         for step in 0..SUBAGENT_MAX_STEPS {
+            for follow_up in self.drain_subagent_inbox(&req.run_id) {
+                messages.push(CanonicalMessageIR::user_text(format!(
+                    "[Follow-up instruction from the parent session]\n{follow_up}"
+                )));
+            }
             let creq = CanonicalRequest {
                 session_id: Some(req.parent_session_id.clone()),
                 project_id: Some(summary.project_id.clone()),

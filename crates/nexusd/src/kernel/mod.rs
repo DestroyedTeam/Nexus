@@ -6,12 +6,22 @@
 //! - `tools`: four-mode permission gate, approvals + `ApproveForSession` cache, staged 2PC diff
 //!   batches, `ask_user_question`, and `ToolCallObserved` traces
 //! - `subagent`: `CleanRoomSubAgentScheduler` executor backed by the persistent router
+//! - `v3_control`: V3 active-turn registry (`CancelTurn`), steering inbox, durable FIFO prompt
+//!   queue, `SubmitPromptRich`
+//! - `v3_context`: layered instructions, weighted annotations, 7-bucket context budget, cost,
+//!   3-stage sliding window / compaction, cross-family model switch, `/btw`
+//! - `v3_plan`: Plan mode, `todo_write`, `/goal` loop contract, `/undo`, `output_schema`
+//! - `v3_session`: FTS5 session search / rename / export and async SubAgent management
 
 pub(crate) mod router;
 pub(crate) mod rpc;
 pub(crate) mod subagent;
 pub(crate) mod tools;
 pub(crate) mod turn;
+pub(crate) mod v3_context;
+pub(crate) mod v3_control;
+pub(crate) mod v3_plan;
+pub(crate) mod v3_session;
 
 use nexus_graph::CleanRoomSubAgentScheduler;
 use nexus_policy::SessionApprovalCache;
@@ -43,6 +53,8 @@ pub(crate) struct KernelRuntime {
     pub approval_grants: Mutex<HashMap<SessionId, SessionApprovalCache>>,
     /// Live SubAgent runs per parent session (surfaced via `SessionOrganizationMeta`).
     pub active_subagents: Mutex<HashMap<SessionId, Vec<SubAgentRunId>>>,
+    /// V3 mid-turn control, prompt queue, context accounting and tracked SubAgent state.
+    pub v3: v3_control::V3Runtime,
 }
 
 impl KernelRuntime {
@@ -58,6 +70,7 @@ impl KernelRuntime {
             pending_questions: Mutex::new(HashMap::new()),
             approval_grants: Mutex::new(HashMap::new()),
             active_subagents: Mutex::new(HashMap::new()),
+            v3: v3_control::V3Runtime::default(),
         }
     }
 }

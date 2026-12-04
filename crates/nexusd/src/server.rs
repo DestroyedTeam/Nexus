@@ -486,14 +486,34 @@ async fn serve_connection(
                     }
                     _ => None,
                 };
-                let submitted_turn = match &req {
+                let mut submitted_turn = match &req {
                     ClientRequest::SubmitPrompt {
                         session_id, prompt, ..
                     } => Some((session_id.clone(), prompt.clone())),
                     _ => None,
                 };
 
-                let resp = if let Some(eco_resp) = ecosystem
+                // V3 serialization: a plain SubmitPrompt arriving while a turn is active is
+                // enqueued FIFO (auto-drained when the turn ends) instead of racing a second
+                // concurrent `execute_turn` on the same session ledger.
+                let auto_queued = match &req {
+                    ClientRequest::SubmitPrompt {
+                        command_id,
+                        session_id,
+                        prompt,
+                        ..
+                    } if effective_origin != nexus_types::CallerOrigin::Untrusted => {
+                        ecosystem
+                            .auto_queue_submit_if_busy(&sessions, session_id, command_id, prompt)
+                            .await
+                    }
+                    _ => None,
+                };
+
+                let resp = if let Some(queued) = auto_queued {
+                    submitted_turn = None;
+                    queued
+                } else if let Some(eco_resp) = ecosystem
                     .handle_client_request(
                         &sessions,
                         effective_origin,

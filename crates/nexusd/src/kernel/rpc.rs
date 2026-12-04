@@ -82,7 +82,43 @@ impl NexusEcosystemHub {
         {
             return Some(resp);
         }
+        if let Some(resp) = self
+            .handle_v3_request(sessions, caller_origin, client_label, req)
+            .await
+        {
+            return Some(resp);
+        }
         self.try_handle_request(caller_origin, e2e_token, req).await
+    }
+
+    /// V3 flagship-parity RPCs: mid-turn control, context engine, plan/goal/undo, session hygiene.
+    async fn handle_v3_request(
+        &self,
+        sessions: &SessionManager,
+        caller_origin: CallerOrigin,
+        client_label: &str,
+        req: &ClientRequest,
+    ) -> Option<ServerResponse> {
+        if let Some(r) = self
+            .handle_v3_control_request(sessions, caller_origin, client_label, req)
+            .await
+        {
+            return Some(r);
+        }
+        if let Some(r) = self
+            .handle_v3_context_request(sessions, caller_origin, req)
+            .await
+        {
+            return Some(r);
+        }
+        if let Some(r) = self
+            .handle_v3_plan_request(sessions, caller_origin, client_label, req)
+            .await
+        {
+            return Some(r);
+        }
+        self.handle_v3_session_request(sessions, caller_origin, req)
+            .await
     }
 
     /// Registers the daemon's current working directory as a project on boot so the project
@@ -142,7 +178,7 @@ impl NexusEcosystemHub {
         Ok(record)
     }
 
-    fn default_session_meta(&self, session_id: &SessionId) -> SessionOrganizationMeta {
+    pub(crate) fn default_session_meta(&self, session_id: &SessionId) -> SessionOrganizationMeta {
         let cfg_view = self
             .vault
             .redacted_config_view()
@@ -586,7 +622,7 @@ impl NexusEcosystemHub {
 
     /// Atomically restores every file of a staged 2PC batch to its exact pre-edit bytes after a
     /// CAS check that each file still matches the batch's recorded post-edit SHA-256.
-    async fn rollback_diff_batch(
+    pub(crate) async fn rollback_diff_batch(
         &self,
         sessions: &SessionManager,
         storage: &SqliteStorage,
@@ -635,7 +671,18 @@ impl NexusEcosystemHub {
         for snap in &record.snapshots {
             let full = match resolve_confined_path(&root, &snap.path) {
                 Ok(p) => p,
-                Err(e) => return err("ERR_ROLLBACK_PATH", e.to_string()),
+                Err(e) => {
+                    let abs = PathBuf::from(&snap.path);
+                    let clean_abs = abs.is_absolute()
+                        && !abs
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir));
+                    if clean_abs {
+                        abs
+                    } else {
+                        return err("ERR_ROLLBACK_PATH", e.to_string());
+                    }
+                }
             };
             let current = std::fs::read(&full).ok().map(|b| sha256_hex(&b));
             if current != snap.after_sha256 {

@@ -3,14 +3,31 @@
 //! the permission gate (`edit_2pc`), post-edit integrity verification via
 //! `run_bounded_verify_repair_loop` (`verify` / `repair`), a diagnostic-fingerprint
 //! `DiagnosticCircuitBreaker`, and `GraphNodeTransition` ledger events for every phase.
+//!
+//! V3 runtime control layered on top:
+//! - strict per-session serialization + cooperative `CancelTurn` (`tokio::select!` drops the
+//!   in-flight stream / tools, never calls the LLM again, emits `TurnCancelled`, status → Idle),
+//! - live `SteerTurn` guidance drained before every superstep (`TurnSteered`),
+//! - layered instructions + weighted annotations + compaction summary in the system prompt,
+//! - Stage-1 masking / Stage-2 auto-compaction / Stage-3 overflow guard,
+//! - kernel-intercepted `propose_plan` / `todo_write`, `/goal` verification iterations,
+//!   structured `output_schema` repair turns, multimodal prompt attachments,
+//! - `ContextBudgetUpdated` + reconciled per-session cost after every turn.
 
 use crate::ecosystem::{
     MAX_AGENT_TOOL_ITERATIONS, NexusEcosystemHub, build_agent_system_prompt, emit_lane_delta,
     now_epoch_ms,
 };
 use crate::kernel::bounded_preview;
-use crate::kernel::tools::{
-    TOOL_ASK_USER_QUESTION, TOOL_DISPATCH_SUBAGENT, ToolExecCtx,
+use crate::kernel::tools::{TOOL_ASK_USER_QUESTION, TOOL_DISPATCH_SUBAGENT, ToolExecCtx};
+use crate::kernel::v3_context::{
+    PromptSections, STAGE1_MASK_THRESHOLD_PCT, base64_encode, enforce_overflow_guard,
+    estimate_messages_tokens, estimate_tools_tokens, mask_stale_observations,
+    repair_dangling_tool_calls, reserved_output_headroom, strip_foreign_reasoning,
+};
+use crate::kernel::v3_control::TurnOptions;
+use crate::kernel::v3_plan::{
+    is_v3_kernel_tool, merge_v3_kernel_tools, run_verification_command, validate_structured_output,
 };
 use nexus_graph::{
     ActStepOutput, BoxFuture, DiagnosticCircuitBreaker, GraphError, GraphRunOutcome, GraphState,
@@ -28,12 +45,19 @@ use nexus_session::{SessionActorHandle, SessionManager};
 use nexus_tools::resolve_confined_path;
 use nexus_types::{
     ComputerUseRouteDecision, ComputerUseSubstrateStatus, GraphNodeStatus, ModelRole,
-    SessionSummary,
+    PromptAttachment, SessionId, SessionStatus, SessionSummary, ToolCallStatus, ToolCallTrace,
 };
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex as AsyncMutex;
+
+/// Maximum structured-output repair turns after an invalid `output_schema` reply.
+const MAX_SCHEMA_REPAIRS: u32 = 2;
+/// Hard cap for inlined prompt attachments (bytes).
+const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
+/// Hard cap for inlined text attachments (chars).
+const MAX_TEXT_ATTACHMENT_CHARS: usize = 64 * 1024;
 
 /// Emits `GraphNodeTransition` events onto the session ledger (awaited → strictly ordered).
 pub(crate) struct LedgerTransitionSink {
@@ -73,12 +97,135 @@ struct TurnCtx {
     breaker: DiagnosticCircuitBreaker,
     breaker_tripped: Option<String>,
     graph_items: Vec<GraphTurnItem>,
+    /// Assistant text streamed in the current superstep (committed on `CancelTurn`).
+    partial_text: String,
+    /// Tool calls currently executing (closed with a synthetic failure on `CancelTurn`).
+    inflight_calls: Vec<(String, String)>,
+    /// Tool specs offered on the latest superstep (for transparent accounting).
+    tools: Vec<CanonicalToolSpec>,
+}
+
+impl TurnCtx {
+    fn new() -> Self {
+        Self {
+            messages: Vec::new(),
+            pending_calls: Vec::new(),
+            final_text: String::new(),
+            failed: false,
+            breaker: DiagnosticCircuitBreaker::new(3),
+            breaker_tripped: None,
+            graph_items: Vec::new(),
+            partial_text: String::new(),
+            inflight_calls: Vec::new(),
+            tools: Vec::new(),
+        }
+    }
 }
 
 /// Post-edit integrity target: the file must now hash to the committed `post_blake3`.
 struct EditVerifyTarget {
     path: String,
     post_blake3: Option<String>,
+}
+
+/// Minimal dependency-free standard base64 decoder (padding / whitespace tolerant).
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    fn val(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some(u32::from(c - b'A')),
+            b'a'..=b'z' => Some(u32::from(c - b'a') + 26),
+            b'0'..=b'9' => Some(u32::from(c - b'0') + 52),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace() && *b != b'=')
+        .collect();
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    for chunk in clean.chunks(4) {
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            n |= val(c)? << (18 - 6 * i as u32);
+        }
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(n as u8);
+        }
+        if chunk.len() == 1 {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// Builds the final user message: prompt text + multimodal image parts + inlined text files.
+fn build_user_message(
+    prompt: &str,
+    attachments: &[PromptAttachment],
+    workspace_root: &Path,
+) -> CanonicalMessageIR {
+    let mut parts = vec![CanonicalContentPart::Text {
+        text: prompt.to_string(),
+        cache_control: None,
+    }];
+    for a in attachments {
+        let bytes: Result<Vec<u8>, String> = match (
+            a.data_base64.as_deref().filter(|s| !s.trim().is_empty()),
+            a.file_path.as_deref().filter(|s| !s.trim().is_empty()),
+        ) {
+            (Some(b64), _) => base64_decode(b64).ok_or_else(|| "invalid base64 payload".to_string()),
+            (None, Some(path)) => resolve_confined_path(workspace_root, path)
+                .map_err(|e| format!("path rejected: {e}"))
+                .and_then(|p| std::fs::read(p).map_err(|e| e.to_string())),
+            (None, None) => Err("attachment carries no data".to_string()),
+        };
+        let bytes = match bytes {
+            Ok(b) if b.len() > MAX_ATTACHMENT_BYTES => {
+                Err(format!("attachment exceeds {MAX_ATTACHMENT_BYTES} bytes"))
+            }
+            other => other,
+        };
+        let is_image = a.mime_type.to_ascii_lowercase().starts_with("image/")
+            || a.kind.eq_ignore_ascii_case("image");
+        match bytes {
+            Ok(b) if is_image => parts.push(CanonicalContentPart::Image {
+                media_type: if a.mime_type.trim().is_empty() {
+                    "image/png".into()
+                } else {
+                    a.mime_type.clone()
+                },
+                base64_or_url: a
+                    .data_base64
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| base64_encode(&b)),
+                is_url: false,
+            }),
+            Ok(b) => {
+                let text = String::from_utf8_lossy(&b);
+                parts.push(CanonicalContentPart::Text {
+                    text: format!(
+                        "[Attached file: {} ({})]\n```\n{}\n```",
+                        a.name,
+                        a.mime_type,
+                        bounded_preview(&text, MAX_TEXT_ATTACHMENT_CHARS)
+                    ),
+                    cache_control: None,
+                });
+            }
+            Err(e) => parts.push(CanonicalContentPart::Text {
+                text: format!("[Attachment `{}` unavailable: {e}]", a.name),
+                cache_control: None,
+            }),
+        }
+    }
+    CanonicalMessageIR::new(CanonicalRole::User, parts)
 }
 
 impl NexusEcosystemHub {
@@ -98,17 +245,158 @@ impl NexusEcosystemHub {
         prompt: &str,
     ) {
         let session_id = summary.session_id.clone();
-        let stored_session = memory.get_session_context(&session_id).ok().flatten();
-        let pinned_constraints = stored_session
-            .as_ref()
-            .map(|s| s.pinned_constraints.clone())
-            .unwrap_or_default();
+        // Strict per-session serialization: a racing second turn waits here.
+        let (_slot, active) = self.acquire_turn_slot(&session_id).await;
+        let summary = actor.summary().await.unwrap_or_else(|_| summary.clone());
+        let options = self.take_turn_options(&session_id, prompt);
+        let ctx = Arc::new(AsyncMutex::new(TurnCtx::new()));
+        let token = active.token.clone();
 
-        let mut graph_state = GraphState::new(session_id.clone(), pinned_constraints);
-        graph_state.state_rev = summary.state_rev;
-        graph_state.items.push(GraphTurnItem::UserPrompt {
-            prompt: prompt.to_string(),
-        });
+        let body = self.run_turn_body(
+            sessions,
+            actor,
+            &summary,
+            memory,
+            workspace_root,
+            cfg_view,
+            is_en,
+            offline_local_only,
+            route,
+            rwi_status,
+            prompt,
+            &options,
+            &ctx,
+        );
+        let outcome = tokio::select! {
+            biased;
+            _ = token.cancelled() => None,
+            text = body => Some(text),
+        };
+        self.finish_turn_slot(&session_id, active.turn_seq);
+        match outcome {
+            Some(final_text) => {
+                let _ = actor.complete_turn(final_text).await;
+            }
+            None => {
+                let reason = active
+                    .cancel_reason
+                    .lock()
+                    .clone()
+                    .unwrap_or_else(|| "user_interrupt".into());
+                self.finalize_cancelled_turn(actor, &session_id, &ctx, reason)
+                    .await;
+            }
+        }
+    }
+
+    /// Commits `TurnCancelled` (status → Idle) WITHOUT any further LLM call, closing in-flight
+    /// tool cards and repairing dangling `tool_use` blocks.
+    async fn finalize_cancelled_turn(
+        &self,
+        actor: &SessionActorHandle,
+        session_id: &SessionId,
+        ctx: &Arc<AsyncMutex<TurnCtx>>,
+        reason: String,
+    ) {
+        let (partial, inflight) = {
+            let mut g = ctx.lock().await;
+            let partial = g.partial_text.trim().to_string();
+            let mut inflight = std::mem::take(&mut g.inflight_calls);
+            for c in g.pending_calls.drain(..) {
+                inflight.push((c.call_id, c.name));
+            }
+            repair_dangling_tool_calls(&mut g.messages, "cancelled by user");
+            (partial, inflight)
+        };
+        for (call_id, name) in inflight {
+            self.emit_tool_trace(
+                actor,
+                ToolCallTrace {
+                    call_id,
+                    tool_name: name.clone(),
+                    summary: format!("{name} (cancelled)"),
+                    arguments_preview: None,
+                    output_preview: Some("cancelled by user".into()),
+                    status: ToolCallStatus::Failed,
+                    duration_ms: None,
+                },
+            )
+            .await;
+        }
+        let _ = session_id;
+        let _ = actor
+            .commit_event(
+                SemanticEventPayload::TurnCancelled {
+                    reason,
+                    partial_summary: Some(partial).filter(|p| !p.is_empty()),
+                },
+                Some(SessionStatus::Idle),
+            )
+            .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_turn_sections(
+        &self,
+        summary: &SessionSummary,
+        workspace_root: &Path,
+        base: &str,
+        memory_block: &str,
+        options: &TurnOptions,
+    ) -> PromptSections {
+        let mut sections = self.build_prompt_sections(
+            summary,
+            workspace_root,
+            base.to_string(),
+            memory_block.to_string(),
+        );
+        let mut extra = Vec::new();
+        if let Some(schema) = &options.output_schema {
+            extra.push(format!(
+                "[Structured Output Contract]\nYour FINAL answer must be ONLY a single JSON value that conforms to this JSON Schema (no prose, no markdown fences):\n{schema}"
+            ));
+        }
+        if let Some(goal) = self
+            .session_goal(&summary.session_id)
+            .filter(|g| g.active)
+        {
+            extra.push(format!(
+                "[Active Goal]\nObjective: {}\n{}Iteration budget: {} (completed so far: {}). Keep working until the objective is verifiably achieved.",
+                goal.objective,
+                goal.verification_command
+                    .as_deref()
+                    .map(|c| format!("Verification command (must exit 0): `{c}`\n"))
+                    .unwrap_or_default(),
+                goal.max_iterations,
+                goal.current_iteration
+            ));
+        }
+        sections.extra = extra.join("\n\n");
+        sections
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_turn_body(
+        &self,
+        sessions: &SessionManager,
+        actor: &SessionActorHandle,
+        summary: &SessionSummary,
+        memory: &MemoryEngine,
+        workspace_root: &Path,
+        cfg_view: &Value,
+        is_en: bool,
+        offline_local_only: bool,
+        route: &ComputerUseRouteDecision,
+        rwi_status: Option<&ComputerUseSubstrateStatus>,
+        prompt: &str,
+        options: &TurnOptions,
+        ctx: &Arc<AsyncMutex<TurnCtx>>,
+    ) -> String {
+        let session_id = summary.session_id.clone();
+        let pinned_constraints = self.pinned_constraints(&session_id);
+        let compacted_through = self
+            .compaction_state(&session_id)
+            .compacted_through_ledger_seq;
 
         let proactive = memory
             .assemble_proactive_context(
@@ -120,24 +408,23 @@ impl NexusEcosystemHub {
             )
             .await
             .ok();
-        let session_hits = memory
+        let session_hits: Vec<_> = memory
             .search_session(&session_id, prompt, 3)
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|h| h.ledger_seq > compacted_through)
+            .collect();
         let tier1_dir = self.lazy_tools.lock().tier1_directory_prompt().to_string();
         let mode = self.session_permission_mode(&session_id, cfg_view);
-        let mut system_prompt = build_agent_system_prompt(
+        let mut base = build_agent_system_prompt(
             workspace_root,
             &tier1_dir,
-            proactive
-                .as_ref()
-                .map(|b| b.rendered_prompt())
-                .unwrap_or_default()
-                .as_str(),
+            "",
             &session_hits,
             route,
             rwi_status,
         );
-        system_prompt.push_str(&format!(
+        base.push_str(&format!(
             "\n\n[Permission Mode]\nThis session runs in `{}` mode.{}",
             serde_json::to_value(mode)
                 .ok()
@@ -145,7 +432,7 @@ impl NexusEcosystemHub {
                 .unwrap_or_default(),
             match mode {
                 nexus_types::PermissionMode::Plan =>
-                    " Read-only: do not attempt file writes or mutating commands; propose a plan instead.",
+                    " Read-only: do not attempt file writes or mutating commands; call `propose_plan` with a structured plan and wait for human approval.",
                 nexus_types::PermissionMode::Ask =>
                     " Mutating tools pause for human approval.",
                 nexus_types::PermissionMode::AutoEdit =>
@@ -154,41 +441,54 @@ impl NexusEcosystemHub {
                     " Autonomous within immutable sandbox and blacklist baselines.",
             }
         ));
+        let memory_block = proactive
+            .as_ref()
+            .map(|b| b.rendered_prompt())
+            .unwrap_or_default();
 
-        let mut messages = Vec::with_capacity(12);
-        messages.push(CanonicalMessageIR::system_text(system_prompt));
-        if let Some(ref storage) = self.storage
-            && let Ok(events) = storage.load_events_after(&session_id, 0)
+        let mut sections =
+            self.build_turn_sections(summary, workspace_root, &base, &memory_block, options);
+        let mut history = self.session_history(&session_id, true);
+
+        // Stage 2 pre-flight: auto-compact near the context limit (keeps the last 2 raw turns).
         {
-            let last_prompt_idx = events.iter().rposition(|e| {
-                matches!(e.payload, SemanticEventPayload::UserPromptCommitted { .. })
-            });
-            for (idx, ev) in events.into_iter().enumerate() {
-                if Some(idx) == last_prompt_idx {
-                    continue;
-                }
-                match ev.payload {
-                    SemanticEventPayload::UserPromptCommitted { prompt: p } => {
-                        messages.push(CanonicalMessageIR::user_text(p));
-                    }
-                    SemanticEventPayload::TurnCompleted { summary: ans } => {
-                        messages.push(CanonicalMessageIR::assistant_text(ans));
-                    }
-                    _ => {}
-                }
+            let (_, _, window) = self.session_model(&session_id);
+            let mut tools = self.active_tools_for_session(&session_id);
+            merge_v3_kernel_tools(&mut tools);
+            let mut probe = vec![CanonicalMessageIR::system_text(sections.render())];
+            probe.extend(history.iter().cloned());
+            let used = estimate_messages_tokens(&probe)
+                + estimate_tools_tokens(&tools)
+                + reserved_output_headroom(window);
+            let pct = used as f64 / window.max(1) as f64 * 100.0;
+            let threshold = f64::from(
+                self.compute_breakdown(&session_id, &sections, &[], &[])
+                    .compaction_threshold_pct,
+            );
+            if pct >= threshold
+                && !history.is_empty()
+                && self
+                    .compact_session(sessions, &session_id, None, 2, "auto")
+                    .await
+                    .is_ok()
+            {
+                sections = self.build_turn_sections(
+                    summary,
+                    workspace_root,
+                    &base,
+                    &memory_block,
+                    options,
+                );
+                history = self.session_history(&session_id, true);
             }
         }
-        messages.push(CanonicalMessageIR::user_text(prompt.to_string()));
 
-        let ctx = Arc::new(AsyncMutex::new(TurnCtx {
-            messages,
-            pending_calls: Vec::new(),
-            final_text: String::new(),
-            failed: false,
-            breaker: DiagnosticCircuitBreaker::new(3),
-            breaker_tripped: None,
-            graph_items: Vec::new(),
-        }));
+        let mut messages = Vec::with_capacity(history.len() + 2);
+        messages.push(CanonicalMessageIR::system_text(sections.render()));
+        messages.extend(history);
+        messages.push(build_user_message(prompt, &options.attachments, workspace_root));
+        ctx.lock().await.messages = messages;
+
         let sink = LedgerTransitionSink {
             actor: actor.clone(),
         };
@@ -203,89 +503,212 @@ impl NexusEcosystemHub {
         };
         let hub = self;
 
-        let outcome = run_fast_loop_observed(
-            self.storage.as_ref(),
-            graph_state,
-            MAX_AGENT_TOOL_ITERATIONS as u64,
-            &sink,
-            |state: &GraphState| {
-                let ctx = ctx.clone();
-                let superstep = state.superstep;
-                let session_id = session_id.clone();
-                let project_id = summary.project_id.clone();
-                async move {
-                    hub.reason_step(
-                        &ctx,
-                        actor,
-                        &session_id,
-                        &project_id,
-                        superstep,
-                        offline_local_only,
-                        is_en,
-                    )
-                    .await
+        let mut first_state = {
+            let mut s = GraphState::new(session_id.clone(), pinned_constraints.clone());
+            s.state_rev = summary.state_rev;
+            s.items.push(GraphTurnItem::UserPrompt {
+                prompt: prompt.to_string(),
+            });
+            Some(s)
+        };
+        let mut goal = self.session_goal(&session_id).filter(|g| g.active);
+        let mut schema_repairs = 0u32;
+
+        let final_text = loop {
+            let graph_state = first_state.take().unwrap_or_else(|| {
+                let mut s = GraphState::new(session_id.clone(), pinned_constraints.clone());
+                s.state_rev = summary.state_rev;
+                s
+            });
+            {
+                let mut g = ctx.lock().await;
+                g.failed = false;
+                g.final_text.clear();
+            }
+            let outcome = run_fast_loop_observed(
+                self.storage.as_ref(),
+                graph_state,
+                MAX_AGENT_TOOL_ITERATIONS as u64,
+                &sink,
+                |state: &GraphState| {
+                    let ctx = ctx.clone();
+                    let superstep = state.superstep;
+                    let session_id = session_id.clone();
+                    let project_id = summary.project_id.clone();
+                    async move {
+                        hub.reason_step(
+                            &ctx,
+                            actor,
+                            &session_id,
+                            &project_id,
+                            superstep,
+                            offline_local_only,
+                            is_en,
+                        )
+                        .await
+                    }
+                },
+                |state: &mut GraphState, _plan: String| {
+                    let ctx = ctx.clone();
+                    let superstep = state.superstep;
+                    let mut exec = exec_base.clone();
+                    exec.superstep = superstep;
+                    if let Ok(mut guard) = ctx.try_lock() {
+                        for item in guard.graph_items.drain(..) {
+                            state.items.push(item);
+                        }
+                    }
+                    let sink_ref = &sink;
+                    async move { hub.act_step(&ctx, &exec, sink_ref, superstep).await }
+                },
+                now_epoch_ms,
+            )
+            .await;
+
+            let (mut text, checkpoint_state) = match outcome {
+                Ok(GraphRunOutcome::Completed {
+                    response, state, ..
+                }) => (response, Some(state)),
+                Ok(GraphRunOutcome::Interrupted {
+                    approval, state, ..
+                }) => (
+                    format!("Turn interrupted awaiting approval: {}", approval.title),
+                    Some(state),
+                ),
+                Err(GraphError::MaxSuperstepsExceeded(n)) => {
+                    let text = if is_en {
+                        format!("Reached maximum tool-execution supersteps ({n}) for this turn.")
+                    } else {
+                        format!("已达到单轮最大工具执行步数上限（{n} 步）。")
+                    };
+                    emit_lane_delta(actor, &session_id, "assistant", &text).await;
+                    (text, None)
                 }
-            },
-            |state: &mut GraphState, _plan: String| {
-                let ctx = ctx.clone();
-                let superstep = state.superstep;
-                let mut exec = exec_base.clone();
-                exec.superstep = superstep;
-                if let Ok(mut guard) = ctx.try_lock() {
-                    for item in guard.graph_items.drain(..) {
+                Err(err) => {
+                    let text = if is_en {
+                        format!("Agent graph failed: {err}")
+                    } else {
+                        format!("智能体执行图失败：{err}")
+                    };
+                    emit_lane_delta(actor, &session_id, "assistant", &text).await;
+                    (text, None)
+                }
+            };
+
+            if let Some(mut state) = checkpoint_state {
+                let leftovers: Vec<GraphTurnItem> =
+                    ctx.lock().await.graph_items.drain(..).collect();
+                if !leftovers.is_empty()
+                    && let Some(ref storage) = self.storage
+                {
+                    for item in leftovers {
                         state.items.push(item);
                     }
+                    let _ = state.save_checkpoint(storage, now_epoch_ms()).await;
                 }
-                let sink_ref = &sink;
-                async move { hub.act_step(&ctx, &exec, sink_ref, superstep).await }
-            },
-            now_epoch_ms,
-        )
-        .await;
+            }
+            let failed = ctx.lock().await.failed;
 
-        let (final_text, checkpoint_state) = match outcome {
-            Ok(GraphRunOutcome::Completed {
-                response, state, ..
-            }) => (response, Some(state)),
-            Ok(GraphRunOutcome::Interrupted {
-                approval, state, ..
-            }) => (
-                format!("Turn interrupted awaiting approval: {}", approval.title),
-                Some(state),
-            ),
-            Err(GraphError::MaxSuperstepsExceeded(n)) => {
-                let text = if is_en {
-                    format!("Reached maximum tool-execution supersteps ({n}) for this turn.")
-                } else {
-                    format!("已达到单轮最大工具执行步数上限（{n} 步）。")
-                };
-                emit_lane_delta(actor, &session_id, "assistant", &text).await;
-                (text, None)
+            // --- structured output contract (`output_schema`) with bounded repair turns ---
+            if let Some(schema) = &options.output_schema
+                && !failed
+            {
+                match validate_structured_output(&text, schema) {
+                    Ok(v) => text = serde_json::to_string(&v).unwrap_or(text),
+                    Err(errors) if schema_repairs < MAX_SCHEMA_REPAIRS => {
+                        schema_repairs += 1;
+                        let mut g = ctx.lock().await;
+                        g.messages.push(CanonicalMessageIR::assistant_text(text));
+                        g.messages.push(CanonicalMessageIR::user_text(format!(
+                            "[Structured output validation failed — repair {schema_repairs}/{MAX_SCHEMA_REPAIRS}]\nViolations: {}\nReply again with ONLY a single JSON value conforming to the required JSON Schema:\n{schema}",
+                            errors.join("; ")
+                        )));
+                        continue;
+                    }
+                    Err(errors) => {
+                        text = format!(
+                            "Structured output validation failed after {MAX_SCHEMA_REPAIRS} repair attempt(s): {}\n\nLast output:\n{text}",
+                            errors.join("; ")
+                        );
+                    }
+                }
             }
-            Err(err) => {
-                let text = if is_en {
-                    format!("Agent graph failed: {err}")
-                } else {
-                    format!("智能体执行图失败：{err}")
-                };
-                emit_lane_delta(actor, &session_id, "assistant", &text).await;
-                (text, None)
+
+            // --- autonomous `/goal` verification loop ---
+            if let Some(g) = goal.as_mut() {
+                let still_active = self
+                    .session_goal(&session_id)
+                    .is_some_and(|fresh| fresh.active && fresh.goal_id == g.goal_id);
+                if still_active {
+                    g.current_iteration += 1;
+                    let (passed, evidence) = match &g.verification_command {
+                        Some(cmd) => {
+                            let (ok, code, out) =
+                                run_verification_command(cmd, workspace_root).await;
+                            (ok, format!("exit={}\n{out}", code.map_or("?".to_string(), |c| c.to_string())))
+                        }
+                        None => (
+                            !failed,
+                            "no verification command configured; turn outcome used".to_string(),
+                        ),
+                    };
+                    g.last_evidence = Some(evidence.clone());
+                    let exhausted = g.current_iteration >= g.max_iterations;
+                    if passed {
+                        g.achieved = true;
+                        g.active = false;
+                    } else if exhausted {
+                        g.active = false;
+                    }
+                    self.save_goal(g).await;
+                    let _ = actor
+                        .commit_event(
+                            SemanticEventPayload::GoalProgressUpdated { goal: g.clone() },
+                            None,
+                        )
+                        .await;
+                    if !passed && !exhausted {
+                        let mut c = ctx.lock().await;
+                        c.messages.push(CanonicalMessageIR::assistant_text(text));
+                        c.messages.push(CanonicalMessageIR::user_text(format!(
+                            "[Goal verification failed — iteration {}/{}]\nObjective: {}\nCommand: `{}`\n{}\nInvestigate the failure, fix it, and continue working toward the goal.",
+                            g.current_iteration,
+                            g.max_iterations,
+                            g.objective,
+                            g.verification_command.as_deref().unwrap_or("(none)"),
+                            evidence
+                        )));
+                        continue;
+                    }
+                    if !passed {
+                        text.push_str(&format!(
+                            "\n\n[Goal not achieved after {} iteration(s); last verification evidence:]\n{}",
+                            g.current_iteration, evidence
+                        ));
+                    }
+                }
             }
+            break text;
         };
 
-        if let Some(mut state) = checkpoint_state {
-            let leftovers: Vec<GraphTurnItem> = ctx.lock().await.graph_items.drain(..).collect();
-            if !leftovers.is_empty()
-                && let Some(ref storage) = self.storage
-            {
-                for item in leftovers {
-                    state.items.push(item);
-                }
-                let _ = state.save_checkpoint(storage, now_epoch_ms()).await;
-            }
-        }
-
-        let _ = actor.complete_turn(final_text).await;
+        // --- transparent context accounting (`ContextBudgetUpdated`) ---
+        let (tools, msgs) = {
+            let g = ctx.lock().await;
+            (g.tools.clone(), g.messages.clone())
+        };
+        let breakdown = self.compute_breakdown(&session_id, &sections, &tools, &msgs);
+        self.kernel
+            .v3
+            .last_breakdown
+            .lock()
+            .insert(session_id.clone(), breakdown.clone());
+        let _ = actor
+            .commit_event(
+                SemanticEventPayload::ContextBudgetUpdated { breakdown },
+                None,
+            )
+            .await;
+        final_text
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -299,8 +722,57 @@ impl NexusEcosystemHub {
         offline_local_only: bool,
         is_en: bool,
     ) -> Result<ReasonStepDecision, GraphError> {
+        // --- live mid-turn steering: injected before this superstep's LLM call ---
+        let steers = self.drain_steers(session_id);
+        if !steers.is_empty() {
+            {
+                let mut g = ctx.lock().await;
+                for s in &steers {
+                    g.messages.push(CanonicalMessageIR::user_text(format!(
+                        "[Live steering from the user — priority weight {:.1}; follow it immediately and adjust your current plan]\n{}",
+                        s.weight, s.guidance
+                    )));
+                }
+            }
+            for s in steers {
+                let _ = actor
+                    .commit_event(
+                        SemanticEventPayload::TurnSteered {
+                            guidance: s.guidance,
+                            weight: s.weight,
+                            steered_by: s.steered_by,
+                        },
+                        None,
+                    )
+                    .await;
+            }
+        }
+
+        let mut tools: Vec<CanonicalToolSpec> = self.active_tools_for_session(session_id);
+        merge_v3_kernel_tools(&mut tools);
+        let model_override = self.model_override(session_id);
+        let (_, active_family, window) = self.session_model(session_id);
+
         let (messages, tripped) = {
-            let g = ctx.lock().await;
+            let mut g = ctx.lock().await;
+            g.partial_text.clear();
+            g.tools = tools.clone();
+            if model_override.is_some() {
+                strip_foreign_reasoning(&mut g.messages, &active_family);
+            }
+            // Stage 1: observation masking (zero LLM calls) above 65% utilization.
+            let headroom = reserved_output_headroom(window);
+            let used = estimate_messages_tokens(&g.messages) + estimate_tools_tokens(&tools);
+            if (used + headroom) as f64 / window.max(1) as f64 * 100.0
+                >= f64::from(STAGE1_MASK_THRESHOLD_PCT)
+            {
+                mask_stale_observations(&mut g.messages);
+            }
+            // Stage 3: pre-flight overflow guard.
+            let usable = window
+                .saturating_sub(headroom)
+                .saturating_sub(estimate_tools_tokens(&tools));
+            enforce_overflow_guard(&mut g.messages, usable);
             (g.messages.clone(), g.breaker_tripped.clone())
         };
         if let Some(reason) = tripped {
@@ -318,8 +790,6 @@ impl NexusEcosystemHub {
             return Ok(ReasonStepDecision::Complete { response: text });
         }
 
-        let tools: Vec<CanonicalToolSpec> = self.active_tools_for_session(session_id);
-
         let req = CanonicalRequest {
             session_id: Some(session_id.clone()),
             project_id: Some(project_id.clone()),
@@ -328,9 +798,13 @@ impl NexusEcosystemHub {
             tools,
             max_output_tokens: None,
             temperature: None,
-            reasoning_effort: None,
+            reasoning_effort: model_override
+                .as_ref()
+                .and_then(|o| o.reasoning_effort.clone()),
             offline_local_only,
-            primary_model_family: None,
+            primary_model_family: model_override
+                .as_ref()
+                .map(|o| o.provider_family.clone()),
         };
 
         let router = self.router();
@@ -360,6 +834,7 @@ impl NexusEcosystemHub {
                             emit_lane_delta(actor, session_id, "reasoning", text).await;
                         }
                         CanonicalStreamChunk::TextDelta { text, .. } if !text.is_empty() => {
+                            ctx.lock().await.partial_text.push_str(text);
                             emit_lane_delta(actor, session_id, "assistant", text).await;
                         }
                         _ => {}
@@ -385,7 +860,9 @@ impl NexusEcosystemHub {
             return Ok(ReasonStepDecision::Complete { response: text });
         }
 
-        let (assistant_msg, _usage, _finish) = acc.finish();
+        let (assistant_msg, usage, _finish) = acc.finish();
+        self.record_provider_usage(session_id, &routed.model_id, &routed.model_family, &usage)
+            .await;
         let reasoning = assistant_msg.display_reasoning_blocks().join("\n");
         let calls: Vec<PendingCall> = assistant_msg
             .parts
@@ -434,13 +911,31 @@ impl NexusEcosystemHub {
         let calls: Vec<PendingCall> = std::mem::take(&mut ctx.lock().await.pending_calls);
         let total = calls.len();
         let mut results: Vec<Option<(String, bool)>> = (0..total).map(|_| None).collect();
+        ctx.lock().await.inflight_calls = calls
+            .iter()
+            .map(|c| (c.call_id.clone(), c.name.clone()))
+            .collect();
+        for c in &calls {
+            self.note_tool_used(&exec.summary.session_id, &c.name);
+        }
+
+        // --- kernel-intercepted V3 tools (`propose_plan`, `todo_write`) ---
+        for (i, c) in calls.iter().enumerate() {
+            if is_v3_kernel_tool(&c.name) {
+                results[i] = Some(
+                    self.execute_v3_kernel_tool(exec, &c.call_id, &c.name, &c.arguments_json)
+                        .await,
+                );
+            }
+        }
 
         // --- tool_fanout: read-only calls run concurrently via `run_parallel_fan_out` ---
         let read_only_idx: Vec<usize> = calls
             .iter()
             .enumerate()
             .filter(|(_, c)| {
-                classify_tool(&c.name) == ToolMutationClass::ReadOnly
+                !is_v3_kernel_tool(&c.name)
+                    && classify_tool(&c.name) == ToolMutationClass::ReadOnly
                     && c.name != TOOL_ASK_USER_QUESTION
                     && c.name != TOOL_DISPATCH_SUBAGENT
                     && !c.name.starts_with("mcp__nexus-computer-use__")
@@ -496,7 +991,10 @@ impl NexusEcosystemHub {
         let mut verify_targets: Vec<EditVerifyTarget> = Vec::new();
         let edit_count = calls
             .iter()
-            .filter(|c| classify_tool(&c.name) == ToolMutationClass::FileWrite)
+            .filter(|c| {
+                !is_v3_kernel_tool(&c.name)
+                    && classify_tool(&c.name) == ToolMutationClass::FileWrite
+            })
             .count();
         if edit_count > 0 {
             sink.on_transition(GraphTransition::new(
@@ -629,6 +1127,7 @@ impl NexusEcosystemHub {
         let mut parts = Vec::with_capacity(total);
         let mut failures = 0usize;
         let mut g = ctx.lock().await;
+        g.inflight_calls.clear();
         for (i, call) in calls.iter().enumerate() {
             let (mut content, is_error) = results[i].take().unwrap_or_else(|| {
                 (
