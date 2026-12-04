@@ -1,24 +1,17 @@
 import React, { useEffect, useMemo, useRef } from "react";
-import {
-  CheckCircle2,
-  ShieldAlert,
-  ShieldCheck,
-  Terminal,
-  X,
-  XCircle,
-} from "lucide-react";
+import { CheckCircle2, ShieldAlert, ShieldCheck, X, XCircle } from "lucide-react";
 import { axProps } from "../lib/axContract";
+import type { Dictionary } from "../lib/i18n";
 import type { ApprovalDecision, ApprovalRequest } from "../lib/wireProtocol";
 
 export interface L1ApprovalModalProps {
+  dict: Dictionary;
   request: ApprovalRequest | null;
-  occludedByPalette?: boolean;
   onResolve: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
-  onSimulateCliRace: (approvalId: string) => Promise<void>;
   onDismissModal: () => void;
 }
 
-function deriveBeforeAfterLines(diffText: string, fallbackSummary: string) {
+function deriveBeforeAfterLines(diffText: string, fallbackBefore: string, fallbackAfter: string) {
   const rawLines = diffText.split("\n");
   const beforeLines = rawLines
     .filter((ln) => ln.startsWith("-") && !ln.startsWith("---"))
@@ -30,111 +23,74 @@ function deriveBeforeAfterLines(diffText: string, fallbackSummary: string) {
     .filter(Boolean);
 
   return {
-    before:
-      beforeLines.length > 0
-        ? beforeLines
-        : ["Policy baseline unchanged prior to this L1 proposal"],
-    after: afterLines.length > 0 ? afterLines : [fallbackSummary],
+    before: beforeLines.length > 0 ? beforeLines : [fallbackBefore],
+    after: afterLines.length > 0 ? afterLines : [fallbackAfter],
   };
 }
 
 export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
+  dict,
   request,
-  occludedByPalette = false,
   onResolve,
-  onSimulateCliRace,
   onDismissModal,
 }) => {
   const denyBtnRef = useRef<HTMLButtonElement | null>(null);
-  const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (request && !occludedByPalette) {
+    if (request) {
       denyBtnRef.current?.focus();
     }
-  }, [request, occludedByPalette]);
+  }, [request]);
 
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    if (occludedByPalette) {
-      el.setAttribute("inert", "");
-    } else {
-      el.removeAttribute("inert");
-    }
-  }, [occludedByPalette]);
-
-  const diffText = useMemo(
-    () =>
-      request?.diff_preview ??
-      [
-        "--- a/nexus-policy/session_allowlist.toml",
-        "+++ b/nexus-policy/session_allowlist.toml",
-        "@@ -1,3 +1,5 @@",
-        ' caller_origin_required = "verified_human_surface"',
-        "-mounted_external_mcp = []",
-        '+mounted_external_mcp = ["postgres_analytics"]',
-        '+vault_injected_env = ["POSTGRES_READONLY_DSN"]',
-      ].join("\n"),
-    [request?.diff_preview]
-  );
-
+  const diffText = useMemo(() => request?.diff_preview ?? "", [request?.diff_preview]);
   const comparison = useMemo(
-    () => deriveBeforeAfterLines(diffText, request?.summary ?? ""),
-    [diffText, request?.summary]
+    () =>
+      deriveBeforeAfterLines(
+        diffText,
+        dict.approval.beforeFallback,
+        request?.summary ?? ""
+      ),
+    [diffText, dict.approval.beforeFallback, request?.summary]
   );
 
   if (!request) return null;
 
   return (
-    <div ref={containerRef} className="nx-modal-scrim">
+    <div className="nx-modal-scrim">
       <dialog
         open
         role="dialog"
         aria-modal="true"
         className="nx-approval-dialog"
-        {...axProps(
-          "nx-approval-dialog-card",
-          `Anti-Spoofing L1 Security Approval Dialog: ${request.title}`
-        )}
+        {...axProps("nx-approval-dialog-card", dict.approval.dialogAria(request.title))}
       >
         <header className="nx-dialog-header">
           <div className="nx-dialog-badge-row">
             <span className="nx-l1-chip">
-              <ShieldAlert size={13} aria-hidden="true" focusable="false" />
-              L1 HUMAN CONFIRMATION GATE
+              <ShieldAlert size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+              <span>{dict.approval.badgeGate}</span>
             </span>
             <span className="nx-origin-chip">
-              <ShieldCheck size={12} aria-hidden="true" focusable="false" />
-              VerifiedHumanSurface Only
-            </span>
-            <span className="nx-mono-tag">
-              CAS expected_state_rev = #{request.expected_state_rev}
+              <ShieldCheck size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+              <span>{dict.approval.badgeOrigin}</span>
             </span>
           </div>
           <button
             type="button"
             className="nx-icon-btn"
             onClick={onDismissModal}
-            {...axProps("nx-approval-btn-close", "Minimize L1 Approval Dialog")}
+            {...axProps("nx-approval-btn-close", dict.approval.closeAria)}
           >
-            <X size={15} aria-hidden="true" focusable="false" />
+            <X size={15} strokeWidth={1.75} aria-hidden="true" focusable="false" />
           </button>
         </header>
 
         <h2 className="nx-dialog-title">{request.title}</h2>
         <p className="nx-dialog-summary">{request.summary}</p>
 
-        <div
-          role="region"
-          className="nx-before-after-grid"
-          {...axProps(
-            "nx-approval-region-comparison",
-            "Before and After Security Scope Comparison"
-          )}
-        >
+        <div className="nx-before-after-grid">
           <div className="nx-ba-col is-before">
-            <span className="nx-ba-label">BEFORE (Current Enforced Policy)</span>
+            <span className="nx-ba-label">{dict.approval.beforeLabel}</span>
             {comparison.before.map((line, idx) => (
               <code key={idx} className="nx-ba-val">
                 {line}
@@ -142,7 +98,7 @@ export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
             ))}
           </div>
           <div className="nx-ba-col is-after">
-            <span className="nx-ba-label">AFTER (Proposed Mutation)</span>
+            <span className="nx-ba-label">{dict.approval.afterLabel}</span>
             {comparison.after.map((line, idx) => (
               <code key={idx} className="nx-ba-val">
                 {line}
@@ -151,58 +107,45 @@ export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
           </div>
         </div>
 
-        <pre
-          className="nx-approval-diff-pre"
-          {...axProps("nx-approval-region-diff", "Unified Policy Patch Preview")}
-        >
-          {diffText}
-        </pre>
+        {diffText && <pre className="nx-approval-diff-pre">{diffText}</pre>}
 
         <footer className="nx-dialog-footer">
-          <button
-            type="button"
-            className="nx-ghost-btn"
-            onClick={() => void onSimulateCliRace(request.approval_id)}
-            {...axProps(
-              "nx-approval-btn-sim-cli-race",
-              "Simulate nexus-cli Resolving First (Optimistic CAS Cross-Surface Test)"
-            )}
-          >
-            <Terminal size={13} aria-hidden="true" focusable="false" />
-            <span>Simulate CLI Resolves First (&lt;2ms CAS)</span>
-          </button>
-
           <div className="nx-dialog-decision-btns">
             <button
               ref={denyBtnRef}
               type="button"
               className="nx-danger-btn"
               onClick={() => void onResolve(request.approval_id, "deny")}
-              {...axProps("nx-approval-btn-deny", `Deny L1 Request ${request.title}`)}
+              {...axProps("nx-approval-btn-deny", `${dict.approval.deny}: ${request.title}`)}
             >
-              <XCircle size={14} aria-hidden="true" focusable="false" />
-              <span>Deny</span>
+              <XCircle size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+              <span>{dict.approval.deny}</span>
             </button>
+
             <button
               type="button"
               className="nx-secondary-btn"
               onClick={() => void onResolve(request.approval_id, "approve_once")}
-              {...axProps("nx-approval-btn-approve-once", `Approve Once for ${request.title}`)}
+              {...axProps(
+                "nx-approval-btn-approve-once",
+                `${dict.approval.approveOnce}: ${request.title}`
+              )}
             >
-              <CheckCircle2 size={14} aria-hidden="true" focusable="false" />
-              <span>Approve Once</span>
+              <CheckCircle2 size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+              <span>{dict.approval.approveOnce}</span>
             </button>
+
             <button
               type="button"
               className="nx-primary-btn"
               onClick={() => void onResolve(request.approval_id, "approve_for_session")}
               {...axProps(
                 "nx-approval-btn-approve-session",
-                `Approve for Current Session: ${request.title}`
+                `${dict.approval.approveSession}: ${request.title}`
               )}
             >
-              <ShieldCheck size={14} aria-hidden="true" focusable="false" />
-              <span>Approve for Session</span>
+              <ShieldCheck size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+              <span>{dict.approval.approveSession}</span>
             </button>
           </div>
         </footer>

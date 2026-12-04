@@ -31,21 +31,6 @@ export type ConfigRiskLevel = "l0_safe" | "l1_sensitive" | "l2_forbidden";
 
 export type ApprovalDecision = "approve_once" | "approve_for_session" | "deny";
 
-export type ModelRole =
-  | "session_primary"
-  | "subagent_explore"
-  | "subagent_implement"
-  | "subagent_review"
-  | "background_utility";
-
-export type GraphNodeStatus =
-  | "pending"
-  | "running"
-  | "interrupted"
-  | "completed"
-  | "failed"
-  | "skipped";
-
 export interface SessionSummary {
   session_id: string;
   project_id: string;
@@ -159,6 +144,77 @@ export function parseFlexibleTokenDelta(
   };
 }
 
+export interface ConfigFieldMeta {
+  path: string[];
+  title: string;
+  title_en?: string;
+  description_zh: string;
+  description_en?: string;
+  risk_level: ConfigRiskLevel;
+  is_secret: boolean;
+  volatile_hot_reload: boolean;
+}
+
+export interface ConfigRevisionSummary {
+  revision: number;
+  generation: number;
+  risk_level: ConfigRiskLevel;
+  author_surface: string;
+  summary: string;
+}
+
+export interface SecretSidecarSummary {
+  cred_id: string;
+  provider_scope: string;
+  created_by: string;
+  updated_at_ms: number;
+  fingerprint_prefix: string;
+}
+
+export interface McpServerStatusSummary {
+  name: string;
+  transport: string;
+  lazy_tier: string;
+  status: string;
+  tool_count: number;
+  summary: string;
+}
+
+export interface PluginStatusSummary {
+  id: string;
+  format: string;
+  installed: boolean;
+  hooks_count: number;
+  description: string;
+}
+
+export interface ComputerUseSubstrateStatus {
+  enabled: boolean;
+  preferred_substrate: string;
+  rwi_binary_path: string;
+  rwi_profile_path: string;
+  rwi_binary_found: boolean;
+  rwi_profile_found: boolean;
+  rwi_agent_running: boolean;
+  rwi_version: string | null;
+  tool_count: number;
+  paired_devices: string[];
+  active_leases: string[];
+  self_tamper_lock: boolean;
+  live_hud_default: boolean;
+  notes: string[];
+}
+
+export interface ComputerUseRouteDecision {
+  computer_use_required: boolean;
+  preferred_substrate: string;
+  server_id: string;
+  matched_signals: string[];
+  recommended_tools: string[];
+  deprioritized_fallbacks: string[];
+  policy_summary: string;
+}
+
 export type ServerResponse =
   | {
       kind: "hello_ack";
@@ -175,6 +231,34 @@ export type ServerResponse =
       command_id: string;
       current_state_rev: number;
       resolved_by: string;
+    }
+  | {
+      kind: "config_value";
+      key: string;
+      value: unknown;
+      redacted: boolean;
+      risk_level: ConfigRiskLevel;
+      current_revision: number;
+      meta: ConfigFieldMeta | null;
+    }
+  | { kind: "config_explained"; meta: ConfigFieldMeta }
+  | {
+      kind: "config_history_list";
+      current_revision: number;
+      entries: ConfigRevisionSummary[];
+    }
+  | { kind: "secret_sealed"; cred_id: string; sidecar: SecretSidecarSummary }
+  | { kind: "secret_sidecar_list"; sidecars: SecretSidecarSummary[] }
+  | { kind: "mcp_server_list"; servers: McpServerStatusSummary[] }
+  | { kind: "plugin_catalog"; plugins: PluginStatusSummary[] }
+  | { kind: "computer_use_status_report"; status: ComputerUseSubstrateStatus }
+  | { kind: "computer_use_targets_report"; substrate: string; targets: unknown }
+  | { kind: "computer_use_route_report"; decision: ComputerUseRouteDecision }
+  | {
+      kind: "computer_use_stopped";
+      released_leases: number;
+      canceled_ops: number;
+      note: string;
     }
   | { kind: "error"; code: string; message: string };
 
@@ -210,6 +294,7 @@ export interface SecretPresenceRecord {
   configured: boolean;
   vaultGeneration: number;
   lastRotatedMs: number;
+  fingerprintPrefix?: string;
 }
 
 export interface L2SecurityPolicyState {
@@ -221,49 +306,34 @@ export interface L2SecurityPolicyState {
   keychainAntiRollbackGuard: boolean;
 }
 
-export interface ConfigFieldMeta {
-  path: string[];
-  title: string;
-  description_zh: string;
-  risk_level: ConfigRiskLevel;
-  is_secret: boolean;
-  volatile_hot_reload: boolean;
-  currentValueDisplay: string;
-  previousValueDisplay?: string;
+export interface DiffLineRow {
+  rowId: string;
+  kind: "context" | "add" | "del";
+  oldLine: number | null;
+  newLine: number | null;
+  hashlineTag: string;
+  content: string;
 }
 
-export interface FileSpanRef {
+export interface DiffHunk {
+  hunkId: string;
+  header: string;
+  riskNote: string;
+  disposition: "pending" | "accepted" | "rejected";
+  lines: DiffLineRow[];
+}
+
+export interface StagedFileDiff {
+  fileKey: string;
   path: string;
-  start_line: number | null;
-  end_line: number | null;
+  preBlake3: string;
+  postBlake3: string;
+  additions: number;
+  deletions: number;
+  lspStatus: string;
+  hunks: DiffHunk[];
 }
 
-export interface ContextSlice {
-  objective: string;
-  explicit_facts: string[];
-  file_refs: FileSpanRef[];
-  memory_snippets: string[];
-  max_input_tokens: number;
-}
-
-export interface SubAgentRunCapsule {
-  runId: string;
-  role: ModelRole;
-  modelLabel: string;
-  status: "running" | "succeeded" | "failed";
-  contextSlice: ContextSlice;
-  allowedTools: string[];
-  writePaths: string[];
-  inputTokens: number;
-  outputTokens: number;
-  savedTokensPct: number;
-  durationMs: number;
-  structuredSummary: string;
-}
-
-/**
- * Encodes a single 9-byte multiplexed `WireFrame`.
- */
 export function encodeWireFrame(
   tag: FrameTag,
   channelId: number,
@@ -281,10 +351,6 @@ export function encodeWireFrame(
   return out;
 }
 
-/**
- * Streaming zero-copy binary parser for Tauri `Channel<InvokeResponseBody::Raw>` `ArrayBuffer` chunks.
- * Supports single frames, coalesced multi-frame chunks, and partial-header reassembly.
- */
 export class WireFrameStreamDecoder {
   private pending = new Uint8Array(0);
 

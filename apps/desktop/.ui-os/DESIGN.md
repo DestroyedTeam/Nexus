@@ -1,55 +1,57 @@
-# Nexus macOS Desktop — UI Quality OS Design & Craft Specification (`uios-studio` + `DirectionLock`)
+# Nexus macOS Desktop — UI Quality OS Design & Craft Specification (`liquid-glass` + `ambient-hud`)
 
 - **Project ID**: `nexus-desktop` (`apps/desktop`)
-- **Route**: `Express Studio` + Formal Independent `uios-design-review` (`DirectionLock`) + Independent `uios-verify` Runtime & AX Audit (`studio_express_verified`; formal cryptographic OS capture broker `release_eligible: false`)
-- **Dominant StylePack**: `neural-console` (*Approved Overlay — Tech-forward obsidian-anchored AI harness console with symmetric card clarity and restrained radial ambient mesh `<= 10%` alpha*)
-- **Secondary Native Influence**: `liquid-glass` (*Approved Overlay — macOS `NSVisualEffectMaterial::Sidebar` translucency, continuous squircle geometry, `>= 74%` backing scrim floor, and `1px` top-edge specular rim*)
-- **Experience Template**: `master-detail-inspector` + Guided Linear Stage/Approve/Rollback Flow
-- **Target Profile**: `macos` (`Tauri v2` + `WKWebView` + `React 19` + `objc2-local-authentication` Touch ID + `AXUIElement`)
+- **Route**: `Express Studio` (`studio_express_verified`; T3 Code / Codex-inspired calm macOS desktop architecture)
+- **Dominant StylePack**: `liquid-glass` (*Selective macOS optical translucency on the left navigation sidebar and floating modals ONLY, while keeping the primary conversation canvas calm, solid, and high-contrast `>= 4.5:1` with continuous squircle geometry `12px–16px`, `1px` hairlines, and native SF Pro + PingFang SC typography*)
+- **Secondary Native Influence**: `ambient-hud` (*Ultra-compact `30px` top-bar pill for RWI Native Computer Use lease status & 1-click Emergency Stop — rendered ONLY when RWI mode is active or leases exist*)
+- **Target Profile**: `macos` (`Tauri v2` + `WKWebView` + `React 19` + `NSVisualEffectMaterial::Sidebar` + `objc2-local-authentication` Touch ID + `AXUIElement`)
 
 ---
 
-## 1. Pre-Design Delete / Merge Simplification Ledger (`uios-orchestrate`)
+## 1. Pre-Design Purge & Simplification Ledger
 
-| Eliminated / Merged Anti-Pattern | Replacement in `DirectionLock` | User / Operational Benefit |
+| Eliminated Anti-Pattern | Replacement in Ground-Up Rebuild | User Benefit |
 | :--- | :--- | :--- |
-| Separate disconnected tabs for Code Diff vs PTY Terminal | Unified **Dual Engineering Dock** (`Diff` top + `Shared PTY` bottom) with hover-reveal pointer-captured resizable splitter | Developers inspect `2PC CAS` hunks and live `cargo test` PTY output simultaneously without context-switching |
-| Duplicate scattered status bars across top and bottom | Single top **9B Mux Live Header Rail** (`rev #N`, `[E2E VERIFICATION INSTANCE]`, 3-Mode Theme Switcher, `⌘K`) + Sidebar **Subscription Pool & KV Cache Capsule** | Zero chrome clutter; 1 primary navigation tree and 1 primary CTA per task surface |
-| Plain text / asymmetric provider & plugin rows | **100% Symmetric `32×32px` Geometric Monogram Tiles** across all L2 Credential Envelopes and Marketplace Packages | Uniform visual weight and scannability with zero missing/blank brand placeholders |
-| Silent disabled buttons in L2 Security Vault | Cohesive dimmed icon+label + **Inline Lock Reason Pill** (`Locked — Authenticate Touch ID above`) | Immediate wayfinding and zero mystery disabled states |
+| Overcrowded 12-pill header, 2-row `StateGraph` jargon banner, static `Subagent` capsules | Quiet `44px` drag-region top bar (sidebar toggle + full session title + subtle branch badge + drawer toggles) | Calm, content-first reading focus matching flagship AI harnesses |
+| Fake demo artifacts (`SEED_MESSAGES`, `92.6% KV Cache Hit`, `84.0% Pool Quota`, `PR #48`, `Test L1 Gate`, `+1500-Line`) | Honest centered empty state with 4 clickable starter cards and live `nexusd` session/vault/RWI data | Zero deceptive telemetry; immediate clarity on real system state |
+| Broken `Auto` theme (`dataset.theme` only, no `NSWindow::set_theme`) | True 3-mode `useAppearance` hook (`auto` / `dark` / `light`) calling `set_native_window_appearance` + `matchMedia` + Tauri `onThemeChanged` + CSS `color-scheme` + `nexusd` `ui.theme` sync | Native macOS vibrancy tracks OS Light/Dark cleanly with zero bleed-through |
+| Mixed 95% English jargon & scattered Chinese fragments | Complete `zh-CN` (default) / `en-US` dictionary (`src/lib/i18n.ts`) synced with `nexusd` `ui.language` | Zero mixed Chinglish across every button, modal, empty state, and `aria-label` |
+| Always-open split Diff/Terminal dock with colliding `WebGL2 + AX Reader` badges | Collapsible `380px` Right Inspector Drawer (**closed by default**) with clean 3-tab switcher (`Diff` / `Terminal` / `RWI`) and non-overlapping `28px` terminal bar | Maximum horizontal breathing room for prose and code |
+| Standalone in-memory secret map in `touch_id.rs` | Live `nexusd` `vault.nxcfg` sealing (`rpc_seal_secret` / `rpc_list_secret_sidecars`) with BLAKE3 fingerprint sidecars and automatic `nexusd --serve` discovery/auto-spawn | Real encrypted persistence across CLI and Desktop |
 
 ---
 
-## 2. Seven Locked Surfaces & Critical States Matrix
+## 2. Locked Surfaces & Critical States Matrix
 
-| Cell ID | Surface | Primary User Job | Required Critical States | Key `AXDOMIdentifier` Anchors |
-| :--- | :--- | :--- | :--- | :--- |
-| `cell-01-sidebar` | Multi-Project & Worktree Sidebar | Switch long-lived sessions, monitor Git worktree branches, L1 queue & KV cache hit rate | `running`, `interrupted_awaiting_approval`, `idle`, `l1_urgent_queue` | `nx-sidebar-tree-sessions`, `nx-sidebar-btn-new-session`, `nx-sidebar-region-quota` |
-| `cell-02-stream-graph` | Elastic `StateGraph` + Session Stream | Inspect `ReasonNode ⇄ ActNode` / `FanOut` `EffectIntent`, audit Clean-Room SubAgent slices, send CJK-safe prompts | `fast_loop`, `node_inspected`, `subagent_expanded`, `ime_composing_guarded` | `nx-graph-region-topology`, `nx-stream-group-subagents`, `nx-composer-input-prompt` |
-| `cell-03-diff-dock` | Virtualized 2PC CAS Diff Viewer | Review `blake3`-anchored hunks at 120Hz (1,500+ rows virtualized), Accept/Reject per hunk, check PR status | `pending_hunk`, `accepted_hunk`, `rejected_hunk`, `virtual_stress_1500` | `nx-diff-tablist-files`, `nx-diff-btn-accept-*`, `nx-diff-btn-reject-*` |
-| `cell-04-pty-dock` | Embedded WebGL2 `xterm.js` PTY | Live shared `nexus-pty-shim` terminal with `screenReaderMode: true` & CJK `.xterm-helper-textarea` guard | `webgl_active`, `dom_fallback`, `quick_cmd_exec` | `nx-terminal-region-main`, `nx-terminal-input-main`, `nx-terminal-toolbar-quick` |
-| `cell-05-l1-modal` | Anti-Spoofing Native L1 Approval `<dialog>` | Compare Before/After scope diff, enforce `VerifiedHumanSurface`, resolve or auto-dismiss `<2ms` on CLI CAS race | `modal_open_bg_inert`, `approved_once`, `cli_race_idempotent_dismiss` | `nx-approval-dialog-card`, `nx-approval-btn-approve-once`, `nx-approval-btn-deny` |
-| `cell-06-l2-vault` | Touch ID L2 Security Center | Unlock `VMK_L2_Seal` via Touch ID, seal Write-Only (`role="secret"`) API keys, toggle Seatbelt/Lineage switches, browse explainable L0/L1/L2 schema | `locked_with_reason`, `touchid_unlocked`, `secret_sealed_wiped`, `l0_instant_rollback` | `nx-security-btn-touchid-unlock`, `nx-security-input-secret-*`, `nx-security-switch-*` |
-| `cell-07-marketplace` | MCP Registry & `.claude-plugin` Market | Search packages, audit static Seatbelt/network/secret permissions before install, toggle or rollback versions | `catalog_filtered`, `static_audit_inspected`, `l1_install_triggered`, `version_rolled_back` | `nx-market-input-search`, `nx-market-tablist-formats`, `nx-market-region-audit` |
+| Surface | Primary User Job | Critical States | Key `AXDOMIdentifier` Anchors |
+| :--- | :--- | :--- | :--- |
+| **Left `liquid-glass` Sidebar (`248px`)** | Create/switch/fork live `nexusd` threads, open `⌘K` palette, switch `中 / EN`, switch `Auto / Dark / Light`, open Gear Settings (`⌘,`) | `empty_threads`, `active_thread`, `running`, `waiting_approval`, `collapsed_cmd_b` | `nx-sidebar-region-main`, `nx-sidebar-btn-new-thread`, `nx-sidebar-btn-locale`, `nx-sidebar-tablist-theme`, `nx-sidebar-btn-settings` |
+| **Quiet Top Header Bar (`44px`)** | Read full session title & branch, toggle Inspector Drawer, monitor active RWI leases or L1 approvals | `quiet_default`, `rwi_ambient_hud_active`, `pending_l1_badge`, `sidebar_collapsed_traffic_clearance` | `nx-topbar-banner-main`, `nx-topbar-hud-rwi`, `nx-topbar-btn-rwi-stop`, `nx-topbar-btn-inspector-diff`, `nx-topbar-btn-inspector-terminal`, `nx-topbar-btn-inspector-rwi` |
+| **Centered Conversation Canvas (`780px`)** | Read spacious conversation prose & syntax code blocks, expand 1-line reasoning trace, compose CJK-safe prompts with model & RWI toggle | `welcome_starters`, `streaming_tokens`, `thinking_disclosure`, `rwi_mode_enabled`, `ime_composing` | `nx-canvas-main-conversation`, `nx-composer-input-prompt`, `nx-composer-select-model`, `nx-composer-btn-rwi-toggle`, `nx-composer-btn-send` |
+| **Collapsible Right Inspector Drawer (`380px`)** | Inspect session diffs, interact with shared PTY terminal, check live RWI substrate / targets / leases & trigger Emergency Stop | `closed_default`, `tab_diff_empty`, `tab_terminal_xterm`, `tab_rwi_live` | `nx-inspector-region-drawer`, `nx-inspector-tab-diff`, `nx-inspector-tab-terminal`, `nx-inspector-tab-rwi`, `nx-rwi-btn-emergency-stop` |
+| **macOS Settings Modal (`820×560px`)** | Configure Appearance/Language/Font + Vault History Rollback, Models & Write-Only API Key Vault, RWI status, Touch ID L2 Security & Schema Explorer, MCP & Plugins | `tab_general`, `tab_models_sealed`, `tab_rwi`, `tab_security_touchid`, `tab_mcp_pillars` | `nx-settings-dialog-main`, `nx-settings-tab-general`, `nx-settings-tab-models`, `nx-settings-tab-rwi`, `nx-settings-tab-security`, `nx-settings-tab-mcp` |
+| **L1 Human Confirmation Modal** | Review Before/After policy diff and resolve sensitive actions from `VerifiedHumanSurface` | `modal_open_bg_inert`, `deny_focused`, `resolved` | `nx-approval-dialog-card`, `nx-approval-btn-deny`, `nx-approval-btn-approve-once`, `nx-approval-btn-approve-session` |
+| **Command Palette (`⌘K`)** | Fast keyboard search across threads, actions, appearance modes, and language | `open_0ms`, `filtered`, `ime_escape_guarded` | `nx-palette-dialog-main`, `nx-palette-input-search` |
 
 ---
 
-## 3. Studio Craft, Typography, Icon Symmetry & Motion Rules
+## 3. Binding-Preservation Matrix
 
-1. **3-Mode System Appearance Engine (`three-mode-system-appearance-engine`)**:
-   - Defaults to `system` (live OS `prefers-color-scheme` listener) with explicit user-selectable `dark` and `light` modes in the header (`nx-header-tablist-theme` -> `System` / `Dark` / `Light`), plus `@media (prefers-contrast: more)` & `@media (forced-colors: active)` and `@media (prefers-reduced-transparency: reduce)` solid surface fallbacks.
-   - Zero hardcoded dark-only rgba cards in Light mode: all sub-surfaces (`quota-capsule`, `diff-meta-strip`, `xterm-frame`) bind to semantic CSS custom properties (`--nx-bg-sunken`, `--nx-bg-elevated`, `--nx-fg-primary`).
-2. **100% Symmetric Icon & Monogram Grammar**:
-   - Primary glyph family: `lucide-react` (`stroke-width: 1.85`, `color: currentColor`, `aria-hidden="true" focusable="false"`).
-   - Security / Settings surface uses `Shield` & `SlidersHorizontal` (strictly zero 3-line hamburger icons).
-   - Every L2 Provider (`Anthropic`, `OpenAI`, `Gemini`, `DeepSeek`) and every Marketplace Package (`MCP`, `Plugin`, `Skill`) renders inside an optically uniform `32×32px` continuous-squircle monogram badge (`border-radius: 8px`, `1px` specular hairline).
-3. **CJK + Tabular Typography**:
-   - UI Sans: `-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif` (`13px` / `1.45`).
-   - Display: `"SF Pro Display", "PingFang SC", sans-serif` (`letter-spacing: -0.018em`).
-   - Code / Hashes / Sequence Counters: `"JetBrains Mono", "SF Mono", Menlo, "PingFang SC", monospace` with mandatory `font-variant-numeric: tabular-nums` on every counter, latency, rev, and diff gutter.
-4. **Ghost Rail Scrollbars & Draggable Split Handle (`ghost-rail-transient-scrollbar`)**:
-   - Custom slim `6px -> 8px` translucent rounded scrollbar thumbs across session tree, stream, diff viewport, and surfaces; hover-reveal vertical & horizontal splitters with `setPointerCapture` 1:1 tracking and keyboard `ArrowLeft/Right` accessibility (`role="separator"`).
-5. **Frequency-Gated Motion & Accessibility**:
-   - `0ms` transition on `⌘K` Command Palette, `⌘1..3` surface tabs, and arrow-key session navigation.
-   - `100ms cubic-bezier(0.22, 1, 0.36, 1)` `scale(0.975)` pointer-down tactile press feedback.
-   - `175ms cubic-bezier(0.22, 1, 0.36, 1)` modal enter from `scale(0.96)` + `opacity: 0` (never `scale(0)`, never `ease-in`, never `transition: all`).
+| Capability / RPC Binding | Native Tauri Command | Protocol RPC | UI Control Binding |
+| :--- | :--- | :--- | :--- |
+| Native macOS Window Theme | `set_native_window_appearance` | `ProposeConfigPatch` (`ui.theme`) | Sidebar theme tabs, Settings General, `⌘K` Palette |
+| Bilingual Locale | `rpc_get_config` / `rpc_set_config` | `GetConfig` / `ProposeConfigPatch` (`ui.language`) | Sidebar `中 / EN`, Settings General, `⌘K` Palette |
+| Session Lifecycle & Streaming | `rpc_list_sessions`, `rpc_create_session`, `rpc_attach_session`, `rpc_submit_prompt`, `subscribe_wire_stream` | `ListSessions`, `CreateSession`, `AttachSession`, `SubmitPrompt`, 9B `WireFrame` | Sidebar thread list, Composer, Welcome starters |
+| Write-Only API Key Vault | `rpc_seal_secret`, `rpc_list_secret_sidecars` | `SealSecret`, `ListSecretSidecars` | Settings → Models & Credentials |
+| Vault History & Rollback | `rpc_config_history`, `rpc_rollback_config`, `rpc_explain_config` | `ConfigHistory`, `RollbackConfig`, `ExplainConfig` | Settings → General & Security tabs |
+| RWI Native Computer Use | `rpc_rwi_status`, `rpc_rwi_targets`, `rpc_rwi_route`, `rpc_rwi_emergency_stop` | `ComputerUseStatus`, `ComputerUseTargets`, `ComputerUseRoute`, `ComputerUseEmergencyStop` | Composer RWI toggle, Topbar Ambient HUD, Inspector RWI tab, Settings RWI tab |
+| Built-in MCP Pillars & Plugins | `rpc_list_mcp_servers`, `rpc_list_plugins` | `ListMcpServers`, `ListPlugins` | Settings → MCP & Plugins |
+| Touch ID L2 Security & L1 Gate | `authenticate_l2_touch_id`, `toggle_l2_security_policy`, `rpc_resolve_approval` | `ResolveApproval` + `objc2-local-authentication` | Settings → Security, L1 Approval Modal |
+
+---
+
+## 4. Typography, Icon Symmetry & Accessibility Fallbacks
+
+- **Icons**: Consistent Lucide `1.75px` stroke bound to `currentColor` (`aria-hidden="true" focusable="false"`). Settings strictly uses the Gear (`Settings`) icon — zero hamburger icons.
+- **Monogram Symmetry**: Every provider credential slot and MCP server uses `32×32px` squircle monogram tiles (`EntityMonogramTile`).
+- **Accessibility**: Explicit `@media (prefers-reduced-motion: reduce)`, `@media (prefers-reduced-transparency: reduce)`, and `@media (prefers-contrast: more)` / `@media (forced-colors: active)` fallbacks plus full `WKWebView` Bug 165004 CJK IME composition guards.

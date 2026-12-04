@@ -1,229 +1,251 @@
 import React from "react";
 import {
-  Activity,
-  GitBranch,
-  Layers,
+  GitFork,
+  Monitor,
+  Moon,
   Plus,
-  ShieldAlert,
-  Sparkles,
-  Zap,
+  Search,
+  Settings,
+  Sun,
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
-import type { ApprovalRequest, SessionSummary } from "../lib/wireProtocol";
-import { INITIAL_WORKTREE_MAP, PROJECT_CATALOG } from "../data/workbenchCatalog";
+import type { Dictionary, Locale } from "../lib/i18n";
+import type { ThemePreference } from "../lib/useAppearance";
+import type { SessionSummary } from "../lib/wireProtocol";
 
 export interface SidebarNavProps {
+  collapsed: boolean;
+  dict: Dictionary;
+  locale: Locale;
+  themePreference: ThemePreference;
+  transportMode: "live_uds" | "loopback_wire";
   sessions: SessionSummary[];
   activeSessionId: string;
-  pendingApprovals: ApprovalRequest[];
-  transportMode: "live_uds" | "loopback_wire";
-  appliedStreamSeq: number;
   onSelectSession: (sessionId: string) => void;
   onCreateSession: () => void;
-  onOpenApprovalModal: (approvalId: string) => void;
+  onForkSession: (session: SessionSummary) => void;
+  onOpenPalette: () => void;
+  onOpenSettings: () => void;
+  onToggleLocale: () => void;
+  onSelectTheme: (mode: ThemePreference) => void;
 }
 
-function slugifyId(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9-]/g, "-").toLowerCase();
-}
+const THEME_MODES: ReadonlyArray<ThemePreference> = ["auto", "dark", "light"];
 
 export const SidebarNav: React.FC<SidebarNavProps> = ({
+  collapsed,
+  dict,
+  locale,
+  themePreference,
+  transportMode,
   sessions,
   activeSessionId,
-  pendingApprovals,
-  transportMode,
-  appliedStreamSeq,
   onSelectSession,
   onCreateSession,
-  onOpenApprovalModal,
+  onForkSession,
+  onOpenPalette,
+  onOpenSettings,
+  onToggleLocale,
+  onSelectTheme,
 }) => {
-  const hasMatchedSelection = sessions.some((s) => s.session_id === activeSessionId);
-
-  const handleTreeKeyDown = (
-    e: React.KeyboardEvent<HTMLLIElement>,
-    idx: number,
-    sessionId: string
-  ) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      onSelectSession(sessionId);
-    } else if (e.key === "ArrowDown" && idx + 1 < sessions.length) {
-      e.preventDefault();
-      const nextId = sessions[idx + 1].session_id;
-      onSelectSession(nextId);
-      const sibling = e.currentTarget.parentElement?.children.item(idx + 1) as HTMLElement | null;
-      sibling?.focus();
-    } else if (e.key === "ArrowUp" && idx > 0) {
-      e.preventDefault();
-      const prevId = sessions[idx - 1].session_id;
-      onSelectSession(prevId);
-      const sibling = e.currentTarget.parentElement?.children.item(idx - 1) as HTMLElement | null;
-      sibling?.focus();
-    }
-  };
+  if (collapsed) {
+    return null;
+  }
 
   return (
     <aside
       className="nx-sidebar"
-      {...axProps("nx-sidebar-region-nav", "Workspace Projects and Long-Lived Sessions Sidebar")}
+      {...axProps("nx-sidebar-region-main", dict.sidebar.regionAria)}
     >
-      <div className="nx-sidebar-top" data-tauri-drag-region>
-        <div className="nx-brand-cluster" data-tauri-drag-region>
-          <span className="nx-brand-mark" aria-hidden="true">
-            N
-          </span>
-          <div className="nx-brand-copy" data-tauri-drag-region>
-            <span className="nx-brand-title nx-drag-passthrough">Nexus</span>
-            <span className="nx-brand-sub nx-drag-passthrough">
-              {transportMode === "live_uds" ? "UDS · Live" : "UDS · Loopback"}
-            </span>
-          </div>
-        </div>
+      {/* Safe macOS traffic-light inset & drag strip */}
+      <div className="nx-sidebar-drag-strip" data-tauri-drag-region />
+
+      <div className="nx-sidebar-actions">
         <button
           type="button"
-          className="nx-icon-btn"
+          className="nx-sidebar-new-btn"
           onClick={onCreateSession}
-          {...axProps("nx-sidebar-btn-new-session", "Create New Long-Lived Session")}
+          {...axProps("nx-sidebar-btn-new-thread", dict.sidebar.newThreadAria)}
         >
-          <Plus size={15} aria-hidden="true" focusable="false" />
+          <Plus size={15} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+          <span>{dict.sidebar.newThread}</span>
+        </button>
+
+        <button
+          type="button"
+          className="nx-sidebar-search-btn"
+          onClick={onOpenPalette}
+          {...axProps("nx-sidebar-btn-search", dict.sidebar.searchButtonAria)}
+        >
+          <Search size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+          <span className="nx-sidebar-search-label">{dict.sidebar.searchButton}</span>
+          <kbd className="nx-kbd">⌘K</kbd>
         </button>
       </div>
 
-      <div className="nx-sidebar-section-header">
-        <span className="nx-section-eyebrow">
-          <Layers size={12} aria-hidden="true" focusable="false" />
-          LONG-LIVED SESSIONS ({sessions.length})
-        </span>
+      <div className="nx-sidebar-section-heading">{dict.sidebar.threadsHeading}</div>
+
+      <div className="nx-sidebar-scroll">
+        {sessions.length === 0 ? (
+          <div className="nx-sidebar-empty">
+            <p className="nx-sidebar-empty-title">{dict.sidebar.emptyTitle}</p>
+            <p className="nx-sidebar-empty-sub">{dict.sidebar.emptySubtitle}</p>
+          </div>
+        ) : (
+          <ul
+            role="list"
+            className="nx-thread-list"
+            {...axProps("nx-sidebar-list-threads", dict.sidebar.threadsTreeAria)}
+          >
+            {sessions.map((session) => {
+              const selected = session.session_id === activeSessionId;
+              const slug = session.session_id.toLowerCase().replace(/[^a-z0-9-]/g, "-");
+              const statusClass =
+                session.status === "running"
+                  ? "is-running"
+                  : session.status === "interrupted_awaiting_approval"
+                    ? "is-waiting"
+                    : "is-idle";
+              const statusLabel =
+                session.status === "running"
+                  ? dict.sidebar.statusRunning
+                  : session.status === "interrupted_awaiting_approval"
+                    ? dict.sidebar.statusWaiting
+                    : dict.sidebar.statusIdle;
+
+              return (
+                <li
+                  key={session.session_id}
+                  role="listitem"
+                  className={`nx-thread-row ${selected ? "is-selected" : ""}`}
+                  {...axProps(`nx-sidebar-item-${slug}`, `${session.title} (${statusLabel})`)}
+                >
+                  <button
+                    type="button"
+                    className="nx-thread-select-btn"
+                    aria-current={selected ? "page" : undefined}
+                    onClick={() => onSelectSession(session.session_id)}
+                    {...axProps(
+                      `nx-sidebar-btn-thread-${slug}`,
+                      `${session.title} · ${statusLabel}`
+                    )}
+                  >
+                    <span className={`nx-status-dot ${statusClass}`} aria-hidden="true" />
+                    <span className="nx-thread-title">{session.title}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="nx-thread-fork-btn"
+                    title={dict.sidebar.forkThreadAria}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onForkSession(session);
+                    }}
+                    {...axProps(
+                      `nx-sidebar-btn-fork-${slug}`,
+                      `${dict.sidebar.forkThreadAria}: ${session.title}`
+                    )}
+                  >
+                    <GitFork size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </div>
 
-      {/* Strict WebKit AXOutline -> direct AXOutlineRow (ul[role=tree] > li[role=treeitem]) */}
-      <ul
-        role="tree"
-        className="nx-session-tree"
-        {...axProps("nx-sidebar-tree-sessions", "Long-Lived Project Sessions")}
-      >
-        {sessions.map((session, idx) => {
-          const isSelected =
-            session.session_id === activeSessionId || (!hasMatchedSelection && idx === 0);
-          const project =
-            PROJECT_CATALOG[session.project_id] ?? {
-              name: "nexus-workspace",
-              repoRoot: "~/Projects/nexus",
-            };
-          const wtMeta = INITIAL_WORKTREE_MAP[session.title];
-          const branch = session.branch ?? wtMeta?.branch ?? "feat/nexus-desktop";
-          const sessionApprovals = pendingApprovals.filter(
-            (a) => a.session_id === session.session_id
-          );
-          const itemKey = slugifyId(session.session_id);
-
-          return (
-            <li
-              key={session.session_id}
-              role="treeitem"
-              aria-selected={isSelected}
-              tabIndex={isSelected ? 0 : -1}
-              className={`nx-session-item ${isSelected ? "is-selected" : ""}`}
-              onClick={() => onSelectSession(session.session_id)}
-              onKeyDown={(e) => handleTreeKeyDown(e, idx, session.session_id)}
-              {...axProps(
-                `nx-sidebar-session-${itemKey}`,
-                `Session ${session.title}, project ${project.name}, branch ${branch}, status ${session.status}, pending approvals ${sessionApprovals.length}`
-              )}
-            >
-              <div className="nx-session-row-top">
-                <span
-                  className={`nx-status-dot status-${session.status}`}
-                  aria-hidden="true"
-                />
-                <span className="nx-session-project">{project.name}</span>
-                <span className="nx-session-rev">rev #{session.state_rev}</span>
-              </div>
-              <div className="nx-session-title">{session.title}</div>
-              <div className="nx-session-meta-row">
-                <span className="nx-worktree-pill">
-                  <GitBranch size={11} aria-hidden="true" focusable="false" />
-                  {branch}
-                </span>
-                {sessionApprovals.length > 0 && (
-                  <span className="nx-l1-badge">
-                    <ShieldAlert size={11} aria-hidden="true" focusable="false" />
-                    L1 · {sessionApprovals.length}
-                  </span>
-                )}
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-
-      {pendingApprovals.length > 0 && (
-        <div
-          role="region"
-          className="nx-sidebar-alert-strip"
-          {...axProps("nx-sidebar-region-l1-queue", "Unhandled L1 Approval Queue")}
-        >
+      <footer className="nx-sidebar-footer">
+        <div className="nx-sidebar-footer-controls">
           <button
             type="button"
-            className="nx-l1-urgent-btn"
-            onClick={() => onOpenApprovalModal(pendingApprovals[0].approval_id)}
-            {...axProps(
-              "nx-sidebar-btn-review-l1",
-              `Sidebar Queue: Review ${pendingApprovals.length} Unhandled L1 Gate`
-            )}
+            className="nx-footer-pill-btn"
+            onClick={onToggleLocale}
+            title={dict.language.toggleAria}
+            {...axProps("nx-sidebar-btn-locale", dict.language.toggleAria)}
           >
-            <ShieldAlert size={14} aria-hidden="true" focusable="false" />
-            <span>Review {pendingApprovals.length} Pending L1 Gate</span>
-            <kbd aria-hidden="true">⇧⌘A</kbd>
+            <span>{locale === "zh-CN" ? "中 / EN" : "EN / 中"}</span>
           </button>
-        </div>
-      )}
 
-      <section
-        role="region"
-        className="nx-quota-capsule"
-        {...axProps(
-          "nx-sidebar-region-quota",
-          "Subscription Pool Quota and KV Prompt Cache Telemetry"
-        )}
-      >
-        <div className="nx-quota-header">
-          <span className="nx-quota-label">
-            <Zap size={12} aria-hidden="true" focusable="false" />
-            Subscription Pool · Dual-Track
-          </span>
-          <span className="nx-quota-status">429 Failover Armed</span>
-        </div>
-
-        <div className="nx-quota-metrics">
-          <div className="nx-metric-cell">
-            <span className="nx-metric-k">KV Cache Hit</span>
-            <span className="nx-metric-v nx-accent-text">92.6%</span>
+          <div
+            role="tablist"
+            className="nx-theme-segment"
+            {...axProps("nx-sidebar-tablist-theme", dict.appearance.switchAria)}
+          >
+            {THEME_MODES.map((mode) => {
+              const selected = themePreference === mode;
+              const ariaLabel =
+                mode === "auto"
+                  ? dict.appearance.autoAria
+                  : mode === "dark"
+                    ? dict.appearance.darkAria
+                    : dict.appearance.lightAria;
+              const titleLabel =
+                mode === "auto"
+                  ? dict.appearance.auto
+                  : mode === "dark"
+                    ? dict.appearance.dark
+                    : dict.appearance.light;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  tabIndex={selected ? 0 : -1}
+                  title={titleLabel}
+                  className={`nx-theme-seg-btn ${selected ? "is-selected" : ""}`}
+                  onClick={() => onSelectTheme(mode)}
+                  {...axProps(`nx-sidebar-tab-theme-${mode}`, ariaLabel)}
+                >
+                  {mode === "auto" && (
+                    <Monitor size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+                  )}
+                  {mode === "dark" && (
+                    <Moon size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+                  )}
+                  {mode === "light" && (
+                    <Sun size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+                  )}
+                </button>
+              );
+            })}
           </div>
-          <div className="nx-metric-cell">
-            <span className="nx-metric-k">Pool Quota</span>
-            <span className="nx-metric-v">84.0%</span>
-          </div>
-          <div className="nx-metric-cell">
-            <span className="nx-metric-k">Wire Seq</span>
-            <span className="nx-metric-v">#{appliedStreamSeq}</span>
-          </div>
         </div>
 
-        <div className="nx-quota-bar-track" aria-hidden="true">
-          <div className="nx-quota-bar-fill" style={{ transform: "scaleX(0.926)" }} />
-        </div>
+        <div className="nx-sidebar-footer-bottom">
+          <button
+            type="button"
+            className="nx-sidebar-settings-btn"
+            onClick={onOpenSettings}
+            {...axProps("nx-sidebar-btn-settings", dict.sidebar.settingsAria)}
+          >
+            <Settings size={15} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+            <span>{dict.sidebar.settings}</span>
+            <kbd className="nx-kbd">⌘,</kbd>
+          </button>
 
-        <div className="nx-quota-foot">
-          <span>
-            <Sparkles size={11} aria-hidden="true" focusable="false" /> Sticky Cache · &lt;3.8k
-            Tool Budget
-          </span>
-          <span>
-            <Activity size={11} aria-hidden="true" focusable="false" /> &lt;2ms Mux
+          <span
+            className="nx-conn-indicator"
+            title={
+              transportMode === "live_uds"
+                ? dict.sidebar.connectedLive
+                : dict.sidebar.connectedLoopback
+            }
+          >
+            <span
+              className={`nx-conn-dot ${transportMode === "live_uds" ? "is-live" : "is-loopback"}`}
+              aria-hidden="true"
+            />
+            <span className="nx-conn-label">
+              {transportMode === "live_uds"
+                ? dict.sidebar.connectedLive
+                : dict.sidebar.connectedLoopback}
+            </span>
           </span>
         </div>
-      </section>
+      </footer>
     </aside>
   );
 };

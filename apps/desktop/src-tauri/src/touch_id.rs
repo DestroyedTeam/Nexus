@@ -46,6 +46,8 @@ pub struct SecretPresenceRecord {
     pub configured: bool,
     pub vault_generation: u64,
     pub last_rotated_ms: i64,
+    #[serde(default)]
+    pub fingerprint_prefix: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,10 +74,10 @@ impl L2SecurityBridge {
         let now = now_ms();
         let mut initial = BTreeMap::new();
         for (cred_id, label, env_key, configured) in [
-            ("cred_anthropic_primary", "Anthropic Claude Direct (Track A)", "ANTHROPIC_API_KEY", true),
-            ("cred_openai_responses", "OpenAI Responses Direct (Track A)", "OPENAI_API_KEY", true),
-            ("cred_gemini_vertex", "Google Gemini Direct (Track A)", "GEMINI_API_KEY", false),
-            ("cred_deepseek_v4", "DeepSeek V4 High-Throughput Pool", "DEEPSEEK_API_KEY", true),
+            ("openai.api_key", "OpenAI Responses Direct", "OPENAI_API_KEY", false),
+            ("anthropic.api_key", "Anthropic Claude Direct", "ANTHROPIC_API_KEY", false),
+            ("gemini.api_key", "Google Gemini Direct", "GEMINI_API_KEY", false),
+            ("deepseek.api_key", "DeepSeek V4 Direct", "DEEPSEEK_API_KEY", false),
         ] {
             initial.insert(
                 cred_id.to_string(),
@@ -84,8 +86,9 @@ impl L2SecurityBridge {
                     provider_label: label.to_string(),
                     env_key: env_key.to_string(),
                     configured,
-                    vault_generation: 4,
-                    last_rotated_ms: now - 3_600_000,
+                    vault_generation: 1,
+                    last_rotated_ms: now,
+                    fingerprint_prefix: String::new(),
                 },
             );
         }
@@ -197,8 +200,71 @@ impl L2SecurityBridge {
         }
     }
 
+    /// Public verification helper so `commands.rs` can enforce active Touch ID tickets
+    /// before forwarding live L2 writes to `nexusd`.
+    pub async fn verify_ticket(&self, ticket_nonce: &str) -> Result<(), String> {
+        self.verify_active_ticket(ticket_nonce).await
+    }
+
     pub async fn list_secret_presence(&self) -> Vec<SecretPresenceRecord> {
         self.secrets_presence.read().await.values().cloned().collect()
+    }
+
+    pub async fn list_secret_sidecars_fallback(&self) -> Vec<nexus_types::SecretSidecarSummary> {
+        self.secrets_presence
+            .read()
+            .await
+            .values()
+            .filter(|r| r.configured)
+            .map(|r| nexus_types::SecretSidecarSummary {
+                cred_id: r.cred_id.clone(),
+                provider_scope: r.provider_label.clone(),
+                created_by: "loopback_fallback".to_string(),
+                updated_at_ms: r.last_rotated_ms,
+                fingerprint_prefix: r.fingerprint_prefix.clone(),
+            })
+            .collect()
+    }
+
+    pub async fn seal_secret_fallback(
+        &self,
+        cred_id: String,
+        provider_scope: String,
+        secret_buf: Zeroizing<String>,
+    ) -> Result<nexus_types::SecretSidecarSummary, String> {
+        if secret_buf.trim().len() < 6 {
+            return Err("ERR_SECRET_TOO_SHORT: credential must be at least 6 characters".to_string());
+        }
+        let fp = blake3::hash(secret_buf.trim().as_bytes()).to_hex()[..12].to_string();
+        drop(secret_buf);
+
+        let mut policy = self.policy_state.write().await;
+        policy.vault_generation += 1;
+        let next_gen = policy.vault_generation;
+        drop(policy);
+
+        let ts = now_ms();
+        let rec = SecretPresenceRecord {
+            cred_id: cred_id.clone(),
+            provider_label: provider_scope.clone(),
+            env_key: cred_id.to_ascii_uppercase().replace('.', "_"),
+            configured: true,
+            vault_generation: next_gen,
+            last_rotated_ms: ts,
+            fingerprint_prefix: fp.clone(),
+        };
+        self.secrets_presence
+            .write()
+            .await
+            .insert(cred_id.clone(), rec);
+
+        Ok(nexus_types::SecretSidecarSummary {
+            cred_id,
+            provider_scope,
+            created_by: "loopback_fallback".to_string(),
+            updated_at_ms: ts,
+            fingerprint_prefix: fp,
+        })
     }
 
     pub async fn get_l2_policy_state(&self) -> L2SecurityPolicyState {
@@ -221,6 +287,7 @@ impl L2SecurityBridge {
             return Err("ERR_SECRET_TOO_SHORT: credential must be at least 6 characters".to_string());
         }
 
+        let fp = blake3::hash(secret_buf.trim().as_bytes()).to_hex()[..12].to_string();
         let mut policy = self.policy_state.write().await;
         policy.vault_generation += 1;
         let next_gen = policy.vault_generation;
@@ -234,6 +301,7 @@ impl L2SecurityBridge {
             configured: true,
             vault_generation: next_gen,
             last_rotated_ms: now_ms(),
+            fingerprint_prefix: fp,
         };
         self.secrets_presence
             .write()

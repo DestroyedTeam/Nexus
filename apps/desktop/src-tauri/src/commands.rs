@@ -6,17 +6,17 @@ use crate::touch_id::{
     BiometricCapabilityInfo, L2SecurityBridge, L2SecurityPolicyState, SecretPresenceRecord,
     TouchIdUnlockReceipt,
 };
-use crate::uds_client::UdsMultiplexClient;
+use crate::uds_client::{TransportMode, UdsMultiplexClient};
 use bytes::Bytes;
 use nexus_protocol::{AttachCursor, ClientRequest, ServerResponse};
 use nexus_types::{
-    ApprovalDecision, ApprovalId, ApprovalRequest, CommandId, PROTOCOL_VERSION, ProjectId,
-    SessionId,
+    ApprovalDecision, ApprovalId, ApprovalRequest, CommandId, ConfigPatchOp, PROTOCOL_VERSION,
+    ProjectId, SessionId,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, State, Theme, WebviewWindow};
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::{RwLock, broadcast};
 use zeroize::Zeroizing;
@@ -291,9 +291,257 @@ pub async fn authenticate_l2_touch_id(
 }
 
 #[tauri::command]
+pub async fn set_native_window_appearance(
+    window: WebviewWindow,
+    mode: String,
+) -> Result<String, String> {
+    let normalized = match mode.trim().to_ascii_lowercase().as_str() {
+        "auto" | "system" => {
+            window.set_theme(None).map_err(|e| e.to_string())?;
+            "auto"
+        }
+        "dark" => {
+            window
+                .set_theme(Some(Theme::Dark))
+                .map_err(|e| e.to_string())?;
+            "dark"
+        }
+        "light" => {
+            window
+                .set_theme(Some(Theme::Light))
+                .map_err(|e| e.to_string())?;
+            "light"
+        }
+        other => {
+            return Err(format!(
+                "ERR_INVALID_APPEARANCE_MODE: expected auto | system | dark | light, got '{other}'"
+            ));
+        }
+    };
+    Ok(normalized.to_string())
+}
+
+#[tauri::command]
+pub async fn rpc_get_config(
+    key: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GetConfig { key }).await
+}
+
+#[tauri::command]
+pub async fn rpc_set_config(
+    key: String,
+    value: serde_json::Value,
+    expected_revision: Option<u64>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    let path: Vec<String> = key
+        .split('.')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    if path.is_empty() {
+        return Err("ERR_INVALID_CONFIG_KEY: key must not be empty".to_string());
+    }
+
+    let mut rev = expected_revision.unwrap_or(0);
+    if rev == 0
+        && let Ok(ServerResponse::ConfigValue {
+            current_revision, ..
+        }) = uds.send_rpc(ClientRequest::GetConfig { key: key.clone() }).await
+    {
+        rev = current_revision;
+    }
+
+    let ops = vec![ConfigPatchOp::Set { path, value }];
+    let first = uds
+        .send_rpc(ClientRequest::ProposeConfigPatch {
+            command_id: CommandId::new(),
+            expected_revision: rev,
+            ops: ops.clone(),
+        })
+        .await?;
+
+    // Retry once transparently if another surface (e.g. CLI) bumped config revision concurrently
+    if let ServerResponse::Error { ref code, .. } = first
+        && (code.contains("CONFLICT") || code.contains("REVISION"))
+        && let Ok(ServerResponse::ConfigValue {
+            current_revision, ..
+        }) = uds.send_rpc(ClientRequest::GetConfig { key }).await
+    {
+        return uds
+            .send_rpc(ClientRequest::ProposeConfigPatch {
+                command_id: CommandId::new(),
+                expected_revision: current_revision,
+                ops,
+            })
+            .await;
+    }
+
+    Ok(first)
+}
+
+#[tauri::command]
+pub async fn rpc_explain_config(
+    key: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ExplainConfig { key }).await
+}
+
+#[tauri::command]
+pub async fn rpc_config_history(
+    limit: Option<usize>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ConfigHistory {
+        limit: limit.unwrap_or(20).clamp(1, 100),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_rollback_config(
+    target_revision: u64,
+    expected_revision: Option<u64>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::RollbackConfig {
+        command_id: CommandId::new(),
+        target_revision,
+        expected_revision: expected_revision.unwrap_or(0),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_seal_secret(
+    cred_id: String,
+    provider_scope: String,
+    secret_value: Zeroizing<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    if uds.mode() == TransportMode::LiveUds {
+        let resp = uds
+            .send_rpc(ClientRequest::SealSecret {
+                command_id: CommandId::new(),
+                cred_id,
+                provider_scope,
+                secret_value: (*secret_value).clone(),
+            })
+            .await;
+        drop(secret_value);
+        resp
+    } else {
+        let sidecar = state
+            .l2_security
+            .seal_secret_fallback(cred_id.clone(), provider_scope, secret_value)
+            .await?;
+        Ok(ServerResponse::SecretSealed { cred_id, sidecar })
+    }
+}
+
+#[tauri::command]
+pub async fn rpc_list_secret_sidecars(
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    if uds.mode() == TransportMode::LiveUds {
+        uds.send_rpc(ClientRequest::ListSecretSidecars).await
+    } else {
+        Ok(ServerResponse::SecretSidecarList {
+            sidecars: state.l2_security.list_secret_sidecars_fallback().await,
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn rpc_rwi_status(
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ComputerUseStatus).await
+}
+
+#[tauri::command]
+pub async fn rpc_rwi_targets(
+    device_id: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ComputerUseTargets { device_id })
+        .await
+}
+
+#[tauri::command]
+pub async fn rpc_rwi_route(
+    prompt: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ComputerUseRoute { prompt }).await
+}
+
+#[tauri::command]
+pub async fn rpc_rwi_emergency_stop(
+    reason: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ComputerUseEmergencyStop {
+        command_id: CommandId::new(),
+        reason,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_list_mcp_servers(
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListMcpServers).await
+}
+
+#[tauri::command]
+pub async fn rpc_list_plugins(
+    query: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListPlugins { query }).await
+}
+
+#[tauri::command]
 pub async fn list_l2_secret_presence(
     state: State<'_, Arc<DesktopShellState>>,
 ) -> Result<Vec<SecretPresenceRecord>, String> {
+    let uds = state.uds.read().await.clone();
+    if uds.mode() == TransportMode::LiveUds
+        && let Ok(ServerResponse::SecretSidecarList { sidecars }) =
+            uds.send_rpc(ClientRequest::ListSecretSidecars).await
+    {
+        return Ok(sidecars
+            .into_iter()
+            .map(|sc| SecretPresenceRecord {
+                env_key: sc.cred_id.to_ascii_uppercase().replace('.', "_"),
+                cred_id: sc.cred_id,
+                provider_label: sc.provider_scope,
+                configured: true,
+                vault_generation: 1,
+                last_rotated_ms: sc.updated_at_ms,
+                fingerprint_prefix: sc.fingerprint_prefix,
+            })
+            .collect());
+    }
     Ok(state.l2_security.list_secret_presence().await)
 }
 
@@ -313,6 +561,33 @@ pub async fn seal_l2_write_only_secret(
     plaintext_secret: Zeroizing<String>,
     state: State<'_, Arc<DesktopShellState>>,
 ) -> Result<SecretPresenceRecord, String> {
+    let uds = state.uds.read().await.clone();
+    if uds.mode() == TransportMode::LiveUds {
+        state.l2_security.verify_ticket(&ticket_nonce).await?;
+        let resp = uds
+            .send_rpc(ClientRequest::SealSecret {
+                command_id: CommandId::new(),
+                cred_id: cred_id.clone(),
+                provider_scope: provider_label.clone(),
+                secret_value: (*plaintext_secret).clone(),
+            })
+            .await?;
+        drop(plaintext_secret);
+        return match resp {
+            ServerResponse::SecretSealed { sidecar, .. } => Ok(SecretPresenceRecord {
+                cred_id: sidecar.cred_id,
+                provider_label: sidecar.provider_scope,
+                env_key,
+                configured: true,
+                vault_generation: state.l2_security.get_l2_policy_state().await.vault_generation,
+                last_rotated_ms: sidecar.updated_at_ms,
+                fingerprint_prefix: sidecar.fingerprint_prefix,
+            }),
+            ServerResponse::Error { code, message } => Err(format!("{code}: {message}")),
+            other => Err(format!("Unexpected SealSecret response: {other:?}")),
+        };
+    }
+
     state
         .l2_security
         .seal_write_only_secret(&ticket_nonce, cred_id, provider_label, env_key, plaintext_secret)

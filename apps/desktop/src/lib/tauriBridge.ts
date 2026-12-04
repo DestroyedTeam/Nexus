@@ -3,10 +3,16 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   type ApprovalDecision,
   type ApprovalRequest,
+  type ComputerUseSubstrateStatus,
+  type ConfigFieldMeta,
+  type ConfigRevisionSummary,
   type DecodedWireFrame,
   FrameTag,
   type L2SecurityPolicyState,
+  type McpServerStatusSummary,
+  type PluginStatusSummary,
   type SecretPresenceRecord,
+  type SecretSidecarSummary,
   type SemanticEvent,
   type ServerResponse,
   type SessionSummary,
@@ -39,110 +45,179 @@ export function isTauriRuntime(): boolean {
 
 const utf8Encoder = new TextEncoder();
 
+function computeShortFingerprint(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+  }
+  const partA = (h1 >>> 0).toString(16).padStart(8, "0");
+  const partB = (h2 >>> 0).toString(16).padStart(8, "0");
+  return `${partA}${partB}`.slice(0, 12);
+}
+
+const PREVIEW_CONFIG_CATALOG: ConfigFieldMeta[] = [
+  {
+    path: ["ui", "theme"],
+    title: "界面外观主题",
+    title_en: "Appearance Theme",
+    description_zh: "切换 CLI 与 macOS 桌面共享外观模式（auto 跟随系统 / dark 深色 / light 浅色）。",
+    description_en: "Switch shared CLI & macOS Desktop appearance (`auto` / `dark` / `light`).",
+    risk_level: "l0_safe",
+    is_secret: false,
+    volatile_hot_reload: true,
+  },
+  {
+    path: ["ui", "language"],
+    title: "界面显示语言",
+    title_en: "Display Language",
+    description_zh: "切换 CLI TUI 与 macOS 桌面全局显示语言（zh-CN 简体中文 / en-US English）。",
+    description_en: "Switch global display language across CLI TUI and macOS Desktop (`zh-CN` / `en-US`).",
+    risk_level: "l0_safe",
+    is_secret: false,
+    volatile_hot_reload: true,
+  },
+  {
+    path: ["ui", "font_size"],
+    title: "正文字号",
+    title_en: "Editor & Chat Font Size",
+    description_zh: "调整对话流与代码差异视图正文字号（10–28）。",
+    description_en: "Adjust font size for conversation stream and diff views (10–28).",
+    risk_level: "l0_safe",
+    is_secret: false,
+    volatile_hot_reload: true,
+  },
+  {
+    path: ["routing", "session_primary"],
+    title: "主会话默认模型",
+    title_en: "Primary Session Model",
+    description_zh: "在已授信 Provider 池中切换长程主会话默认模型。",
+    description_en: "Select the default model slot for long-lived primary sessions.",
+    risk_level: "l0_safe",
+    is_secret: false,
+    volatile_hot_reload: true,
+  },
+  {
+    path: ["security", "sandbox_enabled"],
+    title: "macOS Seatbelt 强隔离沙箱开关",
+    title_en: "macOS Seatbelt Mandatory Sandbox",
+    description_zh: "核心安全底线：严禁任何 AI/MCP 关闭沙箱，仅限人类在安全中心刷 Touch ID 修改。",
+    description_en: "L2 baseline: AI/MCP can never disable Seatbelt sandboxing; requires Touch ID in Nexus.app.",
+    risk_level: "l2_forbidden",
+    is_secret: false,
+    volatile_hot_reload: false,
+  },
+  {
+    path: ["security", "computer_use_self_tamper_lock"],
+    title: "Computer Use 防自审批与鉴权硬锁",
+    title_en: "Computer Use Anti-Self-Tamper Lock",
+    description_zh: "核心安全底线：永久禁止 AI 通过 RWI 操控 Nexus.app 审批弹窗、钥匙串或 Touch ID 鉴权框。",
+    description_en: "L2 baseline: blocks AI from using RWI Computer Use to click Nexus approvals, Keychain, or Touch ID.",
+    risk_level: "l2_forbidden",
+    is_secret: false,
+    volatile_hot_reload: false,
+  },
+];
+
+const PREVIEW_MCP_SERVERS: McpServerStatusSummary[] = [
+  {
+    name: "nexus-computer-use",
+    transport: "managed-rwi-sidecar",
+    lazy_tier: "tier1-default-primary",
+    status: "standby",
+    tool_count: 53,
+    summary: "RWI Native Computer Use substrate for desktop, window, and browser control.",
+  },
+  {
+    name: "nexus-config",
+    transport: "in-process-zero-copy",
+    lazy_tier: "core-resident",
+    status: "healthy",
+    tool_count: 5,
+    summary: "Explainable L0/L1/L2 configuration schema, CAS patches, and redacted secret metadata.",
+  },
+  {
+    name: "nexus-fs",
+    transport: "in-process-zero-copy",
+    lazy_tier: "core-resident",
+    status: "healthy",
+    tool_count: 6,
+    summary: "Optimistic-CAS single and 2PC transactional batch workspace file operations.",
+  },
+  {
+    name: "nexus-pty",
+    transport: "in-process-zero-copy",
+    lazy_tier: "core-resident",
+    status: "healthy",
+    tool_count: 4,
+    summary: "Seatbelt-isolated shared PTY execution with live streaming and hot-upgrade shim.",
+  },
+  {
+    name: "nexus-memory",
+    transport: "in-process-zero-copy",
+    lazy_tier: "core-resident",
+    status: "healthy",
+    tool_count: 5,
+    summary: "Four-tier FTS5 session & project memory with bounded summary card injection.",
+  },
+  {
+    name: "nexus-git",
+    transport: "in-process-zero-copy",
+    lazy_tier: "tier1-lazy",
+    status: "healthy",
+    tool_count: 6,
+    summary: "Isolated worktree lifecycle, status, and safe diff staging tools.",
+  },
+  {
+    name: "nexus-lsp",
+    transport: "in-process-zero-copy",
+    lazy_tier: "tier1-lazy",
+    status: "healthy",
+    tool_count: 4,
+    summary: "Fast symbol lookup, diagnostics, and reference inspection for code edits.",
+  },
+  {
+    name: "nexus-web",
+    transport: "in-process-zero-copy",
+    lazy_tier: "tier1-lazy",
+    status: "healthy",
+    tool_count: 3,
+    summary: "Policy-checked documentation search and safe HTTP content fetch.",
+  },
+];
+
 class BrowserPreviewFallbackDaemon {
-  private sessions: SessionSummary[] = [
-    {
-      session_id: "ses_01JNXSDESKTOP00001",
-      project_id: "prj_01JNXS0000COREHARNESS00001",
-      title: "macOS Desktop 9B UDS & AXUIElement Surface",
-      worktree_path: "~/.t3/worktrees/nexus/feat-nexus-desktop",
-      branch: "feat/nexus-desktop",
-      status: "running",
-      state_rev: 2,
-      last_ledger_seq: 2,
-      last_stream_seq: 0,
-      updated_at_ms: Date.now() - 25_000,
-    },
-    {
-      session_id: "ses_01JNXSBACKEND00002",
-      project_id: "prj_01JNXS0000COREHARNESS00001",
-      title: "Keychain XChaCha20 Vault & L1 Policy Gate",
-      worktree_path: "~/.t3/worktrees/nexus/feat-nexus-backend",
-      branch: "feat/nexus-backend",
-      status: "interrupted_awaiting_approval",
-      state_rev: 2,
-      last_ledger_seq: 2,
-      last_stream_seq: 0,
-      updated_at_ms: Date.now() - 90_000,
-    },
-    {
-      session_id: "ses_01JNXSMCPGW0000003",
-      project_id: "prj_01JNXS0000ECOSYSTEM0000002",
-      title: "MCP Registry OAuth 2.1 PKCE & Singleflight",
-      worktree_path: "~/.t3/worktrees/nexus/feat-nexus-ecosystem",
-      branch: "feat/nexus-ecosystem",
-      status: "idle",
-      state_rev: 1,
-      last_ledger_seq: 1,
-      last_stream_seq: 0,
-      updated_at_ms: Date.now() - 180_000,
-    },
-  ];
-
-  private approvals = new Map<string, ApprovalRequest>([
-    [
-      "apr_01JNXSPOSTGRESMCP1",
-      {
-        approval_id: "apr_01JNXSPOSTGRESMCP1",
-        session_id: "ses_01JNXSBACKEND00002",
-        expected_state_rev: 2,
-        risk_level: "l1_sensitive",
-        title: "Mount External Postgres Analytics MCP (@modelcontextprotocol/server-postgres)",
-        summary:
-          "Agent requests L1 permission to spawn external stdio MCP with read-only DSN injection from nexus-vault.",
-        diff_preview: [
-          "--- a/mcp.policy",
-          "+++ b/mcp.policy",
-          "@@ -4,1 +4,3 @@",
-          "-external_mcp = []",
-          '+external_mcp = ["postgres_analytics"]',
-          '+seatbelt_net = ["127.0.0.1:5432"]',
-        ].join("\n"),
-        created_at_ms: Date.now() - 45_000,
-        expires_at_ms: null,
-      },
-    ],
-  ]);
-
+  private sessions: SessionSummary[] = [];
+  private approvals = new Map<string, ApprovalRequest>();
   private resolvedBy = new Map<string, string>();
   private listeners = new Set<(raw: Uint8Array) => void>();
   private streamSeq = 1;
-  private secrets: SecretPresenceRecord[] = [
+
+  private configState: Record<string, unknown> = {
+    "ui.theme": "auto",
+    "ui.language": "zh-CN",
+    "ui.font_size": 14,
+    "routing.session_primary": "gemini-4-carbon",
+  };
+  private configRevision = 1;
+  private configSnapshots = new Map<number, Record<string, unknown>>([
+    [1, { "ui.theme": "auto", "ui.language": "zh-CN", "ui.font_size": 14, "routing.session_primary": "gemini-4-carbon" }],
+  ]);
+  private configHistoryEntries: ConfigRevisionSummary[] = [
     {
-      credId: "cred_anthropic_primary",
-      providerLabel: "Anthropic Claude Direct (Track A)",
-      envKey: "ANTHROPIC_API_KEY",
-      configured: true,
-      vaultGeneration: 4,
-      lastRotatedMs: Date.now() - 3_600_000,
-    },
-    {
-      credId: "cred_openai_responses",
-      providerLabel: "OpenAI Responses Direct (Track A)",
-      envKey: "OPENAI_API_KEY",
-      configured: true,
-      vaultGeneration: 4,
-      lastRotatedMs: Date.now() - 3_600_000,
-    },
-    {
-      credId: "cred_gemini_vertex",
-      providerLabel: "Google Gemini Direct (Track A)",
-      envKey: "GEMINI_API_KEY",
-      configured: false,
-      vaultGeneration: 4,
-      lastRotatedMs: Date.now() - 3_600_000,
-    },
-    {
-      credId: "cred_deepseek_v4",
-      providerLabel: "DeepSeek V4 High-Throughput Pool",
-      envKey: "DEEPSEEK_API_KEY",
-      configured: true,
-      vaultGeneration: 4,
-      lastRotatedMs: Date.now() - 3_600_000,
+      revision: 1,
+      generation: 1,
+      risk_level: "l0_safe",
+      author_surface: "nexusd",
+      summary: "Initial vault baseline (ui.theme=auto, ui.language=zh-CN)",
     },
   ];
+
+  private sidecars = new Map<string, SecretSidecarSummary>();
   private policy: L2SecurityPolicyState = {
-    vaultGeneration: 4,
+    vaultGeneration: 1,
     seatbeltStrictEnforced: true,
     auditTokenLineageEnforced: true,
     offlineLocalOnlyLock: false,
@@ -150,12 +225,28 @@ class BrowserPreviewFallbackDaemon {
     keychainAntiRollbackGuard: true,
   };
   private unlockedTicket: string | null = null;
+  private rwiState: ComputerUseSubstrateStatus = {
+    enabled: true,
+    preferred_substrate: "rwi",
+    rwi_binary_path: "~/Library/Application Support/RealWorldInteraction/client-v1/bin/rwi-mcp",
+    rwi_profile_path: "~/Library/Application Support/RealWorldInteraction/client-v1/profile.json",
+    rwi_binary_found: false,
+    rwi_profile_found: false,
+    rwi_agent_running: false,
+    rwi_version: null,
+    tool_count: 0,
+    paired_devices: [],
+    active_leases: [],
+    self_tamper_lock: true,
+    live_hud_default: true,
+    notes: ["Loopback preview mode; connect to live nexusd for hardware RWI Computer Use."],
+  };
 
   subscribe(cb: (raw: Uint8Array) => void): () => void {
     this.listeners.add(cb);
     const banner =
-      "\x1b[38;2;45;225;194m╭─ Nexus Shared PTY Shim (Preview Wire Loopback)\x1b[0m\r\n" +
-      "\x1b[38;2;45;225;194mnexus@macos\x1b[0m:\x1b[38;2;94;158;255mfeat/nexus-desktop\x1b[0m$ ";
+      "\x1b[36mnexus\x1b[0m · shared PTY ready\r\n" +
+      "\x1b[32mnexus@macos\x1b[0m:\x1b[34mmain\x1b[0m$ ";
     queueMicrotask(() => {
       cb(encodeWireFrame(FrameTag.PtyStream, 1, utf8Encoder.encode(banner)));
     });
@@ -179,8 +270,8 @@ class BrowserPreviewFallbackDaemon {
       session_id: sid,
       project_id: projectId,
       title,
-      worktree_path: "~/.t3/worktrees/nexus/feat-nexus-desktop",
-      branch: "feat/nexus-desktop",
+      worktree_path: null,
+      branch: "main",
       status: "idle",
       state_rev: 1,
       last_ledger_seq: 1,
@@ -200,6 +291,9 @@ class BrowserPreviewFallbackDaemon {
 
   attachSession(sessionId: string): ServerResponse {
     const found = this.sessions.find((s) => s.session_id === sessionId) ?? this.sessions[0];
+    if (!found) {
+      return { kind: "error", code: "NOT_FOUND", message: "Session not found" };
+    }
     const missed: SemanticEvent[] = [];
     for (const req of this.approvals.values()) {
       if (req.session_id === found.session_id) {
@@ -229,6 +323,7 @@ class BrowserPreviewFallbackDaemon {
     s.state_rev += 1;
     s.last_ledger_seq += 1;
     s.status = "running";
+    s.updated_at_ms = Date.now();
     const turnRev = s.state_rev;
 
     const ev: SemanticEvent = {
@@ -245,7 +340,7 @@ class BrowserPreviewFallbackDaemon {
         streamSeq: this.streamSeq++,
         superstep: turnRev,
         lane: "thinking",
-        delta: "Verifying StateGraph EffectIntent idempotency & CAS revision... ",
+        delta: "Analyzing request and checking workspace context…",
       };
       this.broadcast(FrameTag.TokenDelta, 0, utf8Encoder.encode(JSON.stringify(thinkPkt)));
 
@@ -254,7 +349,7 @@ class BrowserPreviewFallbackDaemon {
         streamSeq: this.streamSeq++,
         superstep: turnRev,
         lane: "assistant",
-        delta: `Processed **${prompt}** with \`state_rev = ${turnRev}\` and zero-copy 9B framing.`,
+        delta: `Completed request: ${prompt}`,
       };
       this.broadcast(FrameTag.TokenDelta, 0, utf8Encoder.encode(JSON.stringify(textPkt)));
 
@@ -327,7 +422,13 @@ class BrowserPreviewFallbackDaemon {
     summary: string,
     diffPreview: string | null
   ): ApprovalRequest {
-    const s = this.sessions.find((x) => x.session_id === sessionId) ?? this.sessions[0];
+    let s = this.sessions.find((x) => x.session_id === sessionId) ?? this.sessions[0];
+    if (!s) {
+      const created = this.createSession("prj_default", "Approval Session");
+      if (created.kind === "session_created") {
+        s = this.sessions[0];
+      }
+    }
     s.state_rev += 1;
     s.last_ledger_seq += 1;
     s.status = "interrupted_awaiting_approval";
@@ -353,10 +454,187 @@ class BrowserPreviewFallbackDaemon {
     return req;
   }
 
+  getConfig(key: string): ServerResponse {
+    const meta = PREVIEW_CONFIG_CATALOG.find((m) => m.path.join(".") === key) ?? null;
+    return {
+      kind: "config_value",
+      key,
+      value: this.configState[key] ?? null,
+      redacted: false,
+      risk_level: meta?.risk_level ?? "l0_safe",
+      current_revision: this.configRevision,
+      meta,
+    };
+  }
+
+  setConfig(key: string, value: unknown): ServerResponse {
+    this.configState = { ...this.configState, [key]: value };
+    this.configRevision += 1;
+    this.configSnapshots.set(this.configRevision, { ...this.configState });
+    this.configHistoryEntries = [
+      {
+        revision: this.configRevision,
+        generation: this.policy.vaultGeneration,
+        risk_level: "l0_safe",
+        author_surface: "Nexus.app",
+        summary: `Set ${key} = ${JSON.stringify(value)}`,
+      },
+      ...this.configHistoryEntries,
+    ];
+    return {
+      kind: "command_applied",
+      command_id: `cmd_cfg_${this.configRevision}`,
+      new_state_rev: this.configRevision,
+    };
+  }
+
+  explainConfig(key: string): ServerResponse {
+    const meta = PREVIEW_CONFIG_CATALOG.find((m) => m.path.join(".") === key);
+    if (meta) {
+      return { kind: "config_explained", meta };
+    }
+    return {
+      kind: "config_explained",
+      meta: {
+        path: key.split(".").filter(Boolean),
+        title: `配置项 ${key}`,
+        title_en: `Setting ${key}`,
+        description_zh: "受 nexus-vault 策略管理的配置路径。",
+        description_en: "Configuration path governed by nexus-vault risk policy.",
+        risk_level: key.startsWith("security.") ? "l2_forbidden" : "l0_safe",
+        is_secret: key.startsWith("credentials."),
+        volatile_hot_reload: !key.startsWith("security."),
+      },
+    };
+  }
+
+  configHistory(limit: number): ServerResponse {
+    return {
+      kind: "config_history_list",
+      current_revision: this.configRevision,
+      entries: this.configHistoryEntries.slice(0, limit),
+    };
+  }
+
+  rollbackConfig(targetRevision: number): ServerResponse {
+    const snap = this.configSnapshots.get(targetRevision);
+    if (!snap) {
+      return {
+        kind: "error",
+        code: "ERR_CONFIG_ROLLBACK",
+        message: `Revision #${targetRevision} not found`,
+      };
+    }
+    this.configState = { ...snap };
+    this.configRevision += 1;
+    this.configSnapshots.set(this.configRevision, { ...this.configState });
+    this.configHistoryEntries = [
+      {
+        revision: this.configRevision,
+        generation: this.policy.vaultGeneration,
+        risk_level: "l0_safe",
+        author_surface: "Nexus.app",
+        summary: `Rollback to revision #${targetRevision}`,
+      },
+      ...this.configHistoryEntries,
+    ];
+    return {
+      kind: "command_applied",
+      command_id: `cmd_rb_${this.configRevision}`,
+      new_state_rev: this.configRevision,
+    };
+  }
+
+  sealSecretRpc(credId: string, providerScope: string, secretValue: string): ServerResponse {
+    if (secretValue.trim().length < 6) {
+      return {
+        kind: "error",
+        code: "ERR_SECRET_TOO_SHORT",
+        message: "Credential must be at least 6 characters",
+      };
+    }
+    this.policy.vaultGeneration += 1;
+    const sidecar: SecretSidecarSummary = {
+      cred_id: credId,
+      provider_scope: providerScope,
+      created_by: "Nexus.app",
+      updated_at_ms: Date.now(),
+      fingerprint_prefix: computeShortFingerprint(secretValue.trim()),
+    };
+    this.sidecars.set(credId, sidecar);
+    return { kind: "secret_sealed", cred_id: credId, sidecar };
+  }
+
+  listSecretSidecars(): ServerResponse {
+    return {
+      kind: "secret_sidecar_list",
+      sidecars: Array.from(this.sidecars.values()),
+    };
+  }
+
+  rwiStatus(): ServerResponse {
+    return {
+      kind: "computer_use_status_report",
+      status: structuredClone(this.rwiState),
+    };
+  }
+
+  rwiTargets(): ServerResponse {
+    return {
+      kind: "computer_use_targets_report",
+      substrate: "rwi",
+      targets: { devices: this.rwiState.paired_devices },
+    };
+  }
+
+  rwiRoute(prompt: string): ServerResponse {
+    const lower = prompt.toLowerCase();
+    const required =
+      lower.includes("rwi") ||
+      lower.includes("click") ||
+      lower.includes("window") ||
+      lower.includes("desktop") ||
+      prompt.includes("桌面") ||
+      prompt.includes("窗口") ||
+      prompt.includes("点击");
+    return {
+      kind: "computer_use_route_report",
+      decision: {
+        computer_use_required: required,
+        preferred_substrate: "rwi",
+        server_id: "nexus-computer-use",
+        matched_signals: required ? ["desktop_intent"] : [],
+        recommended_tools: required ? ["computer.targets", "computer.observe", "computer.act_checked"] : [],
+        deprioritized_fallbacks: ["osascript", "cliclick", "screencapture"],
+        policy_summary: "RWI is default primary Computer Use substrate; L2 self-tamper lock active.",
+      },
+    };
+  }
+
+  rwiEmergencyStop(reason: string): ServerResponse {
+    const released = this.rwiState.active_leases.length;
+    this.rwiState.active_leases = [];
+    return {
+      kind: "computer_use_stopped",
+      released_leases: released,
+      canceled_ops: 0,
+      note: `Emergency stop acknowledged: ${reason}`,
+    };
+  }
+
+  listMcpServers(): ServerResponse {
+    return { kind: "mcp_server_list", servers: structuredClone(PREVIEW_MCP_SERVERS) };
+  }
+
+  listPlugins(): ServerResponse {
+    const empty: PluginStatusSummary[] = [];
+    return { kind: "plugin_catalog", plugins: empty };
+  }
+
   writePty(data: string) {
     const suffix =
       data === "\r" || data === "\n"
-        ? "\r\n\x1b[32m✓ ok\x1b[0m\r\n\x1b[38;2;45;225;194mnexus@macos\x1b[0m:\x1b[38;2;94;158;255mfeat/nexus-desktop\x1b[0m$ "
+        ? "\r\n\x1b[32m✓ ok\x1b[0m\r\n\x1b[32mnexus@macos\x1b[0m:\x1b[34mmain\x1b[0m$ "
         : data;
     this.broadcast(FrameTag.PtyStream, 1, utf8Encoder.encode(suffix));
   }
@@ -372,43 +650,8 @@ class BrowserPreviewFallbackDaemon {
     };
   }
 
-  listSecrets(): SecretPresenceRecord[] {
-    return structuredClone(this.secrets);
-  }
-
   getPolicy(): L2SecurityPolicyState {
     return structuredClone(this.policy);
-  }
-
-  sealSecret(
-    ticket: string,
-    credId: string,
-    providerLabel: string,
-    envKey: string,
-    plaintext: string
-  ): SecretPresenceRecord {
-    if (!this.unlockedTicket || ticket !== this.unlockedTicket) {
-      throw new Error("ERR_L2_SEAL_LOCKED: Touch ID unlock required");
-    }
-    if (plaintext.trim().length < 6) {
-      throw new Error("ERR_SECRET_TOO_SHORT: minimum 6 chars");
-    }
-    this.policy.vaultGeneration += 1;
-    const rec: SecretPresenceRecord = {
-      credId,
-      providerLabel,
-      envKey,
-      configured: true,
-      vaultGeneration: this.policy.vaultGeneration,
-      lastRotatedMs: Date.now(),
-    };
-    const idx = this.secrets.findIndex((s) => s.credId === credId);
-    if (idx >= 0) {
-      this.secrets[idx] = rec;
-    } else {
-      this.secrets.push(rec);
-    }
-    return structuredClone(rec);
   }
 
   togglePolicy(ticket: string, field: string, enabled: boolean): L2SecurityPolicyState {
@@ -425,7 +668,11 @@ class BrowserPreviewFallbackDaemon {
   }
 }
 
-const previewFallback = new BrowserPreviewFallbackDaemon();
+let previewFallback = new BrowserPreviewFallbackDaemon();
+
+export function __resetPreviewFallbackForTests(): void {
+  previewFallback = new BrowserPreviewFallbackDaemon();
+}
 
 export const nexusBridge = {
   async getBootstrap(): Promise<ShellBootstrapInfo> {
@@ -446,6 +693,28 @@ export const nexusBridge = {
         detail: "Preview fallback mode (Touch ID active in Nexus.app)",
       },
     };
+  },
+
+  async setNativeWindowAppearance(mode: "auto" | "dark" | "light"): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke<string>("set_native_window_appearance", { mode });
+    }
+    return mode;
+  },
+
+  async listenNativeThemeChange(onTheme: (theme: "dark" | "light") => void): Promise<() => void> {
+    if (isTauriRuntime()) {
+      try {
+        const win = getCurrentWindow();
+        const unlisten = await win.onThemeChanged(({ payload }) => {
+          onTheme(payload === "light" ? "light" : "dark");
+        });
+        return unlisten;
+      } catch {
+        return () => {};
+      }
+    }
+    return () => {};
   },
 
   async subscribeWireFrames(onFrame: (frame: DecodedWireFrame) => void): Promise<() => void> {
@@ -551,6 +820,119 @@ export const nexusBridge = {
     return previewFallback.resolveApproval(sessionId, approvalId, expectedStateRev, decision);
   },
 
+  async getConfig(key: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_get_config", { key });
+    }
+    return previewFallback.getConfig(key);
+  },
+
+  async setConfig(
+    key: string,
+    value: unknown,
+    expectedRevision?: number
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_set_config", {
+        key,
+        value,
+        expectedRevision: expectedRevision ?? 0,
+      });
+    }
+    return previewFallback.setConfig(key, value);
+  },
+
+  async explainConfig(key: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_explain_config", { key });
+    }
+    return previewFallback.explainConfig(key);
+  },
+
+  async configHistory(limit = 20): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_config_history", { limit });
+    }
+    return previewFallback.configHistory(limit);
+  },
+
+  async rollbackConfig(
+    targetRevision: number,
+    expectedRevision?: number
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_rollback_config", {
+        targetRevision,
+        expectedRevision: expectedRevision ?? 0,
+      });
+    }
+    return previewFallback.rollbackConfig(targetRevision);
+  },
+
+  async sealSecret(
+    credId: string,
+    providerScope: string,
+    secretValue: string
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_seal_secret", {
+        credId,
+        providerScope,
+        secretValue,
+      });
+    }
+    return previewFallback.sealSecretRpc(credId, providerScope, secretValue);
+  },
+
+  async listSecretSidecars(): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_list_secret_sidecars");
+    }
+    return previewFallback.listSecretSidecars();
+  },
+
+  async rwiStatus(): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_rwi_status");
+    }
+    return previewFallback.rwiStatus();
+  },
+
+  async rwiTargets(deviceId?: string | null): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_rwi_targets", { deviceId: deviceId ?? null });
+    }
+    return previewFallback.rwiTargets();
+  },
+
+  async rwiRoute(prompt: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_rwi_route", { prompt });
+    }
+    return previewFallback.rwiRoute(prompt);
+  },
+
+  async rwiEmergencyStop(reason: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_rwi_emergency_stop", { reason });
+    }
+    return previewFallback.rwiEmergencyStop(reason);
+  },
+
+  async listMcpServers(): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_list_mcp_servers");
+    }
+    return previewFallback.listMcpServers();
+  },
+
+  async listPlugins(query?: string | null): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_list_plugins", { query: query ?? null });
+    }
+    return previewFallback.listPlugins();
+  },
+
   async writePtyStdin(paneChannelId: number, data: string): Promise<void> {
     if (isTauriRuntime()) {
       await invoke("write_pty_stdin", { paneChannelId, data });
@@ -576,29 +958,6 @@ export const nexusBridge = {
     return previewFallback.injectApproval(sessionId, title, summary, diffPreview);
   },
 
-  async simulatePeerCliResolve(
-    sessionId: string,
-    approvalId: string,
-    expectedStateRev: number,
-    decision: ApprovalDecision
-  ): Promise<ServerResponse> {
-    if (isTauriRuntime()) {
-      return invoke<ServerResponse>("dev_simulate_cli_approval_race", {
-        sessionId,
-        approvalId,
-        expectedStateRev,
-        decision,
-      });
-    }
-    return previewFallback.resolveApproval(
-      sessionId,
-      approvalId,
-      expectedStateRev,
-      decision,
-      "nexus-cli"
-    );
-  },
-
   async authenticateTouchId(
     reason: string,
     preferDevFallback: boolean
@@ -616,7 +975,19 @@ export const nexusBridge = {
     if (isTauriRuntime()) {
       return invoke<SecretPresenceRecord[]>("list_l2_secret_presence");
     }
-    return previewFallback.listSecrets();
+    const resp = previewFallback.listSecretSidecars();
+    if (resp.kind === "secret_sidecar_list") {
+      return resp.sidecars.map((sc) => ({
+        credId: sc.cred_id,
+        providerLabel: sc.provider_scope,
+        envKey: sc.cred_id.toUpperCase().replace(/\./g, "_"),
+        configured: true,
+        vaultGeneration: 1,
+        lastRotatedMs: sc.updated_at_ms,
+        fingerprintPrefix: sc.fingerprint_prefix,
+      }));
+    }
+    return [];
   },
 
   async getL2PolicyState(): Promise<L2SecurityPolicyState> {
@@ -624,25 +995,6 @@ export const nexusBridge = {
       return invoke<L2SecurityPolicyState>("get_l2_policy_state");
     }
     return previewFallback.getPolicy();
-  },
-
-  async sealWriteOnlySecret(
-    ticketNonce: string,
-    credId: string,
-    providerLabel: string,
-    envKey: string,
-    plaintextSecret: string
-  ): Promise<SecretPresenceRecord> {
-    if (isTauriRuntime()) {
-      return invoke<SecretPresenceRecord>("seal_l2_write_only_secret", {
-        ticketNonce,
-        credId,
-        providerLabel,
-        envKey,
-        plaintextSecret,
-      });
-    }
-    return previewFallback.sealSecret(ticketNonce, credId, providerLabel, envKey, plaintextSecret);
   },
 
   async toggleL2Policy(

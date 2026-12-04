@@ -70,6 +70,93 @@ pub fn default_ui_socket_path() -> PathBuf {
         .join("nexusd-ui.sock")
 }
 
+/// Discovers a `nexusd` binary via `NEXUSD_BIN`, sibling executable, workspace `target/`, or `PATH`.
+pub fn discover_nexusd_binary() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("NEXUSD_BIN") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("nexusd"));
+            // macOS .app bundle: Contents/MacOS/nexus-desktop -> Contents/Resources/nexusd
+            if let Some(contents) = dir.parent() {
+                candidates.push(contents.join("Resources").join("nexusd"));
+            }
+        }
+        for ancestor in exe.ancestors().take(7) {
+            candidates.push(ancestor.join("target").join("release").join("nexusd"));
+            candidates.push(ancestor.join("target").join("debug").join("nexusd"));
+        }
+    }
+
+    if let Ok(cwd) = std::env::current_dir() {
+        for ancestor in cwd.ancestors().take(6) {
+            candidates.push(ancestor.join("target").join("release").join("nexusd"));
+            candidates.push(ancestor.join("target").join("debug").join("nexusd"));
+        }
+    }
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for ancestor in manifest_dir.ancestors().take(5) {
+        candidates.push(ancestor.join("target").join("release").join("nexusd"));
+        candidates.push(ancestor.join("target").join("debug").join("nexusd"));
+    }
+
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            candidates.push(dir.join("nexusd"));
+        }
+    }
+
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Spawns `nexusd --serve` detached and polls up to `3000ms` until `nexusd-ui.sock` accepts connections.
+async fn try_auto_spawn_nexusd(socket_path: &Path) -> Result<(), String> {
+    let bin = discover_nexusd_binary().ok_or_else(|| {
+        "nexusd binary not found in NEXUSD_BIN, sibling executable, workspace target/, or PATH"
+            .to_string()
+    })?;
+
+    if let Some(parent) = socket_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let mut cmd = std::process::Command::new(&bin);
+    cmd.arg("--serve")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if std::env::var("NEXUS_UI_SOCKET").is_ok() {
+        cmd.env("NEXUS_UI_SOCKET", socket_path);
+    }
+
+    cmd.spawn()
+        .map_err(|e| format!("failed spawning {} --serve: {e}", bin.display()))?;
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(3000);
+    while tokio::time::Instant::now() < deadline {
+        if socket_path.exists() && UnixStream::connect(socket_path).await.is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    Err(format!(
+        "timed out after 3000ms waiting for {} after spawning {}",
+        socket_path.display(),
+        bin.display()
+    ))
+}
+
 struct PriorityOutboundQueues {
     control_tx: mpsc::UnboundedSender<WireFrame>,
     pty_tx: mpsc::UnboundedSender<WireFrame>,
@@ -112,22 +199,48 @@ impl UdsMultiplexClient {
         let socket_path = default_ui_socket_path();
         let require_live = std::env::var("NEXUS_REQUIRE_LIVE_UDS").as_deref() == Ok("1");
 
-        if !force_loopback && socket_path.exists() {
-            match Self::from_live_socket(&socket_path, shared_raw_tx.clone()).await {
-                Ok(client) => return Ok(client),
-                Err(err) if require_live => return Err(err),
-                Err(err) => {
+        if !force_loopback {
+            if socket_path.exists() {
+                match Self::from_live_socket(&socket_path, shared_raw_tx.clone()).await {
+                    Ok(client) => return Ok(client),
+                    Err(err) => {
+                        tracing::warn!(
+                            "Existing socket {} did not answer ({err}); attempting auto-spawn of nexusd",
+                            socket_path.display()
+                        );
+                    }
+                }
+            }
+
+            // Auto-discover and spawn `nexusd --serve` when running standalone without a live daemon
+            match try_auto_spawn_nexusd(&socket_path).await {
+                Ok(()) => match Self::from_live_socket(&socket_path, shared_raw_tx.clone()).await {
+                    Ok(client) => {
+                        tracing::info!(
+                            "Auto-spawned and connected to live nexusd at {}",
+                            socket_path.display()
+                        );
+                        return Ok(client);
+                    }
+                    Err(err) if require_live => return Err(err),
+                    Err(err) => {
+                        tracing::warn!(
+                            "Auto-spawned nexusd socket handshake failed ({err}); falling back to LoopbackDaemon"
+                        );
+                    }
+                },
+                Err(spawn_err) => {
+                    if require_live {
+                        return Err(format!(
+                            "NEXUS_REQUIRE_LIVE_UDS=1 and nexusd auto-spawn failed ({spawn_err}); socket path: {}",
+                            socket_path.display()
+                        ));
+                    }
                     tracing::warn!(
-                        "Failed connecting to live {} ({err}); falling back to LoopbackDaemon wire pair",
-                        socket_path.display()
+                        "Could not auto-spawn live nexusd ({spawn_err}); falling back to LoopbackDaemon wire pair"
                     );
                 }
             }
-        } else if require_live && !force_loopback {
-            return Err(format!(
-                "NEXUS_REQUIRE_LIVE_UDS=1 but socket does not exist at {}",
-                socket_path.display()
-            ));
         }
 
         Self::from_embedded_loopback(socket_path, shared_raw_tx).await
