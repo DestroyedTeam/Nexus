@@ -2549,10 +2549,24 @@ impl NexusEcosystemHub {
                 let engine = FsReadEngine::new(workspace_root);
                 match engine.read(&req) {
                     Ok(resp) => (fs_read_to_content(&resp), false),
-                    Err(err) => (
-                        json!({ "ok": false, "error": err.to_string() }).to_string(),
-                        true,
-                    ),
+                    Err(err) => {
+                        // Also allow reading safe non-secret artifacts/screenshots stored inside
+                        // this daemon's own `data_dir` (strictly blocking vault/DB/lock/secret files).
+                        if let Some(data_dir) = self.vault.vault_path().parent()
+                            && let Some(rel_path) =
+                                safe_daemon_data_rel_path(data_dir, &req.path)
+                        {
+                            let mut scoped_req = req.clone();
+                            scoped_req.path = rel_path;
+                            if let Ok(resp) = FsReadEngine::new(data_dir).read(&scoped_req) {
+                                return (fs_read_to_content(&resp), false);
+                            }
+                        }
+                        (
+                            json!({ "ok": false, "error": err.to_string() }).to_string(),
+                            true,
+                        )
+                    }
                 }
             }
             "fs_edit_cas" => {
@@ -3731,6 +3745,41 @@ fn run_grep(path: &str, pattern: &str) -> Result<Vec<String>, String> {
     } else {
         Err(format!("grep path not found: {path}"))
     }
+}
+
+/// Permits reading safe non-secret media/artifact files inside this daemon's own `data_dir`
+/// while strictly denying vault configs, SQLite databases, locks, keys, and secret files.
+/// Returns the canonical relative path inside `data_dir` (handling macOS `/var` -> `/private/var`).
+fn safe_daemon_data_rel_path(data_dir: &Path, requested_path: &str) -> Option<String> {
+    let canon_root = std::fs::canonicalize(data_dir).ok()?;
+    let candidate = Path::new(requested_path);
+    let canon_target = std::fs::canonicalize(candidate).ok()?;
+    if !canon_target.starts_with(&canon_root) || !canon_target.is_file() {
+        return None;
+    }
+    let lower_name = canon_target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if lower_name.is_empty()
+        || lower_name.contains("vault")
+        || lower_name.ends_with(".nxcfg")
+        || lower_name.ends_with(".lock")
+        || lower_name.contains(".sqlite")
+        || lower_name.ends_with(".db")
+        || lower_name.ends_with(".wal")
+        || lower_name.ends_with(".shm")
+        || lower_name.ends_with(".key")
+        || lower_name.ends_with(".pem")
+        || lower_name.starts_with(".env")
+        || lower_name.contains("secret")
+        || lower_name.contains("credential")
+    {
+        return None;
+    }
+    let rel = canon_target.strip_prefix(&canon_root).ok()?;
+    Some(rel.to_string_lossy().into_owned())
 }
 
 /// Serializes an `FsReadResponse` into the `fs_read` tool content string, injecting the
