@@ -354,6 +354,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   };
 
   let totalVisibleSessions = 0;
+  const knownProjectIds = new Set(effectiveProjects.map((p) => p.project_id));
 
   return (
     <aside
@@ -434,14 +435,17 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         className="nx-sidebar-scroll"
         {...axProps("nx-sidebar-list-threads", dict.sidebar.threadsTreeAria)}
       >
-        {effectiveProjects.map((project) => {
+        {effectiveProjects.map((project, projectIdx) => {
           const projectCollapsed = Boolean(collapsedProjects[project.project_id]);
           const projectSections = sections
             .filter((sec) => sec.project_id === project.project_id)
             .sort((a, b) => a.sort_order - b.sort_order);
 
           const projectRootSessions = sessions.filter(
-            (s) => s.project_id === project.project_id && !isForkChild(s.session_id)
+            (s) =>
+              !isForkChild(s.session_id) &&
+              (s.project_id === project.project_id ||
+                (projectIdx === 0 && !knownProjectIds.has(s.project_id)))
           );
 
           const pinnedSessions = projectRootSessions.filter(
