@@ -4,8 +4,10 @@
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use nexus_types::{
-    ApprovalDecision, ApprovalId, ApprovalRequest, CommandId, ConfigPatchOp, ConfigRiskLevel,
-    PROTOCOL_VERSION, ProjectId, SessionId, SessionStatus, SessionSummary,
+    ApprovalDecision, ApprovalId, ApprovalRequest, CommandId, ComputerUseRouteDecision,
+    ComputerUseSubstrateStatus, ConfigFieldMeta, ConfigPatchOp, ConfigRevisionSummary,
+    ConfigRiskLevel, McpServerStatusSummary, PROTOCOL_VERSION, PluginStatusSummary, ProjectId,
+    SessionId, SessionStatus, SessionSummary,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -154,6 +156,41 @@ pub enum ClientRequest {
         expected_revision: u64,
         ops: Vec<ConfigPatchOp>,
     },
+    GetConfig {
+        key: String,
+    },
+    ExplainConfig {
+        key: String,
+    },
+    ConfigHistory {
+        limit: usize,
+    },
+    RollbackConfig {
+        command_id: CommandId,
+        target_revision: u64,
+        expected_revision: u64,
+    },
+    ListMcpServers,
+    ListPlugins {
+        query: Option<String>,
+    },
+    ComputerUseStatus,
+    ComputerUseTargets {
+        device_id: Option<String>,
+    },
+    ComputerUseRoute {
+        prompt: String,
+    },
+    ComputerUseCall {
+        command_id: CommandId,
+        session_id: Option<SessionId>,
+        tool_name: String,
+        arguments: serde_json::Value,
+    },
+    ComputerUseEmergencyStop {
+        command_id: CommandId,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -191,6 +228,47 @@ pub enum ServerResponse {
         command_id: CommandId,
         current_state_rev: u64,
         resolved_by: String,
+    },
+    ConfigValue {
+        key: String,
+        value: serde_json::Value,
+        redacted: bool,
+        risk_level: ConfigRiskLevel,
+        current_revision: u64,
+        meta: Option<ConfigFieldMeta>,
+    },
+    ConfigExplained {
+        meta: ConfigFieldMeta,
+    },
+    ConfigHistoryList {
+        current_revision: u64,
+        entries: Vec<ConfigRevisionSummary>,
+    },
+    McpServerList {
+        servers: Vec<McpServerStatusSummary>,
+    },
+    PluginCatalog {
+        plugins: Vec<PluginStatusSummary>,
+    },
+    ComputerUseStatusReport {
+        status: ComputerUseSubstrateStatus,
+    },
+    ComputerUseTargetsReport {
+        substrate: String,
+        targets: serde_json::Value,
+    },
+    ComputerUseRouteReport {
+        decision: ComputerUseRouteDecision,
+    },
+    ComputerUseCallResult {
+        tool_name: String,
+        risk_level: ConfigRiskLevel,
+        output: serde_json::Value,
+    },
+    ComputerUseStopped {
+        released_leases: usize,
+        canceled_ops: usize,
+        note: String,
     },
     Error {
         code: String,
@@ -410,10 +488,116 @@ impl LoopbackDaemon {
                     new_state_rev: rec.summary.state_rev,
                 })
             }
-            ClientRequest::ProposeConfigPatch { .. } => Ok(ServerResponse::Error {
+            ClientRequest::ProposeConfigPatch { .. }
+            | ClientRequest::GetConfig { .. }
+            | ClientRequest::ExplainConfig { .. }
+            | ClientRequest::ConfigHistory { .. }
+            | ClientRequest::RollbackConfig { .. } => Ok(ServerResponse::Error {
                 code: "NOT_IMPLEMENTED_IN_LOOPBACK".to_string(),
-                message: "Config patch evaluation runs in nexus-policy / nexusd".to_string(),
+                message: "Config evaluation and encrypted vault reads run in nexus-vault / nexusd"
+                    .to_string(),
             }),
+            ClientRequest::ListMcpServers => Ok(ServerResponse::McpServerList {
+                servers: vec![
+                    McpServerStatusSummary {
+                        name: "nexus-computer-use".into(),
+                        transport: "managed-rwi-sidecar".into(),
+                        lazy_tier: "tier1-default-primary".into(),
+                        status: "loopback-standby".into(),
+                        tool_count: 53,
+                        summary: "RWI Native Computer Use (default preferred substrate for desktop/GUI/Live-HUD/browser control)".into(),
+                    },
+                    McpServerStatusSummary {
+                        name: "nexus-config".into(),
+                        transport: "in-process-zero-copy".into(),
+                        lazy_tier: "core-resident".into(),
+                        status: "healthy".into(),
+                        tool_count: 5,
+                        summary: "Explainable L0/L1/L2 configuration schema, CAS patches, & redacted secret status".into(),
+                    },
+                ],
+            }),
+            ClientRequest::ListPlugins { .. } => Ok(ServerResponse::PluginCatalog {
+                plugins: Vec::new(),
+            }),
+            ClientRequest::ComputerUseStatus => Ok(ServerResponse::ComputerUseStatusReport {
+                status: ComputerUseSubstrateStatus {
+                    enabled: true,
+                    preferred_substrate: "rwi".into(),
+                    rwi_binary_path: "~/Library/Application Support/RealWorldInteraction/client-v1/bin/rwi-mcp".into(),
+                    rwi_profile_path: "~/Library/Application Support/RealWorldInteraction/client-v1/profile.json".into(),
+                    rwi_binary_found: false,
+                    rwi_profile_found: false,
+                    rwi_agent_running: false,
+                    rwi_version: None,
+                    tool_count: 0,
+                    paired_devices: Vec::new(),
+                    active_leases: Vec::new(),
+                    self_tamper_lock: true,
+                    live_hud_default: true,
+                    notes: vec!["Running in in-memory --loopback mode; connect to nexusd for live RWI Computer Use".into()],
+                },
+            }),
+            ClientRequest::ComputerUseTargets { .. } => Ok(ServerResponse::ComputerUseTargetsReport {
+                substrate: "rwi".into(),
+                targets: serde_json::json!({
+                    "mode": "loopback",
+                    "devices": [],
+                    "note": "Connect to live nexusd to query paired RWI devices"
+                }),
+            }),
+            ClientRequest::ComputerUseRoute { prompt } => {
+                let lower = prompt.to_ascii_lowercase();
+                let required = lower.contains("click")
+                    || lower.contains("window")
+                    || lower.contains("desktop")
+                    || lower.contains("screenshot")
+                    || lower.contains("computer use")
+                    || prompt.contains("点击")
+                    || prompt.contains("截图")
+                    || prompt.contains("桌面")
+                    || prompt.contains("窗口");
+                Ok(ServerResponse::ComputerUseRouteReport {
+                    decision: ComputerUseRouteDecision {
+                        computer_use_required: required,
+                        preferred_substrate: "rwi".into(),
+                        server_id: "nexus-computer-use".into(),
+                        matched_signals: if required {
+                            vec!["loopback_gui_signal".into()]
+                        } else {
+                            Vec::new()
+                        },
+                        recommended_tools: if required {
+                            vec![
+                                "computer.targets".into(),
+                                "computer.discover".into(),
+                                "computer.observe".into(),
+                                "computer.act_checked".into(),
+                                "computer.verify".into(),
+                            ]
+                        } else {
+                            Vec::new()
+                        },
+                        deprioritized_fallbacks: vec![
+                            "osascript".into(),
+                            "cliclick".into(),
+                            "screencapture".into(),
+                        ],
+                        policy_summary: "RWI is default primary Computer Use substrate; Nexus self-tamper lock active (L2)".into(),
+                    },
+                })
+            }
+            ClientRequest::ComputerUseCall { .. } => Ok(ServerResponse::Error {
+                code: "NOT_IMPLEMENTED_IN_LOOPBACK".to_string(),
+                message: "Live RWI Computer Use tool calls run in nexusd".to_string(),
+            }),
+            ClientRequest::ComputerUseEmergencyStop { reason, .. } => {
+                Ok(ServerResponse::ComputerUseStopped {
+                    released_leases: 0,
+                    canceled_ops: 0,
+                    note: format!("loopback emergency stop acknowledged: {reason}"),
+                })
+            }
         }
     }
 

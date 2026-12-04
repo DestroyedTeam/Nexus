@@ -1,10 +1,12 @@
 //! `nexusd`: Unified Rust daemon driving both `nexus-cli` (`T3`) and `Nexus.app` macOS Desktop (`T4`).
 
 pub mod client;
+pub mod ecosystem;
 pub mod lock;
 pub mod server;
 
 pub use client::NexusUdsClient;
+pub use ecosystem::NexusEcosystemHub;
 #[cfg(target_os = "macos")]
 pub use lock::enable_macos_pt_deny_attach;
 pub use lock::SingleInstanceLock;

@@ -1,6 +1,7 @@
 //! `nexus mcp list | status` and `nexus plugin search | list` commands with `nucleo-matcher` ranking.
 
-use nexus_protocol::ClientRequest;
+use nexus_protocol::{ClientRequest, ServerResponse};
+use nexus_types::{McpServerStatusSummary, PluginStatusSummary};
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use serde::Serialize;
@@ -77,6 +78,13 @@ pub fn builtin_mcp_descriptors() -> Vec<McpServerDescriptor> {
             status: "standby-locked",
             summary: "Dual-channel AXDOMIdentifier E2E verification surface (locked without token)",
         },
+        McpServerDescriptor {
+            name: "nexus-computer-use",
+            transport: "managed-rwi-sidecar",
+            lazy_tier: "tier1-default-primary",
+            status: "healthy-rwi-live",
+            summary: "Native Computer Use powered by RWI (default preferred substrate for desktop/GUI/Live-HUD/browser control)",
+        },
     ]
 }
 
@@ -118,8 +126,20 @@ pub async fn execute_mcp_command(
     cmd: &McpCommand,
     json_mode: bool,
 ) -> Result<(), TransportError> {
-    let _ = client.request(ClientRequest::ListSessions).await?;
-    let servers = builtin_mcp_descriptors();
+    let servers: Vec<McpServerStatusSummary> = match client.request(ClientRequest::ListMcpServers).await? {
+        ServerResponse::McpServerList { servers } if servers.len() >= 8 => servers,
+        _ => builtin_mcp_descriptors()
+            .into_iter()
+            .map(|s| McpServerStatusSummary {
+                name: s.name.to_string(),
+                transport: s.transport.to_string(),
+                lazy_tier: s.lazy_tier.to_string(),
+                status: s.status.to_string(),
+                tool_count: if s.name == "nexus-computer-use" { 53 } else { 5 },
+                summary: s.summary.to_string(),
+            })
+            .collect(),
+    };
 
     match cmd {
         McpCommand::List => {
@@ -131,13 +151,13 @@ pub async fn execute_mcp_command(
                 );
             } else {
                 println!(
-                    "{:<20}  {:<22}  {:<20}  STATUS",
-                    "NAME", "TRANSPORT", "LAZY_TIER"
+                    "{:<20}  {:<22}  {:<22}  {:<6}  STATUS",
+                    "NAME", "TRANSPORT", "LAZY_TIER", "TOOLS"
                 );
                 for s in servers {
                     println!(
-                        "{:<20}  {:<22}  {:<20}  {}",
-                        s.name, s.transport, s.lazy_tier, s.status
+                        "{:<20}  {:<22}  {:<22}  {:<6}  {}",
+                        s.name, s.transport, s.lazy_tier, s.tool_count, s.status
                     );
                 }
             }
@@ -157,7 +177,10 @@ pub async fn execute_mcp_command(
                 println!("No MCP server matching {:?}", name);
             } else {
                 for s in filtered {
-                    println!("{} [{}] ({}) — {}", s.name, s.status, s.lazy_tier, s.summary);
+                    println!(
+                        "{} [{}] ({}, tools={}) — {}",
+                        s.name, s.status, s.lazy_tier, s.tool_count, s.summary
+                    );
                 }
             }
         }
@@ -170,12 +193,30 @@ pub async fn execute_plugin_command(
     cmd: &PluginCommand,
     json_mode: bool,
 ) -> Result<(), TransportError> {
-    let _ = client.request(ClientRequest::ListSessions).await?;
-    let all = catalog_plugins();
+    let query = match cmd {
+        PluginCommand::List => None,
+        PluginCommand::Search { query } => Some(query.clone()),
+    };
+    let live_plugins: Vec<PluginStatusSummary> = match client
+        .request(ClientRequest::ListPlugins { query })
+        .await?
+    {
+        ServerResponse::PluginCatalog { plugins } if !plugins.is_empty() => plugins,
+        _ => catalog_plugins()
+            .into_iter()
+            .map(|p| PluginStatusSummary {
+                id: p.id.to_string(),
+                format: p.format.to_string(),
+                installed: p.installed,
+                hooks_count: p.hooks_count,
+                description: p.description.to_string(),
+            })
+            .collect(),
+    };
 
     match cmd {
         PluginCommand::List => {
-            let installed: Vec<_> = all.into_iter().filter(|p| p.installed).collect();
+            let installed: Vec<_> = live_plugins.into_iter().filter(|p| p.installed).collect();
             if json_mode {
                 println!(
                     "{}",
@@ -184,12 +225,15 @@ pub async fn execute_plugin_command(
                 );
             } else {
                 for p in installed {
-                    println!("{:<34}  {:<24}  hooks={}  {}", p.id, p.format, p.hooks_count, p.description);
+                    println!(
+                        "{:<34}  {:<28}  hooks={}  {}",
+                        p.id, p.format, p.hooks_count, p.description
+                    );
                 }
             }
         }
         PluginCommand::Search { query } => {
-            let ranked = fuzzy_rank_plugins(&all, query);
+            let ranked = fuzzy_rank_plugin_summaries(&live_plugins, query);
             if json_mode {
                 println!(
                     "{}",
@@ -209,6 +253,34 @@ pub async fn execute_plugin_command(
         }
     }
     Ok(())
+}
+
+pub fn fuzzy_rank_plugin_summaries(
+    plugins: &[PluginStatusSummary],
+    query: &str,
+) -> Vec<(u32, PluginStatusSummary)> {
+    if query.trim().is_empty() {
+        return plugins.iter().cloned().map(|p| (100, p)).collect();
+    }
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    let pattern = Pattern::new(
+        query,
+        CaseMatching::Ignore,
+        Normalization::Smart,
+        AtomKind::Fuzzy,
+    );
+    let mut buf = Vec::new();
+    let mut scored: Vec<(u32, PluginStatusSummary)> = plugins
+        .iter()
+        .filter_map(|p| {
+            let haystack = format!("{} {} {}", p.id, p.format, p.description);
+            buf.clear();
+            let utf32 = Utf32Str::new(&haystack, &mut buf);
+            pattern.score(utf32, &mut matcher).map(|s| (s, p.clone()))
+        })
+        .collect();
+    scored.sort_by_key(|b| std::cmp::Reverse(b.0));
+    scored
 }
 
 pub fn fuzzy_rank_plugins(plugins: &[PluginDescriptor], query: &str) -> Vec<(u32, PluginDescriptor)> {

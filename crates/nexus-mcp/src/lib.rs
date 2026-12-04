@@ -1,4 +1,5 @@
-//! T2 Ecosystem: 7 in-process first-party MCP servers, external MCP broker, OAuth 2.1, dual marketplaces, and 3-tier lazy tool hydration.
+//! T2 Ecosystem: 8 in-process first-party MCP servers (including RWI Native Computer Use),
+//! external MCP broker, OAuth 2.1, dual marketplaces, and 3-tier lazy tool hydration.
 
 pub const CRATE_NAME: &str = "nexus-mcp";
 
@@ -17,14 +18,17 @@ pub use broker::{
     select_test_seatbelt_mode,
 };
 pub use builtin::{
-    ArtifactKind, ArtifactRecord, ArtifactsMcpBackend, BuiltinBackends, ConfigExplainEntry,
-    ConfigPatchOutcome, GitPrMcpBackend, InMemoryArtifactsBackend, InMemoryGitPrBackend,
-    InMemoryMarketplaceBackend, InMemoryMemoryBackend, InMemorySecretVaultSink,
-    InMemorySessionBackend, InMemoryUiAutoBackend, MarketplaceMcpBackend, MemoryMcpBackend,
-    MemoryTier, NexusArtifactsServer, NexusConfigServer, NexusGitPrServer,
-    NexusMarketplaceServer, NexusMemoryServer, NexusSessionServer, NexusUiAutoServer,
-    SecretPresenceSidecar, SecretVaultSink, SessionMcpBackend, SupplyChainAuditReport,
-    SupplyChainVerdict, UiAutoMcpBackend,
+    ArtifactKind, ArtifactRecord, ArtifactsMcpBackend, BuiltinBackends, ComputerUseIntentRouter,
+    ComputerUseMcpBackend, ComputerUsePolicyGate, ConfigExplainEntry, ConfigPatchOutcome,
+    ERR_L2_COMPUTER_USE_SELF_TAMPER, GitPrMcpBackend, InMemoryArtifactsBackend,
+    InMemoryComputerUseBackend, InMemoryGitPrBackend, InMemoryMarketplaceBackend,
+    InMemoryMemoryBackend, InMemorySecretVaultSink, InMemorySessionBackend, InMemoryUiAutoBackend,
+    LiveRwiBackend, MarketplaceMcpBackend, MemoryMcpBackend, MemoryTier, NexusArtifactsServer,
+    NexusComputerUseServer, NexusConfigServer, NexusGitPrServer, NexusMarketplaceServer,
+    NexusMemoryServer, NexusSessionServer, NexusUiAutoServer, RwiDiscoveryConfig,
+    SERVER_ID_COMPUTER_USE, SUBSTRATE_RWI, SecretPresenceSidecar, SecretVaultSink,
+    SessionMcpBackend, SupplyChainAuditReport, SupplyChainVerdict, UiAutoMcpBackend,
+    classify_rwi_tool_risk, normalize_rwi_tool_name,
 };
 pub use ecosystem_loader::{
     DeclarativeHookSpec, EcosystemFormat, HookDecision, HookEngine, HookExecutionResult,

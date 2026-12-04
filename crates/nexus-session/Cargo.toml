@@ -13,6 +13,7 @@ nexus-protocol.workspace = true
 nexus-pty-shim.workspace = true
 nexus-storage.workspace = true
 nexus-types.workspace = true
+nexus-vault.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -25,5 +26,4 @@ parking_lot = "0.12.5"
 vt100 = "0.16.2"
 
 [dev-dependencies]
-nexus-vault.workspace = true
 tempfile = "3.27.0"

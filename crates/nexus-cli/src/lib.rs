@@ -148,6 +148,9 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
         Some(Commands::Mcp { action }) => {
             commands::ecosystem::execute_mcp_command(&client, action, cli.json).await
         }
+        Some(Commands::Computer { action }) => {
+            commands::computer::execute_computer_command(&client, action, cli.json).await
+        }
         Some(Commands::Plugin { action }) => {
             commands::ecosystem::execute_plugin_command(&client, action, cli.json).await
         }

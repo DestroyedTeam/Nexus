@@ -225,6 +225,85 @@ impl NexusVault {
         Ok(Value::Object(root))
     }
 
+    /// Returns the redacted value and metadata for a specific config path (`["ui", "theme"]`).
+    /// Never exposes plaintext credential bytes (`credentials.*` always returns the redacted sidecar).
+    pub fn get_redacted_field(
+        &self,
+        path: &[String],
+    ) -> Result<(Value, bool, ConfigRiskLevel, Option<nexus_types::ConfigFieldMeta>), VaultError> {
+        let risk = crate::schema::classify_config_path(path)?;
+        let meta = crate::schema::explain_config_path(path);
+        let is_secret = path.first().map(String::as_str) == Some("credentials")
+            || meta.as_ref().is_some_and(|m| m.is_secret);
+        if is_secret {
+            return Ok((
+                Value::String(REDACTED_SECRET_SENTINEL.to_string()),
+                true,
+                ConfigRiskLevel::L2Forbidden,
+                meta,
+            ));
+        }
+        let view = self.redacted_config_view()?;
+        let mut cur = &view;
+        for seg in path {
+            match cur.get(seg) {
+                Some(next) => cur = next,
+                None => return Ok((Value::Null, false, risk, meta)),
+            }
+        }
+        Ok((cur.clone(), false, risk, meta))
+    }
+
+    /// Returns ordered L0 snapshot history (newest first) for `nexus config history`.
+    pub fn list_revision_history(
+        &self,
+        limit: usize,
+    ) -> Result<(u64, Vec<nexus_types::ConfigRevisionSummary>), VaultError> {
+        self.ensure_not_locked_down()?;
+        let guard = self.inner.read();
+        let current_rev = guard.revision;
+        let current_gen = guard.generation;
+        let mut entries: Vec<nexus_types::ConfigRevisionSummary> = guard
+            .l0_history
+            .iter()
+            .rev()
+            .take(limit)
+            .map(|snap| {
+                let theme = snap
+                    .general
+                    .pointer("/ui/theme")
+                    .and_then(Value::as_str)
+                    .unwrap_or("dark");
+                let primary = snap
+                    .routing
+                    .pointer("/routing/session_primary")
+                    .and_then(Value::as_str)
+                    .unwrap_or("gemini-4-carbon");
+                nexus_types::ConfigRevisionSummary {
+                    revision: snap.revision,
+                    generation: current_gen,
+                    risk_level: ConfigRiskLevel::L0Safe,
+                    author_surface: if snap.revision == 1 {
+                        "nexusd-bootstrap".to_string()
+                    } else {
+                        "nexus-vault (NXV2)".to_string()
+                    },
+                    summary: format!("ui.theme={theme}, routing.session_primary={primary}"),
+                }
+            })
+            .collect();
+        if entries.is_empty() {
+            entries.push(nexus_types::ConfigRevisionSummary {
+                revision: current_rev,
+                generation: current_gen,
+                risk_level: ConfigRiskLevel::L0Safe,
+                author_surface: "nexusd-bootstrap".to_string(),
+                summary: "Active encrypted vault snapshot".to_string(),
+            });
+        }
+        Ok((current_rev, entries))
+    }
+
     pub fn list_credential_sidecars(&self) -> Result<Vec<CredentialSidecar>, VaultError> {
         self.ensure_not_locked_down()?;
         let guard = self.inner.read();
@@ -532,7 +611,12 @@ impl NexusVault {
         let general = json!({
             "ui": { "theme": "dark", "font_size": 14 },
             "context": { "compaction_threshold_pct": 80 },
-            "logging": { "level": "info" }
+            "logging": { "level": "info" },
+            "computer_use": {
+                "enabled": true,
+                "preferred_substrate": "rwi",
+                "live_hud_default": true
+            }
         });
         let routing = json!({
             "routing": {
@@ -548,6 +632,10 @@ impl NexusVault {
             "plugins": { "enabled": [] },
             "providers": {},
             "network": {},
+            "computer_use": {
+                "rwi_binary_path": null,
+                "rwi_profile_path": null
+            },
             "security": { "allowed_paths": [] },
             "budget": { "max_session_tokens": 200000 }
         });
@@ -556,6 +644,7 @@ impl NexusVault {
                 "sandbox_enabled": true,
                 "allow_unconfirmed_high_risk": false,
                 "offline_local_only": false,
+                "computer_use_self_tamper_lock": true,
                 "command_blacklist": ["rm -rf /", "mkfs", "dd if=/dev/zero"]
             },
             "policy": {

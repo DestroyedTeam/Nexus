@@ -304,8 +304,22 @@ fn blocking_spawn_and_wait(
                     });
                 };
 
-                let mut child = Command::new(&daemon_bin)
+                let mut cmd = Command::new(&daemon_bin);
+                if daemon_bin
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|name| name == "nexusd")
+                {
+                    cmd.arg("--serve")
+                        .arg("--socket-dir")
+                        .arg(normalized_parent_dir(socket_path))
+                        .arg("--data-dir")
+                        .arg(default_app_support_dir());
+                }
+                let mut child = cmd
                     .env("NEXUS_UI_SOCKET", socket_path)
+                    .env("NEXUS_APP_SUPPORT_DIR", default_app_support_dir())
+                    .env("NEXUS_AUTO_SERVE", "1")
                     .process_group(0)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())

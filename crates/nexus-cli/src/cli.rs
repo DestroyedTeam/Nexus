@@ -84,6 +84,12 @@ pub enum Commands {
         action: McpCommand,
     },
 
+    /// Native Computer Use powered by RWI (`status | targets | route | call | stop`).
+    Computer {
+        #[command(subcommand)]
+        action: ComputerCommand,
+    },
+
     /// Search and list `.claude-plugin`, `SKILL.md`, and MCP Registry plugins.
     Plugin {
         #[command(subcommand)]
@@ -174,10 +180,34 @@ pub enum ConfigCommand {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum McpCommand {
-    /// List all 7 built-in first-party MCP servers and external MCP brokers.
+    /// List all 8 built-in first-party MCP servers (including RWI Computer Use) and external brokers.
     List,
     /// Inspect runtime health and lazy-loading tier of MCP servers.
     Status { name: Option<String> },
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum ComputerCommand {
+    /// Inspect Native Computer Use (RWI) runtime health, paired devices, active leases, & L2 lock.
+    Status,
+    /// Query live paired RWI device targets and capability readiness (defaults to `mac-host`).
+    Targets {
+        #[arg(long)]
+        device_id: Option<String>,
+    },
+    /// Preview default-preferred Computer Use routing decision for a prompt (RWI primary).
+    Route { prompt: String },
+    /// Invoke an RWI native tool (`computer.*` / `browser.*`) through Nexus's L0/L1/L2 policy gate.
+    Call {
+        tool_name: String,
+        #[arg(long, default_value = "{}")]
+        args: String,
+    },
+    /// Emergency stop: cancel active RWI operations & release all tracked desktop window leases.
+    Stop {
+        #[arg(long, default_value = "cli_operator_emergency_stop")]
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand)]

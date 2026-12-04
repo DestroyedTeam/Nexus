@@ -5,11 +5,12 @@
 //! - `SCM_RIGHTS` zero-downtime hot-upgrade socket handoff
 
 use crate::NexusdError;
+use crate::ecosystem::NexusEcosystemHub;
 use crate::lock::SingleInstanceLock;
 use bytes::{Bytes, BytesMut};
 use nexus_memory::MemoryEngine;
 use nexus_policy::{AgentProcessRegistry, AuditChainEntry, AuditSink, PolicyEngine};
-use nexus_protocol::{ClientRequest, FrameTag, WireFrame};
+use nexus_protocol::{ClientRequest, FrameTag, ServerResponse, WireFrame};
 use nexus_pty_shim::{PtyShimClient, recv_fds_with_payload, send_fds_with_payload};
 use nexus_session::SessionManager;
 use nexus_storage::{SqliteStorage, StorageConfig, verify_local_apfs_ssd};
@@ -101,6 +102,7 @@ pub struct NexusDaemon {
     storage: SqliteStorage,
     memory: MemoryEngine,
     sessions: SessionManager,
+    ecosystem: NexusEcosystemHub,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -164,6 +166,7 @@ impl NexusDaemon {
         let pty_client = config.pty_shim_socket.as_ref().map(PtyShimClient::new);
         let sessions = SessionManager::new(storage.clone(), policy.clone(), pty_client)?;
         let _ = sessions.run_startup_crash_recovery().await?;
+        let ecosystem = NexusEcosystemHub::new(vault.clone());
 
         let (ui_listener, agent_listener) = match inherited {
             Some(fds) => {
@@ -207,8 +210,13 @@ impl NexusDaemon {
             storage,
             memory,
             sessions,
+            ecosystem,
             shutdown_tx,
         })
+    }
+
+    pub fn ecosystem(&self) -> &NexusEcosystemHub {
+        &self.ecosystem
     }
 
     pub fn config(&self) -> &DaemonConfig {
@@ -276,6 +284,8 @@ impl NexusDaemon {
     pub async fn run(self) -> Result<(), NexusdError> {
         let mut shutdown_rx = self.shutdown_tx.subscribe();
         let sessions = self.sessions.clone();
+        let memory = self.memory.clone();
+        let ecosystem = self.ecosystem.clone();
         let registry = self.policy.process_registry().clone();
         let e2e_token = self.config.e2e_session_token.clone();
 
@@ -290,17 +300,21 @@ impl NexusDaemon {
                     let (stream, _) = ui_accept?;
                     let reg = registry.clone();
                     let sess = sessions.clone();
+                    let mem = memory.clone();
+                    let eco = ecosystem.clone();
                     let tok = e2e_token.clone();
                     tokio::spawn(async move {
-                        let _ = serve_connection(stream, SocketSurface::PrivilegedUi, reg, sess, tok).await;
+                        let _ = serve_connection(stream, SocketSurface::PrivilegedUi, reg, sess, mem, eco, tok).await;
                     });
                 }
                 agent_accept = self.agent_listener.accept() => {
                     let (stream, _) = agent_accept?;
                     let reg = registry.clone();
                     let sess = sessions.clone();
+                    let mem = memory.clone();
+                    let eco = ecosystem.clone();
                     tokio::spawn(async move {
-                        let _ = serve_connection(stream, SocketSurface::RestrictedAgent, reg, sess, None).await;
+                        let _ = serve_connection(stream, SocketSurface::RestrictedAgent, reg, sess, mem, eco, None).await;
                     });
                 }
             }
@@ -321,6 +335,8 @@ async fn serve_connection(
     surface: SocketSurface,
     registry: Arc<AgentProcessRegistry>,
     sessions: SessionManager,
+    memory: MemoryEngine,
+    ecosystem: NexusEcosystemHub,
     e2e_token: Option<String>,
 ) -> Result<(), NexusdError> {
     let creds = registry.authenticate_unix_peer(&stream, e2e_token.as_deref())?;
@@ -408,10 +424,23 @@ async fn serve_connection(
                     }
                     _ => None,
                 };
+                let submitted_turn = match &req {
+                    ClientRequest::SubmitPrompt {
+                        session_id, prompt, ..
+                    } => Some((session_id.clone(), prompt.clone())),
+                    _ => None,
+                };
 
-                let resp = sessions
-                    .handle_client_request(effective_origin, peer_pid, &client_label, req)
-                    .await;
+                let resp = if let Some(eco_resp) = ecosystem
+                    .try_handle_request(effective_origin, e2e_token.as_deref(), &req)
+                    .await
+                {
+                    eco_resp
+                } else {
+                    sessions
+                        .handle_client_request(effective_origin, peer_pid, &client_label, req)
+                        .await
+                };
 
                 // Send ControlRpc reply FIRST so client knows it is attached
                 let resp_bytes = Bytes::from(serde_json::to_vec(&resp)?);
@@ -422,6 +451,18 @@ async fn serve_connection(
                         payload: resp_bytes,
                     })
                     .await;
+
+                // After SubmitPrompt commits cleanly, drive live turn streaming + TurnCompleted!
+                if let Some((sid, prompt_text)) = submitted_turn
+                    && matches!(resp, ServerResponse::CommandApplied { .. })
+                {
+                    ecosystem.spawn_turn_execution(
+                        sessions.clone(),
+                        memory.clone(),
+                        sid,
+                        prompt_text,
+                    );
+                }
 
                 if let Some((sid, cursor)) = attach_target
                     && let Ok(actor) = sessions.get_actor(&sid)

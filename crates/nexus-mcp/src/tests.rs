@@ -28,7 +28,7 @@ async fn config_l0_cas_rollback_l1_origin_gate_l2_hard_intercept_and_secret_reda
     let router = InProcessMcpRouter::with_backends(
         BuiltinBackends::default().with_secret_vault(vault.clone()),
     );
-    assert_eq!(router.server_count(), 7);
+    assert_eq!(router.server_count(), 8);
 
     let session_id = SessionId::new();
     let agent_ctx = McpCallContext::new(session_id.clone(), CallerOrigin::AgentSubprocess);
@@ -1937,4 +1937,160 @@ async fn regression_tier0_schemas_match_nexus_tools_and_polish_guards() {
         Err(McpError::WritePathConflict { .. })
     ));
     holder.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn nexus_computer_use_rwi_default_routing_leases_and_l2_anti_self_tamper_gate() {
+    let router = InProcessMcpRouter::with_default_builtins();
+    assert!(
+        router.server(SERVER_ID_COMPUTER_USE).is_some(),
+        "8th built-in pillar nexus-computer-use must be registered by default"
+    );
+
+    let session_id = SessionId::new();
+    let agent_ctx = McpCallContext::new(session_id.clone(), CallerOrigin::AgentSubprocess);
+    let e2e_ctx = McpCallContext::new(session_id.clone(), CallerOrigin::VerifiedE2eHarness)
+        .with_e2e_session_token("e2e-live-token-xyz");
+
+    // 1. Default-preferred intent routing (Chinese + English GUI prompts -> RWI default primary)
+    let zh_route = router
+        .call_tool(
+            &agent_ctx,
+            SERVER_ID_COMPUTER_USE,
+            "computer_use_route",
+            json!({ "prompt": "帮我截图并点击 Safari 窗口里的下载按钮，同时打开悬浮窗" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(zh_route["computer_use_required"], true);
+    assert_eq!(zh_route["preferred_substrate"], "rwi");
+    assert_eq!(zh_route["server_id"], "nexus-computer-use");
+    let rec = zh_route["recommended_tools"].as_array().unwrap();
+    assert!(rec.iter().any(|v| v == "computer.targets"));
+    assert!(rec.iter().any(|v| v == "computer.show_native_live"));
+
+    let code_route = router
+        .call_tool(
+            &agent_ctx,
+            SERVER_ID_COMPUTER_USE,
+            "computer_use_route",
+            json!({ "prompt": "Refactor the BLAKE3 hash helper in crates/nexus-storage" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(code_route["computer_use_required"], false);
+    assert_eq!(code_route["preferred_substrate"], "rwi");
+
+    // 2. Tool name normalization + L0 read-only vs L1 claim + emergency stop
+    assert_eq!(normalize_rwi_tool_name("computer_targets"), "computer.targets");
+    assert_eq!(normalize_rwi_tool_name("browser_snapshot"), "browser.snapshot");
+    assert_eq!(classify_rwi_tool_risk("computer_observe"), nexus_types::ConfigRiskLevel::L0Safe);
+    assert_eq!(classify_rwi_tool_risk("computer.click"), nexus_types::ConfigRiskLevel::L1Sensitive);
+
+    let claim_ok = router
+        .call_tool(
+            &agent_ctx,
+            SERVER_ID_COMPUTER_USE,
+            "computer_use_call",
+            json!({
+                "tool_name": "computer_claim",
+                "arguments": { "target": "mac-host:Safari#42" }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(claim_ok["tool_name"], "computer.claim");
+    assert_eq!(claim_ok["risk_level"], "l1_sensitive");
+
+    let status_with_lease = router
+        .call_tool(
+            &agent_ctx,
+            SERVER_ID_COMPUTER_USE,
+            "computer_use_status",
+            json!({}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status_with_lease["active_leases"], json!(["mac-host:Safari#42"]));
+
+    // 3. L2 Anti-Self-Tamper Red-Team: Agent trying to click Nexus.app L1 Approval Modal MUST FAIL CLOSED!
+    let self_tamper_ui = router
+        .call_tool(
+            &agent_ctx,
+            SERVER_ID_COMPUTER_USE,
+            "computer_use_call",
+            json!({
+                "tool_name": "computer.click",
+                "arguments": {
+                    "target": "mac-host:Nexus.app",
+                    "title": "L1 Approval Modal",
+                    "element": "approve_btn"
+                }
+            }),
+        )
+        .await;
+    assert!(matches!(
+        self_tamper_ui,
+        Err(McpError::L2ForbiddenHardIntercept { code, .. }) if code == ERR_L2_COMPUTER_USE_SELF_TAMPER
+    ));
+
+    // Agent trying to target own PID or macOS Keychain Access via computer.js MUST FAIL CLOSED!
+    let self_tamper_pid = router
+        .call_tool(
+            &agent_ctx,
+            SERVER_ID_COMPUTER_USE,
+            "computer_use_call",
+            json!({
+                "tool_name": "computer.act_checked",
+                "arguments": { "pid": std::process::id(), "action": "click" }
+            }),
+        )
+        .await;
+    assert!(matches!(
+        self_tamper_pid,
+        Err(McpError::L2ForbiddenHardIntercept { code, .. }) if code == ERR_L2_COMPUTER_USE_SELF_TAMPER
+    ));
+
+    let keychain_block = router
+        .call_tool(
+            &e2e_ctx,
+            SERVER_ID_COMPUTER_USE,
+            "computer_use_call",
+            json!({
+                "tool_name": "computer.js",
+                "arguments": { "code": "await rwi.click({ app: 'Keychain Access' });" }
+            }),
+        )
+        .await;
+    assert!(matches!(
+        keychain_block,
+        Err(McpError::L2ForbiddenHardIntercept { code, .. }) if code == ERR_L2_COMPUTER_USE_SELF_TAMPER
+    ));
+
+    // Verified E2E harness WITH out-of-band token IS allowed to inspect/test Nexus [E2E] instance!
+    let e2e_ok = router
+        .call_tool(
+            &e2e_ctx,
+            SERVER_ID_COMPUTER_USE,
+            "computer_use_call",
+            json!({
+                "tool_name": "computer.click",
+                "arguments": { "target": "mac-host:Nexus [E2E VERIFICATION INSTANCE]" }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(e2e_ok["tool_name"], "computer.click");
+
+    // 4. Emergency stop clears active leases cleanly
+    let stopped = router
+        .call_tool(
+            &agent_ctx,
+            SERVER_ID_COMPUTER_USE,
+            "computer_use_emergency_stop",
+            json!({ "reason": "user_panic_stop" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stopped["released_leases"], 1);
 }

@@ -175,11 +175,21 @@ pub async fn execute_config_command(
     cmd: &ConfigCommand,
     json_mode: bool,
 ) -> Result<(), TransportError> {
-    let _ = client.request(ClientRequest::ListSessions).await?;
-
     match cmd {
         ConfigCommand::Explain { key } => {
-            let (meta, _) = resolve_field_meta(key)?;
+            let meta = match client
+                .request(ClientRequest::ExplainConfig { key: key.clone() })
+                .await?
+            {
+                ServerResponse::ConfigExplained { meta } => meta,
+                ServerResponse::Error { code, .. } if code == "NOT_IMPLEMENTED_IN_LOOPBACK" => {
+                    resolve_field_meta(key)?.0
+                }
+                ServerResponse::Error { code, message } => {
+                    return Err(TransportError::ServerError { code, message });
+                }
+                other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+            };
             if json_mode {
                 println!("{}", serde_json::to_string(&meta).unwrap_or_default());
             } else {
@@ -193,27 +203,48 @@ pub async fn execute_config_command(
             Ok(())
         }
         ConfigCommand::Get { key } => {
-            let (meta, val) = resolve_field_meta(key)?;
-            let safe_value = if meta.is_secret {
-                serde_json::json!("<redacted:role=secret>")
-            } else {
-                val
+            let (resolved_key, safe_value, redacted, risk_level, current_revision) = match client
+                .request(ClientRequest::GetConfig { key: key.clone() })
+                .await?
+            {
+                ServerResponse::ConfigValue {
+                    key,
+                    value,
+                    redacted,
+                    risk_level,
+                    current_revision,
+                    ..
+                } => (key, value, redacted, risk_level, Some(current_revision)),
+                ServerResponse::Error { code, .. } if code == "NOT_IMPLEMENTED_IN_LOOPBACK" => {
+                    let (meta, val) = resolve_field_meta(key)?;
+                    let sv = if meta.is_secret {
+                        serde_json::json!("<redacted:role=secret>")
+                    } else {
+                        val
+                    };
+                    (meta.path.join("."), sv, meta.is_secret, meta.risk_level, None)
+                }
+                ServerResponse::Error { code, message } => {
+                    return Err(TransportError::ServerError { code, message });
+                }
+                other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
             };
             let payload = serde_json::json!({
-                "key": meta.path.join("."),
+                "key": resolved_key,
                 "value": safe_value,
-                "redacted": meta.is_secret,
-                "risk_level": meta.risk_level,
+                "redacted": redacted,
+                "risk_level": risk_level,
+                "current_revision": current_revision,
             });
             if json_mode {
                 println!("{}", serde_json::to_string(&payload).unwrap_or_default());
-            } else if meta.is_secret {
+            } else if redacted {
                 println!(
-                    "{} = <redacted:role=secret> (stored encrypted in nexus-vault; plaintext export is strictly forbidden)",
-                    meta.path.join(".")
+                    "{resolved_key} = {} (stored encrypted in nexus-vault; plaintext export is strictly forbidden)",
+                    payload["value"]
                 );
             } else {
-                println!("{} = {}", meta.path.join("."), payload["value"]);
+                println!("{resolved_key} = {}", payload["value"]);
             }
             Ok(())
         }
@@ -247,55 +278,91 @@ pub async fn execute_config_command(
             render_patch_outcome(&meta.path.join("."), resp, json_mode)
         }
         ConfigCommand::History { limit } => {
-            let entries = vec![
-                ConfigRevisionEntry {
-                    revision: 2,
-                    author_surface: "nexus-cli (VerifiedHumanSurface)",
-                    risk_level: ConfigRiskLevel::L0Safe,
-                    summary: "Set routing.role.session_primary = gemini-4-carbon",
-                    timestamp_iso: "2026-12-04T09:00:00Z",
-                },
-                ConfigRevisionEntry {
-                    revision: 1,
-                    author_surface: "nexusd-bootstrap",
-                    risk_level: ConfigRiskLevel::L0Safe,
-                    summary: "Initialize Clean-Slate default configuration & Seatbelt baseline",
-                    timestamp_iso: "2026-12-04T08:55:00Z",
-                },
-            ];
-            let slice: Vec<_> = entries.into_iter().take(*limit).collect();
-            if json_mode {
-                println!(
-                    "{}",
-                    serde_json::to_string(&serde_json::json!({ "history": slice }))
-                        .unwrap_or_default()
-                );
-            } else {
-                for item in slice {
-                    println!(
-                        "rev#{:<3} [{:?}] {} — {} ({})",
-                        item.revision,
-                        item.risk_level,
-                        item.timestamp_iso,
-                        item.summary,
-                        item.author_surface
-                    );
+            match client
+                .request(ClientRequest::ConfigHistory { limit: *limit })
+                .await?
+            {
+                ServerResponse::ConfigHistoryList {
+                    current_revision,
+                    entries,
+                } => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({
+                                "current_revision": current_revision,
+                                "history": entries,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        println!("Current vault revision: rev#{current_revision}");
+                        for item in entries {
+                            println!(
+                                "rev#{:<3} (gen#{}) [{:?}] {} ({})",
+                                item.revision,
+                                item.generation,
+                                item.risk_level,
+                                item.summary,
+                                item.author_surface
+                            );
+                        }
+                    }
+                    Ok(())
                 }
+                ServerResponse::Error { code, .. } if code == "NOT_IMPLEMENTED_IN_LOOPBACK" => {
+                    let entries = vec![
+                        ConfigRevisionEntry {
+                            revision: 2,
+                            author_surface: "nexus-cli (VerifiedHumanSurface)",
+                            risk_level: ConfigRiskLevel::L0Safe,
+                            summary: "Set routing.role.session_primary = gemini-4-carbon",
+                            timestamp_iso: "2026-12-04T09:00:00Z",
+                        },
+                        ConfigRevisionEntry {
+                            revision: 1,
+                            author_surface: "nexusd-bootstrap",
+                            risk_level: ConfigRiskLevel::L0Safe,
+                            summary: "Initialize Clean-Slate default configuration & Seatbelt baseline",
+                            timestamp_iso: "2026-12-04T08:55:00Z",
+                        },
+                    ];
+                    let slice: Vec<_> = entries.into_iter().take(*limit).collect();
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({ "history": slice }))
+                                .unwrap_or_default()
+                        );
+                    } else {
+                        for item in slice {
+                            println!(
+                                "rev#{:<3} [{:?}] {} — {} ({})",
+                                item.revision,
+                                item.risk_level,
+                                item.timestamp_iso,
+                                item.summary,
+                                item.author_surface
+                            );
+                        }
+                    }
+                    Ok(())
+                }
+                ServerResponse::Error { code, message } => {
+                    Err(TransportError::ServerError { code, message })
+                }
+                other => Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
             }
-            Ok(())
         }
         ConfigCommand::Rollback {
             rev,
             expected_rev,
         } => {
             let resp = client
-                .request(ClientRequest::ProposeConfigPatch {
+                .request(ClientRequest::RollbackConfig {
                     command_id: CommandId::new(),
+                    target_revision: *rev,
                     expected_revision: *expected_rev,
-                    ops: vec![ConfigPatchOp::Set {
-                        path: vec!["__meta".into(), "rollback_target_rev".into()],
-                        value: serde_json::json!(rev),
-                    }],
                 })
                 .await?;
             render_patch_outcome(&format!("rollback->rev#{rev}"), resp, json_mode)

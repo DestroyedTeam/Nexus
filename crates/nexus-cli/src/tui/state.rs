@@ -426,6 +426,7 @@ impl TuiState {
                 });
             }
             ServerResponse::HelloAck { .. } => {}
+            _ => {}
         }
     }
 

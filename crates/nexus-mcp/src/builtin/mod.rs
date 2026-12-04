@@ -1,7 +1,8 @@
 //! Built-in first-party in-process MCP servers (`nexus-config`, `nexus-memory`, `nexus-session`,
-//! `nexus-git-pr`, `nexus-artifacts`, `nexus-marketplace`, `nexus-ui-auto`).
+//! `nexus-git-pr`, `nexus-artifacts`, `nexus-marketplace`, `nexus-ui-auto`, `nexus-computer-use`).
 
 pub mod artifacts;
+pub mod computer_use;
 pub mod config;
 pub mod git_pr;
 pub mod marketplace;
@@ -12,6 +13,12 @@ pub mod ui_auto;
 pub use artifacts::{
     ArtifactKind, ArtifactRecord, ArtifactsMcpBackend, ControlledPreviewTab,
     InMemoryArtifactsBackend, NexusArtifactsServer, validate_self_contained_html_card,
+};
+pub use computer_use::{
+    ComputerUseIntentRouter, ComputerUseMcpBackend, ComputerUsePolicyGate,
+    ERR_L2_COMPUTER_USE_SELF_TAMPER, InMemoryComputerUseBackend, LiveRwiBackend,
+    NexusComputerUseServer, RwiDiscoveryConfig, SERVER_ID_COMPUTER_USE, SUBSTRATE_RWI,
+    classify_rwi_tool_risk, normalize_rwi_tool_name,
 };
 pub use config::{
     ConfigExplainEntry, ConfigPatchOutcome, InMemorySecretVaultSink, NexusConfigServer,
@@ -44,9 +51,9 @@ use nexus_types::BenchmarkMetrics;
 use parking_lot::Mutex;
 use std::sync::Arc;
 
-/// Pluggable backend bundle allowing `nexusd` (`T1`) to wire SQLite, Vault, Git, and UI state
-/// into all 7 first-party in-process MCP servers at M2 while defaulting to standalone in-memory
-/// implementations for deterministic tests.
+/// Pluggable backend bundle allowing `nexusd` (`T1`) to wire SQLite, Vault, Git, RWI Computer Use,
+/// and UI state into all 8 first-party in-process MCP servers at M2 while defaulting to standalone
+/// in-memory implementations for deterministic tests.
 #[derive(Clone)]
 pub struct BuiltinBackends {
     pub secret_vault: Arc<dyn SecretVaultSink>,
@@ -56,11 +63,13 @@ pub struct BuiltinBackends {
     pub artifacts: Arc<dyn ArtifactsMcpBackend>,
     pub marketplace: Arc<dyn MarketplaceMcpBackend>,
     pub ui_auto: Arc<dyn UiAutoMcpBackend>,
+    pub computer_use: Arc<dyn ComputerUseMcpBackend>,
     pub metrics: Arc<Mutex<BenchmarkMetrics>>,
 }
 
 impl Default for BuiltinBackends {
     fn default() -> Self {
+        let metrics = Arc::new(Mutex::new(BenchmarkMetrics::default()));
         Self {
             secret_vault: Arc::new(InMemorySecretVaultSink::new()),
             memory: Arc::new(InMemoryMemoryBackend::new()),
@@ -69,7 +78,8 @@ impl Default for BuiltinBackends {
             artifacts: Arc::new(InMemoryArtifactsBackend::new()),
             marketplace: Arc::new(InMemoryMarketplaceBackend::with_seed_catalog()),
             ui_auto: Arc::new(InMemoryUiAutoBackend::new_locked()),
-            metrics: Arc::new(Mutex::new(BenchmarkMetrics::default())),
+            computer_use: Arc::new(InMemoryComputerUseBackend::new(metrics.clone())),
+            metrics,
         }
     }
 }
@@ -107,6 +117,11 @@ impl BuiltinBackends {
 
     pub fn with_ui_auto(mut self, ui_auto: Arc<dyn UiAutoMcpBackend>) -> Self {
         self.ui_auto = ui_auto;
+        self
+    }
+
+    pub fn with_computer_use(mut self, computer_use: Arc<dyn ComputerUseMcpBackend>) -> Self {
+        self.computer_use = computer_use;
         self
     }
 }

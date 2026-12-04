@@ -359,6 +359,129 @@ impl SessionManager {
                     }
                 }
             }
+            ClientRequest::GetConfig { key } => {
+                let parts: Vec<String> = key
+                    .split('.')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect();
+                let vault = self.policy.vault();
+                let current_revision = match vault.current_revision() {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return Ok(ServerResponse::Error {
+                            code: "ERR_VAULT".to_string(),
+                            message: e.to_string(),
+                        });
+                    }
+                };
+                match vault.get_redacted_field(&parts) {
+                    Ok((value, redacted, risk_level, meta)) => Ok(ServerResponse::ConfigValue {
+                        key: parts.join("."),
+                        value,
+                        redacted,
+                        risk_level,
+                        current_revision,
+                        meta,
+                    }),
+                    Err(err) => Ok(ServerResponse::Error {
+                        code: "ERR_CONFIG_GET".to_string(),
+                        message: err.to_string(),
+                    }),
+                }
+            }
+            ClientRequest::ExplainConfig { key } => {
+                let parts: Vec<String> = key
+                    .split('.')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect();
+                match nexus_vault::explain_config_path(&parts) {
+                    Some(meta) => Ok(ServerResponse::ConfigExplained { meta }),
+                    None => match nexus_vault::classify_config_path(&parts) {
+                        Ok(risk_level) => Ok(ServerResponse::ConfigExplained {
+                            meta: nexus_types::ConfigFieldMeta {
+                                path: parts.clone(),
+                                title: format!("配置项 `{}`", parts.join(".")),
+                                description_zh: "按前缀归类到对应安全域的受控配置路径。".into(),
+                                risk_level,
+                                is_secret: parts.first().map(String::as_str) == Some("credentials"),
+                                volatile_hot_reload: risk_level == nexus_types::ConfigRiskLevel::L0Safe,
+                            },
+                        }),
+                        Err(err) => Ok(ServerResponse::Error {
+                            code: "ERR_UNKNOWN_CONFIG_PATH".to_string(),
+                            message: err.to_string(),
+                        }),
+                    },
+                }
+            }
+            ClientRequest::ConfigHistory { limit } => {
+                let vault = self.policy.vault();
+                match vault.list_revision_history(limit.max(1)) {
+                    Ok((current_revision, entries)) => Ok(ServerResponse::ConfigHistoryList {
+                        current_revision,
+                        entries,
+                    }),
+                    Err(err) => Ok(ServerResponse::Error {
+                        code: "ERR_CONFIG_HISTORY".to_string(),
+                        message: err.to_string(),
+                    }),
+                }
+            }
+            ClientRequest::RollbackConfig {
+                command_id,
+                target_revision,
+                expected_revision,
+            } => {
+                self.policy.require_verified_human_surface(
+                    caller_origin,
+                    peer_pid,
+                    "rollback_config",
+                    now_epoch_ms(),
+                )?;
+                let vault = self.policy.vault();
+                let current_rev = match vault.current_revision() {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return Ok(ServerResponse::Error {
+                            code: "ERR_VAULT".to_string(),
+                            message: e.to_string(),
+                        });
+                    }
+                };
+                if expected_revision > 0 && expected_revision != current_rev {
+                    return Ok(ServerResponse::Error {
+                        code: "ERR_CONFIG_REVISION_CONFLICT".to_string(),
+                        message: format!(
+                            "optimistic CAS revision conflict: expected {expected_revision}, actual {current_rev}"
+                        ),
+                    });
+                }
+                match vault.rollback_l0(target_revision) {
+                    Ok(new_state_rev) => Ok(ServerResponse::CommandApplied {
+                        command_id,
+                        new_state_rev,
+                    }),
+                    Err(err) => Ok(ServerResponse::Error {
+                        code: "ERR_CONFIG_ROLLBACK".to_string(),
+                        message: err.to_string(),
+                    }),
+                }
+            }
+            ClientRequest::ListMcpServers
+            | ClientRequest::ListPlugins { .. }
+            | ClientRequest::ComputerUseStatus
+            | ClientRequest::ComputerUseTargets { .. }
+            | ClientRequest::ComputerUseRoute { .. }
+            | ClientRequest::ComputerUseCall { .. }
+            | ClientRequest::ComputerUseEmergencyStop { .. } => Ok(ServerResponse::Error {
+                code: "ERR_ECOSYSTEM_HUB_REQUIRED".to_string(),
+                message: "Ecosystem and Computer Use RPCs are served by nexusd::NexusEcosystemHub"
+                    .to_string(),
+            }),
         }
     }
 }

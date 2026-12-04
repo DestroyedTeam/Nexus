@@ -377,14 +377,27 @@ fn mcp_plugin_doctor_and_acp_stdio_bridge_work_end_to_end() {
     let nexus_bin = env!("CARGO_BIN_EXE_nexus");
     let alias_bin = env!("CARGO_BIN_EXE_nexus-cli");
 
-    // 7 built-in first-party MCP servers
+    // 8 built-in first-party MCP servers (including RWI Native Computer Use)
     let mcp = Command::new(nexus_bin)
         .args(["--loopback", "--json", "mcp", "list"])
         .output()
         .unwrap();
     assert!(mcp.status.success());
     let mcp_v: serde_json::Value = serde_json::from_slice(&mcp.stdout).unwrap();
-    assert_eq!(mcp_v["mcp_servers"].as_array().unwrap().len(), 7);
+    let servers = mcp_v["mcp_servers"].as_array().unwrap();
+    assert_eq!(servers.len(), 8);
+    assert!(servers.iter().any(|s| s["name"] == "nexus-computer-use"));
+
+    // Native Computer Use default-preferred RWI routing
+    let cu = Command::new(nexus_bin)
+        .args(["--loopback", "--json", "computer", "route", "点击窗口并截图"])
+        .output()
+        .unwrap();
+    assert!(cu.status.success());
+    let cu_v: serde_json::Value = serde_json::from_slice(&cu.stdout).unwrap();
+    assert_eq!(cu_v["computer_use_required"], true);
+    assert_eq!(cu_v["preferred_substrate"], "rwi");
+    assert_eq!(cu_v["server_id"], "nexus-computer-use");
 
     // nucleo fuzzy plugin search
     let plug = Command::new(alias_bin)

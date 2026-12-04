@@ -25,6 +25,7 @@ pub use keys::{
 };
 pub use schema::{
     REDACTED_SECRET_SENTINEL, builtin_config_catalog, classify_config_path, classify_patch_ops,
+    explain_config_path,
 };
 pub use vault::NexusVault;
 

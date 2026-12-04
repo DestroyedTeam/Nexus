@@ -281,7 +281,7 @@ pub enum ApprovalDecision {
     Deny,
 }
 
-/// Built-in telemetry fields frozen from Phase 0 to drive `GT-01` .. `GT-07` benchmark reports.
+/// Built-in telemetry fields frozen from Phase 0 to drive `GT-01` .. `GT-08` benchmark reports.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BenchmarkMetrics {
     pub input_tokens: u64,
@@ -292,6 +292,68 @@ pub struct BenchmarkMetrics {
     pub policy_intercept_l1_count: u64,
     pub policy_intercept_l2_count: u64,
     pub ipc_catchup_ms: u64,
+}
+
+/// Ordered configuration revision summary returned by `nexusd` (`ConfigHistory`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigRevisionSummary {
+    pub revision: u64,
+    pub generation: u64,
+    pub risk_level: ConfigRiskLevel,
+    pub author_surface: String,
+    pub summary: String,
+}
+
+/// Runtime status descriptor for built-in and external MCP servers returned by `nexusd`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct McpServerStatusSummary {
+    pub name: String,
+    pub transport: String,
+    pub lazy_tier: String,
+    pub status: String,
+    pub tool_count: usize,
+    pub summary: String,
+}
+
+/// Plugin / skill / registry package summary returned by `nexusd`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginStatusSummary {
+    pub id: String,
+    pub format: String,
+    pub installed: bool,
+    pub hooks_count: u8,
+    pub description: String,
+}
+
+/// Health, discovery, lease, and policy telemetry for Nexus's Native Computer Use (RWI) substrate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ComputerUseSubstrateStatus {
+    pub enabled: bool,
+    pub preferred_substrate: String,
+    pub rwi_binary_path: String,
+    pub rwi_profile_path: String,
+    pub rwi_binary_found: bool,
+    pub rwi_profile_found: bool,
+    pub rwi_agent_running: bool,
+    pub rwi_version: Option<String>,
+    pub tool_count: usize,
+    pub paired_devices: Vec<String>,
+    pub active_leases: Vec<String>,
+    pub self_tamper_lock: bool,
+    pub live_hud_default: bool,
+    pub notes: Vec<String>,
+}
+
+/// Deterministic routing decision asserting RWI as default primary Computer Use substrate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ComputerUseRouteDecision {
+    pub computer_use_required: bool,
+    pub preferred_substrate: String,
+    pub server_id: String,
+    pub matched_signals: Vec<String>,
+    pub recommended_tools: Vec<String>,
+    pub deprioritized_fallbacks: Vec<String>,
+    pub policy_summary: String,
 }
 
 #[cfg(test)]

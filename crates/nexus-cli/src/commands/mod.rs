@@ -1,6 +1,7 @@
 //! Headless CLI subcommand implementations.
 
 pub mod acp;
+pub mod computer;
 pub mod config;
 pub mod doctor;
 pub mod ecosystem;

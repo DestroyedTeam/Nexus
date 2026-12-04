@@ -6,9 +6,9 @@
 
 use crate::builtin::{
     ArtifactsMcpBackend, BuiltinBackends, GitPrMcpBackend, MarketplaceMcpBackend, MemoryMcpBackend,
-    NexusArtifactsServer, NexusConfigServer, NexusGitPrServer, NexusMarketplaceServer,
-    NexusMemoryServer, NexusSessionServer, NexusUiAutoServer, SecretVaultSink, SessionMcpBackend,
-    UiAutoMcpBackend,
+    NexusArtifactsServer, NexusComputerUseServer, NexusConfigServer, NexusGitPrServer,
+    NexusMarketplaceServer, NexusMemoryServer, NexusSessionServer, NexusUiAutoServer,
+    SecretVaultSink, SessionMcpBackend, UiAutoMcpBackend,
 };
 use crate::error::McpError;
 use async_trait::async_trait;
@@ -142,11 +142,11 @@ impl InProcessMcpRouter {
         Self::with_backends(BuiltinBackends::default())
     }
 
-    /// Constructs a router with caller-supplied `nexusd` (`T1`) M2 backends.
+    /// Constructs a router with caller-supplied `nexusd` (`T1`) M2 backends (all 8 first-party pillars).
     pub fn with_backends(backends: BuiltinBackends) -> Self {
         let metrics = backends.metrics.clone();
         let mut router = Self {
-            registration_order: Vec::with_capacity(7),
+            registration_order: Vec::with_capacity(8),
             servers: BTreeMap::new(),
             metrics: metrics.clone(),
         };
@@ -161,6 +161,7 @@ impl InProcessMcpRouter {
         router.register(Arc::new(NexusArtifactsServer::new(backends.artifacts)));
         router.register(Arc::new(NexusMarketplaceServer::new(backends.marketplace)));
         router.register(Arc::new(NexusUiAutoServer::new(backends.ui_auto)));
+        router.register(Arc::new(NexusComputerUseServer::new(backends.computer_use)));
         router
     }
 

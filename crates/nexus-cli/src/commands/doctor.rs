@@ -2,7 +2,7 @@
 //! protocol version handshake latency, and zero-plaintext credential boundary checks.
 
 use nexus_protocol::{ClientKind, ClientRequest, ServerResponse};
-use nexus_types::{APP_NAMESPACE, PROTOCOL_VERSION};
+use nexus_types::{APP_NAMESPACE, ComputerUseSubstrateStatus, PROTOCOL_VERSION};
 use serde::Serialize;
 use std::path::Path;
 use std::time::Instant;
@@ -25,6 +25,7 @@ pub struct DoctorReport {
     pub socket_mode_octal: Option<String>,
     pub socket_permissions_secure: bool,
     pub zero_local_plaintext_secrets: bool,
+    pub computer_use: Option<ComputerUseSubstrateStatus>,
     pub notes: Vec<String>,
 }
 
@@ -63,7 +64,7 @@ pub async fn execute_doctor(
     })
     .await;
 
-    let (daemon_reachable, daemon_mode, handshake_rtt_us) = match conn_res {
+    let (daemon_reachable, daemon_mode, handshake_rtt_us, computer_use) = match conn_res {
         Ok(client) => {
             let rtt_start = Instant::now();
             let ok = matches!(
@@ -77,6 +78,14 @@ pub async fn execute_doctor(
                 Ok(ServerResponse::HelloAck { .. })
             );
             let rtt = rtt_start.elapsed().as_micros() as u64;
+            let cu_status = if ok {
+                match client.request(ClientRequest::ComputerUseStatus).await {
+                    Ok(ServerResponse::ComputerUseStatusReport { status }) => Some(status),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             client.shutdown().await;
             (
                 ok,
@@ -86,6 +95,7 @@ pub async fn execute_doctor(
                     "uds".to_string()
                 },
                 Some(rtt.max(started.elapsed().as_micros() as u64 / 2)),
+                cu_status,
             )
         }
         Err(err) => {
@@ -97,6 +107,7 @@ pub async fn execute_doctor(
                 } else {
                     "uds-offline".to_string()
                 },
+                None,
                 None,
             )
         }
@@ -161,6 +172,7 @@ pub async fn execute_doctor(
         socket_mode_octal,
         socket_permissions_secure,
         zero_local_plaintext_secrets,
+        computer_use,
         notes,
     };
 
@@ -192,6 +204,17 @@ pub async fn execute_doctor(
             "  Vault Hygiene: zero_local_plaintext_secrets={}",
             report.zero_local_plaintext_secrets
         );
+        if let Some(cu) = &report.computer_use {
+            println!(
+                "  Computer Use:  substrate={} (default-primary) rwi_bin={} rwi_agent={} version={:?} tools={} l2_self_tamper_lock={}",
+                cu.preferred_substrate,
+                cu.rwi_binary_found,
+                cu.rwi_agent_running,
+                cu.rwi_version,
+                cu.tool_count,
+                cu.self_tamper_lock
+            );
+        }
         for note in &report.notes {
             println!("  - {note}");
         }

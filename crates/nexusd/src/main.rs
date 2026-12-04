@@ -11,20 +11,30 @@ use std::sync::Arc;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let mut data_dir: Option<PathBuf> = None;
-    let mut socket_dir: Option<PathBuf> = None;
+    let mut data_dir: Option<PathBuf> = std::env::var_os("NEXUS_APP_SUPPORT_DIR").map(PathBuf::from);
+    let mut socket_dir: Option<PathBuf> = std::env::var_os("NEXUS_UI_SOCKET")
+        .map(PathBuf::from)
+        .and_then(|p| p.parent().map(PathBuf::from));
     let mut pty_shim_socket: Option<PathBuf> = None;
-    let mut use_file_key_anchor = false;
-    let mut serve_mode = false;
+    let mut use_file_key_anchor =
+        std::env::var("NEXUS_FILE_KEY_ANCHOR").as_deref() == Ok("1");
+    let mut serve_mode = std::env::var("NEXUS_AUTO_SERVE").as_deref() == Ok("1")
+        || std::env::var_os("NEXUS_UI_SOCKET").is_some();
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--serve" => serve_mode = true,
-            "--data-dir" => data_dir = args.next().map(PathBuf::from),
-            "--socket-dir" => socket_dir = args.next().map(PathBuf::from),
+            "--data-dir" => {
+                data_dir = args.next().map(PathBuf::from);
+                serve_mode = true;
+            }
+            "--socket-dir" => {
+                socket_dir = args.next().map(PathBuf::from);
+                serve_mode = true;
+            }
             "--pty-shim-socket" => pty_shim_socket = args.next().map(PathBuf::from),
             "--file-key-anchor" => use_file_key_anchor = true,
-            "--version" | "-V" => {
+            "--version" | "-V" | "--help" | "-h" => {
                 println!(
                     "nexusd {} (namespace: {}, protocol v{})",
                     env!("CARGO_PKG_VERSION"),

@@ -81,7 +81,47 @@ pub fn builtin_config_catalog() -> Vec<ConfigFieldMeta> {
             is_secret: false,
             volatile_hot_reload: true,
         },
+        ConfigFieldMeta {
+            path: vec!["computer_use".into(), "enabled".into()],
+            title: "原生 Computer Use 开关".into(),
+            description_zh: "启用基于 RWI（Real World Interaction）的原生桌面/GUI/浏览器操控底座（L0 安全直通）。".into(),
+            risk_level: ConfigRiskLevel::L0Safe,
+            is_secret: false,
+            volatile_hot_reload: true,
+        },
+        ConfigFieldMeta {
+            path: vec!["computer_use".into(), "preferred_substrate".into()],
+            title: "Computer Use 默认首选底座".into(),
+            description_zh: "涉及桌面、窗口、截图、键鼠或实时 HUD 操控时的默认首选引擎（固定默认 rwi，优先于 osascript/cliclick）。".into(),
+            risk_level: ConfigRiskLevel::L0Safe,
+            is_secret: false,
+            volatile_hot_reload: true,
+        },
+        ConfigFieldMeta {
+            path: vec!["computer_use".into(), "live_hud_default".into()],
+            title: "RWI Live View HUD 默认开启".into(),
+            description_zh: "执行桌面操控时默认启用 RWI 原生非抢焦点悬浮 HUD 与指针视觉反馈。".into(),
+            risk_level: ConfigRiskLevel::L0Safe,
+            is_secret: false,
+            volatile_hot_reload: true,
+        },
         // L1 Sensitive (requires VerifiedHumanSurface native Approval Card)
+        ConfigFieldMeta {
+            path: vec!["computer_use".into(), "rwi_binary_path".into()],
+            title: "RWI MCP 侧车二进制路径".into(),
+            description_zh: "自定义 rwi-mcp 可执行路径（L1 敏感变更，需人类审批以防劫持侧车二进制）。".into(),
+            risk_level: ConfigRiskLevel::L1Sensitive,
+            is_secret: false,
+            volatile_hot_reload: false,
+        },
+        ConfigFieldMeta {
+            path: vec!["computer_use".into(), "rwi_profile_path".into()],
+            title: "RWI 设备配对 Profile 路径".into(),
+            description_zh: "自定义 RWI client-v1/profile.json 路径（L1 敏感变更，涉及跨端设备信任配对）。".into(),
+            risk_level: ConfigRiskLevel::L1Sensitive,
+            is_secret: false,
+            volatile_hot_reload: false,
+        },
         ConfigFieldMeta {
             path: vec!["mcp".into(), "servers".into()],
             title: "外部 MCP 服务挂载".into(),
@@ -151,6 +191,14 @@ pub fn builtin_config_catalog() -> Vec<ConfigFieldMeta> {
             path: vec!["security".into(), "offline_local_only".into()],
             title: "纯本地离线隐私锁".into(),
             description_zh: "锁定仅允许本地 MLX/Ollama 推理，严禁 AI 自行解除外发限制。".into(),
+            risk_level: ConfigRiskLevel::L2Forbidden,
+            is_secret: false,
+            volatile_hot_reload: false,
+        },
+        ConfigFieldMeta {
+            path: vec!["security".into(), "computer_use_self_tamper_lock".into()],
+            title: "Computer Use 防自审批与系统鉴权硬锁".into(),
+            description_zh: "L2 核心安全底线：永久禁止 AI 通过 RWI 操控 Nexus.app 审批弹窗、钥匙串访问或 Touch ID 鉴权框。".into(),
             risk_level: ConfigRiskLevel::L2Forbidden,
             is_secret: false,
             volatile_hot_reload: false,
@@ -272,12 +320,29 @@ fn validate_op_value(op: &ConfigPatchOp) -> Result<(), VaultError> {
             "security.sandbox_enabled"
             | "security.allow_unconfirmed_high_risk"
             | "security.offline_local_only"
+            | "security.computer_use_self_tamper_lock"
+            | "computer_use.enabled"
+            | "computer_use.live_hud_default"
                 if !value.is_boolean() =>
             {
                 return Err(VaultError::InvalidConfigValue {
                     path: joined,
                     reason: "expected boolean".into(),
                 });
+            }
+            "computer_use.preferred_substrate" => {
+                let Some(s) = value.as_str() else {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: "expected string (rwi)".into(),
+                    });
+                };
+                if s != "rwi" {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: format!("unsupported computer_use substrate '{s}' (canonical native substrate is 'rwi')"),
+                    });
+                }
             }
             _ => {}
         }
@@ -290,6 +355,14 @@ pub(crate) fn domain_for_path(path: &[String]) -> &'static str {
     match path.first().map(String::as_str) {
         Some("routing") => "routing",
         Some("mcp" | "plugins" | "providers" | "network" | "budget") => "extensions_l1",
+        Some("computer_use")
+            if matches!(
+                path.get(1).map(String::as_str),
+                Some("rwi_binary_path" | "rwi_profile_path")
+            ) =>
+        {
+            "extensions_l1"
+        }
         Some("security") if path.get(1).map(String::as_str) == Some("allowed_paths") => {
             "extensions_l1"
         }
@@ -297,4 +370,11 @@ pub(crate) fn domain_for_path(path: &[String]) -> &'static str {
         Some("credentials") => "credentials",
         _ => "general",
     }
+}
+
+/// Finds the canonical explainable metadata for a dot-path (`["ui", "theme"]`).
+pub fn explain_config_path(path: &[String]) -> Option<ConfigFieldMeta> {
+    builtin_config_catalog().into_iter().find(|meta| {
+        path == meta.path || (path.len() > meta.path.len() && path.starts_with(&meta.path))
+    })
 }
