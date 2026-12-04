@@ -21,7 +21,8 @@ pub use computer_use::{
     ComputerUseIntentRouter, ComputerUseMcpBackend, ComputerUsePolicyGate,
     ERR_L2_COMPUTER_USE_SELF_TAMPER, InMemoryComputerUseBackend, LiveRwiBackend,
     NexusComputerUseServer, RwiDiscoveryConfig, SERVER_ID_COMPUTER_USE, SUBSTRATE_RWI,
-    classify_rwi_tool_risk, normalize_rwi_tool_name,
+    classify_rwi_tool_call, classify_rwi_tool_risk, normalize_rwi_tool_name,
+    rwi_args_hit_self_tamper,
 };
 pub use config::{
     ConfigExplainEntry, ConfigPatchOutcome, InMemorySecretVaultSink, NexusConfigServer,

@@ -2,6 +2,7 @@
 
 pub mod client;
 pub mod ecosystem;
+pub(crate) mod external_mcp;
 pub(crate) mod kernel;
 pub mod lock;
 pub mod server;

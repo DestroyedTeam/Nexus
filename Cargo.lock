@@ -2811,6 +2811,7 @@ dependencies = [
  "nexus-types",
  "nexus-vault",
  "parking_lot",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",

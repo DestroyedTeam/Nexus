@@ -3,16 +3,17 @@
 //! `NexusVault`, `PolicyEngine`, `SqliteStorage`, `MemoryEngine`, `StateGraph`, and `SessionManager`.
 
 use nexus_mcp::builtin::{
-    DEFAULT_FETCH_MAX_BYTES, GitStatusSummary, GitTurnSnapshot, HttpWebBackend,
-    PrChecksAndReviews, PrReviewReplyReceipt, RagMcpBackend, TieredMemoryEntry, WebMcpBackend,
-    WorktreeInfo, html_to_markdown,
+    ControlledPreviewTab, DEFAULT_FETCH_MAX_BYTES, GitStatusSummary, GitTurnSnapshot,
+    HttpWebBackend, PrChecksAndReviews, PrReviewReplyReceipt, RagMcpBackend, TieredMemoryEntry,
+    WebMcpBackend, WorktreeInfo, html_to_markdown,
 };
 use nexus_mcp::{
-    BuiltinBackends, ComputerUseIntentRouter, ComputerUseMcpBackend, GitPrMcpBackend,
-    InProcessMcpRouter, LazyToolAssembler, LiveRwiBackend, McpCallContext, McpError,
-    MemoryMcpBackend, MemoryTier, RwiDiscoveryConfig, SERVER_ID_COMPUTER_USE, SUBSTRATE_RWI,
-    SecretPresenceSidecar, SecretVaultSink, classify_rwi_tool_risk, discover_local_ecosystem,
-    normalize_rwi_tool_name, probe_sandbox_exec_available,
+    ArtifactStore, ArtifactsMcpBackend, BuiltinBackends, ComputerUseIntentRouter,
+    ComputerUseMcpBackend, ERR_L2_COMPUTER_USE_SELF_TAMPER, GitPrMcpBackend, InProcessMcpRouter,
+    LazyToolAssembler, LiveRwiBackend, McpCallContext, McpError, McpToolDescriptor, MemoryMcpBackend,
+    MemoryTier, RwiDiscoveryConfig, SERVER_ID_COMPUTER_USE, SUBSTRATE_RWI, SecretPresenceSidecar,
+    SecretVaultSink, classify_rwi_tool_risk, discover_local_ecosystem, normalize_rwi_tool_name,
+    probe_sandbox_exec_available, rwi_args_hit_self_tamper,
 };
 use nexus_rag::{
     DeterministicHashEmbeddingProvider, EmbeddingProvider, LexicalProximityReranker,
@@ -20,7 +21,7 @@ use nexus_rag::{
 };
 use nexus_memory::{MemoryEngine, inspect_for_prompt_injection};
 use nexus_policy::PolicyEngine;
-use nexus_protocol::{ClientRequest, ServerResponse};
+use nexus_protocol::{ClientRequest, SemanticEventPayload, ServerResponse};
 use nexus_providers::{
     AnthropicMessagesConfig, AnthropicMessagesProvider, ClaudeCliAcpTransport,
     ClaudeOfficialAcpConfig, ClaudeOfficialAcpConnector, CodexAppServerConfig,
@@ -34,15 +35,16 @@ use nexus_pty_shim::{
     ShimRpcResponse,
 };
 use nexus_session::{SessionActorHandle, SessionManager};
-use nexus_storage::SqliteStorage;
+use nexus_storage::{SqliteStorage, StagedDiffBatchRecord, StagedFileSnapshot};
 use nexus_tools::{
     CodeIntelEngine, EffectIntentWalSink, FsReadEngine, FsReadRequest, FsReadResponse, GitWorktreePrEngine, LexicographicalPathLockTable,
-    PtyExecRequest, PtyExecResponse, ToolError, resolve_confined_path,
+    PtyExecResponse, ToolError, resolve_confined_path,
 };
 use nexus_types::{
-    BenchmarkMetrics, CallerOrigin, ComputerUseSubstrateStatus, ConfigRiskLevel, EffectIntent,
-    McpServerStatusSummary, MemoryId, MemoryScope, MemoryStatus, PluginStatusSummary, SessionId,
-    SessionSummary,
+    ArtifactRecord, BackgroundTaskSummary, BenchmarkMetrics, CallerOrigin, ComputerUseSubstrateStatus,
+    ConfigRiskLevel, DiffBatchId, EffectIntent, McpServerStatusSummary, MemoryId, MemoryScope,
+    MemoryStatus, PluginStatusSummary, SessionId, SessionSummary, SkillSummary, StagedDiffBatchSummary,
+    StagedFileDiff,
 };
 use nexus_vault::NexusVault;
 use parking_lot::{Mutex, RwLock};
@@ -58,6 +60,17 @@ use ulid::Ulid;
 
 pub(crate) const MAX_AGENT_TOOL_ITERATIONS: usize = 8;
 
+/// Returns `true` when a qualified MCP tool name is one of the `nexus-artifacts` publish tools that
+/// produce an `ArtifactRecord` (and therefore warrant an `ArtifactPublished` semantic event).
+fn is_artifact_publish_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "mcp__nexus-artifacts__create_artifact"
+            | "mcp__nexus-artifacts__artifact_publish_markdown"
+            | "mcp__nexus-artifacts__artifact_publish_html_card"
+    )
+}
+
 pub(crate) fn now_epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -68,6 +81,156 @@ pub(crate) fn now_epoch_ms() -> i64 {
 pub(crate) fn host_seatbelt_available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(probe_sandbox_exec_available)
+}
+
+/// Path of the durable plugin-enable/disable override map (persists across `nexusd` reboots).
+fn plugin_overrides_file(vault: &NexusVault) -> Option<PathBuf> {
+    let dir = vault.vault_path().parent()?.to_path_buf();
+    Some(dir.join("plugin_overrides.json"))
+}
+
+/// Loads persisted plugin overrides (`plugin_id -> enabled`) from the daemon data dir.
+fn load_plugin_overrides(vault: &NexusVault) -> BTreeMap<String, bool> {
+    let Some(path) = plugin_overrides_file(vault) else {
+        return BTreeMap::new();
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+        Err(_) => BTreeMap::new(),
+    }
+}
+
+/// Atomically writes `bytes` to `path` via a same-directory temp file + rename: a concurrent reader
+/// never observes a torn/partial file, and the write survives daemon restarts.
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp = dir.join(format!(".{file_name}.{}.tmp", Ulid::new()));
+    std::fs::write(&tmp, bytes)?;
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+/// Parsed YAML-ish frontmatter + body of a `SKILL.md` file.
+struct ParsedSkillFrontmatter {
+    name: String,
+    description: String,
+    allowed_tools: Vec<String>,
+    body: String,
+}
+
+/// Minimal `SKILL.md` parser: leading `---` YAML frontmatter (`name`, `description`, `allowed-tools`
+/// list) followed by the markdown instruction body.
+fn parse_skill_markdown(content: &str) -> ParsedSkillFrontmatter {
+    let mut name = String::new();
+    let mut description = String::new();
+    let mut allowed_tools: Vec<String> = Vec::new();
+    let mut body = content.to_string();
+
+    if let Some(rest) = content.strip_prefix("---")
+        && let Some(end) = rest.find("\n---")
+    {
+        let fm = &rest[..end];
+        body = rest[end + 4..].trim_start().to_string();
+        let mut current_list: Option<String> = None;
+        for raw in fm.lines() {
+            let line = raw.trim_end();
+            if let Some(item) = line.trim_start().strip_prefix("- ") {
+                if let Some(key) = &current_list
+                    && matches!(key.as_str(), "allowed-tools" | "allowed_tools")
+                {
+                    allowed_tools.push(item.trim().to_string());
+                }
+                continue;
+            }
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim().to_ascii_lowercase();
+                let val = v.trim().trim_matches('"').trim_matches('\'').to_string();
+                match key.as_str() {
+                    "name" => name = val,
+                    "description" => description = val,
+                    "allowed-tools" | "allowed_tools" => {
+                        current_list = Some(key);
+                    }
+                    _ => {}
+                }
+            } else {
+                current_list = None;
+            }
+        }
+    }
+
+    ParsedSkillFrontmatter {
+        name,
+        description,
+        allowed_tools,
+        body,
+    }
+}
+
+/// Discovers executable `SKILL.md` skills from every registered workspace project
+/// (`<root>/.nexus/skills/*/SKILL.md` and `<root>/.claude/skills/*/SKILL.md`).
+fn discover_skills(storage: Option<&SqliteStorage>) -> Vec<SkillSummary> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(s) = storage
+        && let Ok(projects) = s.list_workspace_projects()
+    {
+        roots.extend(projects.into_iter().map(|p| PathBuf::from(p.root_path)));
+    }
+    if let Ok(cwd) = std::env::current_dir()
+        && !roots.iter().any(|r| r == &cwd)
+    {
+        roots.push(cwd);
+    }
+
+    let mut out = Vec::new();
+    for root in roots {
+        for sub in [".nexus/skills", ".claude/skills"] {
+            let base = root.join(sub);
+            let Ok(entries) = std::fs::read_dir(&base) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let skill_dir = entry.path();
+                if !skill_dir.is_dir() {
+                    continue;
+                }
+                let md = skill_dir.join("SKILL.md");
+                let Ok(content) = std::fs::read_to_string(&md) else {
+                    continue;
+                };
+                let parsed = parse_skill_markdown(&content);
+                let dir_name = skill_dir
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                let name = if parsed.name.is_empty() {
+                    dir_name.clone()
+                } else {
+                    parsed.name.clone()
+                };
+                out.push(SkillSummary {
+                    id: name.clone(),
+                    name,
+                    description: parsed.description,
+                    source_format: "SKILL.md".to_string(),
+                    source_path: md.to_string_lossy().into_owned(),
+                    allowed_tools: parsed.allowed_tools,
+                    enabled: true,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Bridges `nexus-mcp`'s `SecretVaultSink` directly onto `T1`'s encrypted `NexusVault`.
@@ -535,8 +698,12 @@ pub(crate) struct LiveRagMcpAdapter {
 }
 
 impl LiveRagMcpAdapter {
-    fn build_default(offline_local_only: bool) -> Self {
-        let store = VectorStore::open_in_memory().expect("in-memory SQLite RAG vector store");
+    fn build_default(offline_local_only: bool, rag_db_path: PathBuf) -> Self {
+        // Durable on-disk vector store so the RAG index survives daemon restarts (T7).
+        if let Some(parent) = rag_db_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let store = VectorStore::open(&rag_db_path).expect("durable SQLite RAG vector store");
         let embedder: Arc<dyn EmbeddingProvider> = if offline_local_only {
             Arc::new(DeterministicHashEmbeddingProvider::default())
         } else if let Some(magpie) = OpenAiCompatibleEmbeddingProvider::from_magpie_env() {
@@ -673,6 +840,76 @@ impl RagMcpBackend for LiveRagMcpAdapter {
     }
 }
 
+/// SQLite-backed artifacts backend: persists `ArtifactRecord`s into `nexus-storage` so LLM-created
+/// artifacts survive daemon reboots (T7), while keeping controlled preview tabs in-memory.
+struct SqliteArtifactsBackend {
+    storage: Option<SqliteStorage>,
+    tabs: RwLock<BTreeMap<String, ControlledPreviewTab>>,
+}
+
+impl SqliteArtifactsBackend {
+    fn new(storage: Option<SqliteStorage>) -> Self {
+        Self {
+            storage,
+            tabs: RwLock::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl ArtifactStore for SqliteArtifactsBackend {
+    fn save(&self, record: &ArtifactRecord) -> Result<(), McpError> {
+        match &self.storage {
+            Some(s) => s
+                .upsert_artifact_blocking(record)
+                .map_err(|e| McpError::BackendError(e.to_string())),
+            None => Ok(()),
+        }
+    }
+
+    fn list(&self, session_id: &SessionId) -> Result<Vec<ArtifactRecord>, McpError> {
+        match &self.storage {
+            Some(s) => s
+                .list_artifacts(Some(session_id))
+                .map_err(|e| McpError::BackendError(e.to_string())),
+            None => Ok(Vec::new()),
+        }
+    }
+}
+
+impl ArtifactsMcpBackend for SqliteArtifactsBackend {
+    fn open_preview(&self, tab: ControlledPreviewTab) -> Result<ControlledPreviewTab, McpError> {
+        self.tabs.write().insert(tab.tab_id.clone(), tab.clone());
+        Ok(tab)
+    }
+
+    fn close_preview(&self, tab_id: &str) -> Result<bool, McpError> {
+        Ok(self.tabs.write().remove(tab_id).is_some())
+    }
+}
+
+/// Live registry of a background PTY task spawned via `pty_exec` with a non-zero `yield_time_ms`.
+#[derive(Clone)]
+pub(crate) struct BackgroundTaskRecord {
+    pub task_id: String,
+    pub session_id: Option<SessionId>,
+    pub command: String,
+    pub running: bool,
+    pub exit_code: Option<i32>,
+    pub output_tail: String,
+    pub started_at_ms: i64,
+}
+
+/// Active (invoked) `SKILL.md` binding for a session: instructions to inject plus `allowed-tools`
+/// tool scoping. Empty `allowed_tools` means "no restriction".
+#[derive(Clone)]
+pub(crate) struct ActiveSkill {
+    pub skill_id: String,
+    pub name: String,
+    pub instructions_markdown: String,
+    pub allowed_tools: Vec<String>,
+    pub arguments: Option<String>,
+}
+
 /// Unified ecosystem runtime owned by `NexusDaemon`.
 #[derive(Clone)]
 pub struct NexusEcosystemHub {
@@ -687,8 +924,13 @@ pub struct NexusEcosystemHub {
     pub(crate) computer_use: Arc<LiveRwiBackend>,
     pub(crate) rag: Arc<LiveRagMcpAdapter>,
     pub(crate) web: Arc<HttpWebBackend>,
+    pub(crate) external_mcp: Arc<crate::external_mcp::ExternalMcpRegistry>,
     pub(crate) plugin_overrides: Arc<RwLock<BTreeMap<String, bool>>>,
     pub(crate) lazy_tools: Arc<Mutex<LazyToolAssembler>>,
+    pub(crate) session_tools:
+        Arc<Mutex<BTreeMap<SessionId, Arc<Mutex<LazyToolAssembler>>>>>,
+    pub(crate) background_tasks: Arc<Mutex<BTreeMap<String, BackgroundTaskRecord>>>,
+    pub(crate) session_skills: Arc<Mutex<BTreeMap<SessionId, ActiveSkill>>>,
     pub(crate) metrics: Arc<Mutex<BenchmarkMetrics>>,
     /// Persistent V2 kernel runtime state (resilience router, schedulers, pending questions,
     /// session approval grants) shared across every turn and RPC.
@@ -762,8 +1004,19 @@ impl NexusEcosystemHub {
             .ok()
             .and_then(|v| v.pointer("/security/offline_local_only").and_then(Value::as_bool))
             .unwrap_or(false);
+        let data_dir = vault
+            .vault_path()
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let user_home = std::env::var("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/tmp"));
         let live_rwi = Arc::new(LiveRwiBackend::new(rwi_cfg, metrics.clone()));
-        let live_rag = Arc::new(LiveRagMcpAdapter::build_default(offline_lock));
+        let live_rag = Arc::new(LiveRagMcpAdapter::build_default(
+            offline_lock,
+            data_dir.join("rag.sqlite"),
+        ));
         let live_web = Arc::new(HttpWebBackend::new());
         live_web.set_offline_local_only(offline_lock);
         let mut backends = BuiltinBackends::default()
@@ -773,7 +1026,8 @@ impl NexusEcosystemHub {
             .with_git_pr(Arc::new(LiveGitPrMcpAdapter::new()))
             .with_computer_use(live_rwi.clone())
             .with_rag(live_rag.clone())
-            .with_web(live_web.clone());
+            .with_web(live_web.clone())
+            .with_artifacts(Arc::new(SqliteArtifactsBackend::new(storage.clone())));
 
         if let Some(ref mem_engine) = memory {
             backends = backends.with_memory(Arc::new(LiveMemoryMcpAdapter::new(mem_engine.clone())));
@@ -782,6 +1036,10 @@ impl NexusEcosystemHub {
         let mcp_router = Arc::new(InProcessMcpRouter::with_backends(backends));
         let mut assembler = LazyToolAssembler::new();
         assembler.register_tools(mcp_router.all_tools());
+        let plugin_overrides = Arc::new(RwLock::new(load_plugin_overrides(&vault)));
+        let external_mcp = Arc::new(crate::external_mcp::ExternalMcpRegistry::new(
+            data_dir, user_home,
+        ));
 
         Self {
             vault,
@@ -795,8 +1053,12 @@ impl NexusEcosystemHub {
             computer_use: live_rwi,
             rag: live_rag,
             web: live_web,
-            plugin_overrides: Arc::new(RwLock::new(BTreeMap::new())),
+            external_mcp,
+            plugin_overrides,
             lazy_tools: Arc::new(Mutex::new(assembler)),
+            session_tools: Arc::new(Mutex::new(BTreeMap::new())),
+            background_tasks: Arc::new(Mutex::new(BTreeMap::new())),
+            session_skills: Arc::new(Mutex::new(BTreeMap::new())),
             metrics,
             kernel: Arc::new(crate::kernel::KernelRuntime::new()),
         }
@@ -812,6 +1074,196 @@ impl NexusEcosystemHub {
 
     pub fn lazy_tools(&self) -> &Arc<Mutex<LazyToolAssembler>> {
         &self.lazy_tools
+    }
+
+    /// Persists the plugin enable/disable override map to the daemon data dir (survives reboot).
+    fn persist_plugin_overrides(&self) {
+        let Some(path) = plugin_overrides_file(&self.vault) else {
+            return;
+        };
+        let overrides = self.plugin_overrides.read();
+        if let Ok(s) = serde_json::to_string_pretty(&*overrides) {
+            let _ = atomic_write(&path, s.as_bytes());
+        }
+    }
+
+    /// Returns the active skill bound to a session, if any.
+    pub(crate) fn active_skill_for_session(&self, session_id: &SessionId) -> Option<ActiveSkill> {
+        self.session_skills.lock().get(session_id).cloned()
+    }
+
+    /// Returns (or lazily creates) the per-session `LazyToolAssembler` clone. Each session gets its
+    /// own independent active-tool window so one session's `tool_search` mounts never leak into
+    /// another session; the master `self.lazy_tools` remains the immutable dense search catalog.
+    pub(crate) fn get_or_create_session_assembler(
+        &self,
+        session_id: &SessionId,
+    ) -> Arc<Mutex<LazyToolAssembler>> {
+        let mut map = self.session_tools.lock();
+        map.entry(session_id.clone())
+            .or_insert_with(|| Arc::new(Mutex::new(self.lazy_tools.lock().clone())))
+            .clone()
+    }
+
+    /// Registers external MCP tools into the master catalog and every per-session assembler.
+    fn register_external_tools(&self, tools: &[McpToolDescriptor]) {
+        self.lazy_tools.lock().register_tools(tools.iter().cloned());
+        for assembler in self.session_tools.lock().values() {
+            assembler.lock().register_tools(tools.iter().cloned());
+        }
+    }
+
+    /// Removes an external MCP server's tools from the master catalog and every per-session assembler.
+    fn remove_external_tools(&self, server_id: &str) {
+        self.lazy_tools.lock().remove_server_tools(server_id);
+        for assembler in self.session_tools.lock().values() {
+            assembler.lock().remove_server_tools(server_id);
+        }
+    }
+
+    /// Registers a background PTY task (spawned with a non-zero `yield_time_ms`) so it can be listed,
+    /// polled, written to, and killed via the background-task RPCs.
+    pub(crate) fn register_background_task(
+        &self,
+        task_id: String,
+        session_id: Option<SessionId>,
+        command: String,
+        output_tail: String,
+    ) {
+        self.background_tasks.lock().insert(
+            task_id.clone(),
+            BackgroundTaskRecord {
+                task_id,
+                session_id,
+                command,
+                running: true,
+                exit_code: None,
+                output_tail,
+                started_at_ms: now_epoch_ms(),
+            },
+        );
+    }
+
+    /// Lists background PTY tasks, optionally filtered by session id.
+    pub(crate) fn list_background_tasks(&self, session_id: Option<&SessionId>) -> Vec<BackgroundTaskSummary> {
+        let map = self.background_tasks.lock();
+        let mut out: Vec<BackgroundTaskSummary> = map
+            .values()
+            .filter(|r| match session_id {
+                Some(sid) => r.session_id.as_ref() == Some(sid),
+                None => true,
+            })
+            .map(|r| BackgroundTaskSummary {
+                task_id: r.task_id.clone(),
+                session_id: r.session_id.clone(),
+                command: r.command.clone(),
+                running: r.running,
+                exit_code: r.exit_code,
+                output_tail: r.output_tail.clone(),
+                started_at_ms: r.started_at_ms,
+            })
+            .collect();
+        out.sort_by_key(|a| a.started_at_ms);
+        out
+    }
+
+    /// Polls a background PTY task for its latest output tail and exit status, refreshing the registry.
+    pub(crate) async fn poll_background_task(
+        &self,
+        task_id: &str,
+    ) -> Result<BackgroundTaskSummary, String> {
+        let Some(pty_sock) = self.pty_shim_socket.clone() else {
+            return Err("pty-shim socket unavailable".to_string());
+        };
+        let client = PtyShimClient::new(&pty_sock);
+        match client
+            .call(&ShimRpcRequest::Poll {
+                pty_id: task_id.to_string(),
+            })
+            .await
+        {
+            Ok(ShimRpcResponse::Status { snapshot }) => {
+                let tail = String::from_utf8_lossy(&snapshot.output).into_owned();
+                let running = !snapshot.exited;
+                let exit_code = snapshot.exit_code.map(|c| c as i32);
+                let mut map = self.background_tasks.lock();
+                if let Some(rec) = map.get_mut(task_id) {
+                    rec.running = running;
+                    rec.exit_code = exit_code;
+                    rec.output_tail = tail.clone();
+                }
+                Ok(BackgroundTaskSummary {
+                    task_id: task_id.to_string(),
+                    session_id: map
+                        .get(task_id)
+                        .and_then(|r| r.session_id.clone()),
+                    command: map
+                        .get(task_id)
+                        .map(|r| r.command.clone())
+                        .unwrap_or_default(),
+                    running,
+                    exit_code,
+                    output_tail: tail,
+                    started_at_ms: map
+                        .get(task_id)
+                        .map(|r| r.started_at_ms)
+                        .unwrap_or_else(now_epoch_ms),
+                })
+            }
+            Ok(ShimRpcResponse::Error { message }) => Err(message),
+            Ok(other) => Err(format!("unexpected shim reply: {other:?}")),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    /// Writes stdin bytes to a background PTY task.
+    pub(crate) async fn write_background_task(
+        &self,
+        task_id: &str,
+        input: &str,
+    ) -> Result<(), String> {
+        let Some(pty_sock) = self.pty_shim_socket.clone() else {
+            return Err("pty-shim socket unavailable".to_string());
+        };
+        let client = PtyShimClient::new(&pty_sock);
+        match client
+            .call(&ShimRpcRequest::WriteStdin {
+                pty_id: task_id.to_string(),
+                data: input.as_bytes().to_vec(),
+            })
+            .await
+        {
+            Ok(ShimRpcResponse::Ack) => Ok(()),
+            Ok(ShimRpcResponse::Error { message }) => Err(message),
+            Ok(other) => Err(format!("unexpected shim reply: {other:?}")),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    /// Kills a background PTY task and marks it no-longer-running.
+    pub(crate) async fn kill_background_task(&self, task_id: &str) -> Result<(), String> {
+        let Some(pty_sock) = self.pty_shim_socket.clone() else {
+            return Err("pty-shim socket unavailable".to_string());
+        };
+        let client = PtyShimClient::new(&pty_sock);
+        let result = match client
+            .call(&ShimRpcRequest::Kill {
+                pty_id: task_id.to_string(),
+            })
+            .await
+        {
+            Ok(ShimRpcResponse::Ack) => Ok(()),
+            Ok(ShimRpcResponse::Error { message }) => Err(message),
+            Ok(other) => Err(format!("unexpected shim reply: {other:?}")),
+            Err(err) => Err(err.to_string()),
+        };
+        if result.is_ok()
+            && let Some(rec) = self.background_tasks.lock().get_mut(task_id)
+        {
+            rec.running = false;
+            rec.exit_code = Some(-1);
+        }
+        result
     }
 
     pub fn metrics(&self) -> &Arc<Mutex<BenchmarkMetrics>> {
@@ -906,8 +1358,129 @@ impl NexusEcosystemHub {
                         summary: srv.domain_summary().to_string(),
                     });
                 }
+                for server_id in self.external_mcp.server_ids() {
+                    if let Some(summary) = self.external_mcp.status_summary(&server_id) {
+                        servers.push(summary);
+                    }
+                }
                 Some(ServerResponse::McpServerList { servers })
             }
+            ClientRequest::UpsertExternalMcpServer { config, .. } => {
+                match self.external_mcp.upsert(config.clone()).await {
+                    Ok(tools) => {
+                        let tool_count = tools.len();
+                        self.register_external_tools(&tools);
+                        Some(ServerResponse::ExternalMcpServerSaved {
+                            config: config.clone(),
+                            tool_count,
+                            status: "running".to_string(),
+                        })
+                    }
+                    Err(e) => Some(ServerResponse::Error {
+                        code: "ERR_EXTERNAL_MCP".to_string(),
+                        message: e,
+                    }),
+                }
+            }
+            ClientRequest::RemoveExternalMcpServer {
+                command_id,
+                server_id,
+            } => {
+                let removed = self.external_mcp.remove(server_id).await;
+                if removed {
+                    self.remove_external_tools(server_id);
+                    Some(ServerResponse::CommandApplied {
+                        command_id: command_id.clone(),
+                        new_state_rev: 1,
+                    })
+                } else {
+                    Some(ServerResponse::Error {
+                        code: "ERR_EXTERNAL_MCP_NOT_FOUND".to_string(),
+                        message: format!("external MCP server '{server_id}' not found"),
+                    })
+                }
+            }
+            ClientRequest::RestartExternalMcpServer {
+                command_id: _,
+                server_id,
+            } => match self.external_mcp.restart(server_id).await {
+                Ok(tools) => {
+                    let Some(config) = self.external_mcp.config(server_id) else {
+                        return Some(ServerResponse::Error {
+                            code: "ERR_EXTERNAL_MCP".to_string(),
+                            message: format!(
+                                "external MCP server '{server_id}' config lost after restart"
+                            ),
+                        });
+                    };
+                    let tool_count = tools.len();
+                    self.register_external_tools(&tools);
+                    Some(ServerResponse::ExternalMcpServerSaved {
+                        config,
+                        tool_count,
+                        status: "running".to_string(),
+                    })
+                }
+                Err(e) => Some(ServerResponse::Error {
+                    code: "ERR_EXTERNAL_MCP".to_string(),
+                    message: e,
+                }),
+            },
+            ClientRequest::McpListResources { server_id } => {
+                let ids: Vec<String> = match server_id {
+                    Some(id) => vec![id.clone()],
+                    None => self.external_mcp.server_ids(),
+                };
+                let mut resources = Vec::new();
+                for id in ids {
+                    if let Ok(mut rs) = self.external_mcp.list_resources(&id).await {
+                        resources.append(&mut rs);
+                    }
+                }
+                Some(ServerResponse::McpResourceList { resources })
+            }
+            ClientRequest::McpReadResource { server_id, uri } => {
+                match self.external_mcp.read_resource(server_id, uri).await {
+                    Ok((mime_type, text)) => Some(ServerResponse::McpResourceContent {
+                        server_id: server_id.clone(),
+                        uri: uri.clone(),
+                        mime_type,
+                        text,
+                    }),
+                    Err(e) => Some(ServerResponse::Error {
+                        code: "ERR_EXTERNAL_MCP".to_string(),
+                        message: e,
+                    }),
+                }
+            }
+            ClientRequest::McpListPrompts { server_id } => {
+                let ids: Vec<String> = match server_id {
+                    Some(id) => vec![id.clone()],
+                    None => self.external_mcp.server_ids(),
+                };
+                let mut prompts = Vec::new();
+                for id in ids {
+                    if let Ok(mut ps) = self.external_mcp.list_prompts(&id).await {
+                        prompts.append(&mut ps);
+                    }
+                }
+                Some(ServerResponse::McpPromptList { prompts })
+            }
+            ClientRequest::McpGetPrompt {
+                server_id,
+                name,
+                arguments,
+            } => match self.external_mcp.get_prompt(server_id, name, arguments).await {
+                Ok(messages) => Some(ServerResponse::McpPromptContent {
+                    server_id: server_id.clone(),
+                    name: name.clone(),
+                    messages,
+                }),
+                Err(e) => Some(ServerResponse::Error {
+                    code: "ERR_EXTERNAL_MCP".to_string(),
+                    message: e,
+                }),
+            },
             ClientRequest::ListPlugins { query } => {
                 let ctx = McpCallContext::new(SessionId::new(), caller_origin);
                 let search_q = query.as_deref().unwrap_or("");
@@ -1010,6 +1583,54 @@ impl NexusEcosystemHub {
                     });
                 }
                 Some(ServerResponse::PluginCatalog { plugins })
+            }
+            ClientRequest::ListSkills => {
+                let skills = discover_skills(self.storage.as_ref());
+                Some(ServerResponse::SkillCatalog { skills })
+            }
+            ClientRequest::InvokeSkill {
+                command_id,
+                session_id,
+                skill_id,
+                arguments,
+            } => {
+                if !crate::kernel::is_human_origin(caller_origin) {
+                    return Some(ServerResponse::Error {
+                        code: nexus_policy::ERR_AGENT_PRIVILEGE_DENIED.to_string(),
+                        message: "invoke_skill requires a verified human surface".to_string(),
+                    });
+                }
+                let _ = command_id;
+                let skills = discover_skills(self.storage.as_ref());
+                let Some(skill) = skills
+                    .into_iter()
+                    .find(|s| s.id == *skill_id || s.name == *skill_id)
+                else {
+                    return Some(ServerResponse::Error {
+                        code: "ERR_SKILL_NOT_FOUND".to_string(),
+                        message: format!("skill '{skill_id}' not found in any registered workspace"),
+                    });
+                };
+                let instructions_markdown = std::fs::read_to_string(&skill.source_path)
+                    .ok()
+                    .map(|c| parse_skill_markdown(&c).body)
+                    .unwrap_or_default();
+                let allowed_tools = skill.allowed_tools.clone();
+                self.session_skills.lock().insert(
+                    session_id.clone(),
+                    ActiveSkill {
+                        skill_id: skill.id.clone(),
+                        name: skill.name.clone(),
+                        instructions_markdown,
+                        allowed_tools: allowed_tools.clone(),
+                        arguments: arguments.clone(),
+                    },
+                );
+                Some(ServerResponse::SkillInvoked {
+                    skill_id: skill.id.clone(),
+                    name: skill.name.clone(),
+                    allowed_tools,
+                })
             }
             ClientRequest::ComputerUseStatus => match self.computer_use.status().await {
                 Ok(status) => Some(ServerResponse::ComputerUseStatusReport { status }),
@@ -1169,11 +1790,53 @@ impl NexusEcosystemHub {
                 self.plugin_overrides
                     .write()
                     .insert(trimmed.to_string(), *enabled);
+                self.persist_plugin_overrides();
                 Some(ServerResponse::CommandApplied {
                     command_id: command_id.clone(),
                     new_state_rev: 1,
                 })
             }
+            ClientRequest::ListBackgroundTasks { session_id } => {
+                Some(ServerResponse::BackgroundTaskList {
+                    tasks: self.list_background_tasks(session_id.as_ref()),
+                })
+            }
+            ClientRequest::ReadBackgroundTask { task_id, .. } => {
+                match self.poll_background_task(task_id).await {
+                    Ok(task) => Some(ServerResponse::BackgroundTaskOutput { task }),
+                    Err(message) => Some(ServerResponse::Error {
+                        code: "ERR_BACKGROUND_TASK".to_string(),
+                        message,
+                    }),
+                }
+            }
+            ClientRequest::SendBackgroundTaskInput {
+                command_id,
+                task_id,
+                input,
+            } => match self.write_background_task(task_id, input).await {
+                Ok(()) => Some(ServerResponse::CommandApplied {
+                    command_id: command_id.clone(),
+                    new_state_rev: 1,
+                }),
+                Err(message) => Some(ServerResponse::Error {
+                    code: "ERR_BACKGROUND_TASK".to_string(),
+                    message,
+                }),
+            },
+            ClientRequest::KillBackgroundTask {
+                command_id,
+                task_id,
+            } => match self.kill_background_task(task_id).await {
+                Ok(()) => Some(ServerResponse::CommandApplied {
+                    command_id: command_id.clone(),
+                    new_state_rev: 1,
+                }),
+                Err(message) => Some(ServerResponse::Error {
+                    code: "ERR_BACKGROUND_TASK".to_string(),
+                    message,
+                }),
+            },
             _ => None,
         }
     }
@@ -1202,7 +1865,7 @@ impl NexusEcosystemHub {
         sessions: SessionManager,
         memory: MemoryEngine,
         session_id: SessionId,
-        prompt: String,
+        mut prompt: String,
     ) {
         let Ok(actor) = sessions.get_actor(&session_id) else {
             return;
@@ -1233,8 +1896,10 @@ impl NexusEcosystemHub {
         let mut rwi_status_opt = None;
         if route.computer_use_required {
             {
-                let mut assembler = self.lazy_tools.lock();
-                let _ = assembler.tool_search("nexus-computer-use computer_use", 6);
+                // Use the per-session assembler so RWI tool activation never leaks across sessions.
+                let assembler = self.get_or_create_session_assembler(&session_id);
+                let mut guard = assembler.lock();
+                let _ = guard.tool_search("nexus-computer-use computer_use", 6);
             }
             rwi_status_opt = self.computer_use.status().await.ok();
         }
@@ -1248,6 +1913,25 @@ impl NexusEcosystemHub {
             emit_lane_delta(&actor, &session_id, "assistant", &reply_msg).await;
             let _ = actor.complete_turn(reply_msg).await;
             return;
+        }
+
+        // 1b. Activate any skill bound to this session: emit `SkillActivated` and inject the
+        //     `SKILL.md` instruction body into the turn so it reaches the LLM prompt.
+        if let Some(skill) = self.active_skill_for_session(&session_id) {
+            let _ = actor
+                .commit_event(
+                    SemanticEventPayload::SkillActivated {
+                        skill_id: skill.skill_id.clone(),
+                        name: skill.name.clone(),
+                        allowed_tools: skill.allowed_tools.clone(),
+                    },
+                    None,
+                )
+                .await;
+            if let Some(block) = self.active_skill_prompt_for_session(&session_id) {
+                prompt.push_str("\n\n");
+                prompt.push_str(&block);
+            }
         }
 
         // 2. Refresh the PERSISTENT `RoleModelRouter` role pools from Vault + Env (the router itself,
@@ -1864,10 +2548,7 @@ impl NexusEcosystemHub {
                 };
                 let engine = FsReadEngine::new(workspace_root);
                 match engine.read(&req) {
-                    Ok(resp) => (
-                        serde_json::to_string(&resp).unwrap_or_else(|_| "{}".to_string()),
-                        false,
-                    ),
+                    Ok(resp) => (fs_read_to_content(&resp), false),
                     Err(err) => (
                         json!({ "ok": false, "error": err.to_string() }).to_string(),
                         true,
@@ -1942,28 +2623,46 @@ impl NexusEcosystemHub {
                 }
             }
             "pty_exec" => {
-                let pty_req: PtyExecRequest = match serde_json::from_value(args_val) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        return (
-                            json!({ "ok": false, "error": format!("invalid pty_exec args: {e}") })
-                                .to_string(),
-                            true,
-                        );
+                // Accept both the legacy `command: [argv...]` and the V3 `{ command: program, args: [...] }`
+                // shapes so the frozen T4 test's `{ "command": "sh", "args": [...] }` parses cleanly.
+                let yield_time_ms = args_val
+                    .get("yield_time_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(2_000);
+                let (program, args_vec): (String, Vec<String>) = match args_val.get("command") {
+                    Some(Value::Array(argv)) => {
+                        let argv: Vec<String> = argv
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect();
+                        let program = argv.first().cloned().unwrap_or_default();
+                        let rest = argv.get(1..).map(|s| s.to_vec()).unwrap_or_default();
+                        (program, rest)
                     }
+                    Some(Value::String(prog)) => {
+                        let args = args_val
+                            .get("args")
+                            .and_then(Value::as_array)
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_string)
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        (prog.clone(), args)
+                    }
+                    _ => (String::new(), Vec::new()),
                 };
-                if pty_req.command.is_empty() {
+                if program.is_empty() {
                     return (
-                        json!({ "ok": false, "error": "pty_exec command vector cannot be empty" })
+                        json!({ "ok": false, "error": "pty_exec requires a non-empty command program" })
                             .to_string(),
                         true,
                     );
                 }
-
-                let joined_cmd = pty_req.command.join(" ");
-                // L2 `command_blacklist` hard block is enforced upstream in `execute_tool_gated`;
-                // L1 human approval is governed by the session `PermissionMode` gate.
-                let _ = &joined_cmd;
+                let joined_cmd = format!("{program} {}", args_vec.join(" "));
 
                 let Some(ref pty_sock) = self.pty_shim_socket else {
                     return (
@@ -1972,8 +2671,8 @@ impl NexusEcosystemHub {
                     );
                 };
 
-                let resolved_cwd = match &pty_req.cwd {
-                    Some(rel) if !rel.trim().is_empty() => {
+                let resolved_cwd = match args_val.get("cwd") {
+                    Some(Value::String(rel)) if !rel.trim().is_empty() => {
                         match resolve_confined_path(workspace_root, rel) {
                             Ok(p) => p,
                             Err(e) => {
@@ -2020,13 +2719,13 @@ impl NexusEcosystemHub {
                     .call(&ShimRpcRequest::Spawn {
                         spec: Box::new(PtySpawnSpec {
                             pty_id: None,
-                            program: pty_req.command[0].clone(),
-                            args: pty_req.command[1..].to_vec(),
+                            program: program.clone(),
+                            args: args_vec.clone(),
                             cwd: Some(resolved_cwd),
                             env: BTreeMap::new(),
                             rows: 24,
                             cols: 100,
-                            yield_time_ms: pty_req.yield_time_ms.unwrap_or(2_000),
+                            yield_time_ms,
                             buffer_capacity: None,
                             seatbelt,
                         }),
@@ -2070,32 +2769,46 @@ impl NexusEcosystemHub {
                             if !initial_output.is_empty() {
                                 let _ = actor.emit_pty_bytes(0, initial_output.clone()).await;
                             }
+                            let tail = String::from_utf8_lossy(&initial_output).into_owned();
+                            // Register as a background PTY task so it can be listed/polled/written/killed.
+                            self.register_background_task(
+                                pty_id.clone(),
+                                Some(summary.session_id.clone()),
+                                joined_cmd.clone(),
+                                tail.clone(),
+                            );
                             let resp = PtyExecResponse {
                                 pty_session_id: pty_id,
                                 exit_code: None,
-                                output_head_tail: String::from_utf8_lossy(&initial_output)
-                                    .into_owned(),
+                                output_head_tail: tail,
                             };
                             (serde_json::to_string(&resp).unwrap_or_default(), false)
                         }
                     },
-                    Ok(ShimRpcResponse::Error { message }) => (
-                        json!({ "ok": false, "error": message }).to_string(),
-                        true,
-                    ),
-                    Ok(other) => (
-                        json!({ "ok": false, "error": format!("unexpected shim reply: {other:?}") })
-                            .to_string(),
-                        true,
-                    ),
-                    Err(err) => (
-                        json!({ "ok": false, "error": err.to_string() }).to_string(),
-                        true,
-                    ),
+                    Ok(ShimRpcResponse::Error { message }) => {
+                        (
+                            json!({ "ok": false, "error": message }).to_string(),
+                            true,
+                        )
+                    }
+                    Ok(other) => {
+                        (
+                            json!({ "ok": false, "error": format!("unexpected shim reply: {other:?}") })
+                                .to_string(),
+                            true,
+                        )
+                    }
+                    Err(err) => {
+                        (
+                            json!({ "ok": false, "error": err.to_string() }).to_string(),
+                            true,
+                        )
+                    }
                 }
             }
             "tool_search" => {
-                let res = self.lazy_tools.lock().tool_search_from_value(args_val);
+                let assembler = self.get_or_create_session_assembler(&summary.session_id);
+                let res = assembler.lock().tool_search_from_value(args_val);
                 match res {
                     Ok(mounted) => (
                         json!({
@@ -2112,6 +2825,93 @@ impl NexusEcosystemHub {
                     ),
                 }
             }
+            "glob" => {
+                let pattern = args_val
+                    .get("pattern")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let root = args_val.get("root").and_then(Value::as_str).unwrap_or("");
+                match run_glob(root, pattern) {
+                    Ok(matches) => (
+                        json!({ "ok": true, "matches": matches }).to_string(),
+                        false,
+                    ),
+                    Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
+                }
+            }
+            "grep" => {
+                let pattern = args_val
+                    .get("pattern")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let path = args_val.get("path").and_then(Value::as_str).unwrap_or("");
+                match run_grep(path, pattern) {
+                    Ok(lines) => (
+                        json!({ "ok": true, "matches": lines }).to_string(),
+                        false,
+                    ),
+                    Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
+                }
+            }
+            "fs_write" => {
+                let path = args_val.get("path").and_then(Value::as_str).unwrap_or("");
+                let content = args_val
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let before = std::fs::read(path).ok();
+                match run_fs_write(path, content) {
+                    Ok(()) => {
+                        let after = std::fs::read(path).ok();
+                        // Stage a rollback snapshot so `UndoLastTurn` can restore this file.
+                        self.stage_fs_write_snapshot(actor, summary, path, before, after)
+                            .await;
+                        (json!({ "ok": true, "path": path }).to_string(), false)
+                    }
+                    Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
+                }
+            }
+            "pty_poll" => {
+                let task_id = args_val
+                    .get("task_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match self.poll_background_task(task_id).await {
+                    Ok(task) => (
+                        json!({ "ok": true, "task": task }).to_string(),
+                        false,
+                    ),
+                    Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
+                }
+            }
+            "pty_write" => {
+                let task_id = args_val
+                    .get("task_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let input = args_val
+                    .get("input")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match self.write_background_task(task_id, input).await {
+                    Ok(()) => (json!({ "ok": true }).to_string(), false),
+                    Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
+                }
+            }
+            "pty_kill" => {
+                let task_id = args_val
+                    .get("task_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match self.kill_background_task(task_id).await {
+                    Ok(()) => (json!({ "ok": true }).to_string(), false),
+                    Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
+                }
+            }
+            "pty_list" => {
+                let tasks = self.list_background_tasks(None);
+                (json!({ "ok": true, "tasks": tasks }).to_string(), false)
+            }
             other => {
                 let mcp_ctx = McpCallContext::new(
                     summary.session_id.clone(),
@@ -2120,17 +2920,37 @@ impl NexusEcosystemHub {
                 .with_project_id(summary.project_id.clone())
                 .with_workspace_root(workspace_root.to_path_buf());
 
-                // Check if this is an RWI `nexus-computer-use` tool requiring L1/L2 gating.
-                let is_computer_use = other.starts_with("mcp__nexus-computer-use__")
-                    || other.starts_with("computer_")
-                    || other.starts_with("browser_");
+                // Check if this is a `nexus-computer-use` wrapper tool or a bare RWI tool.
+                let is_computer_use_wrapper = other.starts_with("mcp__nexus-computer-use__");
+                let is_bare_rwi = other.starts_with("computer_") || other.starts_with("browser_");
 
-                if is_computer_use {
-                    let normalized = normalize_rwi_tool_name(
-                        other
-                            .strip_prefix("mcp__nexus-computer-use__")
-                            .unwrap_or(other),
-                    );
+                if is_computer_use_wrapper {
+                    // Route the 5 wrapper tools (`computer_use_status/route/targets/call/
+                    // emergency_stop`) through `NexusComputerUseServer`, which extracts the inner
+                    // tool and enforces the L2 anti-self-tamper gate WITHOUT mangling wrapper names.
+                    match self.mcp_router.call_qualified(&mcp_ctx, other, args_val).await {
+                        Ok(out) => (out.to_string(), false),
+                        Err(err) => (
+                            json!({ "ok": false, "code": err.code(), "error": err.to_string() })
+                                .to_string(),
+                            true,
+                        ),
+                    }
+                } else if is_bare_rwi {
+                    let normalized = normalize_rwi_tool_name(other);
+                    // L2 anti-self-tamper pre-flight (mirrors `ComputerUsePolicyGate::enforce`) so
+                    // Nexus.app / Keychain targets are hard-blocked before any backend dispatch.
+                    if rwi_args_hit_self_tamper(&args_val, std::process::id()) {
+                        return (
+                            json!({
+                                "ok": false,
+                                "code": ERR_L2_COMPUTER_USE_SELF_TAMPER,
+                                "error": format!("RWI tool '{normalized}' blocked by L2 anti-self-tamper gate"),
+                            })
+                            .to_string(),
+                            true,
+                        );
+                    }
                     match classify_rwi_tool_risk(&normalized) {
                         ConfigRiskLevel::L2Forbidden => {
                             return (
@@ -2147,11 +2967,7 @@ impl NexusEcosystemHub {
                         ConfigRiskLevel::L1Sensitive | ConfigRiskLevel::L0Safe => {}
                     }
 
-                    match self
-                        .computer_use
-                        .call_rwi_tool(&mcp_ctx, &normalized, args_val)
-                        .await
-                    {
+                    match self.computer_use.call_rwi_tool(&mcp_ctx, &normalized, args_val).await {
                         Ok((_, out)) => (out.to_string(), false),
                         Err(err) => (
                             json!({ "ok": false, "code": err.code(), "error": err.to_string() })
@@ -2160,20 +2976,119 @@ impl NexusEcosystemHub {
                         ),
                     }
                 } else {
-                    match self
-                        .mcp_router
-                        .call_qualified(&mcp_ctx, other, args_val)
-                        .await
-                    {
-                        Ok(out) => (out.to_string(), false),
-                        Err(err) => (
-                            json!({ "ok": false, "code": err.code(), "error": err.to_string() })
-                                .to_string(),
-                            true,
-                        ),
+                    // Route dynamically-mounted external MCP servers before the in-process router.
+                    let external = other
+                        .strip_prefix("mcp__")
+                        .and_then(|stripped| stripped.split_once("__"))
+                        .map(|(sid, tool)| (sid.to_string(), tool.to_string()))
+                        .filter(|(sid, _)| self.external_mcp.has(sid));
+                    match external {
+                        Some((server_id, tool_name)) => {
+                            match self
+                                .external_mcp
+                                .call_tool(&server_id, &tool_name, args_val)
+                                .await
+                            {
+                                Ok(text) => {
+                                    // Propagate any hot-refreshed tool list (from a
+                                    // `notifications/tools/list_changed` signal) into the master
+                                    // and per-session assemblers without a restart.
+                                    if let Some(tools) =
+                                        self.external_mcp.take_refreshed_tools(&server_id)
+                                    {
+                                        self.register_external_tools(&tools);
+                                    }
+                                    (text, false)
+                                }
+                                Err(e) => (
+                                    json!({ "ok": false, "code": "ERR_EXTERNAL_MCP", "error": e })
+                                        .to_string(),
+                                    true,
+                                ),
+                            }
+                        }
+                        None => {
+                            match self
+                                .mcp_router
+                                .call_qualified(&mcp_ctx, other, args_val)
+                                .await
+                            {
+                                Ok(out) => {
+                                    // LLM-published artifacts must surface as `ArtifactPublished`
+                                    // semantic events so the desktop workbench updates live.
+                                    if is_artifact_publish_tool(other)
+                                        && let Ok(record) =
+                                            serde_json::from_value::<ArtifactRecord>(out.clone())
+                                    {
+                                        let _ = actor
+                                            .commit_event(
+                                                SemanticEventPayload::ArtifactPublished {
+                                                    artifact: record,
+                                                },
+                                                None,
+                                            )
+                                            .await;
+                                    }
+                                    (out.to_string(), false)
+                                }
+                                Err(err) => (
+                                    json!({ "ok": false, "code": err.code(), "error": err.to_string() })
+                                        .to_string(),
+                                    true,
+                                ),
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+
+    /// Stages a rollback snapshot for a `fs_write` mutation so `UndoLastTurn` can restore the file
+    /// via the persisted `StagedDiffBatchRecord` (same pattern as `execute_fs_edit_cas_staged`).
+    async fn stage_fs_write_snapshot(
+        &self,
+        actor: &SessionActorHandle,
+        summary: &SessionSummary,
+        path: &str,
+        before: Option<Vec<u8>>,
+        after: Option<Vec<u8>>,
+    ) {
+        let Some(storage) = self.storage.as_ref() else {
+            return;
+        };
+        let batch = StagedDiffBatchSummary {
+            batch_id: DiffBatchId::new(),
+            session_id: summary.session_id.clone(),
+            label: format!("fs_write · {path}"),
+            files: vec![StagedFileDiff {
+                path: path.to_string(),
+                before_sha256: before.as_deref().map(crate::kernel::sha256_hex),
+                after_sha256: after.as_deref().map(crate::kernel::sha256_hex),
+                unified_diff: String::new(),
+                added_lines: 0,
+                removed_lines: 0,
+            }],
+            rollback_available: true,
+            created_at_ms: now_epoch_ms(),
+        };
+        let snapshots = vec![StagedFileSnapshot {
+            path: path.to_string(),
+            before_bytes: before,
+            after_sha256: after.as_deref().map(crate::kernel::sha256_hex),
+        }];
+        if storage
+            .insert_staged_diff_batch(&StagedDiffBatchRecord {
+                summary: batch.clone(),
+                snapshots,
+                rolled_back: false,
+            })
+            .await
+            .is_ok()
+        {
+            let _ = actor
+                .commit_event(SemanticEventPayload::StagedDiffBatch { batch }, None)
+                .await;
         }
     }
 
@@ -2531,10 +3446,11 @@ impl NexusEcosystemHub {
     /// (per-session lazy tools + external MCP tools + Tier-0 kernel tools, filtered by active skill `allowed_tools`).
     pub(crate) fn active_tools_for_session(
         &self,
-        _session_id: &SessionId,
+        session_id: &SessionId,
     ) -> Vec<nexus_providers::CanonicalToolSpec> {
+        let assembler = self.get_or_create_session_assembler(session_id);
         let mut tools: Vec<nexus_providers::CanonicalToolSpec> = {
-            let guard = self.lazy_tools.lock();
+            let guard = assembler.lock();
             guard
                 .active_tools()
                 .iter()
@@ -2551,6 +3467,18 @@ impl NexusEcosystemHub {
                 tools.push(spec);
             }
         }
+        // Filter to the active skill's `allowed_tools` when non-empty (same bare/qualified matching
+        // as the execute-time gate in `kernel/tools.rs`).
+        if let Some(allowed) = self
+            .active_skill_for_session(session_id)
+            .map(|s| s.allowed_tools)
+            .filter(|v| !v.is_empty())
+        {
+            tools.retain(|t| {
+                let bare = t.name.rsplit("__").next().unwrap_or(&t.name);
+                allowed.iter().any(|a| a == bare || a == &t.name)
+            });
+        }
         tools
     }
 
@@ -2558,16 +3486,32 @@ impl NexusEcosystemHub {
     #[allow(dead_code)]
     pub(crate) fn advance_compaction_epoch_for_session(
         &self,
-        _session_id: &SessionId,
+        session_id: &SessionId,
         keep_tools: &std::collections::HashSet<String>,
     ) {
-        self.lazy_tools.lock().advance_compaction_epoch(keep_tools);
+        self.get_or_create_session_assembler(session_id)
+            .lock()
+            .advance_compaction_epoch(keep_tools);
     }
 
     /// Seam for V3-B active Skill instructions -> V3-A turn system prompt injection.
-    #[allow(dead_code)]
-    pub(crate) fn active_skill_prompt_for_session(&self, _session_id: &SessionId) -> Option<String> {
-        None
+    pub(crate) fn active_skill_prompt_for_session(&self, session_id: &SessionId) -> Option<String> {
+        let skill = self.active_skill_for_session(session_id)?;
+        if skill.instructions_markdown.trim().is_empty() {
+            return None;
+        }
+        let mut block = String::from("[Active Skill]\n");
+        block.push_str(&format!("Name: {}\n", skill.name));
+        if let Some(args) = skill
+            .arguments
+            .as_deref()
+            .filter(|a| !a.trim().is_empty())
+        {
+            block.push_str(&format!("Arguments: {args}\n"));
+        }
+        block.push_str("Instructions:\n");
+        block.push_str(&skill.instructions_markdown);
+        Some(block)
     }
 
     /// Seam for V3-A lifecycle events (`UserPromptSubmit`, `PreCompact`, `Stop`) -> V3-B `HookEngine`.
@@ -2575,11 +3519,11 @@ impl NexusEcosystemHub {
     pub(crate) async fn run_lifecycle_hook(
         &self,
         _session_id: &SessionId,
-        _workspace_root: &Path,
-        _event: &str,
-        _payload: Value,
+        workspace_root: &Path,
+        event: &str,
+        payload: Value,
     ) -> Result<(), String> {
-        Ok(())
+        self.run_lifecycle_hooks(workspace_root, event, payload).await
     }
 
     /// Seam for V3-B multimodal tool outputs (`fs_read` PNG / `computer.capture_visual`) -> V3-A `turn.rs`.
@@ -2619,6 +3563,201 @@ impl NexusEcosystemHub {
     }
 }
 
+/// `**`-aware glob matcher: `**` crosses any number of `/`-separated path segments; within a
+/// segment `*` matches any run (including empty) and `?` matches a single character.
+fn glob_path_match(pattern: &str, text: &str) -> bool {
+    let pat_segs: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    let txt_segs: Vec<&str> = text.split('/').filter(|s| !s.is_empty()).collect();
+    glob_segs(&pat_segs, &txt_segs)
+}
+
+fn glob_segs(pat: &[&str], txt: &[&str]) -> bool {
+    if pat.is_empty() {
+        return txt.is_empty();
+    }
+    if pat[0] == "**" {
+        for skip in 0..=txt.len() {
+            if glob_segs(&pat[1..], &txt[skip..]) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if txt.is_empty() {
+        return false;
+    }
+    glob_segment_match(pat[0], txt[0]) && glob_segs(&pat[1..], &txt[1..])
+}
+
+fn glob_segment_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut star_ti = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+const SKIP_GLOB_DIRS: &[&str] = &[".git", "target", "node_modules", "dist", ".next", ".turbo"];
+
+fn collect_glob_matches(
+    base: &Path,
+    dir: &Path,
+    pattern: &str,
+    out: &mut Vec<String>,
+    limit: usize,
+) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        if out.len() >= limit {
+            return;
+        }
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if p.is_dir() {
+            if SKIP_GLOB_DIRS.contains(&name) {
+                continue;
+            }
+            collect_glob_matches(base, &p, pattern, out, limit);
+        } else {
+            let rel = p.strip_prefix(base).unwrap_or(&p);
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            if glob_path_match(pattern, &rel_str) {
+                out.push(rel_str);
+            }
+        }
+    }
+}
+
+fn run_glob(root: &str, pattern: &str) -> Result<Vec<String>, String> {
+    let root_path = Path::new(root);
+    if !root_path.is_dir() {
+        return Err(format!("glob root is not a directory: {root}"));
+    }
+    let mut out = Vec::new();
+    collect_glob_matches(root_path, root_path, pattern, &mut out, 10_000);
+    out.sort();
+    Ok(out)
+}
+
+fn grep_file(base: &Path, file: &Path, pattern: &str, out: &mut Vec<String>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(content) = std::fs::read_to_string(file) else {
+        return;
+    };
+    let rel = file.strip_prefix(base).unwrap_or(file);
+    let rel_str = rel.to_string_lossy().replace('\\', "/");
+    for line in content.lines() {
+        if out.len() >= limit {
+            return;
+        }
+        if line.contains(pattern) {
+            out.push(format!("{rel_str}: {line}"));
+        }
+    }
+}
+
+fn collect_grep_matches(
+    base: &Path,
+    dir: &Path,
+    pattern: &str,
+    out: &mut Vec<String>,
+    limit: usize,
+) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        if out.len() >= limit {
+            return;
+        }
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if p.is_dir() {
+            if SKIP_GLOB_DIRS.contains(&name) {
+                continue;
+            }
+            collect_grep_matches(base, &p, pattern, out, limit);
+        } else if p.is_file() {
+            grep_file(base, &p, pattern, out, limit);
+        }
+    }
+}
+
+fn run_grep(path: &str, pattern: &str) -> Result<Vec<String>, String> {
+    let p = Path::new(path);
+    let mut out = Vec::new();
+    if p.is_file() {
+        grep_file(p.parent().unwrap_or(p), p, pattern, &mut out, 10_000);
+        Ok(out)
+    } else if p.is_dir() {
+        collect_grep_matches(p, p, pattern, &mut out, 10_000);
+        Ok(out)
+    } else {
+        Err(format!("grep path not found: {path}"))
+    }
+}
+
+/// Serializes an `FsReadResponse` into the `fs_read` tool content string, injecting the
+/// `__nexus_image_parts` seam for verified image media so `extract_multimodal_tool_parts` can
+/// forward it as a real `CanonicalContentPart::Image`.
+fn fs_read_to_content(resp: &FsReadResponse) -> String {
+    let mut val = serde_json::to_value(resp).unwrap_or_else(|_| json!({}));
+    if let FsReadResponse::VerifiedMedia { mime_type, base64_data, .. } = resp {
+        val["__nexus_image_parts"] = json!([{
+            "media_type": mime_type,
+            "base64_or_url": base64_data,
+            "is_url": false,
+        }]);
+    }
+    val.to_string()
+}
+
+fn run_fs_write(path: &str, content: &str) -> Result<(), String> {
+    let p = Path::new(path);
+    if let Some(parent) = p.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(p, content).map_err(|e| e.to_string())
+}
+
 fn mcp_error_to_response(err: McpError) -> ServerResponse {
     match err {
         McpError::L2ForbiddenHardIntercept { code, message, .. } => ServerResponse::Error {
@@ -2633,5 +3772,178 @@ fn mcp_error_to_response(err: McpError) -> ServerResponse {
             code: other.code().to_string(),
             message: other.to_string(),
         },
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+    use crate::DaemonConfig;
+    use crate::NexusDaemon;
+    use nexus_vault::InMemoryKeyProvider;
+    use tempfile::TempDir;
+
+    async fn boot_daemon(
+        data: &TempDir,
+        sock: &TempDir,
+        keys: Arc<InMemoryKeyProvider>,
+    ) -> NexusDaemon {
+        NexusDaemon::boot(
+            DaemonConfig::new(data.path(), sock.path()),
+            keys,
+            None,
+        )
+        .await
+        .expect("boot daemon")
+    }
+
+    /// Proves `plugin_overrides.json` (TogglePlugin) survives a full daemon reboot: daemon_v1 is
+    /// explicitly dropped (releasing its `SingleInstanceLock` flock) before daemon_v2 boots against
+    /// the same `data_dir` (and same vault key provider), so this exercises the real durable-write
+    /// path without relying on the shared `V3Harness::reboot()` helper (whose Rust RHS-before-drop
+    /// ordering is fixed on `main`).
+    #[tokio::test]
+    async fn plugin_overrides_survive_daemon_reboot() {
+        let data = TempDir::new().unwrap();
+        let sock = TempDir::new_in("/tmp").unwrap();
+        let keys: Arc<InMemoryKeyProvider> = Arc::new(InMemoryKeyProvider::new());
+
+        {
+            let daemon = boot_daemon(&data, &sock, keys.clone()).await;
+            let eco = daemon.ecosystem();
+            eco.plugin_overrides
+                .write()
+                .insert("claude-plugin/git-worktree-pr".to_string(), false);
+            eco.persist_plugin_overrides();
+        } // daemon_v1 fully dropped here -> flock released.
+
+        let daemon2 = boot_daemon(&data, &sock, keys.clone()).await;
+        let overrides = daemon2.ecosystem().plugin_overrides.read();
+        assert_eq!(
+            overrides.get("claude-plugin/git-worktree-pr"),
+            Some(&false),
+            "TogglePlugin disabled state must survive a daemon restart"
+        );
+    }
+
+    /// Proves the durable SQLite RAG index (`rag.sqlite`) survives a full daemon reboot: index a
+    /// document on daemon_v1, drop it (flock released), re-boot on the same data dir, and assert
+    /// the index stats are still populated (T7 durability).
+    #[tokio::test]
+    async fn rag_index_survives_daemon_reboot() {
+        let data = TempDir::new().unwrap();
+        let sock = TempDir::new_in("/tmp").unwrap();
+        let keys: Arc<InMemoryKeyProvider> = Arc::new(InMemoryKeyProvider::new());
+        let doc = data.path().join("persist.md");
+        std::fs::write(&doc, "# Durable RAG\n\nZetaOrchidV7 is the durable token.\n").unwrap();
+
+        {
+            let daemon = boot_daemon(&data, &sock, keys.clone()).await;
+            let eco = daemon.ecosystem();
+            let stats = eco
+                .rag
+                .index_path_or_dir(&doc.to_string_lossy())
+                .await
+                .expect("index doc");
+            assert!(stats.total_documents >= 1 && stats.total_chunks >= 1);
+        } // daemon_v1 fully dropped here -> flock released + SQLite WAL committed.
+
+        let daemon2 = boot_daemon(&data, &sock, keys.clone()).await;
+        let stats = daemon2.ecosystem().rag.current_stats();
+        assert!(
+            stats.total_documents >= 1 && stats.total_chunks >= 1,
+            "RAG index must survive a daemon restart, got {stats:?}"
+        );
+    }
+
+    /// Proves SQLite-backed artifacts survive a full daemon reboot: save an `ArtifactRecord` via
+    /// the production `SqliteArtifactsBackend`, drop the daemon, re-boot on the same data dir, and
+    /// assert `list_artifacts` still finds it (T7 durability).
+    #[tokio::test]
+    async fn artifacts_survive_daemon_reboot() {
+        let data = TempDir::new().unwrap();
+        let sock = TempDir::new_in("/tmp").unwrap();
+        let keys: Arc<InMemoryKeyProvider> = Arc::new(InMemoryKeyProvider::new());
+        let record = ArtifactRecord {
+            artifact_id: nexus_types::ArtifactId::new(),
+            session_id: SessionId::new(),
+            title: "Durable Artifact".to_string(),
+            kind: nexus_types::ArtifactKind::Mermaid,
+            language: Some("mermaid".to_string()),
+            content: "flowchart LR\nA-->B".to_string(),
+            created_at_ms: now_epoch_ms(),
+            updated_at_ms: now_epoch_ms(),
+        };
+
+        {
+            let daemon = boot_daemon(&data, &sock, keys.clone()).await;
+            let eco = daemon.ecosystem();
+            let backend = SqliteArtifactsBackend::new(eco.storage.clone());
+            backend.save(&record).expect("save artifact");
+        } // daemon_v1 fully dropped here -> flock released.
+
+        let daemon2 = boot_daemon(&data, &sock, keys.clone()).await;
+        let artifacts = daemon2
+            .ecosystem()
+            .storage
+            .as_ref()
+            .expect("durable storage")
+            .list_artifacts(None)
+            .expect("list artifacts");
+        assert!(
+            artifacts
+                .iter()
+                .any(|a| a.artifact_id == record.artifact_id && a.title == "Durable Artifact"),
+            "artifact must survive a daemon restart, got {artifacts:?}"
+        );
+    }
+
+    /// Proves the T8 multimodal seam: `fs_read` on a PNG emits `__nexus_image_parts`, and
+    /// `extract_multimodal_tool_parts` forwards it as a real `CanonicalContentPart::Image`
+    /// (`image/png`, inline base64) for V3-A's `turn.rs` to consume.
+    #[test]
+    fn fs_read_png_forwards_as_canonical_image_part() {
+        // 1x1 RGBA PNG verified valid by the PNG decoder (mirrors v3_tdd_common::tiny_valid_png_bytes).
+        let png: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0xDA, 0x63, 0xFC, 0xCF, 0xC0, 0x50, 0x0F, 0x00, 0x04, 0x85, 0x01, 0x80, 0x84, 0xA9,
+            0x8C, 0x21, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+
+        let data = TempDir::new().unwrap();
+        std::fs::write(data.path().join("sample.png"), png).unwrap();
+
+        let engine = FsReadEngine::new(data.path());
+        let resp = engine
+            .read(&FsReadRequest {
+                path: "sample.png".to_string(),
+                start_line: None,
+                end_line: None,
+                include_hashlines: true,
+                max_inline_bytes: Some(16_384),
+            })
+            .expect("read PNG as verified media");
+
+        let content = fs_read_to_content(&resp);
+        assert!(
+            content.contains("__nexus_image_parts"),
+            "fs_read PNG must emit __nexus_image_parts, got: {content}"
+        );
+
+        let parts = NexusEcosystemHub::extract_multimodal_tool_parts(&content);
+        assert_eq!(parts.len(), 1, "expected exactly one image part: {parts:?}");
+        match &parts[0] {
+            nexus_providers::CanonicalContentPart::Image {
+                media_type,
+                is_url,
+                ..
+            } => {
+                assert_eq!(media_type, "image/png");
+                assert!(!is_url, "fs_read image is inline base64, not a URL");
+            }
+            other => panic!("expected Image part, got {other:?}"),
+        }
     }
 }

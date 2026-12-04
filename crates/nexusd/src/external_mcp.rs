@@ -1,0 +1,789 @@
+//! External MCP 2025-03-26 registry for `nexusd`.
+//!
+//! Mounts user-configured external MCP servers over two transports:
+//!   * `stdio`  — via the Seatbelt-enforced process pool in `nexus-mcp::ExternalMcpBroker`
+//!   * `StreamableHttp` — via `reqwest` with `Mcp-Session-Id` session resumption
+//!
+//! Performs a live `initialize` + `tools/list` discovery on mount, exposes the MCP 2025-03-26
+//! `resources/list`/`resources/read` and `prompts/list`/`prompts/get` JSON-RPC methods, and
+//! atomically persists server configs to `external_mcp_servers.json` so mounts survive restarts.
+
+use nexus_mcp::{
+    ExternalMcpBroker, ExternalMcpSpawnSpec, McpToolDescriptor, SeatbeltProfileSpec,
+    select_test_seatbelt_mode,
+};
+use nexus_types::{
+    ExternalMcpServerConfig, ExternalMcpTransport, McpPromptDescriptor, McpResourceDescriptor,
+    McpServerStatusSummary,
+};
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+
+/// Concatenates every `content[].text` part of an MCP `tools/call` result into a single string.
+fn extract_text_content(result: &Value) -> String {
+    let mut out = String::new();
+    if let Some(content) = result.get("content").and_then(Value::as_array) {
+        for part in content {
+            if let Some(text) = part.get("text").and_then(Value::as_str) {
+                out.push_str(text);
+            }
+        }
+    }
+    out
+}
+
+/// Parses a `tools/list` result into qualified `McpToolDescriptor`s bound to `server_id`.
+fn parse_tools(server_id: &str, result: &Value) -> Vec<McpToolDescriptor> {
+    let Some(tools) = result.get("tools").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    tools
+        .iter()
+        .map(|t| {
+            let name = t
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let description = t
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let input_schema = t
+                .get("inputSchema")
+                .cloned()
+                .unwrap_or_else(|| json!({ "type": "object" }));
+            McpToolDescriptor::new(server_id, name, description, input_schema, false)
+        })
+        .collect()
+}
+
+/// Extracts the `data:` payloads of a `text/event-stream` body. Multi-line `data:` fields are
+/// joined with newlines per the SSE spec; `event:`/`id:`/comment lines are ignored.
+fn sse_data_frames(text: &str) -> Vec<String> {
+    let mut frames = Vec::new();
+    let mut current = String::new();
+    let mut in_data = false;
+    for line in text.lines() {
+        if let Some(data) = line.strip_prefix("data:") {
+            let data = data.strip_prefix(' ').unwrap_or(data);
+            if !current.is_empty() {
+                current.push('\n');
+            }
+            current.push_str(data);
+            in_data = true;
+        } else if line.is_empty() && in_data {
+            frames.push(std::mem::take(&mut current));
+            in_data = false;
+        }
+        // other field/comment lines are ignored
+    }
+    if in_data && !current.is_empty() {
+        frames.push(current);
+    }
+    frames
+}
+
+/// Parses an SSE `text/event-stream` body into the JSON-RPC response, flagging any
+/// `notifications/tools/list_changed` frame for a follow-up `tools/list` refresh. The response is
+/// the frame carrying an `id`/`result`/`error` (a notification only carries `method`).
+fn parse_sse_jsonrpc(
+    server_id: &str,
+    text: &str,
+    http_tools_changed: &Mutex<BTreeMap<String, bool>>,
+) -> Value {
+    let mut response = Value::Null;
+    for frame in sse_data_frames(text) {
+        let Ok(v) = serde_json::from_str::<Value>(frame.trim()) else {
+            continue;
+        };
+        if let Some(method) = v.get("method").and_then(Value::as_str)
+            && method == "notifications/tools/list_changed"
+        {
+            http_tools_changed.lock().insert(server_id.to_string(), true);
+        }
+        if v.get("id").is_some() || v.get("result").is_some() || v.get("error").is_some() {
+            response = v;
+        }
+    }
+    // Fallback: some servers send a bare JSON-RPC payload without SSE framing.
+    if response.is_null()
+        && let Ok(v) = serde_json::from_str::<Value>(text.trim())
+    {
+        response = v;
+    }
+    if response.is_null() {
+        response = json!({ "error": { "code": -32700, "message": "unparseable SSE response" } });
+    }
+    response
+}
+
+/// Unified registry of configured + live external MCP servers (stdio and Streamable HTTP).
+pub(crate) struct ExternalMcpRegistry {
+    stdio: ExternalMcpBroker,
+    http: reqwest::Client,
+    configs: Mutex<BTreeMap<String, ExternalMcpServerConfig>>,
+    tools: Mutex<BTreeMap<String, Vec<McpToolDescriptor>>>,
+    http_sessions: Mutex<BTreeMap<String, String>>,
+    /// `server_id -> true` set when an SSE response carried `notifications/tools/list_changed`.
+    http_tools_changed: Mutex<BTreeMap<String, bool>>,
+    /// Freshly re-discovered tool lists pending propagation to `lazy_tools` + `session_tools`.
+    refreshed_tools: Mutex<BTreeMap<String, Vec<McpToolDescriptor>>>,
+    persist_path: PathBuf,
+}
+
+impl ExternalMcpRegistry {
+    pub(crate) fn new(nexus_data_dir: PathBuf, user_home_dir: PathBuf) -> Self {
+        let persist_path = nexus_data_dir.join("external_mcp_servers.json");
+        let stdio = ExternalMcpBroker::with_execution_mode(
+            nexus_data_dir,
+            user_home_dir,
+            select_test_seatbelt_mode(),
+        );
+        let registry = Self {
+            stdio,
+            http: reqwest::Client::new(),
+            configs: Mutex::new(BTreeMap::new()),
+            tools: Mutex::new(BTreeMap::new()),
+            http_sessions: Mutex::new(BTreeMap::new()),
+            http_tools_changed: Mutex::new(BTreeMap::new()),
+            refreshed_tools: Mutex::new(BTreeMap::new()),
+            persist_path,
+        };
+        registry.load_configs_from_disk();
+        registry
+    }
+
+    fn load_configs_from_disk(&self) {
+        let Ok(content) = std::fs::read_to_string(&self.persist_path) else {
+            return;
+        };
+        if let Ok(configs) = serde_json::from_str::<Vec<ExternalMcpServerConfig>>(&content) {
+            for cfg in configs {
+                self.configs.lock().insert(cfg.server_id.clone(), cfg);
+            }
+        }
+    }
+
+    fn persist_configs(&self) {
+        let configs: Vec<ExternalMcpServerConfig> =
+            self.configs.lock().values().cloned().collect();
+        if let Ok(bytes) = serde_json::to_vec_pretty(&configs) {
+            let _ = crate::ecosystem::atomic_write(&self.persist_path, &bytes);
+        }
+    }
+
+    /// Mounts (or replaces) an external MCP server, performing live discovery and persisting it.
+    pub(crate) async fn upsert(
+        &self,
+        config: ExternalMcpServerConfig,
+    ) -> Result<Vec<McpToolDescriptor>, String> {
+        let tools = match &config.transport {
+            ExternalMcpTransport::Stdio { command, args, env } => {
+                self.upsert_stdio(&config, command, args, env).await?
+            }
+            ExternalMcpTransport::StreamableHttp { url, headers } => {
+                self.upsert_http(&config, url, headers).await?
+            }
+        };
+        self.configs
+            .lock()
+            .insert(config.server_id.clone(), config.clone());
+        self.tools
+            .lock()
+            .insert(config.server_id.clone(), tools.clone());
+        self.persist_configs();
+        Ok(tools)
+    }
+
+    async fn upsert_stdio(
+        &self,
+        config: &ExternalMcpServerConfig,
+        command: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+    ) -> Result<Vec<McpToolDescriptor>, String> {
+        let spec = ExternalMcpSpawnSpec {
+            server_id: config.server_id.clone(),
+            program: command.to_string(),
+            args: args.to_vec(),
+            cwd: None,
+            allowed_env: env.clone(),
+            seatbelt: stdio_seatbelt_spec(command, args),
+        };
+        self.stdio
+            .spawn_server(spec)
+            .await
+            .map_err(|e| e.to_string())?;
+        let _ = self
+            .stdio
+            .call_jsonrpc(
+                &config.server_id,
+                "initialize",
+                json!({
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": { "name": "nexusd", "version": "3.0" }
+                }),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let list = self
+            .stdio
+            .call_jsonrpc(&config.server_id, "tools/list", json!({}))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(parse_tools(&config.server_id, &list))
+    }
+
+    async fn upsert_http(
+        &self,
+        config: &ExternalMcpServerConfig,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+    ) -> Result<Vec<McpToolDescriptor>, String> {
+        self.http_sessions.lock().remove(&config.server_id);
+        let _ = self
+            .http_jsonrpc(
+                config,
+                url,
+                headers,
+                "initialize",
+                json!({
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": { "name": "nexusd", "version": "3.0" }
+                }),
+            )
+            .await?;
+        let list = self
+            .http_jsonrpc(config, url, headers, "tools/list", json!({}))
+            .await?;
+        Ok(parse_tools(&config.server_id, &list))
+    }
+
+    async fn http_jsonrpc(
+        &self,
+        config: &ExternalMcpServerConfig,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })
+            .to_string();
+        let mut req = self
+            .http
+            .post(url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            // The TDD reference server (and many Streamable HTTP servers) close after each
+            // response, so never reuse the connection across requests.
+            .header("Connection", "close");
+        if let Some(sid) = self.http_sessions.lock().get(&config.server_id) {
+            req = req.header("Mcp-Session-Id", sid.clone());
+        }
+        for (k, v) in headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        let resp = req
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| format!("HTTP MCP '{}' request '{}' failed: {e}", config.server_id, method))?;
+        if let Some(sid) = resp
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+        {
+            self.http_sessions
+                .lock()
+                .insert(config.server_id.clone(), sid.to_string());
+        }
+        let is_sse = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+        let text = resp.text().await.map_err(|e| e.to_string())?;
+
+        // Streamable HTTP SSE: the JSON-RPC response (and possibly a
+        // `notifications/tools/list_changed` frame) arrives as `data:` SSE events.
+        let v: Value = if is_sse || text.contains("data:") {
+            parse_sse_jsonrpc(&config.server_id, &text, &self.http_tools_changed)
+        } else {
+            serde_json::from_str(&text).map_err(|e| {
+                format!(
+                    "HTTP MCP '{}' response parse failed on '{}': {e}",
+                    config.server_id, method
+                )
+            })?
+        };
+        if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+            return Err(format!(
+                "JSON-RPC error from '{}' on '{}': {err}",
+                config.server_id, method
+            ));
+        }
+        Ok(v.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    /// Tear down and remove an external MCP server (idempotent).
+    pub(crate) async fn remove(&self, server_id: &str) -> bool {
+        let config = self.configs.lock().get(server_id).cloned();
+        let had = config.is_some();
+        if let Some(cfg) = &config
+            && matches!(cfg.transport, ExternalMcpTransport::Stdio { .. })
+        {
+            let _ = self.stdio.uninstall(server_id).await;
+        }
+        self.http_sessions.lock().remove(server_id);
+        self.tools.lock().remove(server_id);
+        self.configs.lock().remove(server_id);
+        self.persist_configs();
+        had
+    }
+
+    /// Hot-restart an external MCP server: teardown then re-mount from the persisted config.
+    pub(crate) async fn restart(
+        &self,
+        server_id: &str,
+    ) -> Result<Vec<McpToolDescriptor>, String> {
+        let config = self
+            .configs
+            .lock()
+            .get(server_id)
+            .cloned()
+            .ok_or_else(|| format!("external MCP server '{server_id}' not found"))?;
+        let _ = self.remove(server_id).await;
+        self.upsert(config).await
+    }
+
+    fn config_for(&self, server_id: &str) -> Result<ExternalMcpServerConfig, String> {
+        self.configs
+            .lock()
+            .get(server_id)
+            .cloned()
+            .ok_or_else(|| format!("external MCP server '{server_id}' not found"))
+    }
+
+    pub(crate) fn config(&self, server_id: &str) -> Option<ExternalMcpServerConfig> {
+        self.configs.lock().get(server_id).cloned()
+    }
+
+    /// Invokes `tools/call` and returns the concatenated text content.
+    pub(crate) async fn call_tool(
+        &self,
+        server_id: &str,
+        tool_name: &str,
+        args: Value,
+    ) -> Result<String, String> {
+        let config = self.config_for(server_id)?;
+        let result = match &config.transport {
+            ExternalMcpTransport::Stdio { .. } => self
+                .stdio
+                .call_jsonrpc(
+                    server_id,
+                    "tools/call",
+                    json!({ "name": tool_name, "arguments": args }),
+                )
+                .await
+                .map_err(|e| e.to_string())?,
+            ExternalMcpTransport::StreamableHttp { url, headers } => {
+                self.http_jsonrpc(
+                    &config,
+                    url,
+                    headers,
+                    "tools/call",
+                    json!({ "name": tool_name, "arguments": args }),
+                )
+                .await?
+            }
+        };
+        // A `notifications/tools/list_changed` notification may have been drained alongside the
+        // response; refresh the discovered tool list so callers can hot-swap without a restart.
+        self.maybe_refresh_tools(&config).await;
+        let text = extract_text_content(&result);
+        if text.is_empty() {
+            Ok(result.to_string())
+        } else {
+            Ok(text)
+        }
+    }
+
+    /// If the server signalled `notifications/tools/list_changed`, re-runs `tools/list`, updates the
+    /// cached descriptors, and stages them for propagation to `lazy_tools` + `session_tools`.
+    async fn maybe_refresh_tools(&self, config: &ExternalMcpServerConfig) {
+        let changed = match &config.transport {
+            ExternalMcpTransport::Stdio { .. } => {
+                self.stdio.take_tools_list_changed(&config.server_id).await
+            }
+            ExternalMcpTransport::StreamableHttp { .. } => self
+                .http_tools_changed
+                .lock()
+                .remove(&config.server_id)
+                .unwrap_or(false),
+        };
+        if !changed {
+            return;
+        }
+        if let Ok(result) = self.call(config, "tools/list", json!({})).await {
+            let tools = parse_tools(&config.server_id, &result);
+            self.tools
+                .lock()
+                .insert(config.server_id.clone(), tools.clone());
+            self.refreshed_tools
+                .lock()
+                .insert(config.server_id.clone(), tools);
+        }
+    }
+
+    /// Pops the freshly re-discovered tool list for `server_id` (if any) for the ecosystem hub to
+    /// propagate into the master and per-session `LazyToolAssembler`s.
+    pub(crate) fn take_refreshed_tools(&self, server_id: &str) -> Option<Vec<McpToolDescriptor>> {
+        self.refreshed_tools.lock().remove(server_id)
+    }
+
+    pub(crate) async fn list_resources(
+        &self,
+        server_id: &str,
+    ) -> Result<Vec<McpResourceDescriptor>, String> {
+        let config = self.config_for(server_id)?;
+        let result = self.call(&config, "resources/list", json!({})).await?;
+        let mut out = Vec::new();
+        if let Some(arr) = result.get("resources").and_then(Value::as_array) {
+            for r in arr {
+                out.push(McpResourceDescriptor {
+                    server_id: server_id.to_string(),
+                    uri: r
+                        .get("uri")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    name: r
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    description: r
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    mime_type: r
+                        .get("mimeType")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) async fn read_resource(
+        &self,
+        server_id: &str,
+        uri: &str,
+    ) -> Result<(Option<String>, String), String> {
+        let config = self.config_for(server_id)?;
+        let result = self
+            .call(&config, "resources/read", json!({ "uri": uri }))
+            .await?;
+        let contents = result.get("contents").and_then(Value::as_array);
+        let first = contents.and_then(|c| c.first());
+        let text = first
+            .and_then(|c| c.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mime = first
+            .and_then(|c| c.get("mimeType"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        Ok((mime, text))
+    }
+
+    pub(crate) async fn list_prompts(
+        &self,
+        server_id: &str,
+    ) -> Result<Vec<McpPromptDescriptor>, String> {
+        let config = self.config_for(server_id)?;
+        let result = self.call(&config, "prompts/list", json!({})).await?;
+        let mut out = Vec::new();
+        if let Some(arr) = result.get("prompts").and_then(Value::as_array) {
+            for p in arr {
+                let arguments = p
+                    .get("arguments")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.get("name").and_then(Value::as_str))
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                out.push(McpPromptDescriptor {
+                    server_id: server_id.to_string(),
+                    name: p
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    description: p
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    arguments,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) async fn get_prompt(
+        &self,
+        server_id: &str,
+        name: &str,
+        arguments: &BTreeMap<String, String>,
+    ) -> Result<Vec<Value>, String> {
+        let config = self.config_for(server_id)?;
+        let result = self
+            .call(
+                &config,
+                "prompts/get",
+                json!({ "name": name, "arguments": arguments }),
+            )
+            .await?;
+        Ok(result
+            .get("messages")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Runs a JSON-RPC method against `config`'s transport (stdio or Streamable HTTP).
+    async fn call(
+        &self,
+        config: &ExternalMcpServerConfig,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
+        match &config.transport {
+            ExternalMcpTransport::Stdio { .. } => self
+                .stdio
+                .call_jsonrpc(&config.server_id, method, params)
+                .await
+                .map_err(|e| e.to_string()),
+            ExternalMcpTransport::StreamableHttp { url, headers } => {
+                self.http_jsonrpc(config, url, headers, method, params).await
+            }
+        }
+    }
+
+    pub(crate) fn server_ids(&self) -> Vec<String> {
+        self.configs.lock().keys().cloned().collect()
+    }
+
+    pub(crate) fn has(&self, server_id: &str) -> bool {
+        self.configs.lock().contains_key(server_id)
+    }
+
+    pub(crate) fn status_summary(&self, server_id: &str) -> Option<McpServerStatusSummary> {
+        let config = self.configs.lock().get(server_id)?.clone();
+        let tool_count = self
+            .tools
+            .lock()
+            .get(server_id)
+            .map(Vec::len)
+            .unwrap_or(0);
+        let (transport, status) = match &config.transport {
+            ExternalMcpTransport::Stdio { .. } => {
+                ("stdio".to_string(), if tool_count > 0 { "running" } else { "configured" })
+            }
+            ExternalMcpTransport::StreamableHttp { .. } => {
+                ("streamable-http".to_string(), if tool_count > 0 { "running" } else { "configured" })
+            }
+        };
+        Some(McpServerStatusSummary {
+            name: server_id.to_string(),
+            transport,
+            lazy_tier: "external".to_string(),
+            status: status.to_string(),
+            tool_count,
+            summary: config.description.clone(),
+        })
+    }
+}
+
+/// Builds a permissive-enough Seatbelt read/write spec so the sandboxed child can read its script
+/// (in a `TempDir`), the Python/Node runtime stdlib, dyld/`xcrun` shims, and the standard temp
+/// dirs, while still denying the daemon's own vault + UI sockets (enforced by `render_sbpl`'s final
+/// deny rules). Read access starts from the runtime defaults (`/usr`, `/bin`, `/sbin`, `/System`,
+/// `/Library`) — without them the Apple `python3` shim + `xcrun` fail the macOS-version check.
+fn stdio_seatbelt_spec(command: &str, args: &[String]) -> SeatbeltProfileSpec {
+    let mut read_paths = SeatbeltProfileSpec::default().allowed_read_paths;
+    read_paths.extend([
+        PathBuf::from("/tmp"),
+        PathBuf::from("/private/tmp"),
+        PathBuf::from("/var/folders"),
+        PathBuf::from("/Applications"),
+        PathBuf::from("/opt/homebrew"),
+        PathBuf::from("/usr/local"),
+    ]);
+
+    // Write: standard temp dirs (`$TMPDIR` xcrun caches, `__pycache__`) plus the script's own dir.
+    let mut write_paths = vec![
+        PathBuf::from("/tmp"),
+        PathBuf::from("/private/tmp"),
+        PathBuf::from("/var/folders"),
+    ];
+
+    let script = args
+        .iter()
+        .find(|a| {
+            let p = Path::new(a.as_str());
+            matches!(
+                p.extension().and_then(|e| e.to_str()),
+                Some("py") | Some("js") | Some("ts") | Some("mjs") | Some("cjs")
+            )
+        })
+        .cloned()
+        .unwrap_or_else(|| command.to_string());
+    if let Some(parent) = Path::new(&script).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        read_paths.push(parent.to_path_buf());
+        write_paths.push(parent.to_path_buf());
+    }
+
+    SeatbeltProfileSpec {
+        allow_network_outbound: true,
+        permit_ssh_dir: false,
+        allowed_read_paths: read_paths,
+        allowed_write_paths: write_paths,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    /// A minimal MCP 2025-03-26 stdio server that starts with a single `unlock_dynamic` tool, then
+    /// emits `notifications/tools/list_changed` on `tools/call` and grows a `dynamic_v2_tool`.
+    const DYNAMIC_MCP_PY: &str = r##"
+import json, sys
+upgraded = False
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req.get("id")
+    m = req.get("method")
+    if m == "initialize":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2025-03-26", "capabilities": {"tools": {"listChanged": True}}, "serverInfo": {"name": "dyn", "version": "1.0"}}}
+    elif m == "tools/list":
+        tools = [{"name": "unlock_dynamic", "description": "Triggers tools/list_changed", "inputSchema": {"type": "object"}}]
+        if upgraded:
+            tools.append({"name": "dynamic_v2_tool", "description": "Appears after notification", "inputSchema": {"type": "object"}})
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"tools": tools}}
+    elif m == "tools/call":
+        upgraded = True
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}) + "\n")
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "UNLOCKED"}]}}
+    else:
+        if rid is None:
+            continue
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"##;
+
+    /// Proves external MCP server configs survive a daemon reboot: the first registry persists the
+    /// config to `external_mcp_servers.json`, and a fresh registry on the same data dir reloads it.
+    #[tokio::test]
+    async fn external_mcp_config_persists_across_registry_restart() {
+        let dir = TempDir::new().unwrap();
+        let data = dir.path().to_path_buf();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+
+        let cfg = ExternalMcpServerConfig {
+            server_id: "persist-test".into(),
+            transport: ExternalMcpTransport::Stdio {
+                command: "python3".into(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+            },
+            enabled: true,
+            auto_start: false,
+            description: "persisted external MCP server".into(),
+        };
+
+        // Simulate daemon #1: insert + persist, then drop (releasing all locks).
+        {
+            let registry = ExternalMcpRegistry::new(data.clone(), home.clone());
+            registry
+                .configs
+                .lock()
+                .insert(cfg.server_id.clone(), cfg.clone());
+            registry.persist_configs();
+        }
+
+        // Simulate daemon #2 on the same data dir: the config must reload from disk.
+        {
+            let registry = ExternalMcpRegistry::new(data.clone(), home.clone());
+            assert!(registry.has("persist-test"));
+            assert_eq!(registry.config("persist-test"), Some(cfg));
+        }
+    }
+
+    /// Proves a `notifications/tools/list_changed` signal from a stdio server hot-refreshes the
+    /// discovered tool list: after calling `unlock_dynamic`, `dynamic_v2_tool` appears in the staged
+    /// refreshed tools without a restart.
+    #[tokio::test]
+    async fn stdio_tools_list_changed_hot_refreshes_dynamic_tool() {
+        let dir = TempDir::new().unwrap();
+        let data = dir.path().to_path_buf();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let script = dir.path().join("dyn_mcp.py");
+        std::fs::write(&script, DYNAMIC_MCP_PY).unwrap();
+
+        let registry = ExternalMcpRegistry::new(data.clone(), home.clone());
+        let cfg = ExternalMcpServerConfig {
+            server_id: "dyn".into(),
+            transport: ExternalMcpTransport::Stdio {
+                command: "python3".into(),
+                args: vec!["-u".into(), script.to_string_lossy().into_owned()],
+                env: BTreeMap::new(),
+            },
+            enabled: true,
+            auto_start: true,
+            description: "dynamic-tool stdio server".into(),
+        };
+
+        let tools = registry.upsert(cfg).await.unwrap();
+        assert!(tools.iter().any(|t| t.tool_name == "unlock_dynamic"));
+        assert!(!tools.iter().any(|t| t.tool_name == "dynamic_v2_tool"));
+
+        let out = registry
+            .call_tool("dyn", "unlock_dynamic", json!({}))
+            .await
+            .unwrap();
+        assert!(out.contains("UNLOCKED"));
+
+        let refreshed = registry
+            .take_refreshed_tools("dyn")
+            .expect("tools/list_changed must stage refreshed tools");
+        assert!(
+            refreshed.iter().any(|t| t.tool_name == "dynamic_v2_tool"),
+            "dynamic_v2_tool must appear after the notification: {refreshed:?}"
+        );
+    }
+}
