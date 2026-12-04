@@ -606,48 +606,42 @@ fn validate_op_value(op: &ConfigPatchOp) -> Result<(), VaultError> {
                     });
                 }
             }
-            "ui.density" => {
-                if !matches!(value.as_str(), Some("comfortable" | "compact")) {
-                    return Err(VaultError::InvalidConfigValue {
-                        path: joined,
-                        reason: "expected 'comfortable' or 'compact'".into(),
-                    });
-                }
+            "ui.density" if !matches!(value.as_str(), Some("comfortable" | "compact")) => {
+                return Err(VaultError::InvalidConfigValue {
+                    path: joined,
+                    reason: "expected 'comfortable' or 'compact'".into(),
+                });
             }
-            "permissions.default_mode" => {
+            "permissions.default_mode"
                 if !matches!(
                     value.as_str(),
                     Some("plan" | "ask" | "auto_edit" | "full_access")
-                ) {
-                    return Err(VaultError::InvalidConfigValue {
-                        path: joined,
-                        reason: "expected plan | ask | auto_edit | full_access".into(),
-                    });
-                }
+                ) =>
+            {
+                return Err(VaultError::InvalidConfigValue {
+                    path: joined,
+                    reason: "expected plan | ask | auto_edit | full_access".into(),
+                });
             }
-            "routing.max_retries" => {
-                if !value.as_u64().is_some_and(|n| n <= 8) {
-                    return Err(VaultError::InvalidConfigValue {
-                        path: joined,
-                        reason: "expected integer 0..=8".into(),
-                    });
-                }
+            "routing.max_retries" if value.as_u64().is_none_or(|n| n > 8) => {
+                return Err(VaultError::InvalidConfigValue {
+                    path: joined,
+                    reason: "expected integer 0..=8".into(),
+                });
             }
-            "routing.circuit_breaker_threshold" => {
-                if !value.as_u64().is_some_and(|n| (1..=10).contains(&n)) {
-                    return Err(VaultError::InvalidConfigValue {
-                        path: joined,
-                        reason: "expected integer 1..=10".into(),
-                    });
-                }
+            "routing.circuit_breaker_threshold"
+                if value.as_u64().is_none_or(|n| !(1..=10).contains(&n)) =>
+            {
+                return Err(VaultError::InvalidConfigValue {
+                    path: joined,
+                    reason: "expected integer 1..=10".into(),
+                });
             }
-            "rag.top_k" => {
-                if !value.as_u64().is_some_and(|n| (1..=32).contains(&n)) {
-                    return Err(VaultError::InvalidConfigValue {
-                        path: joined,
-                        reason: "expected integer 1..=32".into(),
-                    });
-                }
+            "rag.top_k" if value.as_u64().is_none_or(|n| !(1..=32).contains(&n)) => {
+                return Err(VaultError::InvalidConfigValue {
+                    path: joined,
+                    reason: "expected integer 1..=32".into(),
+                });
             }
             "rag.rerank_enabled" if !value.is_boolean() => {
                 return Err(VaultError::InvalidConfigValue {
