@@ -2526,6 +2526,99 @@ pub(crate) fn build_agent_system_prompt(
     parts.join("\n\n")
 }
 
+impl NexusEcosystemHub {
+    /// Seam for V3-A (`turn.rs`) <-> V3-B (`ecosystem.rs`): returns active tool specs for a session
+    /// (per-session lazy tools + external MCP tools + Tier-0 kernel tools, filtered by active skill `allowed_tools`).
+    pub(crate) fn active_tools_for_session(
+        &self,
+        _session_id: &SessionId,
+    ) -> Vec<nexus_providers::CanonicalToolSpec> {
+        let mut tools: Vec<nexus_providers::CanonicalToolSpec> = {
+            let guard = self.lazy_tools.lock();
+            guard
+                .active_tools()
+                .iter()
+                .map(|desc| nexus_providers::CanonicalToolSpec {
+                    name: desc.qualified_name.clone(),
+                    description: desc.description.clone(),
+                    input_schema: desc.input_schema.clone(),
+                    cache_control: None,
+                })
+                .collect()
+        };
+        for spec in crate::kernel::tools::tier0_kernel_tool_specs() {
+            if !tools.iter().any(|t| t.name == spec.name) {
+                tools.push(spec);
+            }
+        }
+        tools
+    }
+
+    /// Seam for V3-A compaction -> V3-B per-session LazyToolAssembler epoch advancement.
+    #[allow(dead_code)]
+    pub(crate) fn advance_compaction_epoch_for_session(
+        &self,
+        _session_id: &SessionId,
+        keep_tools: &std::collections::HashSet<String>,
+    ) {
+        self.lazy_tools.lock().advance_compaction_epoch(keep_tools);
+    }
+
+    /// Seam for V3-B active Skill instructions -> V3-A turn system prompt injection.
+    #[allow(dead_code)]
+    pub(crate) fn active_skill_prompt_for_session(&self, _session_id: &SessionId) -> Option<String> {
+        None
+    }
+
+    /// Seam for V3-A lifecycle events (`UserPromptSubmit`, `PreCompact`, `Stop`) -> V3-B `HookEngine`.
+    #[allow(dead_code)]
+    pub(crate) async fn run_lifecycle_hook(
+        &self,
+        _session_id: &SessionId,
+        _workspace_root: &Path,
+        _event: &str,
+        _payload: Value,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Seam for V3-B multimodal tool outputs (`fs_read` PNG / `computer.capture_visual`) -> V3-A `turn.rs`.
+    pub(crate) fn extract_multimodal_tool_parts(
+        content: &str,
+    ) -> Vec<nexus_providers::CanonicalContentPart> {
+        let Ok(val) = serde_json::from_str::<Value>(content) else {
+            return Vec::new();
+        };
+        let Some(items) = val.get("__nexus_image_parts").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .filter_map(|item| {
+                let media_type = item
+                    .get("media_type")
+                    .or_else(|| item.get("mime_type"))
+                    .and_then(Value::as_str)?
+                    .to_string();
+                let base64_or_url = item
+                    .get("base64_or_url")
+                    .or_else(|| item.get("data_base64"))
+                    .and_then(Value::as_str)?
+                    .to_string();
+                let is_url = item.get("is_url").and_then(Value::as_bool).unwrap_or(false);
+                if media_type.is_empty() || base64_or_url.is_empty() {
+                    return None;
+                }
+                Some(nexus_providers::CanonicalContentPart::Image {
+                    media_type,
+                    base64_or_url,
+                    is_url,
+                })
+            })
+            .collect()
+    }
+}
+
 fn mcp_error_to_response(err: McpError) -> ServerResponse {
     match err {
         McpError::L2ForbiddenHardIntercept { code, message, .. } => ServerResponse::Error {

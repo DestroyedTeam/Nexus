@@ -10,7 +10,7 @@ use crate::ecosystem::{
 };
 use crate::kernel::bounded_preview;
 use crate::kernel::tools::{
-    TOOL_ASK_USER_QUESTION, TOOL_DISPATCH_SUBAGENT, ToolExecCtx, tier0_kernel_tool_specs,
+    TOOL_ASK_USER_QUESTION, TOOL_DISPATCH_SUBAGENT, ToolExecCtx,
 };
 use nexus_graph::{
     ActStepOutput, BoxFuture, DiagnosticCircuitBreaker, GraphError, GraphRunOutcome, GraphState,
@@ -318,24 +318,7 @@ impl NexusEcosystemHub {
             return Ok(ReasonStepDecision::Complete { response: text });
         }
 
-        let mut tools: Vec<CanonicalToolSpec> = {
-            let guard = self.lazy_tools.lock();
-            guard
-                .active_tools()
-                .iter()
-                .map(|desc| CanonicalToolSpec {
-                    name: desc.qualified_name.clone(),
-                    description: desc.description.clone(),
-                    input_schema: desc.input_schema.clone(),
-                    cache_control: None,
-                })
-                .collect()
-        };
-        for spec in tier0_kernel_tool_specs() {
-            if !tools.iter().any(|t| t.name == spec.name) {
-                tools.push(spec);
-            }
-        }
+        let tools: Vec<CanonicalToolSpec> = self.active_tools_for_session(session_id);
 
         let req = CanonicalRequest {
             session_id: Some(session_id.clone()),
@@ -686,6 +669,7 @@ impl NexusEcosystemHub {
                 summary: format!("{} (error={is_error})", call.name),
                 outcome_blob_hash: None,
             });
+            let extra_images = Self::extract_multimodal_tool_parts(&content);
             parts.push(CanonicalContentPart::ToolResult {
                 call_id: call.call_id.clone(),
                 name: Some(call.name.clone()),
@@ -693,6 +677,7 @@ impl NexusEcosystemHub {
                 is_error,
                 cache_control: None,
             });
+            parts.extend(extra_images);
         }
         g.messages
             .push(CanonicalMessageIR::new(CanonicalRole::Tool, parts));
