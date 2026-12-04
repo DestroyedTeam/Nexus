@@ -1,3 +1,320 @@
-//! T1 Backend: Single-writer SessionActor, dual-layer RingBuffer/Ledger stream, vt100 shadow screen, and SessionMailbox.
+//! `nexus-session`: Single-writer `SessionActor`, optimistic CAS (`command_id`, `expected_state_rev`),
+//! dual-layer event stream (`16 MiB` `HotStreamRingBuffer` + `vt100` shadow screen + durable SQLite `Ledger`),
+//! and persistent cross-session `SessionMailbox`.
+
+pub mod actor;
+pub mod mailbox;
+pub mod manager;
+pub mod stream;
+
+pub use actor::{AttachSnapshot, SessionActorHandle};
+pub use mailbox::{MailboxKind, SessionMailbox};
+pub use manager::SessionManager;
+pub use stream::{
+    DEFAULT_HOT_RING_BYTES, HotStreamCatchUp, HotStreamChunk, HotStreamRingBuffer, VtShadowScreen,
+};
+
+use nexus_graph::GraphError;
+use nexus_policy::{ERR_AGENT_PRIVILEGE_DENIED, PolicyError};
+use nexus_protocol::{ProtocolError, ServerResponse};
+use nexus_storage::StorageError;
+use nexus_types::{CallerOrigin, SessionId};
+use thiserror::Error;
 
 pub const CRATE_NAME: &str = "nexus-session";
+
+#[derive(Debug, Error)]
+pub enum SessionError {
+    #[error("session actor stopped: {0}")]
+    ActorStopped(SessionId),
+
+    #[error("privilege denied: {origin:?} cannot execute '{action}'")]
+    PrivilegeDenied {
+        origin: CallerOrigin,
+        action: String,
+    },
+
+    #[error("protocol error: {0}")]
+    Protocol(#[from] ProtocolError),
+
+    #[error("policy error: {0}")]
+    Policy(#[from] PolicyError),
+
+    #[error("storage error: {0}")]
+    Storage(#[from] StorageError),
+
+    #[error("graph error: {0}")]
+    Graph(#[from] GraphError),
+
+    #[error("JSON serialization error: {0}")]
+    Serde(#[from] serde_json::Error),
+}
+
+impl SessionError {
+    pub fn to_server_error_response(&self) -> ServerResponse {
+        match self {
+            Self::Protocol(ProtocolError::SessionNotFound(sid)) => ServerResponse::Error {
+                code: "SESSION_NOT_FOUND".into(),
+                message: format!("session not found: {sid}"),
+            },
+            Self::Protocol(ProtocolError::RevisionConflict { expected, actual }) => {
+                ServerResponse::Error {
+                    code: "CAS_REVISION_CONFLICT".into(),
+                    message: format!(
+                        "optimistic CAS revision conflict: expected {expected}, actual {actual}"
+                    ),
+                }
+            }
+            Self::Protocol(ProtocolError::ApprovalNotFound(aid)) => ServerResponse::Error {
+                code: "APPROVAL_NOT_FOUND".into(),
+                message: format!("approval not found: {aid}"),
+            },
+            Self::PrivilegeDenied { origin, action }
+            | Self::Policy(PolicyError::PrivilegeViolation { origin, action }) => {
+                ServerResponse::Error {
+                    code: ERR_AGENT_PRIVILEGE_DENIED.into(),
+                    message: format!("caller {origin:?} forbidden from '{action}'"),
+                }
+            }
+            other => ServerResponse::Error {
+                code: "INTERNAL_SESSION_ERROR".into(),
+                message: other.to_string(),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytes::Bytes;
+    use nexus_policy::{AgentProcessRegistry, ERR_L2_FORBIDDEN_HARD_INTERCEPT, PolicyEngine};
+    use nexus_protocol::{AttachCursor, ClientRequest, ServerResponse};
+    use nexus_storage::{SqliteStorage, StorageConfig};
+    use nexus_types::{
+        ApprovalDecision, CallerOrigin, CommandId, ConfigPatchOp, ConfigRiskLevel, ProjectId,
+    };
+    use nexus_vault::{InMemoryKeyProvider, NexusVault};
+    use serde_json::json;
+    use std::sync::Arc;
+    use tempfile::TempDir;
+
+    fn make_manager(tmp: &TempDir, ring_cap: Option<usize>) -> SessionManager {
+        let storage = SqliteStorage::open(StorageConfig {
+            root_dir: tmp.path().join("db"),
+            group_commit_interval_ms: 10,
+            max_batch_size: 32,
+            enforce_apfs: true,
+        })
+        .unwrap();
+        let keys = Arc::new(InMemoryKeyProvider::new());
+        let vault = Arc::new(NexusVault::open(tmp.path().join("vault.nxcfg"), keys).unwrap());
+        let registry = Arc::new(AgentProcessRegistry::new());
+        let policy = Arc::new(PolicyEngine::new(vault, registry, None).unwrap());
+        SessionManager::with_hot_ring_size(storage, policy, None, ring_cap).unwrap()
+    }
+
+    #[tokio::test]
+    async fn gt05_dual_surface_concurrent_cas_approval_and_agent_spoof_rejection() {
+        let tmp = TempDir::new().unwrap();
+        let mgr = make_manager(&tmp, None);
+
+        let created = mgr
+            .handle_client_request(
+                CallerOrigin::VerifiedHumanSurface,
+                1001,
+                "nexus-cli",
+                ClientRequest::CreateSession {
+                    command_id: CommandId::new(),
+                    project_id: ProjectId::new(),
+                    title: "GT-05 Relay".into(),
+                },
+            )
+            .await;
+        let sid = match created {
+            ServerResponse::SessionCreated { summary } => summary.session_id,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let actor = mgr.get_actor(&sid).unwrap();
+        let apr = actor
+            .inject_approval(
+                ConfigRiskLevel::L1Sensitive,
+                "Allow custom proxy",
+                "Set HTTP proxy",
+                Some("+ proxy = 127.0.0.1:9000".into()),
+            )
+            .await
+            .unwrap();
+
+        // 1. AgentSubprocess attempts to approve L1 -> MUST be blocked!
+        let spoof_resp = mgr
+            .handle_client_request(
+                CallerOrigin::AgentSubprocess,
+                9999,
+                "spoofed-cli",
+                ClientRequest::ResolveApproval {
+                    command_id: CommandId::new(),
+                    session_id: sid.clone(),
+                    approval_id: apr.approval_id.clone(),
+                    expected_state_rev: apr.expected_state_rev,
+                    decision: ApprovalDecision::ApproveOnce,
+                },
+            )
+            .await;
+        assert!(matches!(
+            spoof_resp,
+            ServerResponse::Error { ref code, .. } if code == ERR_AGENT_PRIVILEGE_DENIED
+        ));
+
+        // 2. CLI and Desktop fire ResolveApproval simultaneously with same expected_state_rev!
+        let mgr_cli = mgr.clone();
+        let mgr_desk = mgr.clone();
+        let sid_c = sid.clone();
+        let sid_d = sid.clone();
+        let aid_c = apr.approval_id.clone();
+        let aid_d = apr.approval_id.clone();
+        let exp_rev = apr.expected_state_rev;
+
+        let (r_cli, r_desk) = tokio::join!(
+            mgr_cli.handle_client_request(
+                CallerOrigin::VerifiedHumanSurface,
+                2001,
+                "nexus-cli",
+                ClientRequest::ResolveApproval {
+                    command_id: CommandId::new(),
+                    session_id: sid_c,
+                    approval_id: aid_c,
+                    expected_state_rev: exp_rev,
+                    decision: ApprovalDecision::ApproveOnce,
+                },
+            ),
+            mgr_desk.handle_client_request(
+                CallerOrigin::VerifiedHumanSurface,
+                2002,
+                "Nexus.app",
+                ClientRequest::ResolveApproval {
+                    command_id: CommandId::new(),
+                    session_id: sid_d,
+                    approval_id: aid_d,
+                    expected_state_rev: exp_rev,
+                    decision: ApprovalDecision::ApproveOnce,
+                },
+            )
+        );
+
+        let outcomes = [r_cli, r_desk];
+        let applied_count = outcomes
+            .iter()
+            .filter(|r| matches!(r, ServerResponse::CommandApplied { .. }))
+            .count();
+        let idempotent_count = outcomes
+            .iter()
+            .filter(|r| matches!(r, ServerResponse::AlreadyResolvedIdempotent { .. }))
+            .count();
+        assert_eq!(applied_count, 1, "exactly one surface must advance state_rev");
+        assert_eq!(
+            idempotent_count, 1,
+            "second racing surface must get AlreadyResolvedIdempotent"
+        );
+
+        // 3. L2 patch over session manager -> ERR_L2_FORBIDDEN_HARD_INTERCEPT
+        let l2_resp = mgr
+            .handle_client_request(
+                CallerOrigin::AgentSubprocess,
+                9999,
+                "mcp",
+                ClientRequest::ProposeConfigPatch {
+                    command_id: CommandId::new(),
+                    expected_revision: 1,
+                    ops: vec![ConfigPatchOp::Set {
+                        path: vec!["security".into(), "sandbox_enabled".into()],
+                        value: json!(false),
+                    }],
+                },
+            )
+            .await;
+        assert!(matches!(
+            l2_resp,
+            ServerResponse::Error { ref code, .. } if code == ERR_L2_FORBIDDEN_HARD_INTERCEPT
+        ));
+    }
+
+    #[tokio::test]
+    async fn hot_ring_eviction_vt100_shadow_screen_and_durable_session_mailbox() {
+        let tmp = TempDir::new().unwrap();
+        // Use small 2 KiB hot ring to prove bounded eviction + vt100 screen recovery on gap!
+        let mgr = make_manager(&tmp, Some(2048));
+
+        let s1 = mgr
+            .create_session(CommandId::new(), ProjectId::new(), "Primary".into(), vec![])
+            .await
+            .unwrap();
+        let s2 = mgr
+            .create_session(CommandId::new(), ProjectId::new(), "Worker".into(), vec![])
+            .await
+            .unwrap();
+
+        let actor1 = mgr.get_actor(&s1.session_id).unwrap();
+        // Stream > 4 KiB of ANSI PTY output to trigger ring eviction while updating vt100 screen!
+        for i in 0..100 {
+            actor1
+                .emit_pty_bytes(
+                    1,
+                    Bytes::from(format!("\x1b[32mCompiling crate_{i:02}...\x1b[0m\r\n")),
+                )
+                .await
+                .unwrap();
+        }
+        actor1
+            .emit_pty_bytes(1, Bytes::from_static(b"BUILD_FINAL_BANNER_SUCCESS\r\n"))
+            .await
+            .unwrap();
+
+        // Late-attaching Desktop with cursor (0, 0) detects hot-ring eviction gap AND receives vt100 ANSI snapshot!
+        let snap = mgr
+            .attach_full(
+                &s1.session_id,
+                AttachCursor {
+                    last_ledger_seq: 0,
+                    last_stream_seq: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(snap.missed_ledger_events.len(), 1);
+        assert!(snap.hot_catch_up.evicted_gap);
+        let ansi_repaint = snap
+            .hot_catch_up
+            .vt_ansi_snapshot
+            .expect("vt100 ANSI snapshot must be provided on late attach");
+        let mut verify_vt = VtShadowScreen::new(24, 80);
+        verify_vt.feed_pty_bytes(&ansi_repaint);
+        assert!(verify_vt.plain_contents().contains("BUILD_FINAL_BANNER_SUCCESS"));
+
+        // Durable cross-session SessionMailbox roundtrip + ack
+        let mut rx_mail = mgr.mailbox().subscribe(&s2.session_id);
+        let sent = mgr
+            .mailbox()
+            .send(
+                s1.session_id.clone(),
+                s2.session_id.clone(),
+                MailboxKind::DelegateAsync,
+                "Audit Policy Module",
+                &json!({ "scope": "crates/nexus-policy" }),
+                1_700_000_123,
+            )
+            .await
+            .unwrap();
+
+        let live = rx_mail.recv().await.unwrap();
+        assert_eq!(live.message_id, sent.message_id);
+        mgr.storage().flush().await.unwrap();
+
+        let pending = mgr.mailbox().poll_pending(&s2.session_id).unwrap();
+        assert_eq!(pending.len(), 1);
+        mgr.mailbox().ack(&sent.message_id, 1_700_000_200).await.unwrap();
+        mgr.storage().flush().await.unwrap();
+        assert!(mgr.mailbox().poll_pending(&s2.session_id).unwrap().is_empty());
+    }
+}
