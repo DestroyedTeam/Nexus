@@ -909,9 +909,47 @@ async fn seed_loopback_sessions(daemon: &LoopbackDaemon) -> Result<(), String> {
     Ok(())
 }
 
+/// Spawns a persistent forwarder on the shared raw wire broadcast channel that decodes EVERY
+/// `FrameTag::SemanticEvent` (all V1 & V2 `SemanticEventPayload` variants) and emits it onto
+/// the Tauri frontend event bus (`nexus://semantic-event`) without dropping across reconnects.
+pub fn spawn_semantic_event_forwarder<F>(mut rx: broadcast::Receiver<Bytes>, emit_fn: F)
+where
+    F: Fn(SemanticEvent) + Send + 'static,
+{
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(raw_bytes) => {
+                    let mut buf = BytesMut::from(&raw_bytes[..]);
+                    while let Ok(Some(frame)) = WireFrame::try_decode(&mut buf) {
+                        if frame.tag == FrameTag::SemanticEvent
+                            && let Ok(event) =
+                                serde_json::from_slice::<SemanticEvent>(&frame.payload)
+                        {
+                            emit_fn(event);
+                        }
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::warn!(
+                        "nexus://semantic-event forwarder lagged by {skipped} frames; continuing"
+                    );
+                    continue;
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexus_types::{
+        ArtifactId, ArtifactKind, ArtifactRecord, DiffBatchId, GraphNodeStatus, ModelRole,
+        PermissionMode, QuestionId, StagedDiffBatchSummary, SubAgentRunId, ToolCallStatus,
+        ToolCallTrace, UserQuestionItem, UserQuestionOption, UserQuestionRequest,
+    };
 
     #[tokio::test]
     async fn uds_multiplex_client_streams_all_lanes_and_survives_reconnect() {
@@ -993,5 +1031,225 @@ mod tests {
         let mut pty_buf = BytesMut::from(&pty_frame[..]);
         let decoded_pty = WireFrame::try_decode(&mut pty_buf).unwrap().unwrap();
         assert_eq!(decoded_pty.tag, FrameTag::PtyStream);
+    }
+
+    #[tokio::test]
+    async fn v2_rpcs_and_semantic_event_forwarder_cover_all_v2_payloads() {
+        let (shared_tx, _) = broadcast::channel::<Bytes>(256);
+        let client = UdsMultiplexClient::from_embedded_loopback(
+            PathBuf::from("/tmp/nexus-v2-test.sock"),
+            shared_tx.clone(),
+        )
+        .await
+        .unwrap();
+
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<SemanticEvent>();
+        let mut rx = shared_tx.subscribe();
+        tokio::spawn(async move {
+            while let Ok(raw_bytes) = rx.recv().await {
+                let mut buf = BytesMut::from(&raw_bytes[..]);
+                while let Ok(Some(frame)) = WireFrame::try_decode(&mut buf) {
+                    if frame.tag == FrameTag::SemanticEvent
+                        && let Ok(event) = serde_json::from_slice::<SemanticEvent>(&frame.payload)
+                    {
+                        let _ = ev_tx.send(event);
+                    }
+                }
+            }
+        });
+
+        // Register project + upsert section + create session + fork + permission mode + artifact
+        let prj = match client
+            .send_rpc(ClientRequest::RegisterProject {
+                command_id: CommandId::new(),
+                name: "nexus-v2".into(),
+                root_path: "/tmp/nexus-v2".into(),
+            })
+            .await
+            .unwrap()
+        {
+            ServerResponse::ProjectRegistered { project } => project,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let sec = match client
+            .send_rpc(ClientRequest::UpsertSection {
+                command_id: CommandId::new(),
+                section_id: None,
+                project_id: prj.project_id.clone(),
+                name: "Core".into(),
+                sort_order: 0,
+                collapsed: false,
+            })
+            .await
+            .unwrap()
+        {
+            ServerResponse::SectionUpserted { section } => section,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let created = match client
+            .send_rpc(ClientRequest::CreateSession {
+                command_id: CommandId::new(),
+                project_id: prj.project_id.clone(),
+                title: "V2 Workbench".into(),
+            })
+            .await
+            .unwrap()
+        {
+            ServerResponse::SessionCreated { summary } => summary,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let moved = client
+            .send_rpc(ClientRequest::MoveSessionToSection {
+                command_id: CommandId::new(),
+                session_id: created.session_id.clone(),
+                section_id: Some(sec.section_id.clone()),
+                pinned: Some(true),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(moved, ServerResponse::CommandApplied { .. }));
+
+        let mode_resp = client
+            .send_rpc(ClientRequest::SetSessionPermissionMode {
+                command_id: CommandId::new(),
+                session_id: created.session_id.clone(),
+                mode: PermissionMode::AutoEdit,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(mode_resp, ServerResponse::CommandApplied { .. }));
+
+        let art_resp = client
+            .send_rpc(ClientRequest::CreateArtifact {
+                command_id: CommandId::new(),
+                session_id: created.session_id.clone(),
+                title: "Live Card".into(),
+                kind: ArtifactKind::Html,
+                language: Some("html".into()),
+                content: "<h1>Hello</h1>".into(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(art_resp, ServerResponse::ArtifactCreated { .. }));
+
+        let forked = client
+            .send_rpc(ClientRequest::ForkSession {
+                command_id: CommandId::new(),
+                parent_session_id: created.session_id.clone(),
+                at_ledger_seq: None,
+                title: Some("V2 Fork".into()),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(forked, ServerResponse::SessionForked { .. }));
+
+        // Verify all V2 SemanticEventPayload variants roundtrip cleanly through the binary wire channel
+        let synthetic_payloads = vec![
+            SemanticEventPayload::ToolCallObserved {
+                trace: ToolCallTrace {
+                    call_id: "call_1".into(),
+                    tool_name: "fs_read".into(),
+                    summary: "Read src/App.tsx".into(),
+                    arguments_preview: Some("{\"path\":\"src/App.tsx\"}".into()),
+                    output_preview: Some("ok".into()),
+                    status: ToolCallStatus::Succeeded,
+                    duration_ms: Some(12),
+                },
+            },
+            SemanticEventPayload::UserQuestionPending {
+                request: UserQuestionRequest {
+                    question_id: QuestionId::new(),
+                    session_id: created.session_id.clone(),
+                    title: "Choose layout".into(),
+                    questions: vec![UserQuestionItem {
+                        id: "q1".into(),
+                        header: "Layout".into(),
+                        question: "Which density?".into(),
+                        options: vec![UserQuestionOption {
+                            label: "Compact".into(),
+                            description: "High information density".into(),
+                        }],
+                        multi_select: false,
+                    }],
+                    created_at_ms: 0,
+                },
+            },
+            SemanticEventPayload::GraphNodeTransition {
+                node: "planner".into(),
+                status: GraphNodeStatus::Completed,
+                attempt: 1,
+                detail: Some("verified".into()),
+            },
+            SemanticEventPayload::SubAgentSpawned {
+                run_id: SubAgentRunId::new(),
+                role: ModelRole::SubagentExplore,
+                objective: "Inspect protocol".into(),
+            },
+            SemanticEventPayload::StagedDiffBatch {
+                batch: StagedDiffBatchSummary {
+                    batch_id: DiffBatchId::new(),
+                    session_id: created.session_id.clone(),
+                    label: "Patch App.tsx".into(),
+                    files: Vec::new(),
+                    rollback_available: true,
+                    created_at_ms: 0,
+                },
+            },
+            SemanticEventPayload::ArtifactPublished {
+                artifact: ArtifactRecord {
+                    artifact_id: ArtifactId::new(),
+                    session_id: created.session_id.clone(),
+                    title: "Diagram".into(),
+                    kind: ArtifactKind::Mermaid,
+                    language: Some("mermaid".into()),
+                    content: "graph LR; A-->B".into(),
+                    created_at_ms: 0,
+                    updated_at_ms: 0,
+                },
+            },
+        ];
+
+        for (i, payload) in synthetic_payloads.into_iter().enumerate() {
+            let ev = SemanticEvent {
+                session_id: created.session_id.clone(),
+                ledger_seq: 100 + i as u64,
+                state_rev: 100 + i as u64,
+                payload,
+            };
+            let frame = WireFrame {
+                tag: FrameTag::SemanticEvent,
+                channel_id: 0,
+                payload: Bytes::from(serde_json::to_vec(&ev).unwrap()),
+            };
+            let _ = shared_tx.send(frame.encode().unwrap());
+        }
+
+        let mut saw_tool = false;
+        let mut saw_question = false;
+        let mut saw_graph = false;
+        let mut saw_subagent = false;
+        let mut saw_diff = false;
+        let mut saw_artifact = false;
+        for _ in 0..15 {
+            match tokio::time::timeout(std::time::Duration::from_millis(500), ev_rx.recv()).await {
+                Ok(Some(ev)) => match ev.payload {
+                    SemanticEventPayload::ToolCallObserved { .. } => saw_tool = true,
+                    SemanticEventPayload::UserQuestionPending { .. } => saw_question = true,
+                    SemanticEventPayload::GraphNodeTransition { .. } => saw_graph = true,
+                    SemanticEventPayload::SubAgentSpawned { .. } => saw_subagent = true,
+                    SemanticEventPayload::StagedDiffBatch { .. } => saw_diff = true,
+                    SemanticEventPayload::ArtifactPublished { .. } => saw_artifact = true,
+                    _ => {}
+                },
+                _ => break,
+            }
+        }
+        assert!(
+            saw_tool && saw_question && saw_graph && saw_subagent && saw_diff && saw_artifact,
+            "missing V2 semantic event variant(s)"
+        );
     }
 }

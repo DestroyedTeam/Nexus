@@ -1,7 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
+  Blocks,
+  Database,
   FileDiff,
+  Globe,
   Languages,
+  Layers,
   MessageSquare,
   Monitor,
   MonitorSmartphone,
@@ -27,6 +32,8 @@ export interface CommandPaletteProps {
   onCreateSession: () => void;
   onSelectSession: (sessionId: string) => void;
   onOpenSettings: () => void;
+  onOpenMarketplace: () => void;
+  onOpenRag: () => void;
   onOpenInspector: (tab: InspectorTab) => void;
   onToggleLocale: () => void;
   onSelectTheme: (mode: ThemePreference) => void;
@@ -48,6 +55,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onCreateSession,
   onSelectSession,
   onOpenSettings,
+  onOpenMarketplace,
+  onOpenRag,
   onOpenInspector,
   onToggleLocale,
   onSelectTheme,
@@ -69,63 +78,98 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: "new-thread",
         group: "actions",
         label: dict.palette.actionNewThread,
-        icon: <Plus size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />,
+        icon: <Plus size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: onCreateSession,
       },
       {
         id: "open-settings",
         group: "actions",
         label: dict.palette.actionOpenSettings,
-        icon: <Settings size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />,
+        icon: <Settings size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: onOpenSettings,
+      },
+      {
+        id: "open-marketplace",
+        group: "actions",
+        label: dict.palette.actionOpenMarketplace,
+        icon: <Blocks size={14} strokeWidth={1.75} aria-hidden="true" />,
+        run: onOpenMarketplace,
+      },
+      {
+        id: "open-rag",
+        group: "actions",
+        label: dict.palette.actionOpenRag,
+        icon: <Database size={14} strokeWidth={1.75} aria-hidden="true" />,
+        run: onOpenRag,
+      },
+      {
+        id: "open-artifacts",
+        group: "actions",
+        label: dict.palette.actionToggleArtifacts,
+        icon: <Layers size={14} strokeWidth={1.75} aria-hidden="true" />,
+        run: () => onOpenInspector("artifacts"),
+      },
+      {
+        id: "open-preview",
+        group: "actions",
+        label: dict.palette.actionTogglePreview,
+        icon: <Globe size={14} strokeWidth={1.75} aria-hidden="true" />,
+        run: () => onOpenInspector("preview"),
       },
       {
         id: "open-diff",
         group: "actions",
         label: dict.palette.actionToggleDiff,
-        icon: <FileDiff size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />,
+        icon: <FileDiff size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: () => onOpenInspector("diff"),
       },
       {
         id: "open-terminal",
         group: "actions",
         label: dict.palette.actionToggleTerminal,
-        icon: <TerminalSquare size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />,
+        icon: <TerminalSquare size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: () => onOpenInspector("terminal"),
       },
       {
         id: "open-rwi",
         group: "actions",
         label: dict.palette.actionToggleRwi,
-        icon: <MonitorSmartphone size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />,
+        icon: <MonitorSmartphone size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: () => onOpenInspector("rwi"),
+      },
+      {
+        id: "open-trace",
+        group: "actions",
+        label: dict.palette.actionToggleTrace,
+        icon: <Activity size={14} strokeWidth={1.75} aria-hidden="true" />,
+        run: () => onOpenInspector("trace"),
       },
       {
         id: "theme-auto",
         group: "appearance",
         label: dict.palette.actionThemeAuto,
-        icon: <Monitor size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />,
+        icon: <Monitor size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: () => onSelectTheme("auto"),
       },
       {
         id: "theme-dark",
         group: "appearance",
         label: dict.palette.actionThemeDark,
-        icon: <Moon size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />,
+        icon: <Moon size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: () => onSelectTheme("dark"),
       },
       {
         id: "theme-light",
         group: "appearance",
         label: dict.palette.actionThemeLight,
-        icon: <Sun size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />,
+        icon: <Sun size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: () => onSelectTheme("light"),
       },
       {
         id: "toggle-locale",
         group: "appearance",
         label: dict.palette.actionSwitchLanguage,
-        icon: <Languages size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />,
+        icon: <Languages size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: onToggleLocale,
       },
     ];
@@ -135,7 +179,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: `thread-${s.session_id.toLowerCase().replace(/[^a-z0-9-]/g, "-")}`,
         group: "threads",
         label: s.title,
-        icon: <MessageSquare size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />,
+        icon: <MessageSquare size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: () => onSelectSession(s.session_id),
       });
     }
@@ -149,6 +193,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     query,
     onCreateSession,
     onOpenSettings,
+    onOpenMarketplace,
+    onOpenRag,
     onOpenInspector,
     onSelectTheme,
     onToggleLocale,
@@ -172,7 +218,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         {...axProps("nx-palette-dialog-main", dict.palette.dialogAria)}
       >
         <div className="nx-palette-input-row">
-          <Search size={15} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+          <Search size={15} strokeWidth={1.75} aria-hidden="true" />
           <input
             ref={inputRef}
             type="search"
@@ -184,9 +230,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             onCompositionUpdate={ime.onCompositionUpdate}
             onCompositionEnd={ime.onCompositionEnd}
             onKeyDown={(e) => {
-              if (ime.shouldSuppressKeyDown(e)) {
-                return;
-              }
+              if (ime.shouldSuppressKeyDown(e)) return;
               if (e.key === "Escape") {
                 e.preventDefault();
                 onClose();

@@ -1,10 +1,14 @@
 import React from "react";
 import {
+  Activity,
   FileDiff,
   GitBranch,
+  Globe,
+  Layers,
   MonitorSmartphone,
   OctagonX,
-  PanelLeft,
+  PanelLeftOpen,
+  PanelRight,
   ShieldAlert,
   TerminalSquare,
 } from "lucide-react";
@@ -12,7 +16,7 @@ import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
 import type { ComputerUseSubstrateStatus } from "../lib/wireProtocol";
 
-export type InspectorTab = "diff" | "terminal" | "rwi";
+export type InspectorTab = "artifacts" | "preview" | "diff" | "terminal" | "rwi" | "trace";
 
 export interface TopHeaderBarProps {
   dict: Dictionary;
@@ -25,7 +29,9 @@ export interface TopHeaderBarProps {
   inspectorOpen: boolean;
   inspectorTab: InspectorTab;
   diffCount: number;
+  artifactCount: number;
   onToggleSidebar: () => void;
+  onToggleInspector: () => void;
   onEmergencyStopRwi: () => void;
   onOpenPendingApproval: () => void;
   onToggleInspectorTab: (tab: InspectorTab) => void;
@@ -42,7 +48,9 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
   inspectorOpen,
   inspectorTab,
   diffCount,
+  artifactCount,
   onToggleSidebar,
+  onToggleInspector,
   onEmergencyStopRwi,
   onOpenPendingApproval,
   onToggleInspectorTab,
@@ -58,31 +66,29 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
       {...axProps("nx-topbar-banner-main", dict.topbar.bannerAria)}
     >
       <div className="nx-topbar-left" data-tauri-drag-region>
-        <button
-          type="button"
-          className="nx-topbar-icon-btn"
-          onClick={onToggleSidebar}
-          title={sidebarCollapsed ? dict.sidebar.expandAria : dict.sidebar.collapseAria}
-          {...axProps(
-            "nx-topbar-btn-toggle-sidebar",
-            sidebarCollapsed ? dict.sidebar.expandAria : dict.sidebar.collapseAria
-          )}
-        >
-          <PanelLeft size={16} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-        </button>
+        {sidebarCollapsed && (
+          <button
+            type="button"
+            className="nx-topbar-icon-btn"
+            onClick={onToggleSidebar}
+            title={dict.sidebar.expandAria}
+            {...axProps("nx-topbar-btn-toggle-sidebar", dict.sidebar.expandAria)}
+          >
+            <PanelLeftOpen size={15} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+          </button>
+        )}
 
         <h1 className="nx-topbar-title" data-tauri-drag-region>
           {sessionTitle || dict.topbar.untitledThread}
         </h1>
 
         <span className="nx-branch-badge" data-tauri-drag-region>
-          <GitBranch size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+          <GitBranch size={11} strokeWidth={1.75} aria-hidden="true" focusable="false" />
           <span>{branchLabel}</span>
         </span>
       </div>
 
       <div className="nx-topbar-right">
-        {/* Ambient HUD RWI Pill — shown ONLY when RWI mode is enabled or leases are active */}
         {showAmbientRwiHud && (
           <div
             role="status"
@@ -107,7 +113,6 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
           </div>
         )}
 
-        {/* Pending L1 Approval pill — shown ONLY when approvals are awaiting human confirmation */}
         {pendingApprovalCount > 0 && (
           <button
             type="button"
@@ -118,12 +123,39 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
               dict.topbar.pendingApprovalAria(pendingApprovalCount)
             )}
           >
-            <ShieldAlert size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+            <ShieldAlert size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
             <span>{dict.topbar.pendingApprovalBadge(pendingApprovalCount)}</span>
           </button>
         )}
 
         <div className="nx-topbar-drawer-toggles">
+          <button
+            type="button"
+            aria-pressed={inspectorOpen && inspectorTab === "artifacts"}
+            className={`nx-topbar-toggle-btn ${
+              inspectorOpen && inspectorTab === "artifacts" ? "is-active" : ""
+            }`}
+            onClick={() => onToggleInspectorTab("artifacts")}
+            {...axProps("nx-topbar-btn-inspector-artifacts", dict.inspector.tabArtifacts)}
+          >
+            <Layers size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+            <span>{dict.topbar.toggleArtifacts}</span>
+            {artifactCount > 0 && <span className="nx-count-badge">{artifactCount}</span>}
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={inspectorOpen && inspectorTab === "preview"}
+            className={`nx-topbar-toggle-btn ${
+              inspectorOpen && inspectorTab === "preview" ? "is-active" : ""
+            }`}
+            onClick={() => onToggleInspectorTab("preview")}
+            {...axProps("nx-topbar-btn-inspector-preview", dict.inspector.tabPreview)}
+          >
+            <Globe size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+            <span>{dict.topbar.togglePreview}</span>
+          </button>
+
           <button
             type="button"
             aria-pressed={inspectorOpen && inspectorTab === "diff"}
@@ -133,7 +165,7 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
             onClick={() => onToggleInspectorTab("diff")}
             {...axProps("nx-topbar-btn-inspector-diff", dict.topbar.toggleDiffAria)}
           >
-            <FileDiff size={15} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+            <FileDiff size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
             <span>{dict.topbar.toggleDiff}</span>
             {diffCount > 0 && <span className="nx-count-badge">{diffCount}</span>}
           </button>
@@ -147,7 +179,7 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
             onClick={() => onToggleInspectorTab("terminal")}
             {...axProps("nx-topbar-btn-inspector-terminal", dict.topbar.toggleTerminalAria)}
           >
-            <TerminalSquare size={15} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+            <TerminalSquare size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
             <span>{dict.topbar.toggleTerminal}</span>
           </button>
 
@@ -160,8 +192,31 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
             onClick={() => onToggleInspectorTab("rwi")}
             {...axProps("nx-topbar-btn-inspector-rwi", dict.topbar.toggleRwiAria)}
           >
-            <MonitorSmartphone size={15} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+            <MonitorSmartphone size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
             <span>{dict.topbar.toggleRwi}</span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={inspectorOpen && inspectorTab === "trace"}
+            className={`nx-topbar-toggle-btn ${
+              inspectorOpen && inspectorTab === "trace" ? "is-active" : ""
+            }`}
+            onClick={() => onToggleInspectorTab("trace")}
+            {...axProps("nx-topbar-btn-inspector-trace", dict.inspector.tabTrace)}
+          >
+            <Activity size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+            <span>{dict.topbar.toggleTrace}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`nx-topbar-icon-btn ${inspectorOpen ? "is-active" : ""}`}
+            title={`${dict.topbar.toggleInspectorAria} (⌘J)`}
+            onClick={onToggleInspector}
+            {...axProps("nx-topbar-btn-toggle-inspector", dict.topbar.toggleInspectorAria)}
+          >
+            <PanelRight size={15} strokeWidth={1.75} aria-hidden="true" focusable="false" />
           </button>
         </div>
       </div>

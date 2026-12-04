@@ -1,8 +1,11 @@
 /**
- * Complete bilingual (`zh-CN` / `en-US`) internationalization catalog for Nexus macOS Desktop.
- * Default locale is `zh-CN`; persists in `localStorage` for zero-flash mount and syncs
- * bidirectionally with `nexusd` `ui.language`.
+ * Complete bilingual (`zh-CN` default / `en-US`) internationalization catalog for
+ * Nexus macOS Desktop Workbench (V2-C2).
+ *
+ * HARD RED LINE: ZERO Antigravity model IDs anywhere in this file or bundle.
  */
+
+import type { ArtifactKind, ModelRole, PermissionDecision, PermissionMode } from "./wireProtocol";
 
 export type Locale = "zh-CN" | "en-US";
 
@@ -34,8 +37,7 @@ export function readInitialLocale(): Locale {
 
 export interface StarterPromptItem {
   id: string;
-  title: string;
-  description: string;
+  label: string;
   prompt: string;
   enableRwi?: boolean;
 }
@@ -64,17 +66,40 @@ export interface Dictionary {
     toggleShort: string;
     toggleAria: string;
   };
+  permissions: Record<
+    PermissionMode,
+    { short: string; label: string; desc: string }
+  >;
+  permissionDecisions: Record<PermissionDecision, string>;
   sidebar: {
     regionAria: string;
     newThread: string;
     newThreadAria: string;
-    searchButton: string;
-    searchButtonAria: string;
-    threadsHeading: string;
+    searchPlaceholder: string;
+    searchInputAria: string;
+    searchToggleAria: string;
+    clearSearchAria: string;
+    projectsHeading: string;
+    pinnedSection: string;
+    ungroupedSection: string;
+    addSectionBtn: string;
+    addSectionPlaceholder: string;
+    addSectionConfirm: string;
+    addProjectBtn: string;
     threadsTreeAria: string;
     emptyTitle: string;
     emptySubtitle: string;
+    noMatches: string;
     forkThreadAria: string;
+    pinThread: string;
+    unpinThread: string;
+    moveToSection: string;
+    removeFromSection: string;
+    subagentsBadge: (count: number) => string;
+    marketplace: string;
+    marketplaceAria: string;
+    rag: string;
+    ragAria: string;
     settings: string;
     settingsAria: string;
     connectedLive: string;
@@ -94,12 +119,16 @@ export interface Dictionary {
     rwiEmergencyStopAria: string;
     pendingApprovalBadge: (count: number) => string;
     pendingApprovalAria: (count: number) => string;
+    toggleInspectorAria: string;
+    toggleArtifacts: string;
+    togglePreview: string;
     toggleDiff: string;
     toggleDiffAria: string;
     toggleTerminal: string;
     toggleTerminalAria: string;
     toggleRwi: string;
     toggleRwiAria: string;
+    toggleTrace: string;
   };
   canvas: {
     regionAria: string;
@@ -114,9 +143,32 @@ export interface Dictionary {
     streamingStatus: string;
     copyCode: string;
     copiedCode: string;
+    actionCopy: string;
+    actionCopied: string;
+    actionForkHere: string;
+    actionSaveArtifact: string;
+    actionCliRelay: string;
+    toolChainLabel: (count: number) => string;
+    toolStatusLabels: Record<"pending" | "running" | "succeeded" | "failed" | "denied", string>;
+    toolArgsLabel: string;
+    toolOutputLabel: string;
+    diffCardTitle: string;
+    diffViewInInspector: string;
+    diffRollbackBtn: string;
+    diffRolledBack: string;
+    questionBadge: string;
+    questionOtherPlaceholder: string;
+    questionSubmitBtn: string;
+    questionAnsweredLabel: string;
     composerPlaceholder: string;
     composerAria: string;
+    attachFileAria: string;
+    insertSkillAria: string;
+    filePopoverTitle: string;
+    skillPopoverTitle: string;
+    noFileMatches: string;
     modelSelectAria: string;
+    permissionModeAria: string;
     rwiToggleLabel: string;
     rwiToggleAria: string;
     rwiReadyTooltip: string;
@@ -127,11 +179,41 @@ export interface Dictionary {
     regionAria: string;
     tablistAria: string;
     closeAria: string;
+    tabArtifacts: string;
+    tabPreview: string;
     tabDiff: string;
     tabTerminal: string;
     tabRwi: string;
+    tabTrace: string;
+    artifactsNewBtn: string;
+    artifactsEmptyTitle: string;
+    artifactsEmptySub: string;
+    artifactsTitlePlaceholder: string;
+    artifactsContentPlaceholder: string;
+    artifactsCreateConfirm: string;
+    artifactsCancel: string;
+    artifactsCopy: string;
+    artifactsExport: string;
+    artifactsPreviewToggle: string;
+    artifactsSourceToggle: string;
+    artifactsOpenInPreview: string;
+    artifactKinds: Record<ArtifactKind, string>;
+    previewUrlPlaceholder: string;
+    previewUrlAria: string;
+    previewBackAria: string;
+    previewForwardAria: string;
+    previewReloadAria: string;
+    previewExternalAria: string;
+    previewViewportDesktop: string;
+    previewViewportTablet: string;
+    previewViewportMobile: string;
+    previewGoBtn: string;
+    previewArtifactBadge: string;
     diffEmptyTitle: string;
     diffEmptySubtitle: string;
+    diffRollbackBatchBtn: string;
+    diffRollbackBatchAria: string;
+    diffRolledBackBadge: string;
     diffAccept: string;
     diffReject: string;
     diffPending: string;
@@ -162,31 +244,92 @@ export interface Dictionary {
     rwiEmergencyStopBtn: string;
     rwiEmergencyStopAria: string;
     rwiPolicyNote: string;
+    traceGraphHeading: string;
+    traceGraphEmpty: string;
+    traceSubagentsHeading: string;
+    traceSubagentsEmpty: string;
+    traceHealthHeading: string;
+    traceHealthRefresh: string;
+    traceHealthEmpty: string;
+    traceTotalCost: string;
+    traceColModel: string;
+    traceColStatus: string;
+    traceColFailures: string;
+    traceColTokens: string;
+    traceHealthy: string;
+    traceCooldown: string;
+    traceDegraded: string;
+  };
+  marketplace: {
+    dialogAria: string;
+    title: string;
+    subtitle: string;
+    searchPlaceholder: string;
+    searchAria: string;
+    pluginsHeading: string;
+    pluginsEmpty: string;
+    mcpHeading: string;
+    enabledBadge: string;
+    disabledBadge: string;
+    enableBtn: string;
+    disableBtn: string;
+    toolsCount: (count: number) => string;
+    closeAria: string;
+  };
+  rag: {
+    dialogAria: string;
+    title: string;
+    subtitle: string;
+    statsDocs: string;
+    statsChunks: string;
+    statsProvider: string;
+    statsDims: string;
+    indexHeading: string;
+    indexPlaceholder: string;
+    indexBtn: string;
+    indexingBtn: string;
+    queryHeading: string;
+    queryPlaceholder: string;
+    queryBtn: string;
+    queryEmpty: string;
+    scoreBadge: string;
+    bm25Badge: string;
+    vectorBadge: string;
+    rerankBadge: string;
+    closeAria: string;
   };
   settings: {
     dialogAria: string;
     title: string;
     closeAria: string;
     tablistAria: string;
-    tabGeneral: string;
+    tabAppearance: string;
     tabModels: string;
-    tabRwi: string;
-    tabSecurity: string;
-    tabMcp: string;
-    generalAppearanceHeading: string;
-    generalAppearanceSub: string;
-    generalLanguageHeading: string;
-    generalLanguageSub: string;
-    generalFontHeading: string;
-    generalFontSub: string;
-    generalHistoryHeading: string;
-    generalHistorySub: string;
-    generalHistoryEmpty: string;
-    generalRollback: string;
-    generalRollbackAria: (rev: number) => string;
-    generalCurrentRev: (rev: number) => string;
-    modelsPrimaryHeading: string;
-    modelsPrimarySub: string;
+    tabPermissions: string;
+    tabHistory: string;
+    appearancePresetHeading: string;
+    appearancePresetSub: string;
+    appearanceModeHeading: string;
+    appearanceModeSub: string;
+    appearanceLanguageHeading: string;
+    appearanceLanguageSub: string;
+    appearanceUiFontHeading: string;
+    appearanceMonoFontHeading: string;
+    appearanceFontSizeHeading: string;
+    appearanceDensityHeading: string;
+    densityComfortable: string;
+    densityCompact: string;
+    modelsMagpieUrlHeading: string;
+    modelsMagpieUrlSub: string;
+    modelsSaveUrlBtn: string;
+    modelsRolesHeading: string;
+    modelsRolesSub: string;
+    modelsResilienceHeading: string;
+    modelsResilienceSub: string;
+    modelsFallbackLabel: string;
+    modelsRetriesLabel: string;
+    modelsBreakerLabel: string;
+    modelsHealthHeading: string;
     modelsVaultHeading: string;
     modelsVaultSub: string;
     modelsConfigured: string;
@@ -197,10 +340,16 @@ export interface Dictionary {
     modelsSealingBtn: string;
     modelsSecretTooShort: string;
     modelsSealSuccess: (credId: string) => string;
-    rwiHeading: string;
-    rwiSub: string;
-    rwiRoutingCardTitle: string;
-    rwiRoutingCardBody: string;
+    permissionsDefaultHeading: string;
+    permissionsDefaultSub: string;
+    permissionsRulesHeading: string;
+    permissionsRulesSub: string;
+    permissionsToolPlaceholder: string;
+    permissionsArgPlaceholder: string;
+    permissionsNotePlaceholder: string;
+    permissionsAddRuleBtn: string;
+    permissionsDeleteRuleAria: string;
+    permissionsEmptyRules: string;
     securityTouchIdHeading: string;
     securityTouchIdSub: string;
     securityUnlocked: string;
@@ -221,12 +370,12 @@ export interface Dictionary {
       deny_unverified_mcp_exec: { title: string; desc: string };
       keychain_anti_rollback_guard: { title: string; desc: string };
     };
-    mcpServersHeading: string;
-    mcpServersSub: string;
-    mcpToolsSuffix: (count: number) => string;
-    mcpPluginsHeading: string;
-    mcpPluginsSub: string;
-    mcpPluginsEmpty: string;
+    historyHeading: string;
+    historySub: string;
+    historyEmpty: string;
+    historyRollback: string;
+    historyRollbackAria: (rev: number) => string;
+    historyCurrentRev: (rev: number) => string;
   };
   approval: {
     dialogAria: (title: string) => string;
@@ -250,9 +399,14 @@ export interface Dictionary {
     groupThreads: string;
     actionNewThread: string;
     actionOpenSettings: string;
+    actionOpenMarketplace: string;
+    actionOpenRag: string;
+    actionToggleArtifacts: string;
+    actionTogglePreview: string;
     actionToggleDiff: string;
     actionToggleTerminal: string;
     actionToggleRwi: string;
+    actionToggleTrace: string;
     actionSwitchLanguage: string;
     actionThemeAuto: string;
     actionThemeDark: string;
@@ -261,13 +415,22 @@ export interface Dictionary {
   toasts: {
     threadCreated: (title: string) => string;
     threadForked: (title: string) => string;
+    sectionCreated: (name: string) => string;
+    permissionModeUpdated: (modeLabel: string) => string;
+    questionSubmitted: string;
+    artifactSaved: (title: string) => string;
+    diffRolledBack: (count: number) => string;
+    cliRelayCopied: string;
     rwiStopped: (leases: number, ops: number) => string;
     configRolledBack: (rev: number) => string;
+    configSaved: (key: string) => string;
     modelUpdated: (model: string) => string;
     touchIdUnlocked: (method: string) => string;
     touchIdExpired: string;
     approvalResolved: (decision: string, rev: number) => string;
     approvalIdempotent: (by: string, rev: number) => string;
+    ragIndexed: (docs: number, chunks: number) => string;
+    pluginToggled: (id: string, enabled: boolean) => string;
   };
 }
 
@@ -281,8 +444,8 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       auto: "跟随系统",
       dark: "深色",
       light: "浅色",
-      autoDesc: "随 macOS 外观自动切换",
-      darkDesc: "低眩光深邃护眼模式",
+      autoDesc: "自动匹配 macOS 外观",
+      darkDesc: "低眩光深邃工程模式",
       lightDesc: "清晰通透日光模式",
       switchAria: "界面外观切换",
       autoAria: "外观设为跟随系统",
@@ -296,20 +459,49 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       toggleShort: "中 / EN",
       toggleAria: "切换界面显示语言",
     },
+    permissions: {
+      plan: { short: "Plan 只读", label: "Plan 只读规划", desc: "仅允许检索与分析，禁止文件写入或命令执行" },
+      ask: { short: "Ask 询问", label: "Ask 询问确认", desc: "修改文件、执行 Shell 与 RWI 前请求人工确认" },
+      auto_edit: { short: "Auto-Edit 自动改码", label: "Auto-Edit 自动改码", desc: "自动应用 2PC CAS 补丁，高危命令与 RWI 仍需确认" },
+      full_access: { short: "Full 全自动", label: "Full 沙箱全自动", desc: "在 L2 Seatbelt 与防自审批硬锁内全自动执行" },
+    },
+    permissionDecisions: {
+      allow: "允许 (Allow)",
+      ask: "询问 (Ask)",
+      deny: "拒绝 (Deny)",
+    },
     sidebar: {
-      regionAria: "会话与导航侧边栏",
+      regionAria: "项目与会话导航侧边栏",
       newThread: "新建会话",
       newThreadAria: "新建对话会话",
-      searchButton: "搜索会话与命令…",
-      searchButtonAria: "打开命令面板与搜索",
-      threadsHeading: "会话列表",
-      threadsTreeAria: "当前工作区会话列表",
+      searchPlaceholder: "搜索项目、分组或会话…",
+      searchInputAria: "搜索侧边栏项目与会话",
+      searchToggleAria: "聚焦侧边栏搜索框",
+      clearSearchAria: "清空搜索关键词",
+      projectsHeading: "工作区项目",
+      pinnedSection: "已置顶",
+      ungroupedSection: "会话",
+      addSectionBtn: "+ 新建分组",
+      addSectionPlaceholder: "输入分组名称后回车…",
+      addSectionConfirm: "创建分组",
+      addProjectBtn: "注册项目",
+      threadsTreeAria: "当前工作区层级会话树",
       emptyTitle: "暂无会话",
-      emptySubtitle: "点击上方“新建会话”或在右侧直接提问开始。",
+      emptySubtitle: "点击上方新建按钮，或在工作区直接输入任务开始。",
+      noMatches: "没有匹配的项目或会话",
       forkThreadAria: "分叉此会话",
+      pinThread: "置顶",
+      unpinThread: "取消置顶",
+      moveToSection: "移动到分组",
+      removeFromSection: "移出分组",
+      subagentsBadge: (count) => `${count} 子代理`,
+      marketplace: "扩展市场",
+      marketplaceAria: "打开扩展市场（Skills / Plugins / MCP）",
+      rag: "知识库 RAG",
+      ragAria: "打开本地混合检索引擎知识库",
       settings: "设置",
       settingsAria: "打开设置与安全中心",
-      connectedLive: "已连接 nexusd",
+      connectedLive: "nexusd 在线",
       connectedLoopback: "本地回环",
       collapseAria: "收起侧边栏",
       expandAria: "展开侧边栏",
@@ -326,81 +518,147 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       rwiEmergencyStopAria: "紧急停止 RWI 桌面操控并释放全部租约",
       pendingApprovalBadge: (count) => `待审批 (${count})`,
       pendingApprovalAria: (count) => `查看 ${count} 项待确认的敏感操作`,
+      toggleInspectorAria: "切换右侧工作台检查器",
+      toggleArtifacts: "制品",
+      togglePreview: "预览",
       toggleDiff: "变更",
-      toggleDiffAria: "展开或收起代码变更抽屉",
+      toggleDiffAria: "展开或收起变更与回滚面板",
       toggleTerminal: "终端",
-      toggleTerminalAria: "展开或收起终端抽屉",
-      toggleRwi: "电脑操控",
-      toggleRwiAria: "展开或收起 RWI 电脑操控检查器",
+      toggleTerminalAria: "展开或收起共享终端面板",
+      toggleRwi: "操控",
+      toggleRwiAria: "展开或收起 RWI 操控面板",
+      toggleTrace: "追踪",
     },
     canvas: {
       regionAria: "对话工作区",
       welcomeTitle: "有什么我可以帮你的？",
-      welcomeSubtitle: "由统一的 nexusd 引擎与 RWI 原生桌面操控底座驱动，安全、安静且可控。",
-      startersAria: "推荐起始任务",
+      welcomeSubtitle: "输入 @ 引用工作区文件，输入 / 调用技能与命令",
+      startersAria: "快速建议",
       starters: [
         {
           id: "review",
-          title: "代码审阅与重构",
-          description: "检查当前分支改动、识别边界缺陷并给出精准补丁建议",
+          label: "审阅当前分支改动与边界风险",
           prompt: "请审阅当前工作区的最近改动，指出潜在边界问题并给出最小化重构建议。",
         },
         {
           id: "cas",
-          title: "跨文件原子修改",
-          description: "基于 CAS 校验执行多文件协同改动并自动运行静态检查",
+          label: "规划多文件 2PC 原子重构",
           prompt: "请分析当前项目的模块依赖，规划一次多文件原子重构并列出待改动清单。",
         },
         {
           id: "rwi",
-          title: "RWI 原生桌面操控巡检",
-          description: "检查已配对设备与窗口目标，准备原生键鼠与悬浮反馈流程",
+          label: "通过 RWI 巡检桌面窗口目标",
           prompt: "请通过 RWI 检查当前可用的桌面窗口目标，并汇报设备连接与权限状态。",
           enableRwi: true,
         },
         {
           id: "tests",
-          title: "运行工作区测试",
-          description: "执行单元测试并定位失败用例与性能退化原因",
+          label: "运行测试并定位回归原因",
           prompt: "请运行工作区测试套件，总结通过情况并分析任何警告或失败项。",
         },
       ],
       userLabel: "你",
       assistantLabel: "Nexus",
-      reasoningDisclosure: "推理与工具调用",
-      reasoningStreaming: "正在思考与调用工具…",
+      reasoningDisclosure: "推理过程",
+      reasoningStreaming: "正在深度推理…",
       streamingStatus: "生成中…",
       copyCode: "复制",
       copiedCode: "已复制",
-      composerPlaceholder: "输入任务或问题…（Enter 发送，Shift+Enter 换行）",
+      actionCopy: "复制",
+      actionCopied: "已复制",
+      actionForkHere: "从此处分叉",
+      actionSaveArtifact: "保存为制品",
+      actionCliRelay: "CLI 接力命令",
+      toolChainLabel: (count) => `工具执行链（${count} 步）`,
+      toolStatusLabels: {
+        pending: "等待中",
+        running: "执行中",
+        succeeded: "已完成",
+        failed: "失败",
+        denied: "已拒绝",
+      },
+      toolArgsLabel: "调用参数",
+      toolOutputLabel: "执行输出",
+      diffCardTitle: "2PC 原子变更批次",
+      diffViewInInspector: "在右侧查看 Diff",
+      diffRollbackBtn: "回滚",
+      diffRolledBack: "已回滚",
+      questionBadge: "需要你的澄清决策",
+      questionOtherPlaceholder: "其他补充说明（可选）…",
+      questionSubmitBtn: "提交回答",
+      questionAnsweredLabel: "已提交回答",
+      composerPlaceholder: "输入任务或问题…（@ 引用文件，/ 调用技能，Enter 发送）",
       composerAria: "对话输入框",
+      attachFileAria: "插入 @工作区文件引用",
+      insertSkillAria: "插入 /技能或命令",
+      filePopoverTitle: "工作区文件（@file）",
+      skillPopoverTitle: "技能与斜杠命令（/skill）",
+      noFileMatches: "未匹配到工作区文件",
       modelSelectAria: "选择当前会话模型",
-      rwiToggleLabel: "RWI 电脑操控",
-      rwiToggleAria: "切换 RWI 电脑操控模式",
+      permissionModeAria: "切换当前会话权限模式",
+      rwiToggleLabel: "RWI",
+      rwiToggleAria: "切换 RWI 原生电脑操控模式",
       rwiReadyTooltip: "RWI 原生底座已就绪，将优先使用 RWI 操控桌面与窗口",
-      rwiStandbyTooltip: "启用后将在本轮对话中路由至 RWI 原生桌面操控底座",
+      rwiStandbyTooltip: "启用后将在本轮对话中优先路由至 RWI 原生桌面操控底座",
       sendAria: "发送消息",
     },
     inspector: {
-      regionAria: "右侧检查器抽屉",
-      tablistAria: "检查器视图切换",
-      closeAria: "关闭右侧抽屉",
-      tabDiff: "变更",
+      regionAria: "右侧工作台检查器",
+      tablistAria: "右侧检查器视图切换",
+      closeAria: "关闭右侧检查器",
+      tabArtifacts: "制品",
+      tabPreview: "内置预览",
+      tabDiff: "变更与回滚",
       tabTerminal: "终端",
-      tabRwi: "电脑操控",
-      diffEmptyTitle: "当前会话暂无待审文件变更",
-      diffEmptySubtitle: "当代理提出代码补丁或 2PC 暂存变更时，差异视图会在此呈现。",
+      tabRwi: "原生操控",
+      tabTrace: "图引擎与熔断",
+      artifactsNewBtn: "+ 新建制品",
+      artifactsEmptyTitle: "当前会话暂无制品",
+      artifactsEmptySub: "点击右上角“+ 新建制品”或将助手回复保存为 Markdown / HTML / Mermaid / 代码制品。",
+      artifactsTitlePlaceholder: "制品标题（例如：架构流程图）",
+      artifactsContentPlaceholder: "输入 Markdown、HTML、Mermaid 或代码内容…",
+      artifactsCreateConfirm: "保存制品",
+      artifactsCancel: "取消",
+      artifactsCopy: "复制内容",
+      artifactsExport: "导出文件",
+      artifactsPreviewToggle: "预览",
+      artifactsSourceToggle: "源码",
+      artifactsOpenInPreview: "在内置预览打开",
+      artifactKinds: {
+        markdown: "Markdown",
+        html: "HTML 实时页",
+        mermaid: "Mermaid 图表",
+        code: "代码片段",
+        image: "图像",
+        diff: "差异补丁",
+      },
+      previewUrlPlaceholder: "输入本地开发服务地址，例如 http://localhost:5173",
+      previewUrlAria: "内置预览地址栏",
+      previewBackAria: "后退",
+      previewForwardAria: "前进",
+      previewReloadAria: "重新加载预览",
+      previewExternalAria: "在外部浏览器打开",
+      previewViewportDesktop: "桌面",
+      previewViewportTablet: "平板 768",
+      previewViewportMobile: "手机 390",
+      previewGoBtn: "前往",
+      previewArtifactBadge: "HTML 制品实时沙箱",
+      diffEmptyTitle: "暂无 2PC 暂存变更批次",
+      diffEmptySubtitle: "当代理提交 2PC 原子代码修改后，统一 Diff 树与一键回滚按钮会在此显示。",
+      diffRollbackBatchBtn: "一键 2PC 回滚",
+      diffRollbackBatchAria: "一键回滚此 2PC 变更批次",
+      diffRolledBackBadge: "已完成 2PC 回滚",
       diffAccept: "接受",
       diffReject: "拒绝",
       diffPending: "待审",
       diffAccepted: "已接受",
       diffRejected: "已拒绝",
       terminalTitle: "共享终端",
-      terminalRunStatus: "检查状态",
+      terminalRunStatus: "状态",
       terminalClear: "清空",
       terminalInputAria: "共享终端输入区",
       rwiHeaderTitle: "RWI 原生桌面操控底座",
-      rwiRefresh: "刷新状态",
+      rwiRefresh: "刷新",
       rwiRefreshAria: "刷新 RWI 运行状态",
       rwiStatusBinary: "rwi-mcp 侧车",
       rwiStatusAgent: "RWI Agent 服务",
@@ -420,57 +678,124 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       rwiEmergencyStopBtn: "紧急停止并释放租约",
       rwiEmergencyStopAria: "立即停止所有 RWI 操控并释放租约",
       rwiPolicyNote: "RWI 为默认首选桌面操控底座（优先于 osascript / cliclick），L2 防自审批锁保护 Nexus 弹窗与钥匙串。",
+      traceGraphHeading: "StateGraph 节点执行时间线",
+      traceGraphEmpty: "暂无状态图节点跃迁记录。",
+      traceSubagentsHeading: "SubAgent 并行运行记录",
+      traceSubagentsEmpty: "暂无子代理运行记录。",
+      traceHealthHeading: "Provider 健康度、熔断冷却与成本",
+      traceHealthRefresh: "刷新健康度",
+      traceHealthEmpty: "暂无 Provider 健康度快照。",
+      traceTotalCost: "累计估算成本",
+      traceColModel: "模型 / 角色",
+      traceColStatus: "状态",
+      traceColFailures: "连败 / 冷却",
+      traceColTokens: "Token (入/出)",
+      traceHealthy: "健康",
+      traceCooldown: "冷却中",
+      traceDegraded: "异常",
+    },
+    marketplace: {
+      dialogAria: "扩展市场与 MCP 管理",
+      title: "扩展市场",
+      subtitle: "发现并启停本地 Skills / Plugins（~/.claude · ~/.codex · ~/.agents · .claude-plugin）与内置 MCP 服务。",
+      searchPlaceholder: "搜索技能、插件或 MCP 服务…",
+      searchAria: "搜索扩展市场",
+      pluginsHeading: "Skills 与插件目录",
+      pluginsEmpty: "未找到匹配的插件或技能包。",
+      mcpHeading: "内置与外部 MCP 服务",
+      enabledBadge: "已启用",
+      disabledBadge: "已停用",
+      enableBtn: "启用",
+      disableBtn: "停用",
+      toolsCount: (count) => `${count} 个工具`,
+      closeAria: "关闭扩展市场",
+    },
+    rag: {
+      dialogAria: "本地知识库混合检索 RAG",
+      title: "知识库 RAG",
+      subtitle: "索引本地代码库与文档目录，测试 BM25 + 向量 RRF + Reranker 混合召回与得分拆解。",
+      statsDocs: "已索引文档",
+      statsChunks: "语义切片数",
+      statsProvider: "向量化引擎",
+      statsDims: "向量维度",
+      indexHeading: "添加并索引本地路径",
+      indexPlaceholder: "输入目录或文件路径，多个路径以逗号分隔（如 docs, crates/nexus-protocol）",
+      indexBtn: "开始索引",
+      indexingBtn: "索引中…",
+      queryHeading: "混合检索实时测试",
+      queryPlaceholder: "输入查询语句测试 BM25 + Vector + Rerank 召回效果…",
+      queryBtn: "执行检索",
+      queryEmpty: "输入关键词点击“执行检索”查看带得分拆解的召回片段。",
+      scoreBadge: "综合得分",
+      bm25Badge: "BM25",
+      vectorBadge: "向量",
+      rerankBadge: "精排",
+      closeAria: "关闭知识库视图",
     },
     settings: {
       dialogAria: "设置与安全中心",
       title: "设置",
       closeAria: "关闭设置窗口",
       tablistAria: "设置分类导航",
-      tabGeneral: "通用与外观",
-      tabModels: "模型与凭据",
-      tabRwi: "电脑操控",
-      tabSecurity: "安全基线",
-      tabMcp: "MCP 与插件",
-      generalAppearanceHeading: "界面外观",
-      generalAppearanceSub: "自动同步至 macOS 原生窗口外观与 nexusd 共享配置（ui.theme）。",
-      generalLanguageHeading: "显示语言",
-      generalLanguageSub: "实时切换桌面端与 nexusd 共享语言偏好（ui.language）。",
-      generalFontHeading: "正文字号",
-      generalFontSub: "调整对话内容与代码区域的阅读字号。",
-      generalHistoryHeading: "配置版本历史（支持一键回滚）",
-      generalHistorySub: "每次安全配置变更均记录在 nexus-vault 中，可随时恢复至历史版本。",
-      generalHistoryEmpty: "暂无历史变更记录。",
-      generalRollback: "回滚到此版本",
-      generalRollbackAria: (rev) => `将配置回滚至版本 #${rev}`,
-      generalCurrentRev: (rev) => `当前版本 #${rev}`,
-      modelsPrimaryHeading: "主会话默认模型",
-      modelsPrimarySub: "同步写入 nexusd 路由配置（routing.session_primary）。",
+      tabAppearance: "外观与字体",
+      tabModels: "模型与韧性",
+      tabPermissions: "权限与安全",
+      tabHistory: "配置历史与回滚",
+      appearancePresetHeading: "视觉主题预设",
+      appearancePresetSub: "5 套精选桌面主题预设，写入共享配置 ui.theme_preset。",
+      appearanceModeHeading: "明暗外观模式",
+      appearanceModeSub: "实时同步至 macOS 原生窗口（NSWindow）与系统深浅切换（ui.theme）。",
+      appearanceLanguageHeading: "界面语言",
+      appearanceLanguageSub: "全界面实时切换简体中文与 English（ui.language）。",
+      appearanceUiFontHeading: "界面正文字体",
+      appearanceMonoFontHeading: "代码等宽字体",
+      appearanceFontSizeHeading: "阅读字号（12–20px）",
+      appearanceDensityHeading: "排版密度",
+      densityComfortable: "舒适",
+      densityCompact: "紧凑",
+      modelsMagpieUrlHeading: "Magpie 网关地址",
+      modelsMagpieUrlSub: "配置本地或私有 Magpie OpenAI 兼容网关端点（providers.magpie.base_url）。",
+      modelsSaveUrlBtn: "保存网关地址",
+      modelsRolesHeading: "5 角色模型路由池",
+      modelsRolesSub: "仅暴露合规 Magpie / OpenAI / Anthropic / DeepSeek / Ollama / MLX 模型，严禁任何 Antigravity 模型。",
+      modelsResilienceHeading: "容错降级与熔断策略",
+      modelsResilienceSub: "配置 429/5xx 故障回退链、最大重试次数与连续失败熔断阈值。",
+      modelsFallbackLabel: "故障回退链（逗号分隔）",
+      modelsRetriesLabel: "最大指数退避重试次数 (0–8)",
+      modelsBreakerLabel: "熔断连续失败阈值 (1–10)",
+      modelsHealthHeading: "Provider 实时健康状态",
       modelsVaultHeading: "只写加密凭据保险箱",
       modelsVaultSub: "密钥经 XChaCha20-Poly1305 独立信封封装写入 vault.nxcfg，永不回显明文。",
       modelsConfigured: "已封存",
       modelsNotConfigured: "未配置",
       modelsFingerprint: "指纹",
-      modelsInputPlaceholder: "粘贴新密钥（提交后立即清空）",
+      modelsInputPlaceholder: "粘贴新密钥（封存后立即清空）",
       modelsSealBtn: "封存密钥",
       modelsSealingBtn: "封存中…",
       modelsSecretTooShort: "密钥长度至少需要 6 个字符。",
       modelsSealSuccess: (credId) => `已将 ${credId} 写入加密凭据库并抹除明文。`,
-      rwiHeading: "RWI 原生电脑操控",
-      rwiSub: "查看 RWI 侧车状态、跨设备配对目标与默认路由策略。",
-      rwiRoutingCardTitle: "默认首选路由策略",
-      rwiRoutingCardBody: "涉及窗口发现、屏幕观察、原生点击输入或悬浮窗预览时，优先通过 RWI 底座执行，而非 osascript 或 cliclick。",
+      permissionsDefaultHeading: "默认会话权限模式",
+      permissionsDefaultSub: "新建会话的默认安全姿态（permissions.default_mode）。",
+      permissionsRulesHeading: "细粒度工具权限规则表",
+      permissionsRulesSub: "按工具名与参数通配符精确配置 Allow / Ask / Deny 规则。",
+      permissionsToolPlaceholder: "工具模式（如 pty_exec）",
+      permissionsArgPlaceholder: "参数模式（可选，如 cargo test*）",
+      permissionsNotePlaceholder: "规则说明（可选）",
+      permissionsAddRuleBtn: "添加规则",
+      permissionsDeleteRuleAria: "删除此权限规则",
+      permissionsEmptyRules: "暂无自定义权限规则。",
       securityTouchIdHeading: "Touch ID 生物识别解锁",
       securityTouchIdSub: "修改 L2 核心安全基线前需验证 macOS 本地硬件身份。",
       securityUnlocked: "已解锁（临时硬件票据有效）",
       securityLocked: "已锁定",
       securityUnlockBtn: "使用 Touch ID 解锁",
       securityDevUnlockBtn: "开发回环临时解锁",
-      securityPoliciesHeading: "L2 零信任安全基线",
-      securityPoliciesSub: "AI 与外部 MCP 永远无法关闭以下安全底线。",
-      securityLockedHint: "请先在上方完成 Touch ID 解锁后再调整策略。",
+      securityPoliciesHeading: "L2 不可变安全基线",
+      securityPoliciesSub: "Seatbelt 沙箱、防自审批锁与离线锁：AI 与外部 MCP 永远无法关闭。",
+      securityLockedHint: "请先完成上方 Touch ID 解锁后再调整 L2 安全策略。",
       securitySchemaHeading: "配置项策略查询",
-      securitySchemaSub: "输入配置键名（如 ui.theme、security.sandbox_enabled）查看风险分级与说明。",
-      securitySchemaPlaceholder: "例如 ui.theme 或 security.sandbox_enabled",
+      securitySchemaSub: "输入配置键名查看风险分级与双语说明。",
+      securitySchemaPlaceholder: "例如 ui.theme_preset 或 security.sandbox_enabled",
       securitySchemaExplainBtn: "查询说明",
       securityPolicyLabels: {
         seatbelt_strict_enforced: {
@@ -494,12 +819,12 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
           desc: "检测旧密文替换或删除并立即触发保险箱锁定。",
         },
       },
-      mcpServersHeading: "内置第一方 MCP 支柱",
-      mcpServersSub: "由 nexusd 统一托管的核心工具服务与运行状态。",
-      mcpToolsSuffix: (count) => `${count} 个工具`,
-      mcpPluginsHeading: "已安装插件与技能",
-      mcpPluginsSub: "扫描本地 .claude-plugin 与 SKILL.md 扩展包。",
-      mcpPluginsEmpty: "当前未安装外部插件，所有内置第一方 MCP 支柱均已就绪。",
+      historyHeading: "配置版本历史与一键回滚",
+      historySub: "每次配置写入均保存在 nexus-vault 版本链中，可随时回滚。",
+      historyEmpty: "暂无历史变更记录。",
+      historyRollback: "回滚到此版本",
+      historyRollbackAria: (rev) => `将配置回滚至版本 #${rev}`,
+      historyCurrentRev: (rev) => `当前版本 #${rev}`,
     },
     approval: {
       dialogAria: (title) => `敏感操作人工确认：${title}`,
@@ -515,7 +840,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
     },
     palette: {
       dialogAria: "快捷命令面板",
-      inputPlaceholder: "搜索会话、切换外观或执行命令…",
+      inputPlaceholder: "搜索会话、切换预设或执行命令…",
       inputAria: "命令面板搜索框",
       empty: "未找到匹配的会话或命令",
       groupActions: "快捷操作",
@@ -523,9 +848,14 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       groupThreads: "切换会话",
       actionNewThread: "新建会话",
       actionOpenSettings: "打开设置",
-      actionToggleDiff: "打开代码变更抽屉",
-      actionToggleTerminal: "打开共享终端抽屉",
-      actionToggleRwi: "打开 RWI 电脑操控检查器",
+      actionOpenMarketplace: "打开扩展市场",
+      actionOpenRag: "打开知识库 RAG",
+      actionToggleArtifacts: "打开制品面板",
+      actionTogglePreview: "打开内置预览浏览器",
+      actionToggleDiff: "打开变更与 2PC 回滚面板",
+      actionToggleTerminal: "打开共享终端",
+      actionToggleRwi: "打开 RWI 原生操控面板",
+      actionToggleTrace: "打开图引擎与熔断追踪",
       actionSwitchLanguage: "切换语言为 English",
       actionThemeAuto: "外观：跟随系统",
       actionThemeDark: "外观：深色模式",
@@ -534,13 +864,22 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
     toasts: {
       threadCreated: (title) => `已新建会话「${title}」`,
       threadForked: (title) => `已分叉会话「${title}」`,
+      sectionCreated: (name) => `已创建分组「${name}」`,
+      permissionModeUpdated: (modeLabel) => `权限模式已切换为 ${modeLabel}`,
+      questionSubmitted: "已提交回答并恢复代理执行",
+      artifactSaved: (title) => `已保存制品「${title}」`,
+      diffRolledBack: (count) => `2PC 回滚完成，已恢复 ${count} 个文件`,
+      cliRelayCopied: "已复制 CLI 接力命令到剪贴板",
       rwiStopped: (leases, ops) => `已执行紧急停止（释放 ${leases} 个租约，取消 ${ops} 项操作）`,
       configRolledBack: (rev) => `配置已回滚至版本 #${rev}`,
+      configSaved: (key) => `已保存配置 ${key}`,
       modelUpdated: (model) => `主会话模型已切换为 ${model}`,
       touchIdUnlocked: (method) => `安全中心已解锁（${method}）`,
       touchIdExpired: "Touch ID 临时解锁已过期，安全中心已重新锁定。",
       approvalResolved: (decision, rev) => `已提交审批决策（${decision}，版本 #${rev}）`,
       approvalIdempotent: (by, rev) => `该审批已由 ${by} 处理（版本 #${rev}）`,
+      ragIndexed: (docs, chunks) => `知识库索引完成：${docs} 篇文档，${chunks} 个切片`,
+      pluginToggled: (id, enabled) => `扩展 ${id} 已${enabled ? "启用" : "停用"}`,
     },
   },
   "en-US": {
@@ -552,7 +891,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       auto: "Auto",
       dark: "Dark",
       light: "Light",
-      autoDesc: "Match macOS system appearance",
+      autoDesc: "Follow macOS system appearance",
       darkDesc: "Calm low-glare dark workspace",
       lightDesc: "Crisp daylight reading surface",
       switchAria: "Switch appearance mode",
@@ -567,25 +906,54 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       toggleShort: "EN / 中",
       toggleAria: "Switch display language",
     },
+    permissions: {
+      plan: { short: "Plan", label: "Plan (Read-Only)", desc: "Strictly read-only research; blocks edits and shell commands" },
+      ask: { short: "Ask", label: "Ask Before Mutating", desc: "Prompts human confirmation for edits, shell, and RWI" },
+      auto_edit: { short: "Auto-Edit", label: "Auto-Edit (2PC CAS)", desc: "Auto-applies 2PC file patches while gating shell and RWI" },
+      full_access: { short: "Full", label: "Full Access (Sandboxed)", desc: "Autonomous execution within L2 Seatbelt & anti-tamper baselines" },
+    },
+    permissionDecisions: {
+      allow: "Allow",
+      ask: "Ask",
+      deny: "Deny",
+    },
     sidebar: {
-      regionAria: "Threads and navigation sidebar",
+      regionAria: "Projects and threads navigation sidebar",
       newThread: "New Thread",
       newThreadAria: "Create a new thread",
-      searchButton: "Search threads & commands…",
-      searchButtonAria: "Open command palette and search",
-      threadsHeading: "Threads",
-      threadsTreeAria: "Workspace threads",
+      searchPlaceholder: "Filter projects, sections, threads…",
+      searchInputAria: "Filter sidebar projects and threads",
+      searchToggleAria: "Focus sidebar search",
+      clearSearchAria: "Clear search query",
+      projectsHeading: "Projects",
+      pinnedSection: "Pinned",
+      ungroupedSection: "Threads",
+      addSectionBtn: "+ New Section",
+      addSectionPlaceholder: "Section name, then press Enter…",
+      addSectionConfirm: "Create",
+      addProjectBtn: "Register Project",
+      threadsTreeAria: "Hierarchical workspace threads",
       emptyTitle: "No threads yet",
-      emptySubtitle: "Start a new thread above or type a message on the right.",
+      emptySubtitle: "Start a new thread above or type directly in the workspace.",
+      noMatches: "No matching projects or threads",
       forkThreadAria: "Fork thread",
+      pinThread: "Pin",
+      unpinThread: "Unpin",
+      moveToSection: "Move to section",
+      removeFromSection: "Ungroup",
+      subagentsBadge: (count) => `${count} subagent${count > 1 ? "s" : ""}`,
+      marketplace: "Marketplace",
+      marketplaceAria: "Open Extensions Marketplace (Skills / Plugins / MCP)",
+      rag: "Knowledge RAG",
+      ragAria: "Open Local Hybrid RAG Knowledge Base",
       settings: "Settings",
       settingsAria: "Open Settings and Security",
-      connectedLive: "Connected to nexusd",
+      connectedLive: "nexusd live",
       connectedLoopback: "Loopback",
       collapseAria: "Collapse sidebar",
       expandAria: "Expand sidebar",
       statusRunning: "Running",
-      statusWaiting: "Approval needed",
+      statusWaiting: "Waiting",
       statusIdle: "Idle",
     },
     topbar: {
@@ -597,70 +965,136 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       rwiEmergencyStopAria: "Emergency stop RWI Computer Use and release all leases",
       pendingApprovalBadge: (count) => `Approval (${count})`,
       pendingApprovalAria: (count) => `Review ${count} pending sensitive approval`,
+      toggleInspectorAria: "Toggle right workbench inspector",
+      toggleArtifacts: "Artifacts",
+      togglePreview: "Preview",
       toggleDiff: "Diff",
-      toggleDiffAria: "Toggle Diff inspector drawer",
+      toggleDiffAria: "Toggle Diff & 2PC Rollback inspector",
       toggleTerminal: "Terminal",
-      toggleTerminalAria: "Toggle Terminal inspector drawer",
+      toggleTerminalAria: "Toggle Shared Terminal inspector",
       toggleRwi: "RWI",
-      toggleRwiAria: "Toggle RWI Computer Use inspector drawer",
+      toggleRwiAria: "Toggle RWI Computer Use inspector",
+      toggleTrace: "Trace",
     },
     canvas: {
       regionAria: "Conversation workspace",
       welcomeTitle: "What would you like to build?",
-      welcomeSubtitle: "Powered by unified nexusd orchestration and native RWI Computer Use.",
-      startersAria: "Suggested starter tasks",
+      welcomeSubtitle: "Type @ to attach workspace files, / for skills and commands",
+      startersAria: "Suggested starter prompts",
       starters: [
         {
           id: "review",
-          title: "Review & Refactor Code",
-          description: "Inspect recent branch changes, catch edge cases, and suggest clean patches",
+          label: "Review recent branch changes & edge cases",
           prompt: "Review recent changes in this workspace, flag edge cases, and propose a minimal refactor.",
         },
         {
           id: "cas",
-          title: "Atomic Multi-File Edit",
-          description: "Coordinate CAS-protected cross-file updates with static verification",
+          label: "Plan an atomic 2PC multi-file refactor",
           prompt: "Analyze module boundaries in this repository and outline an atomic multi-file update plan.",
         },
         {
           id: "rwi",
-          title: "Inspect Native Desktop via RWI",
-          description: "Check paired devices, target windows, and RWI Computer Use readiness",
+          label: "Inspect native desktop targets via RWI",
           prompt: "Inspect available desktop targets via RWI and report device pairing and lease status.",
           enableRwi: true,
         },
         {
           id: "tests",
-          title: "Run Workspace Tests",
-          description: "Execute the test suite and diagnose any warnings or regressions",
+          label: "Run test suite and diagnose regressions",
           prompt: "Run the workspace test suite, summarize results, and analyze any failures or warnings.",
         },
       ],
       userLabel: "You",
       assistantLabel: "Nexus",
-      reasoningDisclosure: "Reasoning & tool trace",
-      reasoningStreaming: "Reasoning and calling tools…",
+      reasoningDisclosure: "Reasoning",
+      reasoningStreaming: "Reasoning…",
       streamingStatus: "Streaming…",
       copyCode: "Copy",
       copiedCode: "Copied",
-      composerPlaceholder: "Ask anything or describe a task… (Enter to send, Shift+Enter for newline)",
+      actionCopy: "Copy",
+      actionCopied: "Copied",
+      actionForkHere: "Fork from here",
+      actionSaveArtifact: "Save as Artifact",
+      actionCliRelay: "CLI Relay",
+      toolChainLabel: (count) => `Tool steps (${count})`,
+      toolStatusLabels: {
+        pending: "Pending",
+        running: "Running",
+        succeeded: "Done",
+        failed: "Failed",
+        denied: "Denied",
+      },
+      toolArgsLabel: "Arguments",
+      toolOutputLabel: "Output",
+      diffCardTitle: "2PC Staged Diff Batch",
+      diffViewInInspector: "View Diff",
+      diffRollbackBtn: "Rollback",
+      diffRolledBack: "Rolled back",
+      questionBadge: "Clarification Needed",
+      questionOtherPlaceholder: "Other / custom instructions (optional)…",
+      questionSubmitBtn: "Submit Answer",
+      questionAnsweredLabel: "Answered",
+      composerPlaceholder: "Ask anything… (@ files, / skills, Enter to send)",
       composerAria: "Message composer",
-      modelSelectAria: "Select primary session model",
-      rwiToggleLabel: "Computer Use",
-      rwiToggleAria: "Toggle RWI Computer Use mode",
-      rwiReadyTooltip: "RWI native substrate is ready and prioritized for desktop and window control",
-      rwiStandbyTooltip: "Enable to route desktop actions through the native RWI Computer Use substrate",
+      attachFileAria: "Insert @file reference",
+      insertSkillAria: "Insert /skill or command",
+      filePopoverTitle: "Workspace Files (@file)",
+      skillPopoverTitle: "Skills & Commands (/skill)",
+      noFileMatches: "No matching workspace files",
+      modelSelectAria: "Select session model",
+      permissionModeAria: "Switch session permission mode",
+      rwiToggleLabel: "RWI",
+      rwiToggleAria: "Toggle RWI Native Computer Use mode",
+      rwiReadyTooltip: "RWI native substrate ready and prioritized for desktop control",
+      rwiStandbyTooltip: "Enable to route desktop actions through native RWI substrate",
       sendAria: "Send message",
     },
     inspector: {
-      regionAria: "Right inspector drawer",
-      tablistAria: "Inspector panel tabs",
-      closeAria: "Close inspector drawer",
-      tabDiff: "Diff",
+      regionAria: "Right workbench inspector",
+      tablistAria: "Right inspector tabs",
+      closeAria: "Close right inspector",
+      tabArtifacts: "Artifacts",
+      tabPreview: "Preview",
+      tabDiff: "Diff & 2PC",
       tabTerminal: "Terminal",
       tabRwi: "RWI",
-      diffEmptyTitle: "No uncommitted session diffs yet",
-      diffEmptySubtitle: "Staged file changes and 2PC patches proposed during this thread will appear here.",
+      tabTrace: "Trace",
+      artifactsNewBtn: "+ New Artifact",
+      artifactsEmptyTitle: "No session artifacts yet",
+      artifactsEmptySub: "Create a Markdown, HTML, Mermaid, Code, Image, or Diff artifact or save any reply.",
+      artifactsTitlePlaceholder: "Artifact title (e.g. Architecture Diagram)",
+      artifactsContentPlaceholder: "Paste Markdown, HTML, Mermaid, or code content…",
+      artifactsCreateConfirm: "Create Artifact",
+      artifactsCancel: "Cancel",
+      artifactsCopy: "Copy",
+      artifactsExport: "Export",
+      artifactsPreviewToggle: "Preview",
+      artifactsSourceToggle: "Source",
+      artifactsOpenInPreview: "Open in Builtin Preview",
+      artifactKinds: {
+        markdown: "Markdown",
+        html: "HTML Live",
+        mermaid: "Mermaid",
+        code: "Code",
+        image: "Image",
+        diff: "Diff",
+      },
+      previewUrlPlaceholder: "Dev server URL, e.g. http://localhost:5173",
+      previewUrlAria: "Builtin preview URL bar",
+      previewBackAria: "Back",
+      previewForwardAria: "Forward",
+      previewReloadAria: "Reload preview",
+      previewExternalAria: "Open in external browser",
+      previewViewportDesktop: "Desktop",
+      previewViewportTablet: "Tablet 768",
+      previewViewportMobile: "Mobile 390",
+      previewGoBtn: "Go",
+      previewArtifactBadge: "HTML Artifact Live Sandbox",
+      diffEmptyTitle: "No 2PC staged diff batches yet",
+      diffEmptySubtitle: "Atomic file edits staged during this session appear here with one-click 2PC rollback.",
+      diffRollbackBatchBtn: "2PC Rollback",
+      diffRollbackBatchAria: "One-click 2PC rollback for this diff batch",
+      diffRolledBackBadge: "Rolled Back",
       diffAccept: "Accept",
       diffReject: "Reject",
       diffPending: "Pending",
@@ -691,31 +1125,92 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       rwiEmergencyStopBtn: "Emergency Stop & Release Leases",
       rwiEmergencyStopAria: "Immediately stop RWI Computer Use and release all window leases",
       rwiPolicyNote: "RWI is the default primary substrate (preferred over osascript / cliclick). L2 self-tamper lock protects Nexus approvals and Keychain.",
+      traceGraphHeading: "StateGraph Node Transitions",
+      traceGraphEmpty: "No graph node transitions recorded yet.",
+      traceSubagentsHeading: "SubAgent Runs",
+      traceSubagentsEmpty: "No SubAgent runs recorded yet.",
+      traceHealthHeading: "Provider Health, Cooldown & Cost",
+      traceHealthRefresh: "Refresh Health",
+      traceHealthEmpty: "No provider health data available.",
+      traceTotalCost: "Estimated Cost",
+      traceColModel: "Model / Role",
+      traceColStatus: "Status",
+      traceColFailures: "Failures / Cooldown",
+      traceColTokens: "Tokens (In/Out)",
+      traceHealthy: "Healthy",
+      traceCooldown: "Cooldown",
+      traceDegraded: "Degraded",
+    },
+    marketplace: {
+      dialogAria: "Extensions Marketplace and MCP Catalog",
+      title: "Marketplace",
+      subtitle: "Discover and toggle Skills/Plugins (~/.claude, ~/.codex, ~/.agents, .claude-plugin) and MCP servers.",
+      searchPlaceholder: "Search skills, plugins, or MCP servers…",
+      searchAria: "Search marketplace",
+      pluginsHeading: "Skills & Plugins",
+      pluginsEmpty: "No matching skills or plugins found.",
+      mcpHeading: "Built-In & External MCP Servers",
+      enabledBadge: "Enabled",
+      disabledBadge: "Disabled",
+      enableBtn: "Enable",
+      disableBtn: "Disable",
+      toolsCount: (count) => `${count} tools`,
+      closeAria: "Close Marketplace",
+    },
+    rag: {
+      dialogAria: "Local Hybrid RAG Knowledge Base",
+      title: "Knowledge Base RAG",
+      subtitle: "Index local folders and run live Hybrid BM25 + Vector + Rerank queries with score breakdowns.",
+      statsDocs: "Documents",
+      statsChunks: "Chunks",
+      statsProvider: "Embeddings",
+      statsDims: "Dimensions",
+      indexHeading: "Index Local Paths",
+      indexPlaceholder: "Comma-separated folder or file paths (e.g. docs, crates/nexus-protocol)",
+      indexBtn: "Index Paths",
+      indexingBtn: "Indexing…",
+      queryHeading: "Hybrid Search Playground",
+      queryPlaceholder: "Query the knowledge base to inspect BM25 + Vector + Rerank scores…",
+      queryBtn: "Search",
+      queryEmpty: "Run a query above to inspect matching chunks and score breakdowns.",
+      scoreBadge: "Score",
+      bm25Badge: "BM25",
+      vectorBadge: "Vector",
+      rerankBadge: "Rerank",
+      closeAria: "Close Knowledge Base",
     },
     settings: {
       dialogAria: "Settings and Security",
       title: "Settings",
       closeAria: "Close Settings",
       tablistAria: "Settings categories",
-      tabGeneral: "General & Appearance",
-      tabModels: "Models & Credentials",
-      tabRwi: "Computer Use · RWI",
-      tabSecurity: "Security & Touch ID",
-      tabMcp: "MCP & Plugins",
-      generalAppearanceHeading: "Appearance",
-      generalAppearanceSub: "Syncs with native macOS window appearance and nexusd shared config (ui.theme).",
-      generalLanguageHeading: "Display Language",
-      generalLanguageSub: "Updates Desktop and shared nexusd language preference live (ui.language).",
-      generalFontHeading: "Font Size",
-      generalFontSub: "Adjust base reading size across the conversation canvas.",
-      generalHistoryHeading: "Config Revision History",
-      generalHistorySub: "Every safe configuration change is versioned in nexus-vault with instant rollback.",
-      generalHistoryEmpty: "No config revisions recorded yet.",
-      generalRollback: "Rollback",
-      generalRollbackAria: (rev) => `Rollback config to revision #${rev}`,
-      generalCurrentRev: (rev) => `Current revision #${rev}`,
-      modelsPrimaryHeading: "Primary Session Model",
-      modelsPrimarySub: "Persisted directly to nexusd routing config (routing.session_primary).",
+      tabAppearance: "Appearance & Fonts",
+      tabModels: "Models & Resilience",
+      tabPermissions: "Permissions & Security",
+      tabHistory: "Config History & Rollback",
+      appearancePresetHeading: "Visual Theme Presets",
+      appearancePresetSub: "5 curated presets synced to ui.theme_preset.",
+      appearanceModeHeading: "Color Mode",
+      appearanceModeSub: "Syncs with macOS NSWindow appearance and system dark/light shifts (ui.theme).",
+      appearanceLanguageHeading: "Display Language",
+      appearanceLanguageSub: "Live bilingual toggle between 简体中文 and English (ui.language).",
+      appearanceUiFontHeading: "UI Font Family",
+      appearanceMonoFontHeading: "Monospace Font Family",
+      appearanceFontSizeHeading: "Reading Font Size (12–20px)",
+      appearanceDensityHeading: "Interface Density",
+      densityComfortable: "Comfortable",
+      densityCompact: "Compact",
+      modelsMagpieUrlHeading: "Magpie Gateway Base URL",
+      modelsMagpieUrlSub: "Local or private OpenAI-compatible Magpie endpoint (providers.magpie.base_url).",
+      modelsSaveUrlBtn: "Save URL",
+      modelsRolesHeading: "5-Role Model Pool",
+      modelsRolesSub: "Magpie, OpenAI, Anthropic, DeepSeek, and local Ollama/MLX models only.",
+      modelsResilienceHeading: "Fallback & Circuit Breaker",
+      modelsResilienceSub: "Configure ordered failover chain, exponential retries, and breaker threshold.",
+      modelsFallbackLabel: "Fallback Chain (comma-separated)",
+      modelsRetriesLabel: "Max Backoff Retries (0–8)",
+      modelsBreakerLabel: "Circuit Breaker Threshold (1–10)",
+      modelsHealthHeading: "Live Provider Health",
       modelsVaultHeading: "Write-Only API Key Vault",
       modelsVaultSub: "Sealed per-credential with XChaCha20-Poly1305 into vault.nxcfg. Plaintext is never read back.",
       modelsConfigured: "Sealed",
@@ -726,22 +1221,28 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       modelsSealingBtn: "Sealing…",
       modelsSecretTooShort: "API key must be at least 6 characters.",
       modelsSealSuccess: (credId) => `Sealed ${credId} into encrypted vault and wiped plaintext.`,
-      rwiHeading: "Computer Use · RWI",
-      rwiSub: "Inspect live RWI sidecar readiness, paired devices, and default routing policy.",
-      rwiRoutingCardTitle: "Default Primary Routing Policy",
-      rwiRoutingCardBody: "Desktop, window, screenshot, and live-HUD actions route through RWI by default instead of osascript or cliclick.",
+      permissionsDefaultHeading: "Default Permission Mode",
+      permissionsDefaultSub: "Initial runtime security posture for new sessions (permissions.default_mode).",
+      permissionsRulesHeading: "Granular Tool Permission Rules",
+      permissionsRulesSub: "Fine-grained Allow / Ask / Deny rules by tool and argument glob.",
+      permissionsToolPlaceholder: "Tool pattern (e.g. pty_exec)",
+      permissionsArgPlaceholder: "Argument pattern (optional, e.g. cargo test*)",
+      permissionsNotePlaceholder: "Note (optional)",
+      permissionsAddRuleBtn: "Add Rule",
+      permissionsDeleteRuleAria: "Delete permission rule",
+      permissionsEmptyRules: "No custom permission rules yet.",
       securityTouchIdHeading: "Touch ID Hardware Unlock",
       securityTouchIdSub: "Authenticate local human presence before changing L2 security baselines.",
       securityUnlocked: "Unlocked (ephemeral hardware ticket active)",
       securityLocked: "Locked",
       securityUnlockBtn: "Unlock with Touch ID",
       securityDevUnlockBtn: "Dev Loopback Unlock",
-      securityPoliciesHeading: "L2 Zero-Trust Guardrails",
-      securityPoliciesSub: "AI agents and external MCP servers can never weaken these baselines.",
+      securityPoliciesHeading: "L2 Immutable Security Baselines",
+      securityPoliciesSub: "Seatbelt sandbox, anti-self-tamper lock, and offline lock cannot be weakened by AI/MCP.",
       securityLockedHint: "Authenticate with Touch ID above to modify L2 policy switches.",
       securitySchemaHeading: "Explainable Config Schema",
-      securitySchemaSub: "Query any config key (e.g. ui.theme, security.sandbox_enabled) for risk tier and docs.",
-      securitySchemaPlaceholder: "e.g. ui.theme or security.sandbox_enabled",
+      securitySchemaSub: "Query any config key for risk classification and docs.",
+      securitySchemaPlaceholder: "e.g. ui.theme_preset or security.sandbox_enabled",
       securitySchemaExplainBtn: "Explain",
       securityPolicyLabels: {
         seatbelt_strict_enforced: {
@@ -765,12 +1266,12 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
           desc: "Detects stale vault substitution or deletion and triggers immediate lockdown.",
         },
       },
-      mcpServersHeading: "Built-In First-Party MCP Pillars",
-      mcpServersSub: "Core tool servers managed directly by nexusd.",
-      mcpToolsSuffix: (count) => `${count} tools`,
-      mcpPluginsHeading: "Installed Plugins & Skills",
-      mcpPluginsSub: "External .claude-plugin and SKILL.md extensions registered with nexusd.",
-      mcpPluginsEmpty: "No external plugins installed. All built-in first-party MCP pillars are ready.",
+      historyHeading: "Config Revision History & Rollback",
+      historySub: "Every configuration change is versioned in nexus-vault with instant rollback.",
+      historyEmpty: "No config revisions recorded yet.",
+      historyRollback: "Rollback",
+      historyRollbackAria: (rev) => `Rollback config to revision #${rev}`,
+      historyCurrentRev: (rev) => `Current revision #${rev}`,
     },
     approval: {
       dialogAria: (title) => `Human confirmation required: ${title}`,
@@ -786,7 +1287,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
     },
     palette: {
       dialogAria: "Command Palette",
-      inputPlaceholder: "Search threads, switch theme, or run a command…",
+      inputPlaceholder: "Search threads, switch preset, or run a command…",
       inputAria: "Command palette search input",
       empty: "No matching threads or commands",
       groupActions: "Actions",
@@ -794,9 +1295,14 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       groupThreads: "Threads",
       actionNewThread: "New Thread",
       actionOpenSettings: "Open Settings",
-      actionToggleDiff: "Open Diff Inspector",
+      actionOpenMarketplace: "Open Marketplace",
+      actionOpenRag: "Open Knowledge Base RAG",
+      actionToggleArtifacts: "Open Artifacts Panel",
+      actionTogglePreview: "Open Builtin Preview",
+      actionToggleDiff: "Open Diff & 2PC Panel",
       actionToggleTerminal: "Open Shared Terminal",
       actionToggleRwi: "Open RWI Inspector",
+      actionToggleTrace: "Open Trace & Health Panel",
       actionSwitchLanguage: "Switch language to 简体中文",
       actionThemeAuto: "Appearance: Auto (System)",
       actionThemeDark: "Appearance: Dark",
@@ -805,13 +1311,22 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
     toasts: {
       threadCreated: (title) => `Created thread "${title}"`,
       threadForked: (title) => `Forked thread "${title}"`,
+      sectionCreated: (name) => `Created section "${name}"`,
+      permissionModeUpdated: (modeLabel) => `Permission mode set to ${modeLabel}`,
+      questionSubmitted: "Submitted clarification answers",
+      artifactSaved: (title) => `Saved artifact "${title}"`,
+      diffRolledBack: (count) => `2PC rollback restored ${count} file(s)`,
+      cliRelayCopied: "Copied CLI relay command to clipboard",
       rwiStopped: (leases, ops) => `Emergency stop complete (${leases} leases released, ${ops} ops canceled)`,
       configRolledBack: (rev) => `Configuration rolled back to revision #${rev}`,
+      configSaved: (key) => `Saved ${key}`,
       modelUpdated: (model) => `Primary model switched to ${model}`,
       touchIdUnlocked: (method) => `Security Center unlocked (${method})`,
       touchIdExpired: "Touch ID session expired; Security Center re-locked.",
       approvalResolved: (decision, rev) => `Approval submitted (${decision}, rev #${rev})`,
       approvalIdempotent: (by, rev) => `Already resolved by ${by} (rev #${rev})`,
+      ragIndexed: (docs, chunks) => `Indexed ${docs} documents (${chunks} chunks)`,
+      pluginToggled: (id, enabled) => `Extension ${id} ${enabled ? "enabled" : "disabled"}`,
     },
   },
 };
@@ -827,9 +1342,27 @@ export const MODEL_OPTIONS: ReadonlyArray<ModelOption> = [
   { id: "auto/deepseek-v4.1-flash", label: "DeepSeek V4.1 Flash · Magpie", provider: "Magpie" },
   { id: "group/glm-5.4", label: "GLM-5.4 · Magpie", provider: "Magpie" },
   { id: "group/kimi-k3.1-pro", label: "Kimi K3.1 Pro · Magpie", provider: "Magpie" },
-  { id: "codex/gpt-6-luna", label: "GPT-6 Luna · Magpie/OpenAI", provider: "OpenAI" },
+  { id: "codex/gpt-6-luna", label: "GPT-6 Luna · Magpie/OpenAI", provider: "Magpie" },
+  { id: "gpt-4.1", label: "GPT-4.1 · OpenAI", provider: "OpenAI" },
   { id: "claude-sonnet-4-5", label: "Claude Sonnet 4.5 · Anthropic", provider: "Anthropic" },
-  { id: "ollama/qwen3-coder", label: "Local Ollama", provider: "Local" },
+  { id: "deepseek-reasoner", label: "DeepSeek Reasoner · Direct", provider: "DeepSeek" },
+  { id: "ollama/qwen3-coder", label: "Qwen3 Coder · Local Ollama", provider: "Ollama" },
+  { id: "mlx/qwen2.5-coder-32b", label: "Qwen2.5 Coder · Apple MLX", provider: "MLX" },
+];
+
+export interface ModelRoleMeta {
+  role: ModelRole;
+  configKey: string;
+  labelZh: string;
+  labelEn: string;
+}
+
+export const MODEL_ROLE_SLOTS: ReadonlyArray<ModelRoleMeta> = [
+  { role: "session_primary", configKey: "routing.session_primary", labelZh: "主会话默认模型", labelEn: "Session Primary" },
+  { role: "subagent_explore", configKey: "routing.subagent_explore", labelZh: "探索子代理", labelEn: "SubAgent Explore" },
+  { role: "subagent_implement", configKey: "routing.subagent_implement", labelZh: "实现子代理", labelEn: "SubAgent Implement" },
+  { role: "subagent_review", configKey: "routing.subagent_review", labelZh: "独立审查子代理", labelEn: "SubAgent Review" },
+  { role: "background_utility", configKey: "routing.background_utility", labelZh: "后台辅助 / 压缩", labelEn: "Background Utility" },
 ];
 
 export interface VaultCredentialSlot {
@@ -843,4 +1376,6 @@ export const VAULT_CREDENTIAL_SLOTS: ReadonlyArray<VaultCredentialSlot> = [
   { credId: "openai.api_key", providerLabel: "OpenAI", envKey: "OPENAI_API_KEY" },
   { credId: "anthropic.api_key", providerLabel: "Anthropic", envKey: "ANTHROPIC_API_KEY" },
   { credId: "deepseek.api_key", providerLabel: "DeepSeek", envKey: "DEEPSEEK_API_KEY" },
+  { credId: "brave.api_key", providerLabel: "Brave Search", envKey: "BRAVE_API_KEY" },
+  { credId: "tavily.api_key", providerLabel: "Tavily Search", envKey: "TAVILY_API_KEY" },
 ];
