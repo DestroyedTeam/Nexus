@@ -560,3 +560,90 @@ async fn staged_diff_batches_snapshots_and_rollback_marking() {
     assert!(!listed[0].rollback_available);
     assert!(listed[1].rollback_available);
 }
+
+// =============================================================================
+// V3 per-session runtime documents + cross-session FTS5 search
+// =============================================================================
+
+#[tokio::test]
+async fn v3_session_docs_crud_isolation_and_persistence() {
+    use crate::SessionDocKind;
+    use serde_json::json;
+    let tmp = TempDir::new().unwrap();
+    let s1 = SessionId::new();
+    let s2 = SessionId::new();
+    {
+        let st = open(tmp.path());
+        st.upsert_session_doc(SessionDocKind::Annotation, &s1, "ann_b", &json!({"w": 0.5}), 20)
+            .await
+            .unwrap();
+        st.upsert_session_doc(SessionDocKind::Annotation, &s1, "ann_a", &json!({"w": 4.5}), 10)
+            .await
+            .unwrap();
+        st.upsert_session_doc(SessionDocKind::Annotation, &s2, "ann_x", &json!({"w": 1.0}), 5)
+            .await
+            .unwrap();
+        st.upsert_session_doc(SessionDocKind::Todos, &s1, "current", &json!([1, 2]), 1)
+            .await
+            .unwrap();
+        // Upsert overwrites in place.
+        st.upsert_session_doc(SessionDocKind::Todos, &s1, "current", &json!([1, 2, 3]), 2)
+            .await
+            .unwrap();
+        let listed = st.list_session_docs(SessionDocKind::Annotation, &s1).unwrap();
+        assert_eq!(
+            listed.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+            vec!["ann_a", "ann_b"]
+        );
+        assert!(
+            st.delete_session_doc(SessionDocKind::Annotation, &s1, "ann_b")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !st.delete_session_doc(SessionDocKind::Annotation, &s1, "ann_b")
+                .await
+                .unwrap()
+        );
+        st.flush().await.unwrap();
+    }
+    let st = open(tmp.path());
+    assert_eq!(
+        st.get_session_doc(SessionDocKind::Todos, &s1, "current").unwrap(),
+        Some(json!([1, 2, 3]))
+    );
+    assert_eq!(st.list_session_docs(SessionDocKind::Annotation, &s1).unwrap().len(), 1);
+    assert_eq!(st.list_session_docs(SessionDocKind::Annotation, &s2).unwrap().len(), 1);
+    assert!(st.get_session_doc(SessionDocKind::Plan, &s1, "current").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn v3_search_all_sessions_fts_spans_sessions() {
+    use nexus_protocol::{SemanticEvent, SemanticEventPayload};
+    let tmp = TempDir::new().unwrap();
+    let st = open(tmp.path());
+    let a = SessionId::new();
+    let b = SessionId::new();
+    for (sid, text) in [(&a, "HyperNovaSentinel99 verdict"), (&b, "unrelated prose")] {
+        st.append_semantic_event(
+            &SemanticEvent {
+                session_id: sid.clone(),
+                ledger_seq: 1,
+                state_rev: 1,
+                payload: SemanticEventPayload::UserPromptCommitted {
+                    prompt: text.into(),
+                },
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    st.flush().await.unwrap();
+    let hits = st.search_all_sessions_fts("HyperNovaSentinel99", 10).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].0, a);
+    assert_eq!(hits[0].1, 1);
+    assert!(st.search_all_sessions_fts("***", 10).unwrap().is_empty());
+    assert!(st.search_all_sessions_fts("HyperNovaSentinel99", 0).unwrap().is_empty());
+}

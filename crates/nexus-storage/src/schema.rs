@@ -231,6 +231,10 @@ pub fn initialize_schema(conn: &Connection) -> Result<(), StorageError> {
              ON staged_diff_batches(session_id, created_at_ms ASC);",
     )?;
 
+    // V3 flagship-parity per-session runtime documents (annotations, plans, todos,
+    // compaction checkpoints, prompt queue, runtime state).
+    conn.execute_batch(&crate::storage::v3_schema_sql())?;
+
     // V2 migration: legacy `projects` rows gain an optional `git_branch` column.
     if !table_has_column(conn, "projects", "git_branch")?
         && let Err(err) = conn.execute_batch("ALTER TABLE projects ADD COLUMN git_branch TEXT")

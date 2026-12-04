@@ -85,6 +85,10 @@ enum ActorMsg {
         status: Option<SessionStatus>,
         reply: oneshot::Sender<Result<SemanticEvent, SessionError>>,
     },
+    Rename {
+        title: String,
+        reply: oneshot::Sender<Result<SessionSummary, SessionError>>,
+    },
 }
 
 #[derive(Clone)]
@@ -294,6 +298,23 @@ impl SessionActorHandle {
             .send(ActorMsg::CommitEvent {
                 payload,
                 status,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))?;
+        rx.await
+            .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))?
+    }
+}
+
+impl SessionActorHandle {
+    /// Renames the session (`RenameSession`): updates the actor-owned summary title and durably
+    /// persists it, so later turn transitions never resurrect the stale title.
+    pub async fn rename(&self, title: impl Into<String>) -> Result<SessionSummary, SessionError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(ActorMsg::Rename {
+                title: title.into(),
                 reply: tx,
             })
             .await
@@ -693,6 +714,16 @@ pub(crate) fn spawn_session_actor(
                             let _ = reply.send(Err(e));
                         }
                     }
+                }
+                ActorMsg::Rename { title, reply } => {
+                    summary.title = title;
+                    summary.updated_at_ms = now_epoch_ms();
+                    let res = storage
+                        .upsert_session(&summary, &pinned_constraints, &rolling_summary)
+                        .await
+                        .map(|()| summary.clone())
+                        .map_err(SessionError::from);
+                    let _ = reply.send(res);
                 }
                 ActorMsg::CommitEvent {
                     payload,
