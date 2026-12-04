@@ -5,6 +5,18 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-nexus-types.workspace = true
+blake3.workspace = true
+bytes.workspace = true
 nexus-protocol.workspace = true
+nexus-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+ulid.workspace = true
+libc = "0.2.191"
+rusqlite = { version = "0.43.0", features = ["bundled", "backup", "blob", "serde_json", "functions"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

@@ -1,0 +1,671 @@
+//! High-level `NexusVault`: atomic `.tmp -> F_FULLFSYNC -> rename` persistence,
+//! split-domain encryption, lockdown state latch, L0 instant rollback, and credential unsealing.
+
+use crate::VaultError;
+use crate::envelope::{CredentialSidecar, SealedCredentialRecord};
+use crate::format::{decode_vault_container, encode_vault_container};
+use crate::keys::{KeyHierarchy, TouchIdProof, VaultKeyProvider, full_fsync_file};
+use crate::schema::{
+    REDACTED_SECRET_SENTINEL, classify_patch_ops, domain_for_path,
+};
+use nexus_types::{ConfigPatchOp, ConfigRiskLevel};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, VecDeque};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use ulid::Ulid;
+use zeroize::Zeroizing;
+
+const MAX_L0_ROLLBACK_SNAPSHOTS: usize = 32;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct CredentialsDomainDoc {
+    records: BTreeMap<String, SealedCredentialRecord>,
+}
+
+#[derive(Debug, Clone)]
+struct L0Snapshot {
+    revision: u64,
+    general: Value,
+    routing: Value,
+}
+
+struct VaultInner {
+    generation: u64,
+    revision: u64,
+    general: Value,
+    routing: Value,
+    extensions_l1: Value,
+    security_l2: Value,
+    credentials: CredentialsDomainDoc,
+    l0_history: VecDeque<L0Snapshot>,
+}
+
+/// Zero-trust encrypted configuration & credential vault (`vault.nxcfg`).
+pub struct NexusVault {
+    vault_path: PathBuf,
+    provider: Arc<dyn VaultKeyProvider>,
+    keys: KeyHierarchy,
+    locked_down: AtomicBool,
+    inner: RwLock<VaultInner>,
+}
+
+impl NexusVault {
+    /// Opens an existing `vault.nxcfg` (verifying AEAD tags, L2 seal, and Keychain anti-rollback generation)
+    /// or initializes a fresh Generation-1 vault when `anchored_generation == 0`.
+    pub fn open(
+        vault_path: impl AsRef<Path>,
+        provider: Arc<dyn VaultKeyProvider>,
+    ) -> Result<Self, VaultError> {
+        let vault_path = vault_path.as_ref().to_path_buf();
+        if let Some(parent) = vault_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+
+        let vmk_std = provider.load_or_create_vmk_standard()?;
+        let vmk_l2 = provider.load_or_create_vmk_l2_seal(None)?;
+        let keys = KeyHierarchy::new(vmk_std);
+        let l2_seal_key = KeyHierarchy::derive_l2_seal_key(&vmk_l2);
+        let anchored_gen = provider.read_generation_anchor()?;
+
+        if !vault_path.exists() {
+            if anchored_gen > 0 {
+                return Err(VaultError::VaultTamperLockdown {
+                    reason: format!(
+                        "vault.nxcfg deleted while Keychain generation anchor is {anchored_gen}"
+                    ),
+                });
+            }
+            let initial = Self::default_inner();
+            let vault = Self {
+                vault_path,
+                provider,
+                keys,
+                locked_down: AtomicBool::new(false),
+                inner: RwLock::new(initial),
+            };
+            vault.persist_locked(&mut vault.inner.write(), &l2_seal_key)?;
+            return Ok(vault);
+        }
+
+        let raw = fs::read(&vault_path)?;
+        let decoded = decode_vault_container(&raw, &keys, &l2_seal_key, anchored_gen)?;
+        if decoded.generation > anchored_gen {
+            // Crash-recovery heal: valid authenticated NXV2 committed rename right before anchor write
+            provider.write_generation_anchor(decoded.generation)?;
+        }
+
+        let general = parse_domain_json(&decoded.domains, "general")?;
+        let routing = parse_domain_json(&decoded.domains, "routing")?;
+        let extensions_l1 = parse_domain_json(&decoded.domains, "extensions_l1")?;
+        let security_l2 = parse_domain_json(&decoded.domains, "security_l2")?;
+        let credentials: CredentialsDomainDoc = match decoded.domains.get("credentials") {
+            Some(bytes) => serde_json::from_slice(bytes).map_err(|_| {
+                VaultError::VaultTamperLockdown {
+                    reason: "corrupted credentials envelope domain JSON".into(),
+                }
+            })?,
+            None => CredentialsDomainDoc::default(),
+        };
+
+        let mut l0_history = VecDeque::new();
+        l0_history.push_back(L0Snapshot {
+            revision: decoded.revision,
+            general: general.clone(),
+            routing: routing.clone(),
+        });
+
+        Ok(Self {
+            vault_path,
+            provider,
+            keys,
+            locked_down: AtomicBool::new(false),
+            inner: RwLock::new(VaultInner {
+                generation: decoded.generation,
+                revision: decoded.revision,
+                general,
+                routing,
+                extensions_l1,
+                security_l2,
+                credentials,
+                l0_history,
+            }),
+        })
+    }
+
+    /// Reloads `vault.nxcfg` from disk to verify integrity on demand; latches `locked_down` on tamper!
+    pub fn verify_disk_integrity(&self) -> Result<(u64, u64), VaultError> {
+        self.ensure_not_locked_down()?;
+        let anchored_gen = match self.provider.read_generation_anchor() {
+            Ok(g) => g,
+            Err(e) => {
+                if matches!(e, VaultError::VaultTamperLockdown { .. }) {
+                    self.locked_down.store(true, Ordering::SeqCst);
+                }
+                return Err(e);
+            }
+        };
+        if !self.vault_path.exists() {
+            self.locked_down.store(true, Ordering::SeqCst);
+            return Err(VaultError::VaultTamperLockdown {
+                reason: "vault.nxcfg missing during disk integrity check".into(),
+            });
+        }
+        let raw = fs::read(&self.vault_path)?;
+        let vmk_l2 = self.provider.load_or_create_vmk_l2_seal(None)?;
+        let l2_seal_key = KeyHierarchy::derive_l2_seal_key(&vmk_l2);
+        match decode_vault_container(&raw, &self.keys, &l2_seal_key, anchored_gen) {
+            Ok(decoded) => Ok((decoded.generation, decoded.revision)),
+            Err(err) => {
+                if matches!(err, VaultError::VaultTamperLockdown { .. }) {
+                    self.locked_down.store(true, Ordering::SeqCst);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    pub fn is_locked_down(&self) -> bool {
+        self.locked_down.load(Ordering::SeqCst)
+    }
+
+    pub fn vault_path(&self) -> &Path {
+        &self.vault_path
+    }
+
+    /// Derives `K_audit_hmac` for `nexus-policy`'s chained HMAC audit log.
+    pub fn derive_audit_hmac_key(&self) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        self.ensure_not_locked_down()?;
+        Ok(self.keys.derive_audit_hmac_key())
+    }
+
+    pub fn current_revision(&self) -> Result<u64, VaultError> {
+        self.ensure_not_locked_down()?;
+        Ok(self.inner.read().revision)
+    }
+
+    pub fn current_generation(&self) -> Result<u64, VaultError> {
+        self.ensure_not_locked_down()?;
+        Ok(self.inner.read().generation)
+    }
+
+    /// Returns a merged, redacted JSON view of the configuration (`role("secret")` never exposes raw keys).
+    pub fn redacted_config_view(&self) -> Result<Value, VaultError> {
+        self.ensure_not_locked_down()?;
+        let guard = self.inner.read();
+        let mut root = Map::new();
+        merge_object(&mut root, &guard.general);
+        merge_object(&mut root, &guard.routing);
+        merge_object(&mut root, &guard.extensions_l1);
+        merge_object(&mut root, &guard.security_l2);
+
+        let mut creds_obj = Map::new();
+        for (cred_id, rec) in &guard.credentials.records {
+            creds_obj.insert(
+                cred_id.clone(),
+                json!({
+                    "value": REDACTED_SECRET_SENTINEL,
+                    "sidecar": rec.to_sidecar(),
+                }),
+            );
+        }
+        root.insert("credentials".into(), Value::Object(creds_obj));
+        root.insert("_meta".into(), json!({
+            "revision": guard.revision,
+            "generation": guard.generation,
+        }));
+        Ok(Value::Object(root))
+    }
+
+    pub fn list_credential_sidecars(&self) -> Result<Vec<CredentialSidecar>, VaultError> {
+        self.ensure_not_locked_down()?;
+        let guard = self.inner.read();
+        Ok(guard.credentials.records.values().map(|r| r.to_sidecar()).collect())
+    }
+
+    /// Applies an `L0Safe` patch atomically with CAS revision check and records an instant-rollback snapshot.
+    pub fn apply_l0_patch(
+        &self,
+        expected_revision: u64,
+        ops: &[ConfigPatchOp],
+    ) -> Result<u64, VaultError> {
+        self.ensure_not_locked_down()?;
+        let risk = classify_patch_ops(ops)?;
+        if risk != ConfigRiskLevel::L0Safe {
+            return Err(VaultError::ForbiddenRiskTier {
+                actual: risk,
+                allowed: ConfigRiskLevel::L0Safe,
+            });
+        }
+        let vmk_l2 = self.provider.load_or_create_vmk_l2_seal(None)?;
+        let l2_seal_key = KeyHierarchy::derive_l2_seal_key(&vmk_l2);
+
+        let mut guard = self.inner.write();
+        if guard.revision != expected_revision {
+            return Err(VaultError::RevisionConflict {
+                expected: expected_revision,
+                actual: guard.revision,
+            });
+        }
+        for op in ops {
+            apply_op_to_inner(&mut guard, op);
+        }
+        guard.revision += 1;
+        let new_rev = guard.revision;
+        let snap = L0Snapshot {
+            revision: new_rev,
+            general: guard.general.clone(),
+            routing: guard.routing.clone(),
+        };
+        guard.l0_history.push_back(snap);
+        while guard.l0_history.len() > MAX_L0_ROLLBACK_SNAPSHOTS {
+            guard.l0_history.pop_front();
+        }
+        self.persist_locked(&mut guard, &l2_seal_key)?;
+        Ok(new_rev)
+    }
+
+    /// Instant `< 1ms` L0 rollback to a prior `target_revision` while keeping L2 security baseline
+    /// and advancing anti-rollback `generation` monotonically.
+    pub fn rollback_l0(&self, target_revision: u64) -> Result<u64, VaultError> {
+        self.ensure_not_locked_down()?;
+        let vmk_l2 = self.provider.load_or_create_vmk_l2_seal(None)?;
+        let l2_seal_key = KeyHierarchy::derive_l2_seal_key(&vmk_l2);
+
+        let mut guard = self.inner.write();
+        let found = guard
+            .l0_history
+            .iter()
+            .find(|s| s.revision == target_revision)
+            .cloned()
+            .ok_or(VaultError::RollbackRevisionNotFound(target_revision))?;
+
+        guard.general = found.general;
+        guard.routing = found.routing;
+        guard.revision += 1;
+        let new_rev = guard.revision;
+        let snap = L0Snapshot {
+            revision: new_rev,
+            general: guard.general.clone(),
+            routing: guard.routing.clone(),
+        };
+        guard.l0_history.push_back(snap);
+        self.persist_locked(&mut guard, &l2_seal_key)?;
+        Ok(new_rev)
+    }
+
+    /// Applies an `L1Sensitive` patch AFTER `nexus-policy` verified a `VerifiedHumanSurface` approval.
+    pub fn apply_approved_l1_patch(
+        &self,
+        expected_revision: u64,
+        ops: &[ConfigPatchOp],
+    ) -> Result<u64, VaultError> {
+        self.ensure_not_locked_down()?;
+        let risk = classify_patch_ops(ops)?;
+        if risk > ConfigRiskLevel::L1Sensitive {
+            return Err(VaultError::ForbiddenRiskTier {
+                actual: risk,
+                allowed: ConfigRiskLevel::L1Sensitive,
+            });
+        }
+        let vmk_l2 = self.provider.load_or_create_vmk_l2_seal(None)?;
+        let l2_seal_key = KeyHierarchy::derive_l2_seal_key(&vmk_l2);
+
+        let mut guard = self.inner.write();
+        if guard.revision != expected_revision {
+            return Err(VaultError::RevisionConflict {
+                expected: expected_revision,
+                actual: guard.revision,
+            });
+        }
+        for op in ops {
+            apply_op_to_inner(&mut guard, op);
+        }
+        guard.revision += 1;
+        let new_rev = guard.revision;
+        self.persist_locked(&mut guard, &l2_seal_key)?;
+        Ok(new_rev)
+    }
+
+    /// Applies an `L2Forbidden` security baseline change ONLY when presented with a valid `TouchIdProof`
+    /// verified against `VMK_L2_Seal`.
+    pub fn apply_touch_id_l2_patch(
+        &self,
+        expected_revision: u64,
+        ops: &[ConfigPatchOp],
+        proof: &TouchIdProof,
+    ) -> Result<u64, VaultError> {
+        self.ensure_not_locked_down()?;
+        let _ = classify_patch_ops(ops)?;
+        let vmk_l2 = self.provider.load_or_create_vmk_l2_seal(Some(proof))?;
+        let l2_seal_key = KeyHierarchy::derive_l2_seal_key(&vmk_l2);
+
+        let mut guard = self.inner.write();
+        if guard.revision != expected_revision {
+            return Err(VaultError::RevisionConflict {
+                expected: expected_revision,
+                actual: guard.revision,
+            });
+        }
+        for op in ops {
+            if let ConfigPatchOp::Set { path, .. } | ConfigPatchOp::Unset { path } = op
+                && path.first().map(String::as_str) == Some("credentials")
+            {
+                return Err(VaultError::InvalidConfigValue {
+                    path: path.join("."),
+                    reason: "use store_credential() for envelope-encrypted secrets".into(),
+                });
+            }
+            apply_op_to_inner(&mut guard, op);
+        }
+        guard.revision += 1;
+        let new_rev = guard.revision;
+        self.persist_locked(&mut guard, &l2_seal_key)?;
+        Ok(new_rev)
+    }
+
+    /// Stores a credential using per-secret random 32-byte DEK envelope encryption (`K_cred_envelope`).
+    /// Write-only from config view; returns only redacted `CredentialSidecar`.
+    pub fn store_credential(
+        &self,
+        cred_id: &str,
+        label: &str,
+        secret_bytes: &[u8],
+        now_ms: i64,
+    ) -> Result<CredentialSidecar, VaultError> {
+        self.ensure_not_locked_down()?;
+        let vmk_l2 = self.provider.load_or_create_vmk_l2_seal(None)?;
+        let l2_seal_key = KeyHierarchy::derive_l2_seal_key(&vmk_l2);
+        let kek = self.keys.derive_cred_envelope_key();
+
+        let mut guard = self.inner.write();
+        let target_gen = guard.generation + 1;
+        let mut rewrapped = BTreeMap::new();
+        for (existing_id, existing_rec) in &guard.credentials.records {
+            if existing_id != cred_id {
+                rewrapped.insert(
+                    existing_id.clone(),
+                    existing_rec.rewrap_for_generation(&kek, guard.generation, target_gen)?,
+                );
+            }
+        }
+        let sealed = SealedCredentialRecord::seal(
+            cred_id,
+            label,
+            secret_bytes,
+            &kek,
+            target_gen,
+            now_ms,
+        )?;
+        let sidecar = sealed.to_sidecar();
+        rewrapped.insert(cred_id.to_string(), sealed);
+        guard.credentials.records = rewrapped;
+        guard.revision += 1;
+        self.persist_locked_with_rewrapped_creds(&mut guard, &l2_seal_key, target_gen)?;
+        Ok(sidecar)
+    }
+
+    /// Unseals a single credential into a stack-scoped `Zeroizing` buffer for the duration of `f`
+    /// (e.g., constructing an outbound HTTPS `Authorization` header in `nexus-providers`),
+    /// then immediately zeroes DEK and plaintext in RAM.
+    pub fn with_unsealed_credential<R, F>(&self, cred_id: &str, f: F) -> Result<R, VaultError>
+    where
+        F: FnOnce(&[u8]) -> R,
+    {
+        self.ensure_not_locked_down()?;
+        let guard = self.inner.read();
+        let rec = guard
+            .credentials
+            .records
+            .get(cred_id)
+            .ok_or_else(|| VaultError::CredentialNotFound(cred_id.to_string()))?;
+        let kek = self.keys.derive_cred_envelope_key();
+        let secret = rec.unseal(&kek, guard.generation)?;
+        Ok(f(&secret))
+    }
+
+    fn ensure_not_locked_down(&self) -> Result<(), VaultError> {
+        if self.locked_down.load(Ordering::SeqCst) {
+            return Err(VaultError::VaultLockedDown);
+        }
+        Ok(())
+    }
+
+    fn persist_locked(
+        &self,
+        guard: &mut VaultInner,
+        l2_seal_key: &[u8; 32],
+    ) -> Result<(), VaultError> {
+        let next_gen = guard.generation + 1;
+        if !guard.credentials.records.is_empty() {
+            let kek = self.keys.derive_cred_envelope_key();
+            let mut rewrapped = BTreeMap::new();
+            for (id, rec) in &guard.credentials.records {
+                rewrapped.insert(
+                    id.clone(),
+                    rec.rewrap_for_generation(&kek, guard.generation, next_gen)?,
+                );
+            }
+            guard.credentials.records = rewrapped;
+        }
+        self.persist_locked_with_rewrapped_creds(guard, l2_seal_key, next_gen)
+    }
+
+    fn persist_locked_with_rewrapped_creds(
+        &self,
+        guard: &mut VaultInner,
+        l2_seal_key: &[u8; 32],
+        next_gen: u64,
+    ) -> Result<(), VaultError> {
+        // Verify disk was not rolled back beneath us before advancing generation
+        let anchored = self.provider.read_generation_anchor()?;
+        if anchored > guard.generation {
+            self.locked_down.store(true, Ordering::SeqCst);
+            return Err(VaultError::VaultTamperLockdown {
+                reason: format!(
+                    "external generation advance detected ({anchored} > {})",
+                    guard.generation
+                ),
+            });
+        }
+
+        let mut domains = BTreeMap::new();
+        domains.insert("general".to_string(), serde_json::to_vec(&guard.general)?);
+        domains.insert("routing".to_string(), serde_json::to_vec(&guard.routing)?);
+        domains.insert(
+            "extensions_l1".to_string(),
+            serde_json::to_vec(&guard.extensions_l1)?,
+        );
+        domains.insert(
+            "security_l2".to_string(),
+            serde_json::to_vec(&guard.security_l2)?,
+        );
+        domains.insert(
+            "credentials".to_string(),
+            serde_json::to_vec(&guard.credentials)?,
+        );
+
+        let encoded =
+            encode_vault_container(&self.keys, l2_seal_key, next_gen, guard.revision, &domains)?;
+
+        let parent = self
+            .vault_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let file_name = self
+            .vault_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("vault.nxcfg");
+        let tmp_path = parent.join(format!("{file_name}.tmp.{}", Ulid::new()));
+
+        {
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&tmp_path)?;
+            file.write_all(&encoded)?;
+            full_fsync_file(&file)?;
+        }
+        fs::rename(&tmp_path, &self.vault_path)?;
+        fs::set_permissions(&self.vault_path, fs::Permissions::from_mode(0o600))?;
+        if let Ok(dir_file) = std::fs::File::open(parent) {
+            let _ = full_fsync_file(&dir_file);
+        }
+
+        self.provider.write_generation_anchor(next_gen)?;
+        guard.generation = next_gen;
+        Ok(())
+    }
+
+    fn default_inner() -> VaultInner {
+        let general = json!({
+            "ui": { "theme": "dark", "font_size": 14 },
+            "context": { "compaction_threshold_pct": 80 },
+            "logging": { "level": "info" }
+        });
+        let routing = json!({
+            "routing": {
+                "session_primary": "gemini-4-carbon",
+                "subagent_explore": "gemini-4-carbon",
+                "subagent_implement": "gemini-4-carbon",
+                "subagent_review": "claude-opus-5-5",
+                "background_utility": "gemini-4-hydrogen"
+            }
+        });
+        let extensions_l1 = json!({
+            "mcp": { "servers": {} },
+            "plugins": { "enabled": [] },
+            "providers": {},
+            "network": {},
+            "security": { "allowed_paths": [] },
+            "budget": { "max_session_tokens": 200000 }
+        });
+        let security_l2 = json!({
+            "security": {
+                "sandbox_enabled": true,
+                "allow_unconfirmed_high_risk": false,
+                "offline_local_only": false,
+                "command_blacklist": ["rm -rf /", "mkfs", "dd if=/dev/zero"]
+            },
+            "policy": {
+                "rules": "builtin-v2-locked"
+            }
+        });
+        let mut l0_history = VecDeque::new();
+        l0_history.push_back(L0Snapshot {
+            revision: 1,
+            general: general.clone(),
+            routing: routing.clone(),
+        });
+        VaultInner {
+            generation: 0,
+            revision: 1,
+            general,
+            routing,
+            extensions_l1,
+            security_l2,
+            credentials: CredentialsDomainDoc::default(),
+            l0_history,
+        }
+    }
+}
+
+fn parse_domain_json(domains: &BTreeMap<String, Vec<u8>>, key: &str) -> Result<Value, VaultError> {
+    match domains.get(key) {
+        Some(bytes) => serde_json::from_slice(bytes).map_err(|_| VaultError::VaultTamperLockdown {
+            reason: format!("corrupted JSON inside decrypted domain '{key}'"),
+        }),
+        None => Ok(json!({})),
+    }
+}
+
+fn apply_op_to_inner(inner: &mut VaultInner, op: &ConfigPatchOp) {
+    let path = match op {
+        ConfigPatchOp::Set { path, .. } | ConfigPatchOp::Unset { path } => path,
+    };
+    let target = match domain_for_path(path) {
+        "routing" => &mut inner.routing,
+        "extensions_l1" => &mut inner.extensions_l1,
+        "security_l2" => &mut inner.security_l2,
+        _ => &mut inner.general,
+    };
+    match op {
+        ConfigPatchOp::Set { path, value } => set_nested_value(target, path, value.clone()),
+        ConfigPatchOp::Unset { path } => unset_nested_value(target, path),
+    }
+}
+
+fn set_nested_value(root: &mut Value, path: &[String], val: Value) {
+    if path.is_empty() {
+        return;
+    }
+    let mut cur = root;
+    for seg in &path[..path.len() - 1] {
+        if !cur.is_object() {
+            *cur = Value::Object(Map::new());
+        }
+        cur = cur
+            .as_object_mut()
+            .expect("object")
+            .entry(seg.clone())
+            .or_insert_with(|| Value::Object(Map::new()));
+    }
+    if !cur.is_object() {
+        *cur = Value::Object(Map::new());
+    }
+    cur.as_object_mut()
+        .expect("object")
+        .insert(path[path.len() - 1].clone(), val);
+}
+
+fn unset_nested_value(root: &mut Value, path: &[String]) {
+    if path.is_empty() {
+        return;
+    }
+    let mut cur = root;
+    for seg in &path[..path.len() - 1] {
+        let Some(obj) = cur.as_object_mut() else {
+            return;
+        };
+        let Some(next) = obj.get_mut(seg) else {
+            return;
+        };
+        cur = next;
+    }
+    if let Some(obj) = cur.as_object_mut() {
+        obj.remove(&path[path.len() - 1]);
+    }
+}
+
+fn merge_object(dst: &mut Map<String, Value>, src: &Value) {
+    let Some(src_obj) = src.as_object() else {
+        return;
+    };
+    for (k, v) in src_obj {
+        match (dst.get_mut(k), v) {
+            (Some(Value::Object(existing)), Value::Object(_)) => {
+                let existing_val = Value::Object(std::mem::take(existing));
+                let mut merged = match existing_val {
+                    Value::Object(m) => m,
+                    _ => unreachable!(),
+                };
+                merge_object(&mut merged, v);
+                dst.insert(k.clone(), Value::Object(merged));
+            }
+            _ => {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+    }
+}

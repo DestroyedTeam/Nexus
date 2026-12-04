@@ -1,0 +1,516 @@
+//! Unified `nexusd` server hosting:
+//! - `nexusd-ui.sock` (`0600` human surface verified via `LOCAL_PEERTOKEN` + process ancestry + TTY)
+//! - `nexusd-agent.sock` (`0600` restricted sandbox callback channel)
+//! - 9-byte binary `WireFrame` 4-lane priority multiplexing (`ControlRpc` > `SemanticEvent` > `TokenDelta` > `PtyStream`)
+//! - `SCM_RIGHTS` zero-downtime hot-upgrade socket handoff
+
+use crate::NexusdError;
+use crate::lock::SingleInstanceLock;
+use bytes::{Bytes, BytesMut};
+use nexus_memory::MemoryEngine;
+use nexus_policy::{AgentProcessRegistry, AuditChainEntry, AuditSink, PolicyEngine};
+use nexus_protocol::{ClientRequest, FrameTag, WireFrame};
+use nexus_pty_shim::{PtyShimClient, recv_fds_with_payload, send_fds_with_payload};
+use nexus_session::SessionManager;
+use nexus_storage::{SqliteStorage, StorageConfig, verify_local_apfs_ssd};
+use nexus_types::CallerOrigin;
+use nexus_vault::{NexusVault, VaultKeyProvider};
+use std::fs;
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{mpsc, watch};
+
+const MACOS_SUN_PATH_LIMIT: usize = 103;
+
+#[derive(Clone)]
+pub struct DaemonConfig {
+    pub data_dir: PathBuf,
+    pub socket_dir: PathBuf,
+    pub enforce_apfs: bool,
+    pub pty_shim_socket: Option<PathBuf>,
+    pub e2e_session_token: Option<String>,
+}
+
+impl DaemonConfig {
+    pub fn new(data_dir: impl AsRef<Path>, socket_dir: impl AsRef<Path>) -> Self {
+        Self {
+            data_dir: data_dir.as_ref().to_path_buf(),
+            socket_dir: socket_dir.as_ref().to_path_buf(),
+            enforce_apfs: true,
+            pty_shim_socket: None,
+            e2e_session_token: None,
+        }
+    }
+
+    pub fn ui_socket_path(&self) -> PathBuf {
+        self.socket_dir.join("nexusd-ui.sock")
+    }
+
+    pub fn agent_socket_path(&self) -> PathBuf {
+        self.socket_dir.join("nexusd-agent.sock")
+    }
+
+    pub fn lock_path(&self) -> PathBuf {
+        self.data_dir.join("nexusd.lock")
+    }
+
+    pub fn vault_path(&self) -> PathBuf {
+        self.data_dir.join("vault.nxcfg")
+    }
+}
+
+struct SqliteAuditSink {
+    storage: SqliteStorage,
+}
+
+impl AuditSink for SqliteAuditSink {
+    fn persist_entry(&self, entry: &AuditChainEntry) -> Result<(), String> {
+        self.storage
+            .append_audit_row_blocking(
+                entry.recorded_at_ms,
+                entry.caller_origin,
+                entry.pid,
+                entry.action.clone(),
+                entry.risk_level,
+                entry.decision.clone(),
+                entry.detail_json.clone(),
+                entry.prev_hmac.clone(),
+                entry.entry_hmac.clone(),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
+pub struct InheritedListeners {
+    pub ui_listener_fd: OwnedFd,
+    pub agent_listener_fd: OwnedFd,
+}
+
+pub struct NexusDaemon {
+    config: DaemonConfig,
+    lock: Option<SingleInstanceLock>,
+    ui_listener: UnixListener,
+    agent_listener: UnixListener,
+    vault: Arc<NexusVault>,
+    policy: Arc<PolicyEngine>,
+    storage: SqliteStorage,
+    memory: MemoryEngine,
+    sessions: SessionManager,
+    shutdown_tx: watch::Sender<bool>,
+}
+
+impl NexusDaemon {
+    pub async fn boot(
+        config: DaemonConfig,
+        key_provider: Arc<dyn VaultKeyProvider>,
+        inherited: Option<InheritedListeners>,
+    ) -> Result<Self, NexusdError> {
+        fs::create_dir_all(&config.data_dir)?;
+        fs::create_dir_all(&config.socket_dir)?;
+        fs::set_permissions(&config.data_dir, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&config.socket_dir, fs::Permissions::from_mode(0o700))?;
+
+        if config.enforce_apfs {
+            verify_local_apfs_ssd(&config.data_dir)?;
+            verify_local_apfs_ssd(&config.socket_dir)?;
+        }
+
+        let lock = SingleInstanceLock::acquire(config.lock_path())?;
+
+        let storage = SqliteStorage::open(StorageConfig {
+            root_dir: config.data_dir.clone(),
+            group_commit_interval_ms: 50,
+            max_batch_size: 64,
+            enforce_apfs: config.enforce_apfs,
+        })?;
+        let memory = MemoryEngine::new(storage.clone());
+
+        let vault = Arc::new(NexusVault::open(config.vault_path(), key_provider)?);
+        let registry = Arc::new(AgentProcessRegistry::new());
+        registry.set_e2e_session_token(config.e2e_session_token.clone());
+
+        let existing_audit_entries: Vec<AuditChainEntry> = storage
+            .list_audit_rows()?
+            .into_iter()
+            .map(|r| AuditChainEntry {
+                seq: r.seq,
+                recorded_at_ms: r.recorded_at_ms,
+                caller_origin: r.caller_origin,
+                pid: r.pid,
+                action: r.action,
+                risk_level: r.risk_level,
+                decision: r.decision,
+                detail_json: r.detail_json,
+                prev_hmac: r.prev_hmac,
+                entry_hmac: r.entry_hmac,
+            })
+            .collect();
+
+        let sink = Box::new(SqliteAuditSink {
+            storage: storage.clone(),
+        });
+        let policy = Arc::new(PolicyEngine::with_restored_audit(
+            vault.clone(),
+            registry,
+            existing_audit_entries,
+            Some(sink),
+        )?);
+
+        let pty_client = config.pty_shim_socket.as_ref().map(PtyShimClient::new);
+        let sessions = SessionManager::new(storage.clone(), policy.clone(), pty_client)?;
+        let _ = sessions.run_startup_crash_recovery().await?;
+
+        let (ui_listener, agent_listener) = match inherited {
+            Some(fds) => {
+                let std_ui = std::os::unix::net::UnixListener::from(fds.ui_listener_fd);
+                std_ui.set_nonblocking(true)?;
+                let std_agent = std::os::unix::net::UnixListener::from(fds.agent_listener_fd);
+                std_agent.set_nonblocking(true)?;
+                (
+                    UnixListener::from_std(std_ui)?,
+                    UnixListener::from_std(std_agent)?,
+                )
+            }
+            None => {
+                let ui_path = config.ui_socket_path();
+                let agent_path = config.agent_socket_path();
+                validate_sun_len(&ui_path)?;
+                validate_sun_len(&agent_path)?;
+                if ui_path.exists() {
+                    let _ = fs::remove_file(&ui_path);
+                }
+                if agent_path.exists() {
+                    let _ = fs::remove_file(&agent_path);
+                }
+                let ui = UnixListener::bind(&ui_path)?;
+                fs::set_permissions(&ui_path, fs::Permissions::from_mode(0o600))?;
+                let agent = UnixListener::bind(&agent_path)?;
+                fs::set_permissions(&agent_path, fs::Permissions::from_mode(0o600))?;
+                (ui, agent)
+            }
+        };
+
+        let (shutdown_tx, _) = watch::channel(false);
+
+        Ok(Self {
+            config,
+            lock: Some(lock),
+            ui_listener,
+            agent_listener,
+            vault,
+            policy,
+            storage,
+            memory,
+            sessions,
+            shutdown_tx,
+        })
+    }
+
+    pub fn config(&self) -> &DaemonConfig {
+        &self.config
+    }
+
+    pub fn vault(&self) -> &Arc<NexusVault> {
+        &self.vault
+    }
+
+    pub fn policy(&self) -> &Arc<PolicyEngine> {
+        &self.policy
+    }
+
+    pub fn storage(&self) -> &SqliteStorage {
+        &self.storage
+    }
+
+    pub fn memory(&self) -> &MemoryEngine {
+        &self.memory
+    }
+
+    pub fn sessions(&self) -> &SessionManager {
+        &self.sessions
+    }
+
+    pub fn shutdown_handle(&self) -> watch::Sender<bool> {
+        self.shutdown_tx.clone()
+    }
+
+    /// Exports live `nexusd-ui.sock` & `nexusd-agent.sock` listener FDs via `SCM_RIGHTS`
+    /// and releases `SingleInstanceLock` so a hot-upgraded `nexusd` adopts them seamlessly!
+    pub fn handoff_for_hot_upgrade(mut self, control_sock_fd: i32) -> Result<(), NexusdError> {
+        let fds = [
+            self.ui_listener.as_raw_fd(),
+            self.agent_listener.as_raw_fd(),
+        ];
+        send_fds_with_payload(control_sock_fd, b"NEXUSD_HOT_UPGRADE_V1", &fds)?;
+        let _ = self.shutdown_tx.send(true);
+        if let Some(lock) = self.lock.take() {
+            lock.release_for_hot_upgrade()?;
+        }
+        Ok(())
+    }
+
+    /// Receives `InheritedListeners` over `SCM_RIGHTS` from a retiring `nexusd` instance.
+    pub fn receive_hot_upgrade_listeners(
+        control_sock_fd: i32,
+    ) -> Result<InheritedListeners, NexusdError> {
+        let (payload, mut fds) = recv_fds_with_payload(control_sock_fd, 256)?;
+        if payload != b"NEXUSD_HOT_UPGRADE_V1" || fds.len() != 2 {
+            return Err(NexusdError::Protocol(
+                "invalid SCM_RIGHTS hot-upgrade handoff payload".into(),
+            ));
+        }
+        let agent_fd = fds.pop().unwrap();
+        let ui_fd = fds.pop().unwrap();
+        Ok(InheritedListeners {
+            ui_listener_fd: ui_fd,
+            agent_listener_fd: agent_fd,
+        })
+    }
+
+    /// Runs the dual-socket accept loops until signaled via `shutdown_handle().send(true)`.
+    pub async fn run(self) -> Result<(), NexusdError> {
+        let mut shutdown_rx = self.shutdown_tx.subscribe();
+        let sessions = self.sessions.clone();
+        let registry = self.policy.process_registry().clone();
+        let e2e_token = self.config.e2e_session_token.clone();
+
+        loop {
+            tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                ui_accept = self.ui_listener.accept() => {
+                    let (stream, _) = ui_accept?;
+                    let reg = registry.clone();
+                    let sess = sessions.clone();
+                    let tok = e2e_token.clone();
+                    tokio::spawn(async move {
+                        let _ = serve_connection(stream, SocketSurface::PrivilegedUi, reg, sess, tok).await;
+                    });
+                }
+                agent_accept = self.agent_listener.accept() => {
+                    let (stream, _) = agent_accept?;
+                    let reg = registry.clone();
+                    let sess = sessions.clone();
+                    tokio::spawn(async move {
+                        let _ = serve_connection(stream, SocketSurface::RestrictedAgent, reg, sess, None).await;
+                    });
+                }
+            }
+        }
+        self.storage.flush().await?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SocketSurface {
+    PrivilegedUi,
+    RestrictedAgent,
+}
+
+async fn serve_connection(
+    stream: UnixStream,
+    surface: SocketSurface,
+    registry: Arc<AgentProcessRegistry>,
+    sessions: SessionManager,
+    e2e_token: Option<String>,
+) -> Result<(), NexusdError> {
+    let creds = registry.authenticate_unix_peer(&stream, e2e_token.as_deref())?;
+    let effective_origin = match surface {
+        SocketSurface::PrivilegedUi => creds.origin,
+        // Hard capability demotion: connections on `nexusd-agent.sock` are ALWAYS `AgentSubprocess`
+        SocketSurface::RestrictedAgent => {
+            if creds.origin == CallerOrigin::Untrusted {
+                CallerOrigin::Untrusted
+            } else {
+                CallerOrigin::AgentSubprocess
+            }
+        }
+    };
+
+    if effective_origin == CallerOrigin::Untrusted {
+        return Ok(());
+    }
+
+    let peer_pid = creds.pid;
+    let mut client_label = format!("pid:{peer_pid}");
+
+    let (mut reader, mut writer) = stream.into_split();
+
+    // 4 priority outbound lanes preventing PTY floods from head-of-line blocking ControlRpc!
+    let (tx_ctrl, mut rx_ctrl) = mpsc::channel::<WireFrame>(128);
+    let (tx_sem, mut rx_sem) = mpsc::channel::<WireFrame>(256);
+    let (tx_tok, mut rx_tok) = mpsc::channel::<WireFrame>(512);
+    let (tx_pty, mut rx_pty) = mpsc::channel::<WireFrame>(512);
+
+    let writer_task = tokio::spawn(async move {
+        loop {
+            let next_frame = tokio::select! {
+                biased;
+                Some(f) = rx_ctrl.recv() => f,
+                Some(f) = rx_sem.recv() => f,
+                Some(f) = rx_tok.recv() => f,
+                Some(f) = rx_pty.recv() => f,
+                else => break,
+            };
+            let Ok(encoded) = next_frame.encode() else {
+                break;
+            };
+            if writer.write_all(&encoded).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut read_buf = BytesMut::with_capacity(8192);
+    let mut attached_forwarders: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+
+    loop {
+        while let Some(frame) =
+            WireFrame::try_decode(&mut read_buf).map_err(|e| NexusdError::Protocol(e.to_string()))?
+        {
+            if frame.tag == FrameTag::ControlRpc {
+                let req: ClientRequest = match serde_json::from_slice(&frame.payload) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let err_resp = nexus_protocol::ServerResponse::Error {
+                            code: "INVALID_REQUEST_JSON".into(),
+                            message: e.to_string(),
+                        };
+                        let payload = Bytes::from(serde_json::to_vec(&err_resp)?);
+                        let _ = tx_ctrl
+                            .send(WireFrame {
+                                tag: FrameTag::ControlRpc,
+                                channel_id: frame.channel_id,
+                                payload,
+                            })
+                            .await;
+                        continue;
+                    }
+                };
+
+                if let ClientRequest::Hello { client_kind, .. } = &req {
+                    client_label = format!("{client_kind:?}#{peer_pid}");
+                }
+
+                // If attaching to a session, wire live SemanticEvent + HotStream subscriptions!
+                let attach_target = match &req {
+                    ClientRequest::AttachSession { session_id, cursor } => {
+                        Some((session_id.clone(), *cursor))
+                    }
+                    _ => None,
+                };
+
+                let resp = sessions
+                    .handle_client_request(effective_origin, peer_pid, &client_label, req)
+                    .await;
+
+                // Send ControlRpc reply FIRST so client knows it is attached
+                let resp_bytes = Bytes::from(serde_json::to_vec(&resp)?);
+                let _ = tx_ctrl
+                    .send(WireFrame {
+                        tag: FrameTag::ControlRpc,
+                        channel_id: frame.channel_id,
+                        payload: resp_bytes,
+                    })
+                    .await;
+
+                if let Some((sid, cursor)) = attach_target
+                    && let Ok(actor) = sessions.get_actor(&sid)
+                {
+                    for prev in attached_forwarders.drain(..) {
+                        prev.abort();
+                    }
+                    // Flush hot catch-up or vt100 repaint snapshot
+                    if let Ok(snap) = actor.attach(cursor).await {
+                        if let Some(vt_bytes) = snap.hot_catch_up.vt_ansi_snapshot {
+                            let _ = tx_pty
+                                .send(WireFrame {
+                                    tag: FrameTag::PtyStream,
+                                    channel_id: 0,
+                                    payload: Bytes::from(vt_bytes),
+                                })
+                                .await;
+                        } else {
+                            for chunk in snap.hot_catch_up.chunks {
+                                let lane = match chunk.tag {
+                                    FrameTag::TokenDelta => &tx_tok,
+                                    _ => &tx_pty,
+                                };
+                                let _ = lane.send(chunk.to_wire_frame()).await;
+                            }
+                        }
+                    }
+
+                    let mut sem_rx = actor.subscribe_semantic();
+                    let mut hot_rx = actor.subscribe_hot();
+                    let tx_sem_clone = tx_sem.clone();
+                    let tx_tok_clone = tx_tok.clone();
+                    let tx_pty_clone = tx_pty.clone();
+                    attached_forwarders.push(tokio::spawn(async move {
+                        while let Ok(ev) = sem_rx.recv().await {
+                            if let Ok(vec) = serde_json::to_vec(&ev)
+                                && tx_sem_clone
+                                    .send(WireFrame {
+                                        tag: FrameTag::SemanticEvent,
+                                        channel_id: 0,
+                                        payload: Bytes::from(vec),
+                                    })
+                                    .await
+                                    .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }));
+                    attached_forwarders.push(tokio::spawn(async move {
+                        while let Ok(chunk) = hot_rx.recv().await {
+                            let target = match chunk.tag {
+                                FrameTag::TokenDelta => &tx_tok_clone,
+                                _ => &tx_pty_clone,
+                            };
+                            if target.send(chunk.to_wire_frame()).await.is_err() {
+                                break;
+                            }
+                        }
+                    }));
+                }
+            }
+        }
+
+        let n = reader.read_buf(&mut read_buf).await?;
+        if n == 0 {
+            break;
+        }
+    }
+
+    for fwd in attached_forwarders {
+        fwd.abort();
+    }
+    drop(tx_ctrl);
+    drop(tx_sem);
+    drop(tx_tok);
+    drop(tx_pty);
+    let _ = writer_task.await;
+    Ok(())
+}
+
+fn validate_sun_len(path: &Path) -> Result<(), NexusdError> {
+    let len = path.as_os_str().len();
+    if len > MACOS_SUN_PATH_LIMIT {
+        return Err(NexusdError::SocketPathTooLong {
+            path: path.display().to_string(),
+            len,
+            max: MACOS_SUN_PATH_LIMIT,
+        });
+    }
+    Ok(())
+}
