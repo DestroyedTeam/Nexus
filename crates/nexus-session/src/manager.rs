@@ -660,7 +660,49 @@ impl SessionManager {
             | ClientRequest::WebSearch { .. }
             | ClientRequest::WebFetch { .. }
             | ClientRequest::TogglePlugin { .. }
-            | ClientRequest::DispatchSubAgent { .. } => Ok(ServerResponse::Error {
+            | ClientRequest::DispatchSubAgent { .. }
+            | ClientRequest::SubmitPromptRich { .. }
+            | ClientRequest::CancelTurn { .. }
+            | ClientRequest::SteerTurn { .. }
+            | ClientRequest::QueuePrompt { .. }
+            | ClientRequest::ListQueuedPrompts { .. }
+            | ClientRequest::EditQueuedPrompt { .. }
+            | ClientRequest::ReorderQueuedPrompt { .. }
+            | ClientRequest::CancelQueuedPrompt { .. }
+            | ClientRequest::PromoteQueuedToSteer { .. }
+            | ClientRequest::AskSideQuestion { .. }
+            | ClientRequest::UpsertAnnotation { .. }
+            | ClientRequest::DeleteAnnotation { .. }
+            | ClientRequest::ListAnnotations { .. }
+            | ClientRequest::GetContextBudget { .. }
+            | ClientRequest::GetSessionCost { .. }
+            | ClientRequest::CompactSession { .. }
+            | ClientRequest::SwitchSessionModel { .. }
+            | ClientRequest::GetSessionPlan { .. }
+            | ClientRequest::ApprovePlan { .. }
+            | ClientRequest::RejectPlan { .. }
+            | ClientRequest::SetSessionGoal { .. }
+            | ClientRequest::StopSessionGoal { .. }
+            | ClientRequest::UndoLastTurn { .. }
+            | ClientRequest::ListSkills
+            | ClientRequest::InvokeSkill { .. }
+            | ClientRequest::UpsertExternalMcpServer { .. }
+            | ClientRequest::RemoveExternalMcpServer { .. }
+            | ClientRequest::RestartExternalMcpServer { .. }
+            | ClientRequest::McpListResources { .. }
+            | ClientRequest::McpReadResource { .. }
+            | ClientRequest::McpListPrompts { .. }
+            | ClientRequest::McpGetPrompt { .. }
+            | ClientRequest::ListBackgroundTasks { .. }
+            | ClientRequest::ReadBackgroundTask { .. }
+            | ClientRequest::SendBackgroundTaskInput { .. }
+            | ClientRequest::KillBackgroundTask { .. }
+            | ClientRequest::ListSubAgents { .. }
+            | ClientRequest::MessageSubAgent { .. }
+            | ClientRequest::KillSubAgent { .. }
+            | ClientRequest::SearchSessions { .. }
+            | ClientRequest::RenameSession { .. }
+            | ClientRequest::ExportSession { .. } => Ok(ServerResponse::Error {
                 code: "ERR_ECOSYSTEM_HUB_REQUIRED".to_string(),
                 message: "Ecosystem and Computer Use RPCs are served by nexusd::NexusEcosystemHub"
                     .to_string(),

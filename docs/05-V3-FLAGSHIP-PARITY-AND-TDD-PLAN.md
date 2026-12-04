@@ -89,3 +89,43 @@ Every single test suite below will be authored **FIRST** against the frozen V3 c
 
 ### Phase 3: Grand Merge, Full `T1..T10` + `GT-01..GT-08` Regression & Dual-Channel Visual Gate
 - Merge all 4 tracks onto `main`, rebuild all 3 V3 release binaries, verify **100% GREEN** across `T1..T10`, all 170+ prior tests, `clippy -D warnings`, `GT-01..GT-08`, and real native `Nexus.app` + `nexus` CLI live cross-surface E2E screenshots!
+
+---
+
+## 4. User-Requested Deep Harness Expansions (Integrated into V3 Baseline)
+
+### 4.1 Interrupt Semantics (Zero Wasteful LLM Calls on Abort)
+- **Hard Interrupt (`CancelTurn` / CLI `Esc` / Desktop Stop)**:
+  - Does **NOT** call the LLM! Immediately cancels the turn's `CancellationToken`, drops the in-flight HTTP/SSE stream, sends `SIGINT`→`SIGKILL` to foreground child tools (while preserving explicitly backgrounded PTYs), repairs any dangling `tool_use` with a synthetic `[Interrupted by user]` `tool_result` so future API turns never hit HTTP 400 orphaned-tool-use errors, commits `SemanticEventPayload::TurnCancelled`, resets session status to `Idle`, and wakes the UI `<150ms`.
+- **Mid-Turn Steer (`SteerTurn`)**:
+  - Enqueues user guidance into the active turn's live steering channel; before the next LLM superstep (or immediately after current tool completes), injects it as a high-priority steering message without tearing down the turn, and emits `SemanticEventPayload::TurnSteered`.
+- **Prompt Queue (`QueuePrompt` + CRUD + `PromoteQueuedToSteer`)**:
+  - Serializes per-session execution strictly (eliminating the concurrent `execute_turn` race bug in `SessionActor`). Follow-up prompts while `Running` land in a durable FIFO queue supporting list/edit/reorder/cancel/promote-to-steer and auto-drain cleanly when the active turn finishes.
+
+### 4.2 Transparent Context Window Accounting, 3-Stage Sliding & Compaction (Claude Code / OpenCode Parity)
+Every active session maintains a live, transparent **`ContextWindowBreakdown`** pushed via `SemanticEventPayload::ContextBudgetUpdated` and inspectable via `ClientRequest::GetContextBudget` (`/context`) & `ClientRequest::GetSessionCost` (`/cost`):
+- **Model Context Limit Registry**: Exact window limits per model (`128K` / `200K` / `256K` / `1M` + reserved output headroom).
+- **7 Transparent Accounted Buckets** (reconciled with exact upstream API `usage`: `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_creation_tokens`):
+  1. `system_prompt_tokens` (base instructions + layered `AGENTS.md` / `CLAUDE.md` / `NEXUS.md`)
+  2. `pinned_and_annotations_tokens` (`pinned_constraints` + weighted `SessionAnnotation`s)
+  3. `skills_and_memory_tokens` (active `SKILL.md` instructions + proactive memory cards)
+  4. `tools_and_mcp_tokens` (Tier-0 + per-session `LazyToolAssembler` + mounted external MCP schemas)
+  5. `conversation_history_tokens` (user prompts + assistant prose + rolling summary)
+  6. `tool_outputs_tokens` (file reads, grep/pty outputs, RAG chunks, web fetches, RWI observations)
+  7. `reserved_output_headroom` (safety reserve preventing hard API overflow)
+- **3-Stage Sliding Window & Compaction**:
+  1. **Stage 1 — Micro-Compaction / Observation Masking** (`>= 65%`, zero LLM call): collapses stale old `tool_result` payloads outside the recent sliding window (`last K turns`) into compact reversible anchor stubs while preserving `tool_use`/`tool_result` pairing and KV-cache prefix stability.
+  2. **Stage 2 — Rolling Summary Compaction** (`>= compaction_threshold_pct` or `/compact [focus]`): fires `PreCompact` hook, summarizes older turns into durable `rolling_summary`, preserves **100% of `pinned_constraints` & high-weight annotations**, retains the recent raw sliding-window tail verbatim, calls `LazyToolAssembler::advance_compaction_epoch()` (preserving Tier-0 BLAKE3 prefix), and persists a `CompactionCheckpoint` (`compacted_through_ledger_seq`) so future turns replay from the boundary instead of `ledger_seq = 0`.
+  3. **Stage 3 — Pre-Flight Overflow Guard**: verifies `estimated_request_tokens + reserved_output_headroom <= model_context_limit` before EVERY provider dispatch, auto-compacting if needed to prevent HTTP 400 `context_length_exceeded`.
+
+### 4.3 Mid-Session Safe Model Switching, MCP 2025-03-26 Standards & Project Instructions (`T11..T12`)
+- **Safe Mid-Session Model & Effort Switching (`SwitchSessionModel`)**: Switch models/providers/reasoning effort mid-conversation without losing context; strips incompatible cross-vendor reasoning/thinking signature blocks (`thought_signature`, Anthropic `thinking`), updates `model_context_limit` immediately, and auto-triggers Stage 1/2 compaction if downgrading from a larger window (e.g. `1M → 128K`).
+- **MCP 2025-03-26 Standards Compliance**: Beyond `tools/list` + `tools/call`, support **MCP Resources (`resources/list`, `resources/read`)**, **MCP Prompts (`prompts/list`, `prompts/get`)**, **`notifications/tools/list_changed`** hot refresh, **Streamable HTTP (`POST` + SSE + `Mcp-Session-Id`)**, standard `.mcp.json` (`mcpServers`) import, and **OAuth 2.1 PKCE** token persistence in `NexusVault`.
+- **Layered Project Instructions (`AGENTS.md` / `CLAUDE.md` / `NEXUS.md`)**: Auto-discover global (`~/.nexus/AGENTS.md`) + workspace root (`NEXUS.md`, `AGENTS.md`, `CLAUDE.md`) + `.nexus/rules/*.md` into system prompt with transparent attribution inside `ContextWindowBreakdown`.
+- **Session Hygiene & Headless Power Features**: FTS5 `SearchSessions`, `RenameSession`, `ExportSession` (Markdown/JSON), `nexus run --output-schema <path>` JSON Schema enforcement, and stdin piping (`git diff | nexus run "..."`).
+
+### 4.4 Additional TDD Suites (`T11..T12`)
+| ID | Test File | Scenario Verified | Hard Pass Criteria |
+| :--- | :--- | :--- | :--- |
+| **T11** | `crates/nexusd/tests/t11_context_window_model_switch_instructions_e2e.rs` | **7-Bucket Transparent Context Accounting, 3-Stage Sliding/Compaction, Cross-Family Model Switch & `AGENTS.md` Layering**: Drive turns with large tool outputs (`>65%` Stage 1 masking, `>80%` Stage 2 compaction), inspect `/context` & `/cost`, switch model from `1M` to smaller context window mid-session across provider families, and verify `AGENTS.md`/`CLAUDE.md`/`NEXUS.md` injection. | Exact 7-bucket accounting reconciles with provider `usage`; Stage 1 prunes old tool outputs with 0 LLM calls while keeping valid `tool_use`/`tool_result` pairs; Stage 2 persists `compacted_through_ledger_seq` & skips old ledger rows on next turn; model switch strips incompatible thinking signatures & auto-compacts on window shrink; `AGENTS.md` rules appear verbatim in prompt. |
+| **T12** | `crates/nexusd/tests/t12_mcp_standards_session_search_schema_e2e.rs` | **MCP 2025-03-26 Standards (Resources, Prompts, `tools/list_changed`, Streamable HTTP), Session FTS Search/Rename/Export & `--output-schema`**: Spin up real local stdio + Streamable HTTP MCP servers exposing resources, prompts, and dynamic `notifications/tools/list_changed`; verify FTS5 `SearchSessions`, `ExportSession`, and structured JSON `--output-schema` retry/validation. | `McpListResources`/`McpReadResource`/`McpListPrompts`/`McpGetPrompt` work end-to-end; `notifications/tools/list_changed` refreshes mounted tools live without restart; `SearchSessions` finds historic ledger hits via SQLite FTS5; `--output-schema` validates and returns schema-conformant JSON. |

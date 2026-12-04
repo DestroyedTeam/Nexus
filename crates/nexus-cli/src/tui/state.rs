@@ -1612,6 +1612,21 @@ impl TuiState {
                     }
                 }
             }
+            SemanticEventPayload::TurnCancelled { .. }
+            | SemanticEventPayload::TurnSteered { .. }
+            | SemanticEventPayload::QueueUpdated { .. }
+            | SemanticEventPayload::AnnotationUpdated { .. }
+            | SemanticEventPayload::ContextBudgetUpdated { .. }
+            | SemanticEventPayload::SessionCompacted { .. }
+            | SemanticEventPayload::SessionModelSwitched { .. }
+            | SemanticEventPayload::PlanProposed { .. }
+            | SemanticEventPayload::PlanDecisionRecorded { .. }
+            | SemanticEventPayload::TodoChecklistUpdated { .. }
+            | SemanticEventPayload::GoalProgressUpdated { .. }
+            | SemanticEventPayload::TurnRewound { .. }
+            | SemanticEventPayload::SkillActivated { .. }
+            | SemanticEventPayload::McpCatalogChanged { .. }
+            | SemanticEventPayload::ComputerUseStatusChanged { .. } => {}
         }
     }
 

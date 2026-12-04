@@ -91,6 +91,59 @@ pub fn default_event_index_text(payload: &SemanticEventPayload) -> String {
         SemanticEventPayload::PermissionModeChanged { mode, changed_by } => {
             format!("{:?} {}", mode, changed_by)
         }
+        SemanticEventPayload::TurnCancelled {
+            reason,
+            partial_summary,
+        } => format!(
+            "cancelled {} {}",
+            reason,
+            partial_summary.as_deref().unwrap_or_default()
+        ),
+        SemanticEventPayload::TurnSteered { guidance, .. } => guidance.clone(),
+        SemanticEventPayload::QueueUpdated { queued } => format!("queued:{}", queued.len()),
+        SemanticEventPayload::AnnotationUpdated { annotations } => annotations
+            .iter()
+            .map(|a| a.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+        SemanticEventPayload::ContextBudgetUpdated { breakdown } => format!(
+            "context {} {}/{}",
+            breakdown.model_id, breakdown.total_used_tokens, breakdown.max_context_tokens
+        ),
+        SemanticEventPayload::SessionCompacted { summary_preview, .. } => summary_preview.clone(),
+        SemanticEventPayload::SessionModelSwitched { new_model, .. } => new_model.clone(),
+        SemanticEventPayload::PlanProposed { plan } => format!("{} {}", plan.title, plan.markdown),
+        SemanticEventPayload::PlanDecisionRecorded { status, feedback, .. } => format!(
+            "{:?} {}",
+            status,
+            feedback.as_deref().unwrap_or_default()
+        ),
+        SemanticEventPayload::TodoChecklistUpdated { steps } => steps
+            .iter()
+            .map(|s| s.title.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+        SemanticEventPayload::GoalProgressUpdated { goal } => {
+            format!("{} iter={}", goal.objective, goal.current_iteration)
+        }
+        SemanticEventPayload::TurnRewound {
+            target_ledger_seq,
+            restored_files,
+            ..
+        } => format!("rewind:{} {}", target_ledger_seq, restored_files.join(" ")),
+        SemanticEventPayload::SkillActivated { name, .. } => format!("skill:{name}"),
+        SemanticEventPayload::McpCatalogChanged {
+            server_id, status, ..
+        } => format!("mcp:{server_id} {status}"),
+        SemanticEventPayload::ComputerUseStatusChanged {
+            last_action,
+            active_leases,
+            ..
+        } => format!(
+            "rwi:{} {}",
+            active_leases.join(","),
+            last_action.as_deref().unwrap_or_default()
+        ),
     }
 }
 

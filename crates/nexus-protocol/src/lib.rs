@@ -4,15 +4,19 @@
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use nexus_types::{
-    ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactId, ArtifactKind, ArtifactRecord,
-    CommandId, ComputerUseRouteDecision, ComputerUseSubstrateStatus, ConfigFieldMeta,
-    ConfigPatchOp, ConfigRevisionSummary, ConfigRiskLevel, DiffBatchId, GraphNodeStatus,
-    McpServerStatusSummary, ModelRole, PROTOCOL_VERSION, PermissionMode, PermissionRuleId,
-    PluginStatusSummary, ProjectId, ProjectRecord, ProviderHealthEntry, QuestionId, RagHitSummary,
-    RagIndexStats, SecretSidecarSummary, SectionId, SectionRecord, SessionId,
-    SessionOrganizationMeta, SessionStatus, SessionSummary, StagedDiffBatchSummary,
-    SubAgentRequest, SubAgentRunId, ToolCallTrace, ToolPermissionRule, UserQuestionAnswer,
-    UserQuestionRequest, WebSearchResultItem,
+    AnnotationId, ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactId, ArtifactKind,
+    ArtifactRecord, BackgroundTaskSummary, CommandId, ComputerUseRouteDecision,
+    ComputerUseSubstrateStatus, ConfigFieldMeta, ConfigPatchOp, ConfigRevisionSummary,
+    ConfigRiskLevel, ContextWindowBreakdown, DiffBatchId, ExternalMcpServerConfig, GoalSpec,
+    GraphNodeStatus, McpPromptDescriptor, McpResourceDescriptor, McpServerStatusSummary, ModelRole,
+    PROTOCOL_VERSION, PermissionMode, PermissionRuleId, PlanDraftRecord, PlanId, PlanStatus,
+    PluginStatusSummary, ProjectId, ProjectRecord, PromptAttachment, ProviderHealthEntry,
+    QuestionId, QueuedPromptId, QueuedPromptRecord, RagHitSummary, RagIndexStats, RewindScope,
+    SecretSidecarSummary, SectionId, SectionRecord, SessionAnnotation, SessionCostSummary,
+    SessionId, SessionOrganizationMeta, SessionSearchHit, SessionStatus, SessionSummary,
+    SkillSummary, StagedDiffBatchSummary, SubAgentRequest, SubAgentRunId, SubAgentRunSummary,
+    TodoStepItem, ToolCallTrace, ToolPermissionRule, UserQuestionAnswer, UserQuestionRequest,
+    WebSearchResultItem,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -299,6 +303,222 @@ pub enum ClientRequest {
         command_id: CommandId,
         request: SubAgentRequest,
     },
+    // --- V3 Flagship Parity RPCs ---
+    SubmitPromptRich {
+        command_id: CommandId,
+        session_id: SessionId,
+        expected_state_rev: u64,
+        prompt: String,
+        #[serde(default)]
+        attachments: Vec<PromptAttachment>,
+        #[serde(default)]
+        output_schema: Option<serde_json::Value>,
+    },
+    CancelTurn {
+        command_id: CommandId,
+        session_id: SessionId,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    SteerTurn {
+        command_id: CommandId,
+        session_id: SessionId,
+        guidance: String,
+        #[serde(default)]
+        weight: Option<f32>,
+    },
+    QueuePrompt {
+        command_id: CommandId,
+        session_id: SessionId,
+        prompt: String,
+        #[serde(default)]
+        attachments: Vec<PromptAttachment>,
+    },
+    ListQueuedPrompts {
+        session_id: SessionId,
+    },
+    EditQueuedPrompt {
+        command_id: CommandId,
+        session_id: SessionId,
+        queue_id: QueuedPromptId,
+        prompt: String,
+    },
+    ReorderQueuedPrompt {
+        command_id: CommandId,
+        session_id: SessionId,
+        queue_id: QueuedPromptId,
+        before_queue_id: Option<QueuedPromptId>,
+    },
+    CancelQueuedPrompt {
+        command_id: CommandId,
+        session_id: SessionId,
+        queue_id: QueuedPromptId,
+    },
+    PromoteQueuedToSteer {
+        command_id: CommandId,
+        session_id: SessionId,
+        queue_id: QueuedPromptId,
+    },
+    AskSideQuestion {
+        command_id: CommandId,
+        session_id: SessionId,
+        question: String,
+    },
+    UpsertAnnotation {
+        command_id: CommandId,
+        session_id: SessionId,
+        #[serde(default)]
+        annotation_id: Option<AnnotationId>,
+        text: String,
+        weight: f32,
+        pinned: bool,
+        scope: String,
+    },
+    DeleteAnnotation {
+        command_id: CommandId,
+        session_id: SessionId,
+        annotation_id: AnnotationId,
+    },
+    ListAnnotations {
+        session_id: SessionId,
+    },
+    GetContextBudget {
+        session_id: SessionId,
+    },
+    GetSessionCost {
+        session_id: SessionId,
+    },
+    CompactSession {
+        command_id: CommandId,
+        session_id: SessionId,
+        #[serde(default)]
+        focus_instructions: Option<String>,
+    },
+    SwitchSessionModel {
+        command_id: CommandId,
+        session_id: SessionId,
+        model_id: String,
+        #[serde(default)]
+        reasoning_effort: Option<String>,
+    },
+    GetSessionPlan {
+        session_id: SessionId,
+    },
+    ApprovePlan {
+        command_id: CommandId,
+        session_id: SessionId,
+        plan_id: PlanId,
+        #[serde(default)]
+        target_mode: Option<PermissionMode>,
+    },
+    RejectPlan {
+        command_id: CommandId,
+        session_id: SessionId,
+        plan_id: PlanId,
+        feedback: String,
+    },
+    SetSessionGoal {
+        command_id: CommandId,
+        session_id: SessionId,
+        objective: String,
+        #[serde(default)]
+        verification_command: Option<String>,
+        max_iterations: u32,
+    },
+    StopSessionGoal {
+        command_id: CommandId,
+        session_id: SessionId,
+    },
+    UndoLastTurn {
+        command_id: CommandId,
+        session_id: SessionId,
+        #[serde(default)]
+        target_ledger_seq: Option<u64>,
+        #[serde(default)]
+        scope: RewindScope,
+    },
+    ListSkills,
+    InvokeSkill {
+        command_id: CommandId,
+        session_id: SessionId,
+        skill_id: String,
+        #[serde(default)]
+        arguments: Option<String>,
+    },
+    UpsertExternalMcpServer {
+        command_id: CommandId,
+        config: ExternalMcpServerConfig,
+    },
+    RemoveExternalMcpServer {
+        command_id: CommandId,
+        server_id: String,
+    },
+    RestartExternalMcpServer {
+        command_id: CommandId,
+        server_id: String,
+    },
+    McpListResources {
+        #[serde(default)]
+        server_id: Option<String>,
+    },
+    McpReadResource {
+        server_id: String,
+        uri: String,
+    },
+    McpListPrompts {
+        #[serde(default)]
+        server_id: Option<String>,
+    },
+    McpGetPrompt {
+        server_id: String,
+        name: String,
+        #[serde(default)]
+        arguments: BTreeMap<String, String>,
+    },
+    ListBackgroundTasks {
+        #[serde(default)]
+        session_id: Option<SessionId>,
+    },
+    ReadBackgroundTask {
+        task_id: String,
+        #[serde(default)]
+        tail_lines: Option<usize>,
+    },
+    SendBackgroundTaskInput {
+        command_id: CommandId,
+        task_id: String,
+        input: String,
+    },
+    KillBackgroundTask {
+        command_id: CommandId,
+        task_id: String,
+    },
+    ListSubAgents {
+        #[serde(default)]
+        parent_session_id: Option<SessionId>,
+    },
+    MessageSubAgent {
+        command_id: CommandId,
+        run_id: SubAgentRunId,
+        message: String,
+    },
+    KillSubAgent {
+        command_id: CommandId,
+        run_id: SubAgentRunId,
+    },
+    SearchSessions {
+        query: String,
+        limit: usize,
+    },
+    RenameSession {
+        command_id: CommandId,
+        session_id: SessionId,
+        title: String,
+    },
+    ExportSession {
+        session_id: SessionId,
+        format: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -442,6 +662,106 @@ pub enum ServerResponse {
         run_id: SubAgentRunId,
         status: String,
     },
+    TurnCancelAck {
+        command_id: CommandId,
+        cancelled: bool,
+        new_state_rev: u64,
+    },
+    QueuedPromptList {
+        items: Vec<QueuedPromptRecord>,
+    },
+    SideQuestionAnswer {
+        session_id: SessionId,
+        question: String,
+        answer: String,
+        model_id: String,
+        ledger_mutated: bool,
+    },
+    AnnotationList {
+        annotations: Vec<SessionAnnotation>,
+    },
+    AnnotationUpserted {
+        annotation: SessionAnnotation,
+    },
+    ContextBudgetReport {
+        breakdown: ContextWindowBreakdown,
+    },
+    SessionCostReport {
+        cost: SessionCostSummary,
+    },
+    SessionCompactedReport {
+        epoch: u64,
+        compacted_through_ledger_seq: u64,
+        summary_preview: String,
+        tokens_before: u64,
+        tokens_after: u64,
+    },
+    SessionModelSwitchedReport {
+        previous_model: Option<String>,
+        new_model: String,
+        reasoning_effort: Option<String>,
+        auto_compacted: bool,
+        breakdown: ContextWindowBreakdown,
+    },
+    SessionPlanReport {
+        plan: Option<PlanDraftRecord>,
+        steps: Vec<TodoStepItem>,
+    },
+    GoalStatusReport {
+        goal: Option<GoalSpec>,
+    },
+    TurnRewoundReport {
+        target_ledger_seq: u64,
+        scope: RewindScope,
+        restored_files: Vec<String>,
+    },
+    SkillCatalog {
+        skills: Vec<SkillSummary>,
+    },
+    SkillInvoked {
+        skill_id: String,
+        name: String,
+        allowed_tools: Vec<String>,
+    },
+    ExternalMcpServerSaved {
+        config: ExternalMcpServerConfig,
+        tool_count: usize,
+        status: String,
+    },
+    McpResourceList {
+        resources: Vec<McpResourceDescriptor>,
+    },
+    McpResourceContent {
+        server_id: String,
+        uri: String,
+        mime_type: Option<String>,
+        text: String,
+    },
+    McpPromptList {
+        prompts: Vec<McpPromptDescriptor>,
+    },
+    McpPromptContent {
+        server_id: String,
+        name: String,
+        messages: Vec<serde_json::Value>,
+    },
+    BackgroundTaskList {
+        tasks: Vec<BackgroundTaskSummary>,
+    },
+    BackgroundTaskOutput {
+        task: BackgroundTaskSummary,
+    },
+    SubAgentList {
+        runs: Vec<SubAgentRunSummary>,
+    },
+    SessionSearchResults {
+        hits: Vec<SessionSearchHit>,
+    },
+    SessionExported {
+        session_id: SessionId,
+        format: String,
+        content: String,
+    },
     Error {
         code: String,
         message: String,
@@ -501,6 +821,71 @@ pub enum SemanticEventPayload {
     PermissionModeChanged {
         mode: PermissionMode,
         changed_by: String,
+    },
+    TurnCancelled {
+        reason: String,
+        partial_summary: Option<String>,
+    },
+    TurnSteered {
+        guidance: String,
+        weight: f32,
+        steered_by: String,
+    },
+    QueueUpdated {
+        queued: Vec<QueuedPromptRecord>,
+    },
+    AnnotationUpdated {
+        annotations: Vec<SessionAnnotation>,
+    },
+    ContextBudgetUpdated {
+        breakdown: ContextWindowBreakdown,
+    },
+    SessionCompacted {
+        epoch: u64,
+        compacted_through_ledger_seq: u64,
+        summary_preview: String,
+        tokens_before: u64,
+        tokens_after: u64,
+    },
+    SessionModelSwitched {
+        previous_model: Option<String>,
+        new_model: String,
+        reasoning_effort: Option<String>,
+        auto_compacted: bool,
+    },
+    PlanProposed {
+        plan: PlanDraftRecord,
+    },
+    PlanDecisionRecorded {
+        plan_id: PlanId,
+        status: PlanStatus,
+        feedback: Option<String>,
+    },
+    TodoChecklistUpdated {
+        steps: Vec<TodoStepItem>,
+    },
+    GoalProgressUpdated {
+        goal: GoalSpec,
+    },
+    TurnRewound {
+        target_ledger_seq: u64,
+        scope: RewindScope,
+        restored_files: Vec<String>,
+    },
+    SkillActivated {
+        skill_id: String,
+        name: String,
+        allowed_tools: Vec<String>,
+    },
+    McpCatalogChanged {
+        server_id: String,
+        tool_count: usize,
+        status: String,
+    },
+    ComputerUseStatusChanged {
+        active_leases: Vec<String>,
+        hud_active: bool,
+        last_action: Option<String>,
     },
 }
 
@@ -1192,6 +1577,160 @@ impl LoopbackDaemon {
                     status: "loopback_queued".into(),
                 })
             }
+            ClientRequest::SubmitPromptRich {
+                command_id,
+                session_id,
+                expected_state_rev,
+                prompt,
+                ..
+            } => {
+                let mut guard = self.state.write().await;
+                let rec = guard
+                    .sessions
+                    .get_mut(&session_id)
+                    .ok_or_else(|| ProtocolError::SessionNotFound(session_id.clone()))?;
+                if rec.summary.state_rev != expected_state_rev {
+                    return Err(ProtocolError::RevisionConflict {
+                        expected: expected_state_rev,
+                        actual: rec.summary.state_rev,
+                    });
+                }
+                rec.summary.state_rev += 1;
+                rec.summary.last_ledger_seq += 1;
+                rec.summary.status = SessionStatus::Running;
+                let ev = SemanticEvent {
+                    session_id,
+                    ledger_seq: rec.summary.last_ledger_seq,
+                    state_rev: rec.summary.state_rev,
+                    payload: SemanticEventPayload::UserPromptCommitted { prompt },
+                };
+                rec.ledger.push(ev.clone());
+                let _ = self.events_tx.send(ev);
+                Ok(ServerResponse::CommandApplied {
+                    command_id,
+                    new_state_rev: rec.summary.state_rev,
+                })
+            }
+            ClientRequest::CancelTurn {
+                command_id,
+                session_id,
+                reason,
+            } => {
+                let mut guard = self.state.write().await;
+                let rec = guard
+                    .sessions
+                    .get_mut(&session_id)
+                    .ok_or_else(|| ProtocolError::SessionNotFound(session_id.clone()))?;
+                rec.summary.state_rev += 1;
+                rec.summary.last_ledger_seq += 1;
+                rec.summary.status = SessionStatus::Idle;
+                let ev = SemanticEvent {
+                    session_id,
+                    ledger_seq: rec.summary.last_ledger_seq,
+                    state_rev: rec.summary.state_rev,
+                    payload: SemanticEventPayload::TurnCancelled {
+                        reason: reason.unwrap_or_else(|| "user_interrupt".into()),
+                        partial_summary: None,
+                    },
+                };
+                rec.ledger.push(ev.clone());
+                let _ = self.events_tx.send(ev);
+                Ok(ServerResponse::TurnCancelAck {
+                    command_id,
+                    cancelled: true,
+                    new_state_rev: rec.summary.state_rev,
+                })
+            }
+            ClientRequest::AskSideQuestion {
+                session_id,
+                question,
+                ..
+            } => Ok(ServerResponse::SideQuestionAnswer {
+                session_id,
+                question,
+                answer: "Loopback /btw response (connect to nexusd for live side-question inference)"
+                    .into(),
+                model_id: "loopback".into(),
+                ledger_mutated: false,
+            }),
+            ClientRequest::GetContextBudget { .. } => Ok(ServerResponse::ContextBudgetReport {
+                breakdown: ContextWindowBreakdown {
+                    model_id: "loopback".into(),
+                    max_context_tokens: 128_000,
+                    compaction_threshold_pct: 80,
+                    ..ContextWindowBreakdown::default()
+                },
+            }),
+            ClientRequest::GetSessionCost { session_id } => Ok(ServerResponse::SessionCostReport {
+                cost: SessionCostSummary {
+                    session_id,
+                    ..SessionCostSummary::default()
+                },
+            }),
+            ClientRequest::ListQueuedPrompts { .. } => {
+                Ok(ServerResponse::QueuedPromptList { items: Vec::new() })
+            }
+            ClientRequest::ListAnnotations { .. } => Ok(ServerResponse::AnnotationList {
+                annotations: Vec::new(),
+            }),
+            ClientRequest::GetSessionPlan { .. } => Ok(ServerResponse::SessionPlanReport {
+                plan: None,
+                steps: Vec::new(),
+            }),
+            ClientRequest::ListSkills => Ok(ServerResponse::SkillCatalog { skills: Vec::new() }),
+            ClientRequest::McpListResources { .. } => Ok(ServerResponse::McpResourceList {
+                resources: Vec::new(),
+            }),
+            ClientRequest::McpListPrompts { .. } => Ok(ServerResponse::McpPromptList {
+                prompts: Vec::new(),
+            }),
+            ClientRequest::ListBackgroundTasks { .. } => Ok(ServerResponse::BackgroundTaskList {
+                tasks: Vec::new(),
+            }),
+            ClientRequest::ListSubAgents { .. } => {
+                Ok(ServerResponse::SubAgentList { runs: Vec::new() })
+            }
+            ClientRequest::SearchSessions { .. } => {
+                Ok(ServerResponse::SessionSearchResults { hits: Vec::new() })
+            }
+            ClientRequest::ExportSession { session_id, format } => {
+                Ok(ServerResponse::SessionExported {
+                    session_id,
+                    format,
+                    content: String::new(),
+                })
+            }
+            ClientRequest::SteerTurn { .. }
+            | ClientRequest::QueuePrompt { .. }
+            | ClientRequest::EditQueuedPrompt { .. }
+            | ClientRequest::ReorderQueuedPrompt { .. }
+            | ClientRequest::CancelQueuedPrompt { .. }
+            | ClientRequest::PromoteQueuedToSteer { .. }
+            | ClientRequest::UpsertAnnotation { .. }
+            | ClientRequest::DeleteAnnotation { .. }
+            | ClientRequest::CompactSession { .. }
+            | ClientRequest::SwitchSessionModel { .. }
+            | ClientRequest::ApprovePlan { .. }
+            | ClientRequest::RejectPlan { .. }
+            | ClientRequest::SetSessionGoal { .. }
+            | ClientRequest::StopSessionGoal { .. }
+            | ClientRequest::UndoLastTurn { .. }
+            | ClientRequest::InvokeSkill { .. }
+            | ClientRequest::UpsertExternalMcpServer { .. }
+            | ClientRequest::RemoveExternalMcpServer { .. }
+            | ClientRequest::RestartExternalMcpServer { .. }
+            | ClientRequest::McpReadResource { .. }
+            | ClientRequest::McpGetPrompt { .. }
+            | ClientRequest::ReadBackgroundTask { .. }
+            | ClientRequest::SendBackgroundTaskInput { .. }
+            | ClientRequest::KillBackgroundTask { .. }
+            | ClientRequest::MessageSubAgent { .. }
+            | ClientRequest::KillSubAgent { .. }
+            | ClientRequest::RenameSession { .. } => Ok(ServerResponse::Error {
+                code: "NOT_IMPLEMENTED_IN_LOOPBACK".to_string(),
+                message: "V3 runtime control, skills, and MCP standards run in live nexusd"
+                    .to_string(),
+            }),
         }
     }
 

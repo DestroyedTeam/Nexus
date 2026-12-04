@@ -53,6 +53,11 @@ define_id!(QuestionId, "qst");
 define_id!(ArtifactId, "art");
 define_id!(PermissionRuleId, "prm");
 define_id!(DiffBatchId, "dfb");
+define_id!(QueuedPromptId, "que");
+define_id!(AnnotationId, "ann");
+define_id!(PlanId, "pln");
+define_id!(GoalId, "gol");
+define_id!(BgTaskId, "bgt");
 
 /// Caller trust origin resolved by `nexusd` using macOS `LOCAL_PEERTOKEN` (`audit_token_t`),
 /// process ancestry tracing, and controlling TTY device inspection.
@@ -595,6 +600,262 @@ pub struct WebSearchResultItem {
     pub url: String,
     pub snippet: String,
     pub source: String,
+}
+
+
+/// Multimodal or file attachment submitted alongside a user prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PromptAttachment {
+    /// `"image"` or `"file"`
+    pub kind: String,
+    pub name: String,
+    pub mime_type: String,
+    /// Optional base64-encoded bytes (validated before forwarding to provider).
+    #[serde(default)]
+    pub data_base64: Option<String>,
+    /// Optional workspace-relative or absolute file path.
+    #[serde(default)]
+    pub file_path: Option<String>,
+}
+
+/// Queued follow-up prompt waiting in FIFO order behind an active running turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QueuedPromptRecord {
+    pub queue_id: QueuedPromptId,
+    pub session_id: SessionId,
+    pub prompt: String,
+    #[serde(default)]
+    pub attachments: Vec<PromptAttachment>,
+    pub position: usize,
+    pub created_at_ms: i64,
+}
+
+/// Real-time weighted annotation / pinned constraint shaping active turn context priority.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionAnnotation {
+    pub annotation_id: AnnotationId,
+    pub session_id: SessionId,
+    pub text: String,
+    /// Priority multiplier (`0.1..=5.0`; higher weight sorts earlier and survives compaction).
+    pub weight: f32,
+    pub pinned: bool,
+    /// `"session"` or `"project"`
+    pub scope: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// Transparent 7-bucket context window accounting (Claude Code `/context` + OpenCode parity).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextWindowBreakdown {
+    pub model_id: String,
+    pub max_context_tokens: u64,
+    pub system_prompt_tokens: u64,
+    pub pinned_and_annotations_tokens: u64,
+    pub skills_and_memory_tokens: u64,
+    pub tools_and_mcp_tokens: u64,
+    pub conversation_history_tokens: u64,
+    pub tool_outputs_tokens: u64,
+    pub reserved_output_headroom: u64,
+    pub total_used_tokens: u64,
+    pub utilization_pct: f32,
+    pub compaction_threshold_pct: u8,
+    pub compaction_epoch: u64,
+    pub compacted_through_ledger_seq: u64,
+    #[serde(default)]
+    pub instruction_sources: Vec<String>,
+}
+
+/// Transparent cumulative token & cost accounting for a session (`/cost`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionCostSummary {
+    pub session_id: SessionId,
+    pub total_input_tokens: u64,
+    pub total_output_tokens: u64,
+    pub total_cache_read_tokens: u64,
+    pub total_cache_creation_tokens: u64,
+    pub estimated_cost_usd: f64,
+    #[serde(default)]
+    pub by_model_tokens: BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStepStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Skipped,
+    Failed,
+}
+
+/// Live task checklist entry emitted by `todo_write` / `update_steps`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TodoStepItem {
+    pub id: String,
+    pub title: String,
+    pub status: TodoStepStatus,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStatus {
+    Draft,
+    AwaitingApproval,
+    Approved,
+    Rejected,
+    Executing,
+    Completed,
+}
+
+/// Structured Plan artifact proposed in Plan mode for human approval before execution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanDraftRecord {
+    pub plan_id: PlanId,
+    pub session_id: SessionId,
+    pub title: String,
+    pub markdown: String,
+    #[serde(default)]
+    pub steps: Vec<TodoStepItem>,
+    pub target_execution_mode: PermissionMode,
+    pub status: PlanStatus,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// Autonomous `/goal` verification loop contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GoalSpec {
+    pub goal_id: GoalId,
+    pub session_id: SessionId,
+    pub objective: String,
+    #[serde(default)]
+    pub verification_command: Option<String>,
+    pub max_iterations: u32,
+    pub current_iteration: u32,
+    pub active: bool,
+    pub achieved: bool,
+    #[serde(default)]
+    pub last_evidence: Option<String>,
+}
+
+/// Rewind scope for `/undo` / `UndoLastTurn`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RewindScope {
+    #[default]
+    CodeAndConversation,
+    CodeOnly,
+    ConversationOnly,
+}
+
+/// Discoverable executable `SKILL.md` descriptor returned by `ListSkills`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SkillSummary {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub source_format: String,
+    pub source_path: String,
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    pub enabled: bool,
+}
+
+/// External MCP 2025-03-26 server transport configuration (`stdio` or Streamable HTTP/SSE).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ExternalMcpTransport {
+    Stdio {
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+    },
+    StreamableHttp {
+        url: String,
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+    },
+}
+
+/// User-configured external MCP server persisted across restarts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExternalMcpServerConfig {
+    pub server_id: String,
+    pub transport: ExternalMcpTransport,
+    pub enabled: bool,
+    pub auto_start: bool,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// MCP 2025-03-26 Resource descriptor (`resources/list`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct McpResourceDescriptor {
+    pub server_id: String,
+    pub uri: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+}
+
+/// MCP 2025-03-26 Prompt template descriptor (`prompts/list`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct McpPromptDescriptor {
+    pub server_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub arguments: Vec<String>,
+}
+
+/// Active or recently exited background PTY task descriptor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BackgroundTaskSummary {
+    pub task_id: String,
+    #[serde(default)]
+    pub session_id: Option<SessionId>,
+    pub command: String,
+    pub running: bool,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    pub started_at_ms: i64,
+    #[serde(default)]
+    pub output_tail: String,
+}
+
+/// Live or completed Clean-Room SubAgent descriptor for `ListSubAgents`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SubAgentRunSummary {
+    pub run_id: SubAgentRunId,
+    pub parent_session_id: SessionId,
+    pub role: ModelRole,
+    pub objective: String,
+    pub status: String,
+    #[serde(default)]
+    pub write_paths: Vec<String>,
+    pub started_at_ms: i64,
+    #[serde(default)]
+    pub finished_at_ms: Option<i64>,
+    #[serde(default)]
+    pub summary: Option<String>,
+}
+
+/// Full-text SQLite FTS5 session search hit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionSearchHit {
+    pub session_id: SessionId,
+    pub title: String,
+    pub ledger_seq: u64,
+    pub snippet: String,
+    pub score: f32,
 }
 
 #[cfg(test)]
