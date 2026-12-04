@@ -7,4 +7,5 @@ pub mod doctor;
 pub mod ecosystem;
 pub mod run;
 pub mod session;
+pub mod skill;
 pub mod status;

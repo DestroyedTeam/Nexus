@@ -154,6 +154,104 @@ const SLASH_CATALOG: &[SlashSpec] = &[
         needs_arg: true,
     },
     SlashSpec {
+        cmd: "/btw",
+        usage: "/btw <question>",
+        desc_zh: "旁路快问当前上下文（零账本污染、不打断运行中回合）",
+        desc_en: "Ephemeral side-question on active context (0 ledger mutation)",
+        needs_arg: true,
+    },
+    SlashSpec {
+        cmd: "/compact",
+        usage: "/compact [instructions]",
+        desc_zh: "立即执行上下文滚动摘要压缩并保留锚定约束",
+        desc_en: "Compact session history while preserving pinned constraints",
+        needs_arg: false,
+    },
+    SlashSpec {
+        cmd: "/context",
+        usage: "/context",
+        desc_zh: "查看 7 桶透明上下文窗口占用分布与压缩水位",
+        desc_en: "Inspect transparent 7-bucket context window breakdown",
+        needs_arg: false,
+    },
+    SlashSpec {
+        cmd: "/cost",
+        usage: "/cost",
+        desc_zh: "查看当前会话累计 Token、缓存读取率与预估美元开销",
+        desc_en: "Show cumulative session tokens, cache rate & estimated USD cost",
+        needs_arg: false,
+    },
+    SlashSpec {
+        cmd: "/plan",
+        usage: "/plan [approve|reject <feedback>|show]",
+        desc_zh: "进入只读规划模式，或审批/退回当前结构化执行方案",
+        desc_en: "Enter Plan mode, inspect draft plan, or approve/reject it",
+        needs_arg: false,
+    },
+    SlashSpec {
+        cmd: "/goal",
+        usage: "/goal <objective> --verify \"<cmd>\" | /goal stop",
+        desc_zh: "启动带验证命令的自主闭环迭代（或 /goal stop 停止）",
+        desc_en: "Start autonomous verification goal loop (or /goal stop)",
+        needs_arg: true,
+    },
+    SlashSpec {
+        cmd: "/skill",
+        usage: "/skill [skill_id] [args]",
+        desc_zh: "列出可用 SKILL.md 技能包或在当前会话激活执行",
+        desc_en: "List discovered SKILL.md skills or invoke one in session",
+        needs_arg: false,
+    },
+    SlashSpec {
+        cmd: "/tasks",
+        usage: "/tasks [list|read <id>|kill <id>]",
+        desc_zh: "查看或终止后台持久 PTY 任务与异步 SubAgent",
+        desc_en: "Inspect or kill background PTY tasks & live SubAgents",
+        needs_arg: false,
+    },
+    SlashSpec {
+        cmd: "/undo",
+        usage: "/undo [all|code|chat]",
+        desc_zh: "按快照原子撤销上一回合文件修改与账本位点",
+        desc_en: "Rewind last turn's workspace edits and/or conversation",
+        needs_arg: false,
+    },
+    SlashSpec {
+        cmd: "/steer",
+        usage: "/steer <guidance>",
+        desc_zh: "向正在运行的回合实时注入纠偏指令（Alt+Enter）",
+        desc_en: "Inject live mid-turn steering guidance (or Alt+Enter)",
+        needs_arg: true,
+    },
+    SlashSpec {
+        cmd: "/queue",
+        usage: "/queue [list|cancel <id>|promote <id>|<prompt>]",
+        desc_zh: "查看、取消或提权运行中会话的 FIFO 待发消息队列",
+        desc_en: "List, cancel, promote-to-steer, or enqueue prompts",
+        needs_arg: false,
+    },
+    SlashSpec {
+        cmd: "/pin",
+        usage: "/pin <constraint>",
+        desc_zh: "高权重锚定关键约束（跨压缩永久保留）",
+        desc_en: "Pin high-priority session constraint (survives compaction)",
+        needs_arg: true,
+    },
+    SlashSpec {
+        cmd: "/annotate",
+        usage: "/annotate <weight> <text> | /annotate list",
+        desc_zh: "添加带优先级权重的实时上下文标注（0.1..5.0）",
+        desc_en: "Add weighted live context annotation (0.1..5.0)",
+        needs_arg: true,
+    },
+    SlashSpec {
+        cmd: "/model",
+        usage: "/model <slot>",
+        desc_zh: "安全热切换会话模型并自动清理跨厂商思考签名",
+        desc_en: "Switch session model live (Magpie / Ollama / MLX)",
+        needs_arg: true,
+    },
+    SlashSpec {
         cmd: "/lang",
         usage: "/lang <zh|en>",
         desc_zh: "切换界面语言（简体中文 / English）",
@@ -173,13 +271,6 @@ const SLASH_CATALOG: &[SlashSpec] = &[
         desc_zh: "打开会话切换面板（Ctrl+K / Ctrl+S）",
         desc_en: "Open session switcher (Ctrl+K / Ctrl+S)",
         needs_arg: false,
-    },
-    SlashSpec {
-        cmd: "/model",
-        usage: "/model <slot>",
-        desc_zh: "切换主会话模型槽位（Magpie / Ollama / MLX）",
-        desc_en: "Switch session model slot (Magpie / Ollama / MLX)",
-        needs_arg: true,
     },
     SlashSpec {
         cmd: "/health",
@@ -345,7 +436,6 @@ fn rank_at_files(
             buf.clear();
             let u32_s = Utf32Str::new(path, &mut buf);
             pattern.score(u32_s, &mut matcher).map(|sc| {
-                // Slight bonus when filename itself starts with query
                 let basename = path.rsplit('/').next().unwrap_or(path);
                 let bonus = if basename
                     .to_ascii_lowercase()
@@ -380,7 +470,7 @@ fn rank_slash_commands(
 ) -> Vec<AutocompleteItem> {
     let lower = before_cursor.to_ascii_lowercase();
 
-    // Sub-argument completions for `/mode `, `/theme `, `/lang `, `/model `
+    // Sub-argument completions for `/mode `, `/theme `, `/lang `, `/model `, `/plan `, `/queue `, `/tasks `, `/undo `
     if let Some(arg_q) = lower.strip_prefix("/mode ") {
         let modes = [
             ("plan", "只读规划模式（禁止写入与命令执行）", "Read-only planning mode"),
@@ -453,6 +543,78 @@ fn rank_slash_commands(
             .collect();
     }
 
+    if let Some(arg_q) = lower.strip_prefix("/plan ") {
+        let subs = [
+            ("approve", "批准当前方案并切换至执行模式", "Approve current plan & switch to execute", true),
+            ("reject ", "退回当前方案并附上修改意见", "Reject plan with feedback", false),
+            ("show", "查看当前结构化方案与待办步骤", "Inspect current plan draft & steps", true),
+        ];
+        return subs
+            .into_iter()
+            .filter(|(s, _, _, _)| s.trim().starts_with(arg_q.trim()) && s.trim() != arg_q.trim())
+            .map(|(s, zh, en, exec)| AutocompleteItem {
+                display: format!("/plan {}", s.trim()),
+                description: if locale == TuiLocale::ZhCn { zh } else { en }.to_string(),
+                replacement: format!("/plan {s}"),
+                execute_on_enter: exec,
+            })
+            .collect();
+    }
+
+    if let Some(arg_q) = lower.strip_prefix("/queue ") {
+        let subs = [
+            ("list", "列出当前 FIFO 待发消息队列", "List queued prompts", true),
+            ("cancel ", "取消队列中的指定消息 (<queue_id>)", "Cancel queued prompt by ID", false),
+            ("promote ", "将排队消息提权为实时纠偏 (<queue_id>)", "Promote queued prompt to live steer", false),
+        ];
+        return subs
+            .into_iter()
+            .filter(|(s, _, _, _)| s.trim().starts_with(arg_q.trim()) && s.trim() != arg_q.trim())
+            .map(|(s, zh, en, exec)| AutocompleteItem {
+                display: format!("/queue {}", s.trim()),
+                description: if locale == TuiLocale::ZhCn { zh } else { en }.to_string(),
+                replacement: format!("/queue {s}"),
+                execute_on_enter: exec,
+            })
+            .collect();
+    }
+
+    if let Some(arg_q) = lower.strip_prefix("/tasks ") {
+        let subs = [
+            ("list", "列出后台持久 PTY 与异步 SubAgent", "List background PTYs & SubAgents", true),
+            ("kill ", "终止指定后台任务或 SubAgent (<id>)", "Terminate background task or SubAgent", false),
+            ("read ", "读取后台 PTY 最新标准输出 (<id>)", "Read background PTY output tail", false),
+        ];
+        return subs
+            .into_iter()
+            .filter(|(s, _, _, _)| s.trim().starts_with(arg_q.trim()) && s.trim() != arg_q.trim())
+            .map(|(s, zh, en, exec)| AutocompleteItem {
+                display: format!("/tasks {}", s.trim()),
+                description: if locale == TuiLocale::ZhCn { zh } else { en }.to_string(),
+                replacement: format!("/tasks {s}"),
+                execute_on_enter: exec,
+            })
+            .collect();
+    }
+
+    if let Some(arg_q) = lower.strip_prefix("/undo ") {
+        let subs = [
+            ("all", "同时回滚文件修改与对话账本", "Rewind both code edits & conversation"),
+            ("code", "仅恢复文件修改，保留对话记录", "Rewind workspace file edits only"),
+            ("chat", "仅回退对话位点，保留当前文件", "Rewind conversation ledger only"),
+        ];
+        return subs
+            .into_iter()
+            .filter(|(s, _, _)| s.starts_with(arg_q.trim()) && *s != arg_q.trim())
+            .map(|(s, zh, en)| AutocompleteItem {
+                display: format!("/undo {s}"),
+                description: if locale == TuiLocale::ZhCn { zh } else { en }.to_string(),
+                replacement: format!("/undo {s}"),
+                execute_on_enter: true,
+            })
+            .collect();
+    }
+
     // Only suggest top-level command names when typing the first word (`/mo`, `/`, etc.)
     if before_cursor.contains(' ') {
         return Vec::new();
@@ -462,7 +624,7 @@ fn rank_slash_commands(
     if query.is_empty() {
         return SLASH_CATALOG
             .iter()
-            .take(10)
+            .take(14)
             .map(|s| slash_spec_to_item(s, locale))
             .collect();
     }
@@ -479,17 +641,17 @@ fn rank_slash_commands(
         .iter()
         .filter_map(|spec| {
             let name_only = spec.cmd.trim_start_matches('/');
-            // Don't keep popup open if exact single-word zero-arg command is already typed?
-            // Actually keeping it visible until Enter executes or Space continues is great UX!
             buf.clear();
             let u32_s = Utf32Str::new(name_only, &mut buf);
             pattern.score(u32_s, &mut matcher).map(|sc| {
-                let bonus = if name_only.starts_with(&query.to_ascii_lowercase()) {
+                let exact_bonus = if name_only.eq_ignore_ascii_case(query) {
+                    200
+                } else if name_only.starts_with(&query.to_ascii_lowercase()) {
                     80
                 } else {
                     0
                 };
-                (sc + bonus, spec)
+                (sc + exact_bonus, spec)
             })
         })
         .collect();
@@ -497,7 +659,7 @@ fn rank_slash_commands(
     scored.sort_by_key(|b| std::cmp::Reverse(b.0));
     scored
         .into_iter()
-        .take(8)
+        .take(10)
         .map(|(_, spec)| slash_spec_to_item(spec, locale))
         .collect()
 }

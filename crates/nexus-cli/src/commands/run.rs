@@ -1,9 +1,11 @@
-//! Headless `nexus run <prompt> [--json] [--project <path>]` streaming command.
+//! Headless `nexus run <prompt> [--json] [--project <path>] [--output-schema <path-or-json>]`
+//! streaming command with automatic piped `stdin` detection (`!std::io::stdin().is_terminal()`)
+//! and `ClientRequest::SubmitPromptRich` dispatch.
 
 use nexus_protocol::{AttachCursor, ClientRequest, SemanticEventPayload, ServerResponse};
-use nexus_types::{CommandId, ProjectId, SessionId};
+use nexus_types::{CommandId, ProjectId, PromptAttachment, SessionId};
 use serde::Serialize;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -18,6 +20,17 @@ pub struct RunStreamEnvelope {
     pub ledger_seq: Option<u64>,
     pub stream_seq: Option<u64>,
     pub data: serde_json::Value,
+}
+
+pub struct RunCommandOptions<'a> {
+    pub prompt: &'a str,
+    pub project: Option<&'a Path>,
+    pub existing_session: Option<&'a str>,
+    pub output_schema: Option<&'a str>,
+    pub attachments: &'a [PathBuf],
+    pub json_mode: bool,
+    pub wait_approval: bool,
+    pub idle_timeout_ms: u64,
 }
 
 pub fn derive_project_id(project: Option<&Path>) -> (ProjectId, String) {
@@ -39,6 +52,109 @@ pub fn derive_project_id(project: Option<&Path>) -> (ProjectId, String) {
     (ProjectId(format!("prj_{}", &digest[..16])), display)
 }
 
+/// Parses `--output-schema <path-or-json>` from either an existing JSON file or inline JSON text.
+pub fn parse_output_schema(raw: &str) -> Result<serde_json::Value, TransportError> {
+    let trimmed = raw.trim();
+    let content = if Path::new(trimmed).is_file() {
+        std::fs::read_to_string(trimmed).map_err(TransportError::Io)?
+    } else {
+        trimmed.to_string()
+    };
+    serde_json::from_str(&content).map_err(|e| TransportError::ServerError {
+        code: "ERR_INVALID_OUTPUT_SCHEMA".to_string(),
+        message: format!("invalid JSON Schema for --output-schema: {e}"),
+    })
+}
+
+pub fn load_prompt_attachments(
+    paths: &[PathBuf],
+) -> Result<Vec<PromptAttachment>, TransportError> {
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        if !path.is_file() {
+            return Err(TransportError::ServerError {
+                code: "ERR_ATTACHMENT_NOT_FOUND".to_string(),
+                message: format!("attachment file not found: {}", path.display()),
+            });
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "attachment".to_string());
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let (kind, mime_type) = match ext.as_str() {
+            "png" => ("image", "image/png"),
+            "jpg" | "jpeg" => ("image", "image/jpeg"),
+            "webp" => ("image", "image/webp"),
+            "gif" => ("image", "image/gif"),
+            "json" => ("file", "application/json"),
+            "md" => ("file", "text/markdown"),
+            _ => ("file", "text/plain"),
+        };
+        out.push(PromptAttachment {
+            kind: kind.to_string(),
+            name,
+            mime_type: mime_type.to_string(),
+            data_base64: None,
+            file_path: Some(path.display().to_string()),
+        });
+    }
+    Ok(out)
+}
+
+/// Detects piped `stdin` (`!std::io::stdin().is_terminal()`) safely without hanging on `/dev/null`
+/// or idle inherited file descriptors.
+fn read_piped_stdin_if_present(prompt_was_empty: bool) -> io::Result<Option<String>> {
+    if io::stdin().is_terminal() {
+        return Ok(None);
+    }
+    #[cfg(unix)]
+    {
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(libc::STDIN_FILENO, &mut st) } != 0 {
+            return Ok(None);
+        }
+        let mode_type = st.st_mode & libc::S_IFMT;
+        // Skip `/dev/null` and character devices (`S_IFCHR`); only read regular files, pipes, or sockets.
+        if mode_type != libc::S_IFIFO && mode_type != libc::S_IFREG && mode_type != libc::S_IFSOCK
+        {
+            return Ok(None);
+        }
+        if mode_type != libc::S_IFREG {
+            let mut pfd = libc::pollfd {
+                fd: libc::STDIN_FILENO,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let wait_ms = if prompt_was_empty { 250 } else { 25 };
+            let ready = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
+            if ready <= 0 || (pfd.revents & (libc::POLLIN | libc::POLLHUP)) == 0 {
+                return Ok(None);
+            }
+        }
+    }
+    let mut buf = String::new();
+    io::stdin().read_to_string(&mut buf)?;
+    if buf.trim().is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(buf))
+    }
+}
+
+pub fn combine_prompt_and_stdin(prompt: &str, piped_stdin: Option<&str>) -> String {
+    let p = prompt.trim();
+    match piped_stdin.map(str::trim).filter(|s| !s.is_empty()) {
+        None => p.to_string(),
+        Some(stdin_txt) if p.is_empty() || p == "-" => stdin_txt.to_string(),
+        Some(stdin_txt) => format!("<stdin>\n{stdin_txt}\n</stdin>\n\n{p}"),
+    }
+}
+
 pub async fn execute_run(
     client: &NexusClient,
     prompt: &str,
@@ -48,65 +164,105 @@ pub async fn execute_run(
     wait_approval: bool,
     idle_timeout_ms: u64,
 ) -> Result<(), TransportError> {
+    execute_run_with_options(
+        client,
+        RunCommandOptions {
+            prompt,
+            project,
+            existing_session,
+            output_schema: None,
+            attachments: &[],
+            json_mode,
+            wait_approval,
+            idle_timeout_ms,
+        },
+    )
+    .await
+}
+
+pub async fn execute_run_with_options(
+    client: &NexusClient,
+    opts: RunCommandOptions<'_>,
+) -> Result<(), TransportError> {
+    let parsed_schema = match opts.output_schema {
+        Some(raw) => Some(parse_output_schema(raw)?),
+        None => None,
+    };
+    let parsed_attachments = load_prompt_attachments(opts.attachments)?;
+    let piped_stdin = read_piped_stdin_if_present(opts.prompt.trim().is_empty())?;
+    let effective_prompt = combine_prompt_and_stdin(opts.prompt, piped_stdin.as_deref());
+
+    if effective_prompt.trim().is_empty() {
+        return Err(TransportError::ServerError {
+            code: "ERR_EMPTY_PROMPT".to_string(),
+            message: "prompt must not be empty (pass `<prompt>` or pipe input via stdin)"
+                .to_string(),
+        });
+    }
+
+    let use_rich_submit =
+        parsed_schema.is_some() || !parsed_attachments.is_empty() || piped_stdin.is_some();
+
     let mut rx = client.subscribe();
     let mut out_seq = 0u64;
 
-    let (project_id, project_display) = derive_project_id(project);
+    let (project_id, project_display) = derive_project_id(opts.project);
 
-    let (session_id, mut state_rev, baseline_ledger_seq) = if let Some(sid_raw) = existing_session {
-        let sid = SessionId(sid_raw.to_string());
-        match client
-            .request(ClientRequest::AttachSession {
-                session_id: sid.clone(),
-                cursor: AttachCursor::default(),
-            })
-            .await?
-        {
-            ServerResponse::Attached { summary, .. } => {
-                while rx.try_recv().is_ok() {}
-                (sid, summary.state_rev, summary.last_ledger_seq)
+    let (session_id, mut state_rev, baseline_ledger_seq) =
+        if let Some(sid_raw) = opts.existing_session {
+            let sid = SessionId(sid_raw.to_string());
+            match client
+                .request(ClientRequest::AttachSession {
+                    session_id: sid.clone(),
+                    cursor: AttachCursor::default(),
+                })
+                .await?
+            {
+                ServerResponse::Attached { summary, .. } => {
+                    while rx.try_recv().is_ok() {}
+                    (sid, summary.state_rev, summary.last_ledger_seq)
+                }
+                ServerResponse::Error { code, message } => {
+                    return Err(TransportError::ServerError { code, message });
+                }
+                other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
             }
-            ServerResponse::Error { code, message } => {
-                return Err(TransportError::ServerError { code, message });
-            }
-            other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
-        }
-    } else {
-        let clean_title = crate::tui::text_width::truncate_to_cols(
-            &prompt.replace(['\r', '\n', '\t'], " "),
-            48,
-            "…",
-        );
-        let created = client
-            .request(ClientRequest::CreateSession {
-                command_id: CommandId::new(),
-                project_id: project_id.clone(),
-                title: clean_title,
-            })
-            .await?;
-        let summary = match created {
-            ServerResponse::SessionCreated { summary } => summary,
-            ServerResponse::Error { code, message } => {
-                return Err(TransportError::ServerError { code, message });
-            }
-            other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+        } else {
+            let clean_title = crate::tui::text_width::truncate_to_cols(
+                &effective_prompt.replace(['\r', '\n', '\t'], " "),
+                48,
+                "…",
+            );
+            let created = client
+                .request(ClientRequest::CreateSession {
+                    command_id: CommandId::new(),
+                    project_id: project_id.clone(),
+                    title: clean_title,
+                })
+                .await?;
+            let summary = match created {
+                ServerResponse::SessionCreated { summary } => summary,
+                ServerResponse::Error { code, message } => {
+                    return Err(TransportError::ServerError { code, message });
+                }
+                other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+            };
+            let _ = client
+                .request(ClientRequest::AttachSession {
+                    session_id: summary.session_id.clone(),
+                    cursor: AttachCursor {
+                        last_ledger_seq: summary.last_ledger_seq,
+                        last_stream_seq: summary.last_stream_seq,
+                    },
+                })
+                .await?;
+            (summary.session_id, summary.state_rev, 0)
         };
-        let _ = client
-            .request(ClientRequest::AttachSession {
-                session_id: summary.session_id.clone(),
-                cursor: AttachCursor {
-                    last_ledger_seq: summary.last_ledger_seq,
-                    last_stream_seq: summary.last_stream_seq,
-                },
-            })
-            .await?;
-        (summary.session_id, summary.state_rev, 0)
-    };
 
     emit_event(
         &mut out_seq,
         &session_id,
-        json_mode,
+        opts.json_mode,
         "run_started",
         Some(state_rev),
         None,
@@ -115,18 +271,31 @@ pub async fn execute_run(
             "project_id": project_id,
             "project_path": project_display,
             "loopback": client.is_loopback(),
+            "rich_submit": use_rich_submit,
+            "has_output_schema": parsed_schema.is_some(),
+            "stdin_piped": piped_stdin.is_some(),
         }),
     );
 
-    let submit = client
-        .request(ClientRequest::SubmitPrompt {
+    let submit_req = if use_rich_submit {
+        ClientRequest::SubmitPromptRich {
             command_id: CommandId::new(),
             session_id: session_id.clone(),
             expected_state_rev: state_rev,
-            prompt: prompt.to_string(),
-        })
-        .await?;
+            prompt: effective_prompt.clone(),
+            attachments: parsed_attachments,
+            output_schema: parsed_schema,
+        }
+    } else {
+        ClientRequest::SubmitPrompt {
+            command_id: CommandId::new(),
+            session_id: session_id.clone(),
+            expected_state_rev: state_rev,
+            prompt: effective_prompt.clone(),
+        }
+    };
 
+    let submit = client.request(submit_req).await?;
     match submit {
         ServerResponse::CommandApplied { new_state_rev, .. } => {
             state_rev = new_state_rev;
@@ -137,10 +306,10 @@ pub async fn execute_run(
         other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
     }
 
-    let idle_budget = if client.is_loopback() && !wait_approval {
+    let idle_budget = if client.is_loopback() && !opts.wait_approval {
         Duration::from_millis(40)
     } else {
-        Duration::from_millis(idle_timeout_ms.max(25))
+        Duration::from_millis(opts.idle_timeout_ms.max(25))
     };
 
     let mut saw_prompt_commit = false;
@@ -158,7 +327,7 @@ pub async fn execute_run(
                             emit_event(
                                 &mut out_seq,
                                 &session_id,
-                                json_mode,
+                                opts.json_mode,
                                 "session_created",
                                 Some(ev.state_rev),
                                 Some(ev.ledger_seq),
@@ -171,7 +340,7 @@ pub async fn execute_run(
                             emit_event(
                                 &mut out_seq,
                                 &session_id,
-                                json_mode,
+                                opts.json_mode,
                                 "user_prompt_committed",
                                 Some(ev.state_rev),
                                 Some(ev.ledger_seq),
@@ -184,14 +353,14 @@ pub async fn execute_run(
                             emit_event(
                                 &mut out_seq,
                                 &session_id,
-                                json_mode,
+                                opts.json_mode,
                                 "approval_pending",
                                 Some(ev.state_rev),
                                 Some(ev.ledger_seq),
                                 None,
                                 serde_json::to_value(request).unwrap_or_default(),
                             );
-                            if !wait_approval {
+                            if !opts.wait_approval {
                                 break;
                             }
                         }
@@ -204,7 +373,7 @@ pub async fn execute_run(
                             emit_event(
                                 &mut out_seq,
                                 &session_id,
-                                json_mode,
+                                opts.json_mode,
                                 "approval_resolved",
                                 Some(ev.state_rev),
                                 Some(ev.ledger_seq),
@@ -220,7 +389,7 @@ pub async fn execute_run(
                             emit_event(
                                 &mut out_seq,
                                 &session_id,
-                                json_mode,
+                                opts.json_mode,
                                 "turn_completed",
                                 Some(ev.state_rev),
                                 Some(ev.ledger_seq),
@@ -229,12 +398,31 @@ pub async fn execute_run(
                             );
                             return Ok(());
                         }
+                        SemanticEventPayload::TurnCancelled {
+                            reason,
+                            partial_summary,
+                        } => {
+                            emit_event(
+                                &mut out_seq,
+                                &session_id,
+                                opts.json_mode,
+                                "turn_cancelled",
+                                Some(ev.state_rev),
+                                Some(ev.ledger_seq),
+                                None,
+                                serde_json::json!({
+                                    "reason": reason,
+                                    "partial_summary": partial_summary,
+                                }),
+                            );
+                            return Ok(());
+                        }
                         other => {
                             emit_event(
                                 &mut out_seq,
                                 &session_id,
-                                json_mode,
-                                "semantic_v2",
+                                opts.json_mode,
+                                "semantic_v3",
                                 Some(ev.state_rev),
                                 Some(ev.ledger_seq),
                                 None,
@@ -249,7 +437,7 @@ pub async fn execute_run(
                         .as_ref()
                         .is_none_or(|sid| sid == &session_id) =>
                 {
-                    if json_mode {
+                    if opts.json_mode {
                         emit_event(
                             &mut out_seq,
                             &session_id,
@@ -281,7 +469,7 @@ pub async fn execute_run(
                     emit_event(
                         &mut out_seq,
                         &session_id,
-                        json_mode,
+                        opts.json_mode,
                         "pty_output",
                         Some(state_rev),
                         None,
@@ -303,7 +491,7 @@ pub async fn execute_run(
                 emit_event(
                     &mut out_seq,
                     &session_id,
-                    json_mode,
+                    opts.json_mode,
                     "stream_lag_recovered",
                     Some(state_rev),
                     None,
@@ -317,7 +505,7 @@ pub async fn execute_run(
                 ));
             }
             Err(_) => {
-                if awaiting_approval && wait_approval {
+                if awaiting_approval && opts.wait_approval {
                     return Err(TransportError::ServerError {
                         code: "ERR_APPROVAL_WAIT_TIMEOUT".to_string(),
                         message: "timed out waiting for L1 approval resolution".to_string(),
@@ -332,19 +520,19 @@ pub async fn execute_run(
         emit_event(
             &mut out_seq,
             &session_id,
-            json_mode,
+            opts.json_mode,
             "user_prompt_committed",
             Some(state_rev),
             None,
             None,
-            serde_json::json!({ "prompt": prompt }),
+            serde_json::json!({ "prompt": effective_prompt }),
         );
     }
 
     emit_event(
         &mut out_seq,
         &session_id,
-        json_mode,
+        opts.json_mode,
         "stream_settled",
         Some(state_rev),
         None,
@@ -354,7 +542,7 @@ pub async fn execute_run(
         }),
     );
 
-    if !json_mode {
+    if !opts.json_mode {
         println!();
     }
     Ok(())
@@ -416,6 +604,13 @@ fn emit_event(
                 if !summary.is_empty() {
                     println!("{summary}");
                 }
+            }
+            "turn_cancelled" => {
+                let reason = data
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("interrupted");
+                println!("[nexus] turn cancelled ({reason})");
             }
             _ => {}
         }

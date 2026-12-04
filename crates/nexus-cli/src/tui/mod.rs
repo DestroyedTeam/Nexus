@@ -1,19 +1,21 @@
 //! Interactive `pi`/`omp`-grade Primary-Screen Inline TUI lifecycle (`Viewport::Inline` +
 //! `terminal.insert_before(...)` + CSI 2026 Synchronized Output + OSC 133 semantic markers +
-//! Kitty Keyboard Protocol `\x1b[>7u` + Bracketed Paste), slash-command router, and keystroke dispatcher.
+//! Kitty Keyboard Protocol `\x1b[>7u` + Bracketed Paste), V3 slash-command router, and RPC dispatcher.
 
 pub mod autocomplete;
 pub mod diff_highlight;
 pub mod i18n;
+pub mod input;
 pub mod markdown;
 pub mod render;
+pub mod render_v3;
 pub mod state;
 pub mod syntax;
 pub mod text_width;
 pub mod theme;
 
 use crossterm::cursor::Show as ShowCursor;
-use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, EventStream};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -21,8 +23,9 @@ use crossterm::terminal::{
 use futures_util::StreamExt;
 use nexus_protocol::{AttachCursor, ClientRequest, ServerResponse};
 use nexus_types::{
-    ApprovalDecision, CommandId, ConfigPatchOp, DiffBatchId, PermissionMode, ProjectId, QuestionId,
-    SessionId, UserQuestionAnswer,
+    AnnotationId, ApprovalDecision, CommandId, ConfigPatchOp, DiffBatchId, PermissionMode,
+    ProjectId, QuestionId, QueuedPromptId, RewindScope, SessionId, SubAgentRunId,
+    UserQuestionAnswer,
 };
 use ratatui::backend::{Backend, ClearType, CrosstermBackend, WindowSize};
 use ratatui::buffer::Cell;
@@ -37,6 +40,7 @@ use std::time::Duration;
 use crate::transport::{NexusClient, TransportError, seed_loopback_showcase};
 pub use autocomplete::{AutocompleteItem, AutocompleteKind, AutocompletePopup};
 pub use i18n::TuiLocale;
+pub use input::{handle_key_event, handle_paste_event};
 pub use render::{
     compute_pty_inner_size, compute_pty_inner_size_with_drawers, render_transcript_entry_lines,
     render_tui, render_tui_with_palette,
@@ -74,6 +78,86 @@ pub enum TuiAction {
     None,
     Quit,
     SubmitPrompt(String),
+    CancelTurn {
+        session_id: Option<SessionId>,
+        reason: Option<String>,
+    },
+    SteerTurn {
+        session_id: Option<SessionId>,
+        guidance: String,
+        weight: Option<f32>,
+    },
+    QueuePrompt {
+        session_id: Option<SessionId>,
+        prompt: String,
+    },
+    ListQueuedPrompts,
+    EditQueuedPrompt {
+        queue_id: QueuedPromptId,
+        prompt: String,
+    },
+    CancelQueuedPrompt {
+        queue_id: QueuedPromptId,
+    },
+    PromoteQueuedToSteer {
+        queue_id: QueuedPromptId,
+    },
+    AskSideQuestion {
+        question: String,
+    },
+    CompactSession {
+        focus_instructions: Option<String>,
+    },
+    GetContextBudget,
+    GetSessionCost,
+    SwitchSessionModel {
+        model_id: String,
+        reasoning_effort: Option<String>,
+    },
+    EnterOrInspectPlan,
+    GetSessionPlan,
+    ApprovePlan {
+        target_mode: Option<PermissionMode>,
+    },
+    RejectPlan {
+        feedback: String,
+    },
+    StartGoalLoop {
+        objective: String,
+        verification_command: Option<String>,
+        max_iterations: u32,
+    },
+    StopGoalLoop,
+    ListSkills,
+    InvokeSkill {
+        skill_id: String,
+        arguments: Option<String>,
+    },
+    ListTasksAndSubAgents,
+    ReadBackgroundTask {
+        task_id: String,
+    },
+    SendTaskOrSubAgentInput {
+        id: String,
+        input: String,
+    },
+    KillTaskOrSubAgent {
+        id: String,
+    },
+    UndoLastTurn {
+        scope: RewindScope,
+    },
+    UpsertAnnotation {
+        text: String,
+        weight: f32,
+        pinned: bool,
+        scope: String,
+    },
+    DeleteAnnotation {
+        annotation_id: AnnotationId,
+    },
+    ListAnnotations,
+    RwiEmergencyStop,
     CreateSession(String),
     AttachSession(SessionId),
     ForkActiveSession {
@@ -109,8 +193,130 @@ pub enum TuiAction {
     SimulateDesktopApprove,
 }
 
-/// Evaluates slash commands (`/mode`, `/theme`, `/lang`, `/fork`, `/sessions`, `/model`,
-/// `/health`, `/rag`, `/web`, `/artifacts`, `/rules`, `/rollback`, `/diff`, `/pty`, `/clear`, `/help`).
+/// Tokenizes shell-like quoted words (`"cargo test -p x"` or `'...'`) without pulling external deps.
+pub fn split_shell_words(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = raw.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                cur.push(ch);
+            }
+        } else if in_double {
+            if ch == '"' {
+                in_double = false;
+            } else if ch == '\\'
+                && let Some(&next) = chars.peek()
+                && matches!(next, '"' | '\\')
+            {
+                cur.push(next);
+                chars.next();
+            } else {
+                cur.push(ch);
+            }
+        } else {
+            match ch {
+                '\'' => in_single = true,
+                '"' => in_double = true,
+                c if c.is_whitespace() => {
+                    if !cur.is_empty() {
+                        tokens.push(std::mem::take(&mut cur));
+                    }
+                }
+                _ => cur.push(ch),
+            }
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    tokens
+}
+
+/// Parses `/goal <objective> [--verify "<cmd>"] [--max-iter N]`.
+pub fn parse_goal_slash_args(raw: &str) -> Option<(String, Option<String>, u32)> {
+    let tokens = split_shell_words(raw);
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut obj_parts = Vec::new();
+    let mut verify_cmd = None;
+    let mut max_iter: u32 = 12;
+    let mut idx = 0;
+
+    while idx < tokens.len() {
+        match tokens[idx].as_str() {
+            "--verify" | "-v" => {
+                if let Some(cmd) = tokens.get(idx + 1) {
+                    verify_cmd = Some(cmd.clone());
+                    idx += 2;
+                    continue;
+                }
+            }
+            "--max-iter" | "--max-iterations" => {
+                if let Some(n_raw) = tokens.get(idx + 1)
+                    && let Ok(n) = n_raw.parse::<u32>()
+                {
+                    max_iter = n.clamp(1, 64);
+                    idx += 2;
+                    continue;
+                }
+            }
+            other if other.starts_with("--verify=") => {
+                verify_cmd = Some(other["--verify=".len()..].to_string());
+                idx += 1;
+                continue;
+            }
+            _ => {}
+        }
+        obj_parts.push(tokens[idx].clone());
+        idx += 1;
+    }
+
+    let objective = obj_parts.join(" ").trim().to_string();
+    if objective.is_empty() {
+        None
+    } else {
+        Some((objective, verify_cmd, max_iter))
+    }
+}
+
+fn parse_annotation_weight_and_text(raw: &str) -> Option<(f32, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((first, rest)) = trimmed.split_once(char::is_whitespace) {
+        let rest_clean = rest.trim();
+        if !rest_clean.is_empty() {
+            if let Ok(w) = first.parse::<f32>() {
+                return Some((w.clamp(0.1, 5.0), rest_clean.to_string()));
+            }
+            let named = match first.to_ascii_lowercase().as_str() {
+                "critical" | "p0" | "max" => Some(4.0),
+                "high" | "p1" => Some(2.5),
+                "medium" | "normal" | "p2" => Some(1.5),
+                "low" | "p3" | "min" => Some(0.5),
+                _ => None,
+            };
+            if let Some(w) = named {
+                return Some((w, rest_clean.to_string()));
+            }
+        }
+    }
+    Some((1.5, trimmed.to_string()))
+}
+
+/// Evaluates all V2 + V3 slash commands (`/btw`, `/compact`, `/context`, `/cost`, `/plan`,
+/// `/goal`, `/skill`, `/tasks`, `/undo`, `/steer`, `/queue`, `/pin`, `/annotate`, `/model`,
+/// `/mode`, `/theme`, `/lang`, `/fork`, `/sessions`, `/health`, `/rag`, `/web`, `/artifacts`,
+/// `/rules`, `/rollback`, `/diff`, `/pty`, `/clear`, `/help`).
 pub fn try_handle_local_slash_command(state: &mut TuiState, trimmed: &str) -> Option<TuiAction> {
     if !trimmed.starts_with('/') {
         return None;
@@ -203,7 +409,6 @@ pub fn try_handle_local_slash_command(state: &mut TuiState, trimmed: &str) -> Op
                 state.custom_theme = None;
                 let msg = state.locale.toast_theme_switched(tm.status_tag());
                 state.set_toast(msg, ToastTone::Positive);
-                // Preserve backwards-compatible single `PersistConfigPatch` when switching `auto|dark|light`
                 if matches!(raw.to_ascii_lowercase().as_str(), "auto" | "dark" | "light") {
                     return Some(TuiAction::PersistConfigPatch {
                         path: vec!["ui".into(), "theme".into()],
@@ -229,16 +434,21 @@ pub fn try_handle_local_slash_command(state: &mut TuiState, trimmed: &str) -> Op
             Some(TuiAction::None)
         }
         "/model" => {
-            let next_slot = match arg {
+            let (next_slot, effort) = match arg {
                 None => {
                     let slots = autocomplete::COMPLIANT_MODEL_SLOTS;
                     let cur_pos = slots
                         .iter()
                         .position(|(s, _, _)| *s == state.model_slot)
                         .unwrap_or(0);
-                    slots[(cur_pos + 1) % slots.len()].0.to_string()
+                    (slots[(cur_pos + 1) % slots.len()].0.to_string(), None)
                 }
-                Some(raw) => raw.trim().to_string(),
+                Some(raw) => match raw.split_once(char::is_whitespace) {
+                    Some((m, e)) if !e.trim().is_empty() => {
+                        (m.trim().to_string(), Some(e.trim().to_string()))
+                    }
+                    _ => (raw.trim().to_string(), None),
+                },
             };
             state.model_slot = next_slot.clone();
             let toast = match state.locale {
@@ -246,10 +456,283 @@ pub fn try_handle_local_slash_command(state: &mut TuiState, trimmed: &str) -> Op
                 TuiLocale::EnUs => format!("Primary session model set to {next_slot}"),
             };
             state.set_toast(toast, ToastTone::Positive);
-            Some(TuiAction::PersistConfigPatch {
-                path: vec!["routing".into(), "session_primary".into()],
-                value: serde_json::json!(next_slot),
+            Some(TuiAction::SwitchSessionModel {
+                model_id: next_slot,
+                reasoning_effort: effort,
             })
+        }
+        "/btw" => {
+            let Some(q) = arg else {
+                let msg = match state.locale {
+                    TuiLocale::ZhCn => "用法：/btw <旁路问题>",
+                    TuiLocale::EnUs => "Usage: /btw <side-question>",
+                };
+                state.set_toast(msg, ToastTone::Neutral);
+                return Some(TuiAction::None);
+            };
+            Some(TuiAction::AskSideQuestion {
+                question: q.to_string(),
+            })
+        }
+        "/compact" => Some(TuiAction::CompactSession {
+            focus_instructions: arg.map(str::to_string),
+        }),
+        "/context" | "/ctx" => Some(TuiAction::GetContextBudget),
+        "/cost" => Some(TuiAction::GetSessionCost),
+        "/plan" => match arg {
+            None => {
+                state.set_permission_mode_local(PermissionMode::Plan);
+                state.set_toast(
+                    state.locale.toast_mode_switched(PermissionMode::Plan),
+                    ToastTone::Positive,
+                );
+                Some(TuiAction::EnterOrInspectPlan)
+            }
+            Some(sub) => {
+                let (verb, tail) = match sub.split_once(char::is_whitespace) {
+                    Some((v, t)) => (v.to_ascii_lowercase(), t.trim()),
+                    None => (sub.to_ascii_lowercase(), ""),
+                };
+                match verb.as_str() {
+                    "approve" | "accept" | "ok" => {
+                        let target_mode = if tail.is_empty() {
+                            None
+                        } else {
+                            parse_permission_mode_str(tail)
+                        };
+                        Some(TuiAction::ApprovePlan { target_mode })
+                    }
+                    "reject" | "deny" => {
+                        let feedback = if tail.is_empty() {
+                            "Please revise the plan before executing edits.".to_string()
+                        } else {
+                            tail.to_string()
+                        };
+                        Some(TuiAction::RejectPlan { feedback })
+                    }
+                    "show" | "status" | "get" => Some(TuiAction::GetSessionPlan),
+                    _ => {
+                        let msg = match state.locale {
+                            TuiLocale::ZhCn => "用法：/plan [approve [mode] | reject <意见> | show]",
+                            TuiLocale::EnUs => "Usage: /plan [approve [mode] | reject <feedback> | show]",
+                        };
+                        state.set_toast(msg, ToastTone::Neutral);
+                        Some(TuiAction::None)
+                    }
+                }
+            }
+        },
+        "/goal" => {
+            let Some(raw_goal) = arg else {
+                let msg = match state.locale {
+                    TuiLocale::ZhCn => "用法：/goal <目标> --verify \"<验证命令>\" 或 /goal stop",
+                    TuiLocale::EnUs => "Usage: /goal <objective> --verify \"<cmd>\" or /goal stop",
+                };
+                state.set_toast(msg, ToastTone::Neutral);
+                return Some(TuiAction::None);
+            };
+            if matches!(
+                raw_goal.to_ascii_lowercase().as_str(),
+                "stop" | "cancel" | "off" | "abort"
+            ) {
+                return Some(TuiAction::StopGoalLoop);
+            }
+            if let Some((objective, verification_command, max_iterations)) =
+                parse_goal_slash_args(raw_goal)
+            {
+                Some(TuiAction::StartGoalLoop {
+                    objective,
+                    verification_command,
+                    max_iterations,
+                })
+            } else {
+                let msg = match state.locale {
+                    TuiLocale::ZhCn => "用法：/goal <目标> --verify \"<验证命令>\"",
+                    TuiLocale::EnUs => "Usage: /goal <objective> --verify \"<cmd>\"",
+                };
+                state.set_toast(msg, ToastTone::Neutral);
+                Some(TuiAction::None)
+            }
+        }
+        "/skill" | "/skills" => match arg {
+            None => Some(TuiAction::ListSkills),
+            Some(raw) if raw.eq_ignore_ascii_case("list") => Some(TuiAction::ListSkills),
+            Some(raw) => {
+                let (skill_id, skill_args) = match raw.split_once(char::is_whitespace) {
+                    Some((id, rest)) if !rest.trim().is_empty() => {
+                        (id.trim().to_string(), Some(rest.trim().to_string()))
+                    }
+                    _ => (raw.trim().to_string(), None),
+                };
+                Some(TuiAction::InvokeSkill {
+                    skill_id,
+                    arguments: skill_args,
+                })
+            }
+        },
+        "/tasks" | "/task" => match arg {
+            None => Some(TuiAction::ListTasksAndSubAgents),
+            Some(raw) => {
+                let (sub, rest) = match raw.split_once(char::is_whitespace) {
+                    Some((s, r)) => (s.to_ascii_lowercase(), r.trim()),
+                    None => (raw.to_ascii_lowercase(), ""),
+                };
+                match sub.as_str() {
+                    "list" | "ls" => Some(TuiAction::ListTasksAndSubAgents),
+                    "kill" | "stop" if !rest.is_empty() => Some(TuiAction::KillTaskOrSubAgent {
+                        id: rest.to_string(),
+                    }),
+                    "read" | "tail" | "logs" if !rest.is_empty() => {
+                        Some(TuiAction::ReadBackgroundTask {
+                            task_id: rest.to_string(),
+                        })
+                    }
+                    "send" | "msg" | "write" => {
+                        if let Some((id, msg)) = rest.split_once(char::is_whitespace)
+                            && !msg.trim().is_empty()
+                        {
+                            Some(TuiAction::SendTaskOrSubAgentInput {
+                                id: id.trim().to_string(),
+                                input: msg.trim().to_string(),
+                            })
+                        } else {
+                            let usage = match state.locale {
+                                TuiLocale::ZhCn => "用法：/tasks send <id> <内容>",
+                                TuiLocale::EnUs => "Usage: /tasks send <id> <input>",
+                            };
+                            state.set_toast(usage, ToastTone::Neutral);
+                            Some(TuiAction::None)
+                        }
+                    }
+                    _ => {
+                        let usage = match state.locale {
+                            TuiLocale::ZhCn => "用法：/tasks [list | read <id> | send <id> <文本> | kill <id>]",
+                            TuiLocale::EnUs => "Usage: /tasks [list | read <id> | send <id> <text> | kill <id>]",
+                        };
+                        state.set_toast(usage, ToastTone::Neutral);
+                        Some(TuiAction::None)
+                    }
+                }
+            }
+        },
+        "/undo" => {
+            let scope = match arg.map(|s| s.to_ascii_lowercase()).as_deref() {
+                None | Some("all") | Some("both") => RewindScope::CodeAndConversation,
+                Some("code") | Some("files") => RewindScope::CodeOnly,
+                Some("chat") | Some("conversation") => RewindScope::ConversationOnly,
+                _ => RewindScope::CodeAndConversation,
+            };
+            Some(TuiAction::UndoLastTurn { scope })
+        }
+        "/steer" => {
+            let Some(guidance) = arg else {
+                let msg = match state.locale {
+                    TuiLocale::ZhCn => "用法：/steer <实时纠偏指令>",
+                    TuiLocale::EnUs => "Usage: /steer <guidance>",
+                };
+                state.set_toast(msg, ToastTone::Neutral);
+                return Some(TuiAction::None);
+            };
+            state.set_toast(state.locale.toast_steered_mid_turn(), ToastTone::Positive);
+            Some(TuiAction::SteerTurn {
+                session_id: state.active_session_id.clone(),
+                guidance: guidance.to_string(),
+                weight: None,
+            })
+        }
+        "/queue" => match arg {
+            None => Some(TuiAction::ListQueuedPrompts),
+            Some(raw) => {
+                let (sub, rest) = match raw.split_once(char::is_whitespace) {
+                    Some((s, r)) => (s.to_ascii_lowercase(), r.trim()),
+                    None => (raw.to_ascii_lowercase(), ""),
+                };
+                match sub.as_str() {
+                    "list" | "ls" => Some(TuiAction::ListQueuedPrompts),
+                    "cancel" | "rm" | "delete" if !rest.is_empty() => {
+                        Some(TuiAction::CancelQueuedPrompt {
+                            queue_id: QueuedPromptId(rest.to_string()),
+                        })
+                    }
+                    "promote" | "steer" if !rest.is_empty() => {
+                        Some(TuiAction::PromoteQueuedToSteer {
+                            queue_id: QueuedPromptId(rest.to_string()),
+                        })
+                    }
+                    "edit" => {
+                        if let Some((qid, new_txt)) = rest.split_once(char::is_whitespace)
+                            && !new_txt.trim().is_empty()
+                        {
+                            Some(TuiAction::EditQueuedPrompt {
+                                queue_id: QueuedPromptId(qid.trim().to_string()),
+                                prompt: new_txt.trim().to_string(),
+                            })
+                        } else {
+                            let usage = match state.locale {
+                                TuiLocale::ZhCn => "用法：/queue edit <queue_id> <新内容>",
+                                TuiLocale::EnUs => "Usage: /queue edit <queue_id> <prompt>",
+                            };
+                            state.set_toast(usage, ToastTone::Neutral);
+                            Some(TuiAction::None)
+                        }
+                    }
+                    "add" if !rest.is_empty() => Some(TuiAction::QueuePrompt {
+                        session_id: state.active_session_id.clone(),
+                        prompt: rest.to_string(),
+                    }),
+                    _ => Some(TuiAction::QueuePrompt {
+                        session_id: state.active_session_id.clone(),
+                        prompt: raw.to_string(),
+                    }),
+                }
+            }
+        },
+        "/pin" => match arg {
+            None => Some(TuiAction::ListAnnotations),
+            Some(text) => Some(TuiAction::UpsertAnnotation {
+                text: text.to_string(),
+                weight: 2.5,
+                pinned: true,
+                scope: "session".to_string(),
+            }),
+        },
+        "/annotate" | "/ann" => match arg {
+            None => Some(TuiAction::ListAnnotations),
+            Some(raw) if raw.eq_ignore_ascii_case("list") => Some(TuiAction::ListAnnotations),
+            Some(raw) => {
+                if let Some((sub, rest)) = raw.split_once(char::is_whitespace)
+                    && matches!(sub.to_ascii_lowercase().as_str(), "delete" | "rm" | "unpin")
+                    && !rest.trim().is_empty()
+                {
+                    return Some(TuiAction::DeleteAnnotation {
+                        annotation_id: AnnotationId(rest.trim().to_string()),
+                    });
+                }
+                if let Some((weight, text)) = parse_annotation_weight_and_text(raw) {
+                    Some(TuiAction::UpsertAnnotation {
+                        text,
+                        weight,
+                        pinned: weight >= 2.0,
+                        scope: "session".to_string(),
+                    })
+                } else {
+                    Some(TuiAction::ListAnnotations)
+                }
+            }
+        },
+        "/cancel" | "/interrupt" | "/stop" => {
+            state.set_toast(state.locale.toast_interrupting_turn(), ToastTone::Neutral);
+            Some(TuiAction::CancelTurn {
+                session_id: state.active_session_id.clone(),
+                reason: Some("slash_cancel_command".to_string()),
+            })
+        }
+        "/rwi-stop" => {
+            state.rwi_active = false;
+            state.rwi_hud_active = false;
+            state.rwi_active_leases.clear();
+            state.set_toast(state.locale.toast_rwi_emergency_stop(), ToastTone::Danger);
+            Some(TuiAction::RwiEmergencyStop)
         }
         "/fork" => Some(TuiAction::ForkActiveSession {
             title: arg.map(str::to_string),
@@ -286,495 +769,6 @@ pub fn try_handle_local_slash_command(state: &mut TuiState, trimmed: &str) -> Op
             Some(TuiAction::RollbackDiffBatch { batch_id: bid })
         }
         _ => None,
-    }
-}
-
-/// Handles bracketed paste events (`Event::Paste`): pastes > 6 lines collapse into `[paste #1 +N lines]`.
-pub fn handle_paste_event(state: &mut TuiState, text: &str) -> TuiAction {
-    if state.show_pty_drawer
-        && state.focus == PaneFocus::Pty
-        && state.active_approval.is_none()
-        && state.active_question.is_none()
-    {
-        return TuiAction::SendPtyInput(text.as_bytes().to_vec());
-    }
-    if let Some(qcard) = &mut state.active_question {
-        for ch in text.chars().filter(|c| !c.is_control()) {
-            qcard.push_freeform_char(ch);
-        }
-        return TuiAction::None;
-    }
-    state.insert_pasted_text(text);
-    TuiAction::None
-}
-
-/// Pure key-event handler returning `TuiAction` so both `TestBackend` unit tests and live
-/// Crossterm sessions share 100% identical interaction semantics.
-pub fn handle_key_event(state: &mut TuiState, key: KeyEvent) -> TuiAction {
-    if key.kind == KeyEventKind::Release {
-        return TuiAction::None;
-    }
-
-    let in_live_pty = state.show_pty_drawer
-        && state.focus == PaneFocus::Pty
-        && state.active_approval.is_none()
-        && state.active_question.is_none()
-        && !state.show_session_modal
-        && !state.show_help;
-
-    // Strict CONTROL chord handling: NEVER fall through to insert control chars into text!
-    if key.modifiers.contains(KeyModifiers::CONTROL) {
-        match key.code {
-            KeyCode::Char('c') if in_live_pty => {
-                return TuiAction::SendPtyInput(vec![0x03]);
-            }
-            KeyCode::Char('c') | KeyCode::Char('q') => {
-                state.should_quit = true;
-                return TuiAction::Quit;
-            }
-            KeyCode::Char('l') => {
-                state.locale = state.locale.toggle();
-                state.set_toast(state.locale.toast_locale_switched(), ToastTone::Positive);
-                return TuiAction::PersistConfigPatch {
-                    path: vec!["ui".into(), "language".into()],
-                    value: serde_json::json!(state.locale.as_config_str()),
-                };
-            }
-            KeyCode::Char('s') | KeyCode::Char('k')
-                if state.active_approval.is_none() && state.active_question.is_none() =>
-            {
-                state.show_help = false;
-                state.toggle_session_modal();
-                return TuiAction::None;
-            }
-            KeyCode::Char('d') => {
-                if state.active_approval.is_some() {
-                    return TuiAction::SimulateDesktopApprove;
-                }
-                state.show_session_modal = false;
-                let open = state.toggle_diff_drawer();
-                state.set_toast(state.locale.toast_diff_toggled(open), ToastTone::Neutral);
-                return TuiAction::None;
-            }
-            KeyCode::Char('p') if state.active_approval.is_none() => {
-                state.show_session_modal = false;
-                state.show_help = false;
-                let open = state.toggle_pty_drawer();
-                state.set_toast(state.locale.toast_pty_toggled(open), ToastTone::Neutral);
-                return TuiAction::None;
-            }
-            KeyCode::Char('o') if state.active_approval.is_none() => {
-                state.toggle_reasoning_collapsed();
-                return TuiAction::None;
-            }
-            KeyCode::Char('r') if state.active_approval.is_none() => {
-                let bid = state
-                    .active_view()
-                    .and_then(|v| v.latest_diff_batch_id.clone());
-                return TuiAction::RollbackDiffBatch { batch_id: bid };
-            }
-            KeyCode::Char('n') if state.active_approval.is_none() => {
-                state.show_session_modal = false;
-                return TuiAction::CreateSession(
-                    state.locale.new_session_default_title().to_string(),
-                );
-            }
-            KeyCode::Char('a') => {
-                if state.focus == PaneFocus::Input && !state.input.is_empty() {
-                    state.move_cursor_home();
-                    return TuiAction::None;
-                }
-                return TuiAction::SimulateLoopbackL1;
-            }
-            KeyCode::Char('e') if state.focus == PaneFocus::Input => {
-                state.move_cursor_end();
-                return TuiAction::None;
-            }
-            KeyCode::Char('u') if state.focus == PaneFocus::Input => {
-                state.clear_input_to_start();
-                return TuiAction::None;
-            }
-            KeyCode::Char('w') if state.focus == PaneFocus::Input => {
-                state.delete_prev_word_input();
-                return TuiAction::None;
-            }
-            _ => return TuiAction::None,
-        }
-    }
-
-    // Strict ALT chord handling: Alt+Enter composer newline & Alt+T 5-preset theme cycle!
-    if key.modifiers.contains(KeyModifiers::ALT) {
-        if state.active_approval.is_none() {
-            match key.code {
-                KeyCode::Enter
-                    if state.focus == PaneFocus::Input
-                        && state.active_question.is_none()
-                        && !state.show_session_modal
-                        && !state.show_help =>
-                {
-                    state.insert_input_str("\n");
-                }
-                KeyCode::Char('t') | KeyCode::Char('T') => {
-                    let tm = state.theme_mode.cycle_next();
-                    state.theme_mode = tm;
-                    state.custom_theme = None;
-                    let msg = state.locale.toast_theme_switched(tm.status_tag());
-                    state.set_toast(msg, ToastTone::Positive);
-                    return TuiAction::PersistConfigPatches(tm.to_vault_patch_ops(None));
-                }
-                _ => {}
-            }
-        }
-        return TuiAction::None;
-    }
-
-    // Modal Priority 1: Borderless L1 Approval Card (`a`/`y` approve once, `s` session, `d`/`n`/`Esc` deny; `Enter` unbound!)
-    if let Some(req) = state.active_approval.clone() {
-        if state.modal_guard_ticks > 0 {
-            return TuiAction::None;
-        }
-        match key.code {
-            KeyCode::Char('a') | KeyCode::Char('A') | KeyCode::Char('y') | KeyCode::Char('Y') => {
-                return TuiAction::ResolveApproval {
-                    session_id: req.session_id,
-                    approval_id: req.approval_id,
-                    expected_state_rev: req.expected_state_rev,
-                    decision: ApprovalDecision::ApproveOnce,
-                };
-            }
-            KeyCode::Char('s') | KeyCode::Char('S') => {
-                return TuiAction::ResolveApproval {
-                    session_id: req.session_id,
-                    approval_id: req.approval_id,
-                    expected_state_rev: req.expected_state_rev,
-                    decision: ApprovalDecision::ApproveForSession,
-                };
-            }
-            KeyCode::Char('d') | KeyCode::Char('D') | KeyCode::Char('n') | KeyCode::Char('N')
-            | KeyCode::Esc => {
-                return TuiAction::ResolveApproval {
-                    session_id: req.session_id,
-                    approval_id: req.approval_id,
-                    expected_state_rev: req.expected_state_rev,
-                    decision: ApprovalDecision::Deny,
-                };
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                let max_s = state.max_modal_diff_scroll.get();
-                state.modal_diff_scroll = state
-                    .modal_diff_scroll
-                    .min(max_s)
-                    .saturating_add(1)
-                    .min(max_s);
-                return TuiAction::None;
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                let max_s = state.max_modal_diff_scroll.get();
-                state.modal_diff_scroll = state.modal_diff_scroll.min(max_s).saturating_sub(1);
-                return TuiAction::None;
-            }
-            KeyCode::Char('g') => {
-                state.modal_diff_scroll = 0;
-                return TuiAction::None;
-            }
-            KeyCode::Char('G') => {
-                state.modal_diff_scroll = state.max_modal_diff_scroll.get();
-                return TuiAction::None;
-            }
-            _ => return TuiAction::None,
-        }
-    }
-
-    // Modal Priority 2: Interactive `AskUserQuestion` Card
-    if state.active_question.is_some() {
-        let mut submit_payload = None;
-        if let Some(qcard) = &mut state.active_question {
-            match key.code {
-                KeyCode::Up => qcard.move_up(),
-                KeyCode::Down => qcard.move_down(),
-                KeyCode::Tab | KeyCode::Right => qcard.next_tab(),
-                KeyCode::BackTab | KeyCode::Left => qcard.prev_tab(),
-                KeyCode::Char(' ') if !qcard.is_on_other_row() => {
-                    qcard.toggle_current();
-                }
-                KeyCode::Backspace => {
-                    qcard.backspace_freeform();
-                }
-                KeyCode::Enter => {
-                    if let Some(answers) = qcard.confirm_or_advance() {
-                        submit_payload = Some((
-                            qcard.request.session_id.clone(),
-                            qcard.request.question_id.clone(),
-                            answers,
-                        ));
-                    }
-                }
-                KeyCode::Char(c) => {
-                    qcard.push_freeform_char(c);
-                }
-                _ => {}
-            }
-        }
-        if let Some((session_id, question_id, answers)) = submit_payload {
-            state.record_local_question_submission(&session_id, &question_id, &answers);
-            return TuiAction::AnswerUserQuestion {
-                session_id,
-                question_id,
-                answers,
-            };
-        }
-        return TuiAction::None;
-    }
-
-    // Modal Priority 3: Help Card
-    if state.show_help {
-        if matches!(key.code, KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q')) {
-            state.show_help = false;
-        }
-        return TuiAction::None;
-    }
-
-    // Modal Priority 4: Session Switcher Card (`Ctrl+K` / `Ctrl+S` / `/sessions`)
-    if state.show_session_modal {
-        if state.filtering_sidebar {
-            match key.code {
-                KeyCode::Enter => {
-                    state.filtering_sidebar = false;
-                }
-                KeyCode::Esc => {
-                    state.sidebar_filter.clear();
-                    state.filtering_sidebar = false;
-                    state.sync_session_modal_cursor();
-                }
-                KeyCode::Backspace => {
-                    state.backspace_sidebar_filter();
-                    state.sync_session_modal_cursor();
-                }
-                KeyCode::Char(c) => {
-                    state.sidebar_filter.push(c);
-                    state.sync_session_modal_cursor();
-                }
-                _ => {}
-            }
-            return TuiAction::None;
-        }
-
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => {
-                state.show_session_modal = false;
-            }
-            KeyCode::Char('/') => {
-                state.filtering_sidebar = true;
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                state.modal_next_session();
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                state.modal_prev_session();
-            }
-            KeyCode::Enter => {
-                if let Some(sid) = state.confirm_session_modal_selection() {
-                    return TuiAction::AttachSession(sid);
-                }
-            }
-            KeyCode::Char('n') if state.post_modal_guard_ticks == 0 => {
-                state.show_session_modal = false;
-                state.focus = PaneFocus::Input;
-                return TuiAction::CreateSession(
-                    state.locale.new_session_default_title().to_string(),
-                );
-            }
-            _ => {}
-        }
-        return TuiAction::None;
-    }
-
-    // Interactive PTY drawer input forwarding (`Esc` returns focus to `PaneFocus::Input`!)
-    if in_live_pty {
-        return match key.code {
-            KeyCode::Esc => {
-                state.focus = PaneFocus::Input;
-                TuiAction::None
-            }
-            KeyCode::Enter => TuiAction::SendPtyInput(b"\r".to_vec()),
-            KeyCode::Backspace => TuiAction::SendPtyInput(vec![0x7f]),
-            KeyCode::Tab => TuiAction::SendPtyInput(b"\t".to_vec()),
-            KeyCode::Up => TuiAction::SendPtyInput(b"\x1b[A".to_vec()),
-            KeyCode::Down => TuiAction::SendPtyInput(b"\x1b[B".to_vec()),
-            KeyCode::Right => TuiAction::SendPtyInput(b"\x1b[C".to_vec()),
-            KeyCode::Left => TuiAction::SendPtyInput(b"\x1b[D".to_vec()),
-            KeyCode::Home => TuiAction::SendPtyInput(b"\x1b[H".to_vec()),
-            KeyCode::End => TuiAction::SendPtyInput(b"\x1b[F".to_vec()),
-            KeyCode::Delete => TuiAction::SendPtyInput(b"\x1b[3~".to_vec()),
-            KeyCode::Char(c) => TuiAction::SendPtyInput(c.to_string().into_bytes()),
-            _ => TuiAction::None,
-        };
-    }
-
-    // `Shift+Tab` (`KeyCode::BackTab`) cycles `PermissionMode` immediately (`Plan -> Ask -> AutoEdit -> FullAccess`)!
-    if key.code == KeyCode::BackTab {
-        let next_mode = state.cycle_permission_mode();
-        state.set_toast(state.locale.toast_mode_switched(next_mode), ToastTone::Positive);
-        return TuiAction::SetPermissionMode(next_mode);
-    }
-
-    if state.focus == PaneFocus::Input {
-        // Handle `@file` & `/` autocomplete menu navigation when visible!
-        if let Some(pop) = state.current_autocomplete() {
-            let item_len = pop.items.len().max(1);
-            match key.code {
-                KeyCode::Down => {
-                    state.autocomplete_idx = (state.autocomplete_idx + 1) % item_len;
-                    return TuiAction::None;
-                }
-                KeyCode::Up => {
-                    state.autocomplete_idx = if state.autocomplete_idx == 0 {
-                        item_len - 1
-                    } else {
-                        state.autocomplete_idx - 1
-                    };
-                    return TuiAction::None;
-                }
-                KeyCode::Tab => {
-                    let _ = state.accept_autocomplete_selection();
-                    return TuiAction::None;
-                }
-                KeyCode::Esc => {
-                    state.autocomplete_dismissed_query = Some(pop.query);
-                    return TuiAction::None;
-                }
-                KeyCode::Enter if !key.modifiers.contains(KeyModifiers::SHIFT) => {
-                    if pop.kind == AutocompleteKind::AtFile {
-                        let _ = state.accept_autocomplete_selection();
-                        return TuiAction::None;
-                    }
-                    // For `/slash`: if exact command/arg is already typed, run it; else accept selection!
-                    let trimmed_now = state.input.trim().to_string();
-                    if let Some(direct_act) =
-                        try_handle_local_slash_command(state, &trimmed_now)
-                    {
-                        let _ = state.take_submitted_input();
-                        return direct_act;
-                    }
-                    if let Some((_, exec_now)) = state.accept_autocomplete_selection()
-                        && exec_now
-                        && let Some(prompt) = state.take_submitted_input()
-                        && let Some(act) = try_handle_local_slash_command(state, &prompt)
-                    {
-                        return act;
-                    }
-                    return TuiAction::None;
-                }
-                _ => {}
-            }
-        }
-
-        match key.code {
-            KeyCode::Tab => {
-                state.cycle_focus_next();
-            }
-            KeyCode::Enter => {
-                if key.modifiers.contains(KeyModifiers::SHIFT) {
-                    state.insert_input_str("\n");
-                } else if let Some(prompt) = state.take_submitted_input() {
-                    if let Some(local_act) = try_handle_local_slash_command(state, &prompt) {
-                        return local_act;
-                    }
-                    return TuiAction::SubmitPrompt(prompt);
-                }
-            }
-            KeyCode::Backspace => state.backspace_input(),
-            KeyCode::Delete => state.delete_forward_input(),
-            KeyCode::Left => state.move_cursor_left(),
-            KeyCode::Right => state.move_cursor_right(),
-            KeyCode::Home => state.move_cursor_home(),
-            KeyCode::End => state.move_cursor_end(),
-            KeyCode::Esc => state.focus = PaneFocus::Transcript,
-            KeyCode::Char(c) => state.insert_input_str(&c.to_string()),
-            _ => {}
-        }
-        return TuiAction::None;
-    }
-
-    if key.code == KeyCode::Tab {
-        state.cycle_focus_next();
-        return TuiAction::None;
-    }
-
-    // Browse mode (`PaneFocus::Transcript` / `PaneFocus::Diff`)
-    match key.code {
-        KeyCode::Char('q') => {
-            state.should_quit = true;
-            TuiAction::Quit
-        }
-        KeyCode::Char('?') => {
-            state.show_help = !state.show_help;
-            TuiAction::None
-        }
-        KeyCode::Char('i') | KeyCode::Esc => {
-            state.focus = PaneFocus::Input;
-            TuiAction::None
-        }
-        KeyCode::Char('r') => {
-            state.toggle_reasoning_collapsed();
-            TuiAction::None
-        }
-        KeyCode::Char('g') => {
-            let cur_focus = state.focus;
-            if let Some(v) = state.active_view_mut() {
-                match cur_focus {
-                    PaneFocus::Diff => v.diff_scroll = 0,
-                    _ => v.transcript_scroll = v.max_transcript_scroll.get(),
-                }
-            }
-            TuiAction::None
-        }
-        KeyCode::Char('G') => {
-            let cur_focus = state.focus;
-            if let Some(v) = state.active_view_mut() {
-                match cur_focus {
-                    PaneFocus::Diff => v.diff_scroll = v.max_diff_scroll.get(),
-                    _ => v.transcript_scroll = 0,
-                }
-            }
-            TuiAction::None
-        }
-        KeyCode::Down | KeyCode::Char('j') => match state.focus {
-            PaneFocus::Diff => {
-                if let Some(v) = state.active_view_mut() {
-                    let max_s = v.max_diff_scroll.get();
-                    v.diff_scroll = v.diff_scroll.min(max_s).saturating_add(1).min(max_s);
-                }
-                TuiAction::None
-            }
-            PaneFocus::Transcript => {
-                if let Some(v) = state.active_view_mut() {
-                    let max_s = v.max_transcript_scroll.get();
-                    v.transcript_scroll = v.transcript_scroll.min(max_s).saturating_sub(1);
-                }
-                TuiAction::None
-            }
-            _ => TuiAction::None,
-        },
-        KeyCode::Up | KeyCode::Char('k') => match state.focus {
-            PaneFocus::Diff => {
-                if let Some(v) = state.active_view_mut() {
-                    let max_s = v.max_diff_scroll.get();
-                    v.diff_scroll = v.diff_scroll.min(max_s).saturating_sub(1);
-                }
-                TuiAction::None
-            }
-            PaneFocus::Transcript => {
-                if let Some(v) = state.active_view_mut() {
-                    let max_s = v.max_transcript_scroll.get();
-                    v.transcript_scroll =
-                        v.transcript_scroll.min(max_s).saturating_add(1).min(max_s);
-                }
-                TuiAction::None
-            }
-            _ => TuiAction::None,
-        },
-        _ => TuiAction::None,
     }
 }
 
@@ -970,6 +964,7 @@ pub async fn dispatch_tui_action(
         }
         TuiAction::SubmitPrompt(prompt) => {
             let sid = ensure_active_session(client, state, &prompt).await?;
+            state.ctrl_c_interrupt_pending = false;
             let expected_rev = state
                 .sessions
                 .iter()
@@ -982,6 +977,455 @@ pub async fn dispatch_tui_action(
                     session_id: sid,
                     expected_state_rev: expected_rev,
                     prompt,
+                })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::CancelTurn { session_id, reason } => {
+            let Some(sid) = session_id.or_else(|| state.active_session_id.clone()) else {
+                return Ok(());
+            };
+            let resp = client
+                .request(ClientRequest::CancelTurn {
+                    command_id: CommandId::new(),
+                    session_id: sid,
+                    reason,
+                })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::SteerTurn {
+            session_id,
+            guidance,
+            weight,
+        } => {
+            let sid = match session_id {
+                Some(s) => s,
+                None => ensure_active_session(client, state, &guidance).await?,
+            };
+            let resp = client
+                .request(ClientRequest::SteerTurn {
+                    command_id: CommandId::new(),
+                    session_id: sid,
+                    guidance,
+                    weight,
+                })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::QueuePrompt { session_id, prompt } => {
+            let sid = match session_id {
+                Some(s) => s,
+                None => ensure_active_session(client, state, &prompt).await?,
+            };
+            let resp = client
+                .request(ClientRequest::QueuePrompt {
+                    command_id: CommandId::new(),
+                    session_id: sid.clone(),
+                    prompt,
+                    attachments: Vec::new(),
+                })
+                .await?;
+            state.apply_server_response(resp);
+            if let Ok(qlist @ ServerResponse::QueuedPromptList { .. }) = client
+                .request(ClientRequest::ListQueuedPrompts { session_id: sid })
+                .await
+            {
+                state.apply_server_response(qlist);
+            }
+        }
+        TuiAction::ListQueuedPrompts => {
+            let sid = ensure_active_session(client, state, "Session").await?;
+            let resp = client
+                .request(ClientRequest::ListQueuedPrompts { session_id: sid })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::EditQueuedPrompt { queue_id, prompt } => {
+            let sid = ensure_active_session(client, state, "Session").await?;
+            let resp = client
+                .request(ClientRequest::EditQueuedPrompt {
+                    command_id: CommandId::new(),
+                    session_id: sid.clone(),
+                    queue_id,
+                    prompt,
+                })
+                .await?;
+            state.apply_server_response(resp);
+            if let Ok(qlist @ ServerResponse::QueuedPromptList { .. }) = client
+                .request(ClientRequest::ListQueuedPrompts { session_id: sid })
+                .await
+            {
+                state.apply_server_response(qlist);
+            }
+        }
+        TuiAction::CancelQueuedPrompt { queue_id } => {
+            let sid = ensure_active_session(client, state, "Session").await?;
+            let resp = client
+                .request(ClientRequest::CancelQueuedPrompt {
+                    command_id: CommandId::new(),
+                    session_id: sid.clone(),
+                    queue_id,
+                })
+                .await?;
+            state.apply_server_response(resp);
+            if let Ok(qlist @ ServerResponse::QueuedPromptList { .. }) = client
+                .request(ClientRequest::ListQueuedPrompts { session_id: sid })
+                .await
+            {
+                state.apply_server_response(qlist);
+            }
+        }
+        TuiAction::PromoteQueuedToSteer { queue_id } => {
+            let sid = ensure_active_session(client, state, "Session").await?;
+            let resp = client
+                .request(ClientRequest::PromoteQueuedToSteer {
+                    command_id: CommandId::new(),
+                    session_id: sid.clone(),
+                    queue_id,
+                })
+                .await?;
+            state.apply_server_response(resp);
+            if let Ok(qlist @ ServerResponse::QueuedPromptList { .. }) = client
+                .request(ClientRequest::ListQueuedPrompts { session_id: sid })
+                .await
+            {
+                state.apply_server_response(qlist);
+            }
+        }
+        TuiAction::AskSideQuestion { question } => {
+            let sid = ensure_active_session(client, state, "Session").await?;
+            let resp = client
+                .request(ClientRequest::AskSideQuestion {
+                    command_id: CommandId::new(),
+                    session_id: sid,
+                    question,
+                })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::CompactSession { focus_instructions } => {
+            let sid = ensure_active_session(client, state, "Session").await?;
+            let resp = client
+                .request(ClientRequest::CompactSession {
+                    command_id: CommandId::new(),
+                    session_id: sid,
+                    focus_instructions,
+                })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::GetContextBudget => {
+            let sid = ensure_active_session(client, state, "Session").await?;
+            let resp = client
+                .request(ClientRequest::GetContextBudget { session_id: sid })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::GetSessionCost => {
+            let sid = ensure_active_session(client, state, "Session").await?;
+            let resp = client
+                .request(ClientRequest::GetSessionCost { session_id: sid })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::SwitchSessionModel {
+            model_id,
+            reasoning_effort,
+        } => {
+            if let Some(sid) = state.active_session_id.clone() {
+                let resp = client
+                    .request(ClientRequest::SwitchSessionModel {
+                        command_id: CommandId::new(),
+                        session_id: sid,
+                        model_id: model_id.clone(),
+                        reasoning_effort,
+                    })
+                    .await?;
+                if !matches!(&resp, ServerResponse::Error { code, .. } if code == "NOT_IMPLEMENTED_IN_LOOPBACK")
+                {
+                    state.apply_server_response(resp);
+                }
+            }
+            persist_config_ops(
+                client,
+                state,
+                vec![ConfigPatchOp::Set {
+                    path: vec!["routing".into(), "session_primary".into()],
+                    value: serde_json::json!(model_id),
+                }],
+            )
+            .await?;
+        }
+        TuiAction::EnterOrInspectPlan => {
+            let sid = ensure_active_session(client, state, "Plan Session").await?;
+            let mode_resp = client
+                .request(ClientRequest::SetSessionPermissionMode {
+                    command_id: CommandId::new(),
+                    session_id: sid.clone(),
+                    mode: PermissionMode::Plan,
+                })
+                .await?;
+            state.apply_server_response(mode_resp);
+            let plan_resp = client
+                .request(ClientRequest::GetSessionPlan { session_id: sid })
+                .await?;
+            state.apply_server_response(plan_resp);
+        }
+        TuiAction::GetSessionPlan => {
+            let sid = ensure_active_session(client, state, "Session").await?;
+            let resp = client
+                .request(ClientRequest::GetSessionPlan { session_id: sid })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::ApprovePlan { target_mode } => {
+            let sid = ensure_active_session(client, state, "Session").await?;
+            let mut plan_id = state
+                .active_view()
+                .and_then(|v| v.active_plan.as_ref().map(|p| p.plan_id.clone()));
+            if plan_id.is_none()
+                && let Ok(resp @ ServerResponse::SessionPlanReport { .. }) = client
+                    .request(ClientRequest::GetSessionPlan {
+                        session_id: sid.clone(),
+                    })
+                    .await
+            {
+                if let ServerResponse::SessionPlanReport {
+                    plan: Some(ref p), ..
+                } = resp
+                {
+                    plan_id = Some(p.plan_id.clone());
+                }
+                state.apply_server_response(resp);
+            }
+            let Some(pid) = plan_id else {
+                let msg = match state.locale {
+                    TuiLocale::ZhCn => "当前会话暂无待审批的结构化方案",
+                    TuiLocale::EnUs => "No pending plan draft to approve in current session",
+                };
+                state.set_toast(msg, ToastTone::Neutral);
+                return Ok(());
+            };
+            let resp = client
+                .request(ClientRequest::ApprovePlan {
+                    command_id: CommandId::new(),
+                    session_id: sid,
+                    plan_id: pid,
+                    target_mode,
+                })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::RejectPlan { feedback } => {
+            let sid = ensure_active_session(client, state, "Session").await?;
+            let mut plan_id = state
+                .active_view()
+                .and_then(|v| v.active_plan.as_ref().map(|p| p.plan_id.clone()));
+            if plan_id.is_none()
+                && let Ok(ServerResponse::SessionPlanReport {
+                    plan: Some(p), ..
+                }) = client
+                    .request(ClientRequest::GetSessionPlan {
+                        session_id: sid.clone(),
+                    })
+                    .await
+            {
+                plan_id = Some(p.plan_id);
+            }
+            let Some(pid) = plan_id else {
+                let msg = match state.locale {
+                    TuiLocale::ZhCn => "当前会话暂无可退回的方案草案",
+                    TuiLocale::EnUs => "No plan draft to reject in current session",
+                };
+                state.set_toast(msg, ToastTone::Neutral);
+                return Ok(());
+            };
+            let resp = client
+                .request(ClientRequest::RejectPlan {
+                    command_id: CommandId::new(),
+                    session_id: sid,
+                    plan_id: pid,
+                    feedback,
+                })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::StartGoalLoop {
+            objective,
+            verification_command,
+            max_iterations,
+        } => {
+            let sid = ensure_active_session(client, state, &objective).await?;
+            let resp = client
+                .request(ClientRequest::SetSessionGoal {
+                    command_id: CommandId::new(),
+                    session_id: sid,
+                    objective,
+                    verification_command,
+                    max_iterations,
+                })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::StopGoalLoop => {
+            let sid = ensure_active_session(client, state, "Session").await?;
+            let resp = client
+                .request(ClientRequest::StopSessionGoal {
+                    command_id: CommandId::new(),
+                    session_id: sid,
+                })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::ListSkills => {
+            let resp = client.request(ClientRequest::ListSkills).await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::InvokeSkill {
+            skill_id,
+            arguments,
+        } => {
+            let sid = ensure_active_session(client, state, &format!("Skill: {skill_id}")).await?;
+            let resp = client
+                .request(ClientRequest::InvokeSkill {
+                    command_id: CommandId::new(),
+                    session_id: sid,
+                    skill_id,
+                    arguments,
+                })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::ListTasksAndSubAgents => {
+            let active_sid = state.active_session_id.clone();
+            let bg_resp = client
+                .request(ClientRequest::ListBackgroundTasks {
+                    session_id: active_sid.clone(),
+                })
+                .await?;
+            let sub_resp = client
+                .request(ClientRequest::ListSubAgents {
+                    parent_session_id: active_sid,
+                })
+                .await?;
+            state.apply_tasks_and_subagents_responses(bg_resp, sub_resp);
+        }
+        TuiAction::ReadBackgroundTask { task_id } => {
+            let resp = client
+                .request(ClientRequest::ReadBackgroundTask {
+                    task_id,
+                    tail_lines: Some(40),
+                })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::SendTaskOrSubAgentInput { id, input } => {
+            let resp = if id.starts_with("sub_") {
+                client
+                    .request(ClientRequest::MessageSubAgent {
+                        command_id: CommandId::new(),
+                        run_id: SubAgentRunId(id),
+                        message: input,
+                    })
+                    .await?
+            } else {
+                client
+                    .request(ClientRequest::SendBackgroundTaskInput {
+                        command_id: CommandId::new(),
+                        task_id: id,
+                        input,
+                    })
+                    .await?
+            };
+            state.apply_server_response(resp);
+        }
+        TuiAction::KillTaskOrSubAgent { id } => {
+            let resp = if id.starts_with("sub_") {
+                client
+                    .request(ClientRequest::KillSubAgent {
+                        command_id: CommandId::new(),
+                        run_id: SubAgentRunId(id.clone()),
+                    })
+                    .await?
+            } else {
+                client
+                    .request(ClientRequest::KillBackgroundTask {
+                        command_id: CommandId::new(),
+                        task_id: id.clone(),
+                    })
+                    .await?
+            };
+            if matches!(resp, ServerResponse::CommandApplied { .. }) {
+                let msg = match state.locale {
+                    TuiLocale::ZhCn => format!("✓ 已终止后台任务 `{id}`"),
+                    TuiLocale::EnUs => format!("✓ Terminated task `{id}`"),
+                };
+                state.set_toast(msg, ToastTone::Positive);
+            }
+            state.apply_server_response(resp);
+        }
+        TuiAction::UndoLastTurn { scope } => {
+            let sid = ensure_active_session(client, state, "Session").await?;
+            let resp = client
+                .request(ClientRequest::UndoLastTurn {
+                    command_id: CommandId::new(),
+                    session_id: sid,
+                    target_ledger_seq: None,
+                    scope,
+                })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::UpsertAnnotation {
+            text,
+            weight,
+            pinned,
+            scope,
+        } => {
+            let sid = ensure_active_session(client, state, "Session").await?;
+            let resp = client
+                .request(ClientRequest::UpsertAnnotation {
+                    command_id: CommandId::new(),
+                    session_id: sid,
+                    annotation_id: None,
+                    text,
+                    weight,
+                    pinned,
+                    scope,
+                })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::DeleteAnnotation { annotation_id } => {
+            let sid = ensure_active_session(client, state, "Session").await?;
+            let resp = client
+                .request(ClientRequest::DeleteAnnotation {
+                    command_id: CommandId::new(),
+                    session_id: sid.clone(),
+                    annotation_id,
+                })
+                .await?;
+            state.apply_server_response(resp);
+            if let Ok(alist @ ServerResponse::AnnotationList { .. }) = client
+                .request(ClientRequest::ListAnnotations { session_id: sid })
+                .await
+            {
+                state.apply_server_response(alist);
+            }
+        }
+        TuiAction::ListAnnotations => {
+            let sid = ensure_active_session(client, state, "Session").await?;
+            let resp = client
+                .request(ClientRequest::ListAnnotations { session_id: sid })
+                .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::RwiEmergencyStop => {
+            let resp = client
+                .request(ClientRequest::ComputerUseEmergencyStop {
+                    command_id: CommandId::new(),
+                    reason: "tui_ctrl_x_emergency_stop".to_string(),
                 })
                 .await?;
             state.apply_server_response(resp);
@@ -1300,7 +1744,6 @@ impl TerminalSessionGuard {
             TERMINAL_ALT_SCREEN_ACTIVE.store(false, Ordering::Release);
         }
 
-        // Enable Kitty Keyboard Protocol (`\x1b[>7u`), Bracketed Paste (`\x1b[?2004h`), and OSC 133!
         let _ = stdout.write_all(KITTY_KBD_PUSH);
         let _ = stdout.write_all(BRACKETED_PASTE_ENABLE);
         let _ = stdout.write_all(OSC_133_PROMPT_READY);
@@ -1331,9 +1774,6 @@ impl TerminalSessionGuard {
         }
     }
 
-    /// Streams finalized older transcript entries into native terminal scrollback via
-    /// `terminal.insert_before(...)`, keeping the live inline viewport clean while preserving
-    /// native mouse text selection, scrollback, and `Cmd+F` search!
     fn flush_completed_scrollback(&mut self, state: &mut TuiState) -> io::Result<()> {
         if !self.inline_mode {
             return Ok(());
@@ -1347,8 +1787,6 @@ impl TerminalSessionGuard {
         let max_w = sz.width.saturating_sub(2) as usize;
         let pal = state.active_palette();
 
-        // Keep the most recent 6 entries inside the live viewport so context + Ctrl+O stay immediate,
-        // and push older finalized entries above into primary-screen scrollback!
         const KEEP_LIVE_TAIL: usize = 6;
         let mut batches_to_insert: Vec<Vec<ratatui::text::Line<'static>>> = Vec::new();
 
@@ -1544,7 +1982,11 @@ pub async fn run_interactive_tui_with_mode(
                     let is_turn_done = matches!(
                         &item,
                         crate::transport::ClientStreamItem::Semantic(ev)
-                            if matches!(ev.payload, nexus_protocol::SemanticEventPayload::TurnCompleted { .. })
+                            if matches!(
+                                ev.payload,
+                                nexus_protocol::SemanticEventPayload::TurnCompleted { .. }
+                                    | nexus_protocol::SemanticEventPayload::TurnCancelled { .. }
+                            )
                     );
                     state.apply_stream_item(item);
                     if is_turn_done {

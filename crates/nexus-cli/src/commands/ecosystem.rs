@@ -1,10 +1,15 @@
-//! `nexus mcp list | status` and `nexus plugin search | list` commands with `nucleo-matcher` ranking.
+//! `nexus mcp list | status | add | remove | restart | resources | read-resource | prompts`
+//! and `nexus plugin search | list` commands with `nucleo-matcher` ranking.
 
 use nexus_protocol::{ClientRequest, ServerResponse};
-use nexus_types::{McpServerStatusSummary, PluginStatusSummary};
+use nexus_types::{
+    CommandId, ExternalMcpServerConfig, ExternalMcpTransport, McpServerStatusSummary,
+    PluginStatusSummary,
+};
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 use crate::cli::{McpCommand, PluginCommand};
 use crate::transport::{NexusClient, TransportError};
@@ -121,67 +126,389 @@ pub fn catalog_plugins() -> Vec<PluginDescriptor> {
     ]
 }
 
+fn parse_kv_pairs(pairs: &[String], flag_name: &str) -> Result<BTreeMap<String, String>, TransportError> {
+    let mut map = BTreeMap::new();
+    for raw in pairs {
+        let Some((k, v)) = raw.split_once('=') else {
+            return Err(TransportError::ServerError {
+                code: "ERR_INVALID_KEY_VALUE".to_string(),
+                message: format!("invalid {flag_name} `{raw}` (expected KEY=VALUE)"),
+            });
+        };
+        map.insert(k.trim().to_string(), v.to_string());
+    }
+    Ok(map)
+}
+
 pub async fn execute_mcp_command(
     client: &NexusClient,
     cmd: &McpCommand,
     json_mode: bool,
 ) -> Result<(), TransportError> {
-    let servers: Vec<McpServerStatusSummary> = match client.request(ClientRequest::ListMcpServers).await? {
-        ServerResponse::McpServerList { servers } if servers.len() >= 8 => servers,
-        _ => builtin_mcp_descriptors()
-            .into_iter()
-            .map(|s| McpServerStatusSummary {
-                name: s.name.to_string(),
-                transport: s.transport.to_string(),
-                lazy_tier: s.lazy_tier.to_string(),
-                status: s.status.to_string(),
-                tool_count: if s.name == "nexus-computer-use" { 53 } else { 5 },
-                summary: s.summary.to_string(),
-            })
-            .collect(),
-    };
-
     match cmd {
-        McpCommand::List => {
-            if json_mode {
-                println!(
-                    "{}",
-                    serde_json::to_string(&serde_json::json!({ "mcp_servers": servers }))
-                        .unwrap_or_default()
-                );
-            } else {
-                println!(
-                    "{:<20}  {:<22}  {:<22}  {:<6}  STATUS",
-                    "NAME", "TRANSPORT", "LAZY_TIER", "TOOLS"
-                );
-                for s in servers {
-                    println!(
-                        "{:<20}  {:<22}  {:<22}  {:<6}  {}",
-                        s.name, s.transport, s.lazy_tier, s.tool_count, s.status
-                    );
+        McpCommand::List | McpCommand::Status { .. } => {
+            let servers: Vec<McpServerStatusSummary> =
+                match client.request(ClientRequest::ListMcpServers).await? {
+                    ServerResponse::McpServerList { servers }
+                        if !client.is_loopback() || servers.len() >= 8 =>
+                    {
+                        servers
+                    }
+                    ServerResponse::McpServerList { .. } => builtin_mcp_descriptors()
+                        .into_iter()
+                        .map(|s| McpServerStatusSummary {
+                            name: s.name.to_string(),
+                            transport: s.transport.to_string(),
+                            lazy_tier: s.lazy_tier.to_string(),
+                            status: s.status.to_string(),
+                            tool_count: if s.name == "nexus-computer-use" { 53 } else { 5 },
+                            summary: s.summary.to_string(),
+                        })
+                        .collect(),
+                    ServerResponse::Error { code, message } => {
+                        return Err(TransportError::ServerError { code, message });
+                    }
+                    other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+                };
+
+            match cmd {
+                McpCommand::List => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({ "mcp_servers": servers }))
+                                .unwrap_or_default()
+                        );
+                    } else {
+                        println!(
+                            "{:<20}  {:<22}  {:<22}  {:<6}  STATUS",
+                            "NAME", "TRANSPORT", "LAZY_TIER", "TOOLS"
+                        );
+                        for s in servers {
+                            println!(
+                                "{:<20}  {:<22}  {:<22}  {:<6}  {}",
+                                s.name, s.transport, s.lazy_tier, s.tool_count, s.status
+                            );
+                        }
+                    }
                 }
+                McpCommand::Status { name } => {
+                    let filtered: Vec<_> = servers
+                        .into_iter()
+                        .filter(|s| name.as_deref().is_none_or(|n| s.name == n))
+                        .collect();
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({ "status": filtered }))
+                                .unwrap_or_default()
+                        );
+                    } else if filtered.is_empty() {
+                        println!("No MCP server matching {:?}", name);
+                    } else {
+                        for s in filtered {
+                            println!(
+                                "{} [{}] ({}, tools={}) — {}",
+                                s.name, s.status, s.lazy_tier, s.tool_count, s.summary
+                            );
+                        }
+                    }
+                }
+                _ => unreachable!(),
             }
         }
-        McpCommand::Status { name } => {
-            let filtered: Vec<_> = servers
-                .into_iter()
-                .filter(|s| name.as_deref().is_none_or(|n| s.name == n))
-                .collect();
-            if json_mode {
-                println!(
-                    "{}",
-                    serde_json::to_string(&serde_json::json!({ "status": filtered }))
-                        .unwrap_or_default()
-                );
-            } else if filtered.is_empty() {
-                println!("No MCP server matching {:?}", name);
-            } else {
-                for s in filtered {
-                    println!(
-                        "{} [{}] ({}, tools={}) — {}",
-                        s.name, s.status, s.lazy_tier, s.tool_count, s.summary
-                    );
+        McpCommand::Add {
+            id,
+            command,
+            args,
+            env,
+            url,
+            headers,
+            description,
+            disabled,
+        } => {
+            let transport = match (command, url) {
+                (Some(cmd_raw), None) => {
+                    let trimmed = cmd_raw.trim();
+                    if trimmed.is_empty() {
+                        return Err(TransportError::ServerError {
+                            code: "ERR_INVALID_MCP_CONFIG".to_string(),
+                            message: "--command must not be empty".to_string(),
+                        });
+                    }
+                    let (exe, final_args) = if args.is_empty()
+                        && trimmed.contains(char::is_whitespace)
+                        && !std::path::Path::new(trimmed).exists()
+                    {
+                        let mut parts = trimmed.split_whitespace().map(str::to_string);
+                        let first = parts.next().unwrap_or_default();
+                        (first, parts.collect())
+                    } else {
+                        (trimmed.to_string(), args.clone())
+                    };
+                    ExternalMcpTransport::Stdio {
+                        command: exe,
+                        args: final_args,
+                        env: parse_kv_pairs(env, "--env")?,
+                    }
                 }
+                (None, Some(url_raw)) => {
+                    let trimmed = url_raw.trim();
+                    if trimmed.is_empty() {
+                        return Err(TransportError::ServerError {
+                            code: "ERR_INVALID_MCP_CONFIG".to_string(),
+                            message: "--url must not be empty".to_string(),
+                        });
+                    }
+                    ExternalMcpTransport::StreamableHttp {
+                        url: trimmed.to_string(),
+                        headers: parse_kv_pairs(headers, "--header")?,
+                    }
+                }
+                (Some(_), Some(_)) => {
+                    return Err(TransportError::ServerError {
+                        code: "ERR_INVALID_MCP_CONFIG".to_string(),
+                        message: "specify either `--command <cmd>` (stdio) or `--url <url>` (Streamable HTTP), not both".to_string(),
+                    });
+                }
+                (None, None) => {
+                    return Err(TransportError::ServerError {
+                        code: "ERR_INVALID_MCP_CONFIG".to_string(),
+                        message: "either `--command <cmd>` or `--url <url>` is required for `nexus mcp add`".to_string(),
+                    });
+                }
+            };
+
+            let cfg = ExternalMcpServerConfig {
+                server_id: id.clone(),
+                transport,
+                enabled: !*disabled,
+                auto_start: !*disabled,
+                description: description.clone(),
+            };
+            let resp = client
+                .request(ClientRequest::UpsertExternalMcpServer {
+                    command_id: CommandId::new(),
+                    config: cfg.clone(),
+                })
+                .await?;
+            match resp {
+                ServerResponse::ExternalMcpServerSaved {
+                    config,
+                    tool_count,
+                    status,
+                } => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({
+                                "status": status,
+                                "tool_count": tool_count,
+                                "config": config,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        println!(
+                            "Saved external MCP server `{}` (status={status}, tools={tool_count})",
+                            config.server_id
+                        );
+                    }
+                }
+                ServerResponse::CommandApplied { .. } => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({
+                                "status": "saved",
+                                "tool_count": 0,
+                                "config": cfg,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        println!("Saved external MCP server `{id}`");
+                    }
+                }
+                ServerResponse::Error { code, message } => {
+                    return Err(TransportError::ServerError { code, message });
+                }
+                other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+            }
+        }
+        McpCommand::Remove { id } => {
+            let resp = client
+                .request(ClientRequest::RemoveExternalMcpServer {
+                    command_id: CommandId::new(),
+                    server_id: id.clone(),
+                })
+                .await?;
+            match resp {
+                ServerResponse::CommandApplied { new_state_rev, .. } => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({
+                                "status": "removed",
+                                "server_id": id,
+                                "new_state_rev": new_state_rev,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        println!("Removed external MCP server `{id}`");
+                    }
+                }
+                ServerResponse::Error { code, message } => {
+                    return Err(TransportError::ServerError { code, message });
+                }
+                other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+            }
+        }
+        McpCommand::Restart { id } => {
+            let resp = client
+                .request(ClientRequest::RestartExternalMcpServer {
+                    command_id: CommandId::new(),
+                    server_id: id.clone(),
+                })
+                .await?;
+            match resp {
+                ServerResponse::ExternalMcpServerSaved {
+                    config,
+                    tool_count,
+                    status,
+                } => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({
+                                "status": status,
+                                "server_id": config.server_id,
+                                "tool_count": tool_count,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        println!(
+                            "Restarted external MCP server `{}` (status={status}, tools={tool_count})",
+                            config.server_id
+                        );
+                    }
+                }
+                ServerResponse::CommandApplied { .. } => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({
+                                "status": "restarted",
+                                "server_id": id,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        println!("Restarted external MCP server `{id}`");
+                    }
+                }
+                ServerResponse::Error { code, message } => {
+                    return Err(TransportError::ServerError { code, message });
+                }
+                other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+            }
+        }
+        McpCommand::Resources { server } => {
+            let resp = client
+                .request(ClientRequest::McpListResources {
+                    server_id: server.clone(),
+                })
+                .await?;
+            match resp {
+                ServerResponse::McpResourceList { resources } => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({ "resources": resources }))
+                                .unwrap_or_default()
+                        );
+                    } else if resources.is_empty() {
+                        println!("No MCP resources available.");
+                    } else {
+                        for r in resources {
+                            println!("[{}] {} ({})", r.server_id, r.uri, r.name);
+                        }
+                    }
+                }
+                ServerResponse::Error { code, message } => {
+                    return Err(TransportError::ServerError { code, message });
+                }
+                other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+            }
+        }
+        McpCommand::ReadResource { server, uri } => {
+            let resp = client
+                .request(ClientRequest::McpReadResource {
+                    server_id: server.clone(),
+                    uri: uri.clone(),
+                })
+                .await?;
+            match resp {
+                ServerResponse::McpResourceContent {
+                    server_id,
+                    uri,
+                    mime_type,
+                    text,
+                } => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({
+                                "server_id": server_id,
+                                "uri": uri,
+                                "mime_type": mime_type,
+                                "text": text,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        println!("{text}");
+                    }
+                }
+                ServerResponse::Error { code, message } => {
+                    return Err(TransportError::ServerError { code, message });
+                }
+                other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+            }
+        }
+        McpCommand::Prompts { server } => {
+            let resp = client
+                .request(ClientRequest::McpListPrompts {
+                    server_id: server.clone(),
+                })
+                .await?;
+            match resp {
+                ServerResponse::McpPromptList { prompts } => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({ "prompts": prompts }))
+                                .unwrap_or_default()
+                        );
+                    } else if prompts.is_empty() {
+                        println!("No MCP prompt templates available.");
+                    } else {
+                        for p in prompts {
+                            println!(
+                                "[{}] {} — {}",
+                                p.server_id,
+                                p.name,
+                                p.description.unwrap_or_default()
+                            );
+                        }
+                    }
+                }
+                ServerResponse::Error { code, message } => {
+                    return Err(TransportError::ServerError { code, message });
+                }
+                other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
             }
         }
     }
