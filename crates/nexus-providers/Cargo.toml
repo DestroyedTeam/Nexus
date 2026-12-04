@@ -7,4 +7,24 @@ license.workspace = true
 [dependencies]
 nexus-types.workspace = true
 nexus-protocol.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+ulid.workspace = true
+
+async-trait = "0.1"
+futures-util = "0.3"
+parking_lot = "0.12"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls", "charset"] }
+tokio-stream = "0.1"
+url = "2.5"
+zeroize = { version = "1.8", features = ["derive"] }
+
+[dev-dependencies]
+axum = "0.8"
+tempfile = "3.27"
