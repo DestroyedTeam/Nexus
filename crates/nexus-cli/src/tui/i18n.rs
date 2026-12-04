@@ -222,8 +222,8 @@ impl TuiLocale {
 
     pub fn staged_diff_header(self, label: &str, files: usize, added: usize, removed: usize) -> String {
         match self {
-            Self::ZhCn => format!("⏺ 暂存变更批次 · {label} ({files} 个文件 · +{added} -{removed})"),
-            Self::EnUs => format!("⏺ Staged Diff Batch · {label} ({files} files · +{added} -{removed})"),
+            Self::ZhCn => format!("● 暂存变更批次 · {label} ({files} 个文件 · +{added} -{removed})"),
+            Self::EnUs => format!("● Staged Diff Batch · {label} ({files} files · +{added} -{removed})"),
         }
     }
 

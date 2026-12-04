@@ -2,7 +2,7 @@
 //! - ZERO 4-sided ASCII/Unicode box borders (`┌┐└┘╭╮╰╯╔╗╚╝`) anywhere in transcript, composer, or cards!
 //! - User turn: full-width TrueColor surface (`#262834` dark / `#eceef3` light) + `▎` accent bar + 1-row padding.
 //! - Assistant prose: completely borderless CommonMark/GFM Markdown + multi-language syntax-highlighted code blocks.
-//! - Structured inline cards for `ToolCallObserved` (`⏺` + `⎿` + braille spinner), `StagedDiffBatch` (intra-line diff),
+//! - Structured inline cards for `ToolCallObserved` (`●` + `⎿` + braille spinner), `StagedDiffBatch` (intra-line diff),
 //!   `GraphNodeTransition` (`plan → fanout → edit → verify`), `SubAgent` tree (`├─ ◈` / `⎿ ◈`), and `ArtifactPublished`.
 //! - Interactive borderless `AskUserQuestion` card, L1 Approval card (`a/s/d`), `@file` & `/` autocomplete menu.
 //! - Hairline composer (`─` top & bottom rules ONLY, colored by active `PermissionMode`) + 2-line minimal footer strip.
@@ -522,10 +522,10 @@ pub fn render_transcript_entry_lines(
                 .map(|ms| format!(" ({ms}ms)"))
                 .unwrap_or_default();
             let header_raw = if trace.summary.trim().is_empty() {
-                format!("⏺ {} {}{dur}", trace.tool_name, status_glyph)
+                format!("● {} {}{dur}", trace.tool_name, status_glyph)
             } else {
                 format!(
-                    "⏺ {} {} · {}{dur}",
+                    "● {} {} · {}{dur}",
                     trace.tool_name, status_glyph, trace.summary
                 )
             };

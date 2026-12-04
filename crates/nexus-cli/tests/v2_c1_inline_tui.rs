@@ -143,7 +143,7 @@ fn zero_box_borders_user_surface_tint_markdown_code_and_all_v2_semantic_cards() 
     assert!(txt_pending.contains("plan ✓ → fanout ✓ → edit"));
     assert!(txt_pending.contains("├─ ◈ SubAgent [explore] ✓"));
     assert!(txt_pending.contains("⎿ ◈ SubAgent [implement]"));
-    assert!(txt_pending.contains("⏺ fs_read"));
+    assert!(txt_pending.contains("● fs_read"));
     assert!(txt_pending.contains("⎿ Read 640 lines"));
 
     // Verify UserPrompt row has `#262834` (`Rgb(38, 40, 52)`) surface tint and pending tool has `#242632` (`Rgb(36, 38, 50)`)
@@ -245,8 +245,8 @@ fn zero_box_borders_user_surface_tint_markdown_code_and_all_v2_semantic_cards() 
 
     let (buf_done, txt_done) = render_buffer_and_text(&state, 128, 64);
     assert_zero_box_corners(&txt_done, "full transcript with diff batch, artifact, markdown, code");
-    assert!(txt_done.contains("⏺ fs_read ✓"));
-    assert!(txt_done.contains("⏺ pty_exec ⊘"));
+    assert!(txt_done.contains("● fs_read ✓"));
+    assert!(txt_done.contains("● pty_exec ⊘"));
     assert!(txt_done.contains("dfb_01JINLINE"));
     assert!(txt_done.contains("/rollback dfb_01JINLINE"));
     assert!(txt_done.contains("◆ Artifact: Inline Architecture Spec [markdown]"));

@@ -566,9 +566,9 @@ impl TuiPalette {
         } else {
             let fg = self.permission_mode_color(mode);
             if focused {
-                Style::default().fg(fg).add_modifier(Modifier::BOLD)
-            } else {
                 Style::default().fg(fg)
+            } else {
+                Style::default().fg(fg).add_modifier(Modifier::DIM)
             }
         }
     }
