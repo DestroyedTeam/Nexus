@@ -34,6 +34,7 @@ export const BuiltinPreviewPanel: React.FC<BuiltinPreviewPanelProps> = ({
   const [urlInput, setUrlInput] = useState<string>(initialUrl);
   const [viewport, setViewport] = useState<PreviewViewport>("desktop");
   const [reloadNonce, setReloadNonce] = useState<number>(0);
+  const [liveLoaded, setLiveLoaded] = useState<boolean>(false);
 
   const currentUrl = history[historyIdx] ?? DEFAULT_PREVIEW_URL;
   const canBack = historyIdx > 0;
@@ -50,6 +51,7 @@ export const BuiltinPreviewPanel: React.FC<BuiltinPreviewPanelProps> = ({
     setHistory(nextHistory);
     setHistoryIdx(nextHistory.length - 1);
     setUrlInput(normalized);
+    setLiveLoaded(true);
     onClearPreviewArtifact?.();
   };
 
@@ -223,7 +225,7 @@ export const BuiltinPreviewPanel: React.FC<BuiltinPreviewPanelProps> = ({
               srcDoc={previewArtifact.content}
               className="nx-preview-iframe"
             />
-          ) : (
+          ) : liveLoaded ? (
             <iframe
               key={`url-${currentUrl}-${reloadNonce}`}
               title={`Builtin Preview: ${currentUrl}`}
@@ -231,6 +233,32 @@ export const BuiltinPreviewPanel: React.FC<BuiltinPreviewPanelProps> = ({
               src={currentUrl}
               className="nx-preview-iframe"
             />
+          ) : (
+            <div className="nx-preview-standby">
+              <div className="nx-preview-standby-icon" aria-hidden="true">
+                <Monitor size={20} strokeWidth={1.5} />
+              </div>
+              <p className="nx-preview-standby-title">内置实时预览沙箱就绪</p>
+              <p className="nx-preview-standby-sub">
+                输入本地开发服务地址（如 localhost:5173 / :3000）点击前往，或从「制品」面板打开 HTML 实时沙箱。
+              </p>
+              <div className="nx-preview-standby-actions">
+                <button
+                  type="button"
+                  className="nx-mini-btn"
+                  onClick={() => navigateTo("http://localhost:5173")}
+                >
+                  连接 :5173
+                </button>
+                <button
+                  type="button"
+                  className="nx-mini-btn"
+                  onClick={() => navigateTo("http://localhost:3000")}
+                >
+                  连接 :3000
+                </button>
+              </div>
+            </div>
           )}
         </div>
       </div>

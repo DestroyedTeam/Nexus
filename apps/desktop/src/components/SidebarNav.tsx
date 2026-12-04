@@ -530,7 +530,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                     dict.sidebar.addSectionBtn
                   )}
                 >
-                  <span>{dict.sidebar.addSectionBtn}</span>
+                  <FolderPlus size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
                 </button>
               </div>
 

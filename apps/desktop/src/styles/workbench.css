@@ -491,6 +491,8 @@ select:focus-visible {
 }
 
 .nx-project-name {
+  flex-shrink: 0;
+  max-width: 112px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2385,7 +2387,52 @@ select:focus-visible {
   border-radius: 8px;
   overflow: hidden;
   border: 1px solid var(--nx-border-strong);
-  background: #ffffff;
+  background: var(--nx-surface-elevated);
+}
+
+.nx-preview-standby {
+  height: 100%;
+  min-height: 360px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 24px;
+  text-align: center;
+}
+
+.nx-preview-standby-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-subtle);
+  color: var(--nx-fg-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nx-preview-standby-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--nx-fg-primary);
+}
+
+.nx-preview-standby-sub {
+  margin: 0;
+  max-width: 300px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--nx-fg-muted);
+}
+
+.nx-preview-standby-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
 }
 
 .nx-preview-iframe {

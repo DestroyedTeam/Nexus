@@ -115,35 +115,46 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   const activeBatchFile =
     activeBatch?.files.find((f) => f.path === selectedFilePath) ?? activeBatch?.files[0] ?? null;
 
-  const tabs: ReadonlyArray<{ id: InspectorTab; label: string; icon: React.ReactNode }> = [
+  const tabs: ReadonlyArray<{
+    id: InspectorTab;
+    label: string;
+    shortLabel: string;
+    icon: React.ReactNode;
+  }> = [
     {
       id: "artifacts",
       label: dict.inspector.tabArtifacts,
+      shortLabel: dict.topbar.toggleArtifacts,
       icon: <Layers size={12} strokeWidth={1.75} aria-hidden="true" />,
     },
     {
       id: "preview",
       label: dict.inspector.tabPreview,
+      shortLabel: dict.topbar.togglePreview,
       icon: <Globe size={12} strokeWidth={1.75} aria-hidden="true" />,
     },
     {
       id: "diff",
       label: dict.inspector.tabDiff,
+      shortLabel: dict.topbar.toggleDiff,
       icon: <FileDiff size={12} strokeWidth={1.75} aria-hidden="true" />,
     },
     {
       id: "terminal",
       label: dict.inspector.tabTerminal,
+      shortLabel: dict.topbar.toggleTerminal,
       icon: <TerminalSquare size={12} strokeWidth={1.75} aria-hidden="true" />,
     },
     {
       id: "rwi",
       label: dict.inspector.tabRwi,
+      shortLabel: dict.topbar.toggleRwi,
       icon: <MonitorSmartphone size={12} strokeWidth={1.75} aria-hidden="true" />,
     },
     {
       id: "trace",
       label: dict.inspector.tabTrace,
+      shortLabel: dict.topbar.toggleTrace,
       icon: <Activity size={12} strokeWidth={1.75} aria-hidden="true" />,
     },
   ];
@@ -173,7 +184,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                 {...axProps(`nx-inspector-tab-${tab.id}`, tab.label)}
               >
                 {tab.icon}
-                <span>{tab.label}</span>
+                <span>{tab.shortLabel}</span>
               </button>
             );
           })}

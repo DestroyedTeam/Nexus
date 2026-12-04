@@ -293,7 +293,7 @@ export const ArtifactsPanel: React.FC<ArtifactsPanelProps> = ({
           {...axProps("nx-artifacts-btn-new", dict.inspector.artifactsNewBtn)}
         >
           <Plus size={12} strokeWidth={1.8} aria-hidden="true" />
-          <span>{dict.inspector.artifactsNewBtn}</span>
+          <span>{dict.inspector.artifactsNewBtn.replace(/^\+\s*/, "")}</span>
         </button>
       </div>
 

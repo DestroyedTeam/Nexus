@@ -260,7 +260,7 @@ class BrowserPreviewFallbackDaemon {
       project_id: "prj_01JNXS0000COREHARNESS00001",
       name: "nexus",
       root_path: "/workspace/nexus",
-      git_branch: "feat/v2-c2-desktop-workbench",
+      git_branch: "main",
       updated_at_ms: Date.now(),
     },
   ];
@@ -404,7 +404,7 @@ class BrowserPreviewFallbackDaemon {
     this.listeners.add(cb);
     const banner =
       "\x1b[36mnexus\x1b[0m · shared PTY ready\r\n" +
-      "\x1b[32mnexus@macos\x1b[0m:\x1b[34mfeat/v2-c2-desktop-workbench\x1b[0m$ ";
+      "\x1b[32mnexus@macos\x1b[0m:\x1b[34mmain\x1b[0m$ ";
     queueMicrotask(() => {
       cb(encodeWireFrame(FrameTag.PtyStream, 1, utf8Encoder.encode(banner)));
     });
@@ -819,7 +819,7 @@ class BrowserPreviewFallbackDaemon {
       project_id: projectId,
       title,
       worktree_path: "/workspace/nexus",
-      branch: "feat/v2-c2-desktop-workbench",
+      branch: "main",
       status: "idle",
       state_rev: 1,
       last_ledger_seq: 1,
@@ -1282,7 +1282,7 @@ class BrowserPreviewFallbackDaemon {
   writePty(data: string) {
     const suffix =
       data === "\r" || data === "\n"
-        ? "\r\n\x1b[32m✓ ok\x1b[0m\r\n\x1b[32mnexus@macos\x1b[0m:\x1b[34mfeat/v2-c2-desktop-workbench\x1b[0m$ "
+        ? "\r\n\x1b[32m✓ ok\x1b[0m\r\n\x1b[32mnexus@macos\x1b[0m:\x1b[34mmain\x1b[0m$ "
         : data;
     this.broadcast(FrameTag.PtyStream, 1, utf8Encoder.encode(suffix));
   }
