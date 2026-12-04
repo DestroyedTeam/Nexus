@@ -417,6 +417,15 @@ impl NexusVault {
         }
         guard.revision += 1;
         let new_rev = guard.revision;
+        let snap = L0Snapshot {
+            revision: new_rev,
+            general: guard.general.clone(),
+            routing: guard.routing.clone(),
+        };
+        guard.l0_history.push_back(snap);
+        while guard.l0_history.len() > MAX_L0_ROLLBACK_SNAPSHOTS {
+            guard.l0_history.pop_front();
+        }
         self.persist_locked(&mut guard, &l2_seal_key)?;
         Ok(new_rev)
     }
@@ -454,6 +463,15 @@ impl NexusVault {
         }
         guard.revision += 1;
         let new_rev = guard.revision;
+        let snap = L0Snapshot {
+            revision: new_rev,
+            general: guard.general.clone(),
+            routing: guard.routing.clone(),
+        };
+        guard.l0_history.push_back(snap);
+        while guard.l0_history.len() > MAX_L0_ROLLBACK_SNAPSHOTS {
+            guard.l0_history.pop_front();
+        }
         self.persist_locked(&mut guard, &l2_seal_key)?;
         Ok(new_rev)
     }
@@ -495,6 +513,16 @@ impl NexusVault {
         rewrapped.insert(cred_id.to_string(), sealed);
         guard.credentials.records = rewrapped;
         guard.revision += 1;
+        let new_rev = guard.revision;
+        let snap = L0Snapshot {
+            revision: new_rev,
+            general: guard.general.clone(),
+            routing: guard.routing.clone(),
+        };
+        guard.l0_history.push_back(snap);
+        while guard.l0_history.len() > MAX_L0_ROLLBACK_SNAPSHOTS {
+            guard.l0_history.pop_front();
+        }
         self.persist_locked_with_rewrapped_creds(&mut guard, &l2_seal_key, target_gen)?;
         Ok(sidecar)
     }

@@ -413,8 +413,8 @@ async fn real_portable_pty_and_vt100_virtual_screen_drives_compiled_nexus_tui_bi
     tokio::time::sleep(Duration::from_millis(60)).await;
 
     // 3. Press Ctrl+P (\x10) -> opens interactive PTY drawer & forwards keystrokes over FrameTag::PtyStream!
-    writer.write_all(b"\x10ls\r\x1b\x10").expect("Ctrl+P -> ls\\r -> Esc -> Ctrl+P");
-    writer.flush().expect("flush PTY sequence");
+    writer.write_all(b"\x10ls\r").expect("Ctrl+P -> ls\\r");
+    writer.flush().expect("flush PTY input");
     let mut forwarded = Vec::new();
     let t_pty = Instant::now();
     while t_pty.elapsed() < Duration::from_secs(2) && !forwarded.ends_with(b"ls\r") {
@@ -426,6 +426,14 @@ async fn real_portable_pty_and_vt100_virtual_screen_drives_compiled_nexus_tui_bi
         }
     }
     assert_eq!(forwarded, b"ls\r");
+
+    // Flush Esc separately (>50ms) so crossterm's ESC parser emits KeyCode::Esc cleanly before Ctrl+P closes drawer
+    writer.write_all(b"\x1b").expect("Esc from PTY focus");
+    writer.flush().expect("flush Esc");
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    writer.write_all(b"\x10").expect("Ctrl+P close PTY drawer");
+    writer.flush().expect("flush Ctrl+P");
+    tokio::time::sleep(Duration::from_millis(60)).await;
 
     // 4. Inject L1 approval over UDS and verify modal appears in real PTY screen
     let apr = server

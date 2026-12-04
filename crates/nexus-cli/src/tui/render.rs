@@ -179,7 +179,7 @@ fn render_top_bar(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiP
     let branch_info = state
         .active_summary()
         .map(|s| match s.branch.as_deref() {
-            Some(b) if !b.is_empty() => format!("{} · ⎇ {b}", s.project_id),
+            Some(b) if !b.is_empty() => format!("{} · git:{b}", s.project_id),
             _ => s.project_id.to_string(),
         })
         .unwrap_or_else(|| "dev.nexus.harness".to_string());
@@ -1084,7 +1084,7 @@ fn render_session_switcher_modal(
                 .branch
                 .as_deref()
                 .filter(|b| !b.is_empty())
-                .map(|b| format!(" · ⎇ {b}"))
+                .map(|b| format!(" · git:{b}"))
                 .unwrap_or_default();
             let cursor_mark = if is_selected { "▸ " } else { "  " };
             let active_star = if is_active { " *" } else { "" };

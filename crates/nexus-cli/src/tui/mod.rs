@@ -705,6 +705,7 @@ pub async fn sync_initial_preferences(client: &NexusClient, state: &mut TuiState
     for key in [
         "ui.language",
         "ui.theme",
+        "routing.session_primary",
         "routing.role.session_primary",
     ] {
         if let Ok(resp @ ServerResponse::ConfigValue { .. }) = client

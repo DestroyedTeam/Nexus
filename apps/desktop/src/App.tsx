@@ -393,7 +393,7 @@ export const App: React.FC = () => {
       if (listResp.kind === "session_list" && listResp.sessions.length > 0) {
         setSessions(listResp.sessions);
         setActiveSessionId(listResp.sessions[0].session_id);
-        for (const ses of listResp.sessions) {
+        for (const ses of [...listResp.sessions].reverse()) {
           const attached = await nexusBridge.attachSession(ses.session_id, 0, 0);
           if (attached.kind === "attached") {
             for (const ev of attached.missed_events) {

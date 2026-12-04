@@ -520,7 +520,7 @@ impl TuiState {
                                 self.theme_mode = tm;
                             }
                         }
-                        "routing.role.session_primary" if !s.trim().is_empty() => {
+                        "routing.session_primary" | "routing.role.session_primary" if !s.trim().is_empty() => {
                             self.model_slot = s.trim().to_string();
                         }
                         _ => {}
