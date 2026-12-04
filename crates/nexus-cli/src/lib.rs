@@ -1,0 +1,160 @@
+//! `nexus-cli` (`T3`): Thin Ratatui TUI & Headless JSON CLI surface talking to `nexusd`
+//! over `nexus-protocol` (`nexusd-ui.sock` 9-byte multiplexed framing + `LoopbackDaemon`).
+//!
+//! Architectural invariant: Zero embedded Agent loop, zero LLM HTTP requests, and zero
+//! local `vault.nxcfg` / Keychain decryption.
+
+pub mod cli;
+pub mod commands;
+pub mod transport;
+pub mod tui;
+
+use clap::Parser;
+use nexus_protocol::ClientKind;
+use nexus_types::SessionId;
+use std::process::ExitCode;
+
+use cli::{Cli, Commands, SessionCommand};
+use transport::{ConnectConfig, NexusClient, TransportError, default_ui_socket_path};
+
+pub async fn run_entrypoint() -> ExitCode {
+    let parsed = Cli::parse();
+    let json_mode = parsed.json;
+    match execute_cli(parsed).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            if json_mode {
+                let (code, message) = match &err {
+                    TransportError::ServerError { code, message } => {
+                        (code.as_str(), message.clone())
+                    }
+                    other => ("ERR_CLI_TRANSPORT", other.to_string()),
+                };
+                println!(
+                    "{}",
+                    serde_json::to_string(&serde_json::json!({
+                        "ok": false,
+                        "error": { "code": code, "message": message },
+                    }))
+                    .unwrap_or_default()
+                );
+            }
+            eprintln!("nexus error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub async fn run_from_env() -> Result<(), TransportError> {
+    let parsed = Cli::parse();
+    execute_cli(parsed).await
+}
+
+pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
+    let socket_path = cli.socket.clone().unwrap_or_else(default_ui_socket_path);
+    let auto_spawn = !cli.no_auto_spawn;
+
+    if matches!(cli.command, Some(Commands::Doctor)) {
+        let report =
+            commands::doctor::execute_doctor(cli.loopback, &socket_path, auto_spawn, cli.json)
+                .await;
+        if !report.healthy {
+            return Err(TransportError::ServerError {
+                code: "ERR_DOCTOR_UNHEALTHY".to_string(),
+                message: report.notes.join("; "),
+            });
+        }
+        return Ok(());
+    }
+
+    let is_tui_entry = match &cli.command {
+        None => true,
+        Some(Commands::Attach { headless, .. }) => !*headless,
+        Some(Commands::Session {
+            action: SessionCommand::Attach { headless, .. },
+        }) => !*headless,
+        _ => false,
+    };
+
+    let client_kind = if is_tui_entry {
+        ClientKind::CliTui
+    } else {
+        ClientKind::CliHeadless
+    };
+
+    let client = NexusClient::connect(ConnectConfig {
+        loopback: cli.loopback,
+        socket_path,
+        client_kind,
+        auto_spawn,
+    })
+    .await?;
+
+    let res = match &cli.command {
+        None => tui::run_interactive_tui(&client, None).await,
+        Some(Commands::Attach {
+            session_id,
+            headless,
+            last_ledger_seq,
+            last_stream_seq,
+        }) => {
+            if *headless {
+                commands::session::execute_session_command(
+                    &client,
+                    &SessionCommand::Attach {
+                        session_id: session_id.clone(),
+                        headless: true,
+                        last_ledger_seq: *last_ledger_seq,
+                        last_stream_seq: *last_stream_seq,
+                    },
+                    cli.json,
+                )
+                .await
+                .map(|_| ())
+            } else {
+                tui::run_interactive_tui(&client, Some(SessionId(session_id.clone()))).await
+            }
+        }
+        Some(Commands::Run {
+            prompt,
+            project,
+            session,
+            wait_approval,
+            idle_timeout_ms,
+        }) => {
+            commands::run::execute_run(
+                &client,
+                prompt,
+                project.as_deref(),
+                session.as_deref(),
+                cli.json,
+                *wait_approval,
+                *idle_timeout_ms,
+            )
+            .await
+        }
+        Some(Commands::Session { action }) => {
+            if let Some(tui_sid) =
+                commands::session::execute_session_command(&client, action, cli.json).await?
+            {
+                tui::run_interactive_tui(&client, Some(tui_sid)).await
+            } else {
+                Ok(())
+            }
+        }
+        Some(Commands::Config { action }) => {
+            commands::config::execute_config_command(&client, action, cli.json).await
+        }
+        Some(Commands::Mcp { action }) => {
+            commands::ecosystem::execute_mcp_command(&client, action, cli.json).await
+        }
+        Some(Commands::Plugin { action }) => {
+            commands::ecosystem::execute_plugin_command(&client, action, cli.json).await
+        }
+        Some(Commands::Acp { .. }) => commands::acp::execute_acp_stdio(&client).await,
+        Some(Commands::Doctor) => unreachable!(),
+    };
+
+    client.shutdown().await;
+    res
+}

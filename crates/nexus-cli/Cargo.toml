@@ -3,8 +3,42 @@ name = "nexus-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+default-run = "nexus"
+description = "Thin Ratatui TUI and Headless JSON CLI surface for nexusd over nexus-protocol"
+
+[lib]
+name = "nexus_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nexus"
+path = "src/main.rs"
+
+[[bin]]
+name = "nexus-cli"
+path = "src/bin/nexus-cli.rs"
 
 [dependencies]
-nexus-types.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+clap = { version = "4.5", features = ["derive", "env"] }
+crossterm = { version = "0.29", features = ["event-stream"] }
+futures-util = "0.3"
+libc = "0.2"
 nexus-protocol.workspace = true
+nexus-types.workspace = true
+nucleo-matcher = "0.3"
+ratatui = "0.30"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
+tracing.workspace = true
+ulid.workspace = true
+unicode-segmentation = "1.12"
+unicode-width = "0.2"
+vt100 = "0.16"
+
+[dev-dependencies]
+portable-pty = "0.9"
+tempfile = "3.19"
