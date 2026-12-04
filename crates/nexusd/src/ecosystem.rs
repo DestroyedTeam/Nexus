@@ -860,6 +860,7 @@ pub struct NexusEcosystemHub {
     pub(crate) computer_use: Arc<LiveRwiBackend>,
     pub(crate) rag: Arc<LiveRagMcpAdapter>,
     pub(crate) web: Arc<HttpWebBackend>,
+    pub(crate) external_mcp: Arc<crate::external_mcp::ExternalMcpRegistry>,
     pub(crate) plugin_overrides: Arc<RwLock<BTreeMap<String, bool>>>,
     pub(crate) lazy_tools: Arc<Mutex<LazyToolAssembler>>,
     pub(crate) session_tools:
@@ -960,6 +961,17 @@ impl NexusEcosystemHub {
         let mut assembler = LazyToolAssembler::new();
         assembler.register_tools(mcp_router.all_tools());
         let plugin_overrides = Arc::new(RwLock::new(load_plugin_overrides(&vault)));
+        let data_dir = vault
+            .vault_path()
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let user_home = std::env::var("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/tmp"));
+        let external_mcp = Arc::new(crate::external_mcp::ExternalMcpRegistry::new(
+            data_dir, user_home,
+        ));
 
         Self {
             vault,
@@ -973,6 +985,7 @@ impl NexusEcosystemHub {
             computer_use: live_rwi,
             rag: live_rag,
             web: live_web,
+            external_mcp,
             plugin_overrides,
             lazy_tools: Arc::new(Mutex::new(assembler)),
             session_tools: Arc::new(Mutex::new(BTreeMap::new())),
@@ -1261,8 +1274,128 @@ impl NexusEcosystemHub {
                         summary: srv.domain_summary().to_string(),
                     });
                 }
+                for server_id in self.external_mcp.server_ids() {
+                    if let Some(summary) = self.external_mcp.status_summary(&server_id) {
+                        servers.push(summary);
+                    }
+                }
                 Some(ServerResponse::McpServerList { servers })
             }
+            ClientRequest::UpsertExternalMcpServer { config, .. } => {
+                match self.external_mcp.upsert(config.clone()).await {
+                    Ok(tools) => {
+                        let tool_count = tools.len();
+                        self.lazy_tools.lock().register_tools(tools);
+                        Some(ServerResponse::ExternalMcpServerSaved {
+                            config: config.clone(),
+                            tool_count,
+                            status: "running".to_string(),
+                        })
+                    }
+                    Err(e) => Some(ServerResponse::Error {
+                        code: "ERR_EXTERNAL_MCP".to_string(),
+                        message: e,
+                    }),
+                }
+            }
+            ClientRequest::RemoveExternalMcpServer {
+                command_id,
+                server_id,
+            } => {
+                let removed = self.external_mcp.remove(server_id).await;
+                if removed {
+                    Some(ServerResponse::CommandApplied {
+                        command_id: command_id.clone(),
+                        new_state_rev: 1,
+                    })
+                } else {
+                    Some(ServerResponse::Error {
+                        code: "ERR_EXTERNAL_MCP_NOT_FOUND".to_string(),
+                        message: format!("external MCP server '{server_id}' not found"),
+                    })
+                }
+            }
+            ClientRequest::RestartExternalMcpServer {
+                command_id: _,
+                server_id,
+            } => match self.external_mcp.restart(server_id).await {
+                Ok(tools) => {
+                    let Some(config) = self.external_mcp.config(server_id) else {
+                        return Some(ServerResponse::Error {
+                            code: "ERR_EXTERNAL_MCP".to_string(),
+                            message: format!(
+                                "external MCP server '{server_id}' config lost after restart"
+                            ),
+                        });
+                    };
+                    let tool_count = tools.len();
+                    self.lazy_tools.lock().register_tools(tools);
+                    Some(ServerResponse::ExternalMcpServerSaved {
+                        config,
+                        tool_count,
+                        status: "running".to_string(),
+                    })
+                }
+                Err(e) => Some(ServerResponse::Error {
+                    code: "ERR_EXTERNAL_MCP".to_string(),
+                    message: e,
+                }),
+            },
+            ClientRequest::McpListResources { server_id } => {
+                let ids: Vec<String> = match server_id {
+                    Some(id) => vec![id.clone()],
+                    None => self.external_mcp.server_ids(),
+                };
+                let mut resources = Vec::new();
+                for id in ids {
+                    if let Ok(mut rs) = self.external_mcp.list_resources(&id).await {
+                        resources.append(&mut rs);
+                    }
+                }
+                Some(ServerResponse::McpResourceList { resources })
+            }
+            ClientRequest::McpReadResource { server_id, uri } => {
+                match self.external_mcp.read_resource(server_id, uri).await {
+                    Ok((mime_type, text)) => Some(ServerResponse::McpResourceContent {
+                        server_id: server_id.clone(),
+                        uri: uri.clone(),
+                        mime_type,
+                        text,
+                    }),
+                    Err(e) => Some(ServerResponse::Error {
+                        code: "ERR_EXTERNAL_MCP".to_string(),
+                        message: e,
+                    }),
+                }
+            }
+            ClientRequest::McpListPrompts { server_id } => {
+                let ids: Vec<String> = match server_id {
+                    Some(id) => vec![id.clone()],
+                    None => self.external_mcp.server_ids(),
+                };
+                let mut prompts = Vec::new();
+                for id in ids {
+                    if let Ok(mut ps) = self.external_mcp.list_prompts(&id).await {
+                        prompts.append(&mut ps);
+                    }
+                }
+                Some(ServerResponse::McpPromptList { prompts })
+            }
+            ClientRequest::McpGetPrompt {
+                server_id,
+                name,
+                arguments,
+            } => match self.external_mcp.get_prompt(server_id, name, arguments).await {
+                Ok(messages) => Some(ServerResponse::McpPromptContent {
+                    server_id: server_id.clone(),
+                    name: name.clone(),
+                    messages,
+                }),
+                Err(e) => Some(ServerResponse::Error {
+                    code: "ERR_EXTERNAL_MCP".to_string(),
+                    message: e,
+                }),
+            },
             ClientRequest::ListPlugins { query } => {
                 let ctx = McpCallContext::new(SessionId::new(), caller_origin);
                 let search_q = query.as_deref().unwrap_or("");
@@ -2736,17 +2869,41 @@ impl NexusEcosystemHub {
                         ),
                     }
                 } else {
-                    match self
-                        .mcp_router
-                        .call_qualified(&mcp_ctx, other, args_val)
-                        .await
-                    {
-                        Ok(out) => (out.to_string(), false),
-                        Err(err) => (
-                            json!({ "ok": false, "code": err.code(), "error": err.to_string() })
-                                .to_string(),
-                            true,
-                        ),
+                    // Route dynamically-mounted external MCP servers before the in-process router.
+                    let external = other
+                        .strip_prefix("mcp__")
+                        .and_then(|stripped| stripped.split_once("__"))
+                        .map(|(sid, tool)| (sid.to_string(), tool.to_string()))
+                        .filter(|(sid, _)| self.external_mcp.has(sid));
+                    match external {
+                        Some((server_id, tool_name)) => {
+                            match self
+                                .external_mcp
+                                .call_tool(&server_id, &tool_name, args_val)
+                                .await
+                            {
+                                Ok(text) => (text, false),
+                                Err(e) => (
+                                    json!({ "ok": false, "code": "ERR_EXTERNAL_MCP", "error": e })
+                                        .to_string(),
+                                    true,
+                                ),
+                            }
+                        }
+                        None => {
+                            match self
+                                .mcp_router
+                                .call_qualified(&mcp_ctx, other, args_val)
+                                .await
+                            {
+                                Ok(out) => (out.to_string(), false),
+                                Err(err) => (
+                                    json!({ "ok": false, "code": err.code(), "error": err.to_string() })
+                                        .to_string(),
+                                    true,
+                                ),
+                            }
+                        }
                     }
                 }
             }
