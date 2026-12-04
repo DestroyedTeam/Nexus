@@ -2101,3 +2101,233 @@ async fn audit_medium_4_openai_chat_repeated_tool_call_id_across_chunks_preserve
         }]
     );
 }
+
+#[tokio::test]
+async fn layered_secret_resolver_prioritizes_vault_callback_and_falls_back_to_env() {
+    let resolver = LayeredSecretResolver::from_fn(|cred_id| match cred_id {
+        "providers.openai.api_key" => Some(Zeroizing::new("sk-vault-openai-primary".to_string())),
+        "deepseek.api_key" => Some(Zeroizing::new("sk-vault-deepseek".to_string())),
+        _ => None,
+    })
+    .with_env_lookup(|env_name| match env_name {
+        "OPENAI_API_KEY" => Some(Zeroizing::new("sk-env-openai-shadowed".to_string())),
+        "ANTHROPIC_API_KEY" => Some(Zeroizing::new("sk-ant-from-env".to_string())),
+        "GOOGLE_API_KEY" => Some(Zeroizing::new("ai-google-fallback".to_string())),
+        "OPENROUTER_API_KEY" => Some(Zeroizing::new("sk-or-from-env".to_string())),
+        _ => None,
+    });
+
+    // Vault callback wins over OPENAI_API_KEY even when queried under alias `"openai.api_key"`.
+    let openai_key = resolver.resolve_secret("openai.api_key").await.unwrap();
+    assert_eq!(openai_key.as_str(), "sk-vault-openai-primary");
+
+    // Alias `"providers.deepseek.api_key"` resolves `"deepseek.api_key"` from callback.
+    let deepseek_key = resolver
+        .resolve_secret("providers.deepseek.api_key")
+        .await
+        .unwrap();
+    assert_eq!(deepseek_key.as_str(), "sk-vault-deepseek");
+
+    // Missing from callback -> falls back cleanly to standard environment variables.
+    let anthropic_key = resolver.resolve_secret("anthropic.api_key").await.unwrap();
+    assert_eq!(anthropic_key.as_str(), "sk-ant-from-env");
+
+    // `"gemini.api_key"` falls back across `GEMINI_API_KEY` -> `GOOGLE_API_KEY`.
+    let gemini_key = resolver.resolve_secret("gemini.api_key").await.unwrap();
+    assert_eq!(gemini_key.as_str(), "ai-google-fallback");
+
+    let openrouter_key = resolver.resolve_secret("OPENROUTER_API_KEY").await.unwrap();
+    assert_eq!(openrouter_key.as_str(), "sk-or-from-env");
+
+    // Unknown/unconfigured key returns AuthRefreshFailed.
+    let missing = resolver.resolve_secret("unknown.vendor.api_key").await;
+    assert!(matches!(missing, Err(ProviderError::AuthRefreshFailed(_))));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_and_claude_cli_subprocess_transports_parse_jsonl_and_cleanup_children() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::TempDir::new().unwrap();
+
+    // 1. Mock `codex` shell script handling `--version`, normal `exec --json --skip-git-repo-check`,
+    //    error exit, and hang/drop cleanup marker file.
+    let codex_pid_file = dir.path().join("codex_hang.pid");
+    let codex_script = dir.path().join("mock-codex");
+    let codex_body = format!(
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "codex 0.1.0-mock"
+  exit 0
+fi
+if [ "$1" = "exec" ] && [ "$2" = "--json" ] && [ "$3" = "--skip-git-repo-check" ]; then
+  PROMPT="$4"
+  if [ "$PROMPT" = "FAIL_EXIT" ]; then
+    echo "simulated upstream failure" >&2
+    exit 2
+  fi
+  if [ "$PROMPT" = "HANG_DROP" ]; then
+    echo "$$" > {pid_file:?}
+    echo '{{"type":"thread.started","thread_id":"thr_hang","model":"gpt-5-codex"}}'
+    echo '{{"type":"agent_message_delta","delta":"first-chunk"}}'
+    sleep 30
+    exit 0
+  fi
+  echo '{{"type":"thread.started","thread_id":"thr_1","model":"gpt-5-codex"}}'
+  echo '{{"type":"reasoning","delta":"Planning step 1. "}}'
+  echo '{{"type":"item.completed","item":{{"id":"msg_1","type":"agent_message","text":"Codex answered: '"$PROMPT"'"}}}}'
+  echo '{{"type":"turn.completed","usage":{{"input_tokens":42,"cached_input_tokens":10,"output_tokens":18}}}}'
+  exit 0
+fi
+exit 9
+"#,
+        pid_file = codex_pid_file
+    );
+    std::fs::write(&codex_script, codex_body).unwrap();
+    std::fs::set_permissions(&codex_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let codex_transport = Arc::new(
+        CodexCliRpcTransport::new()
+            .with_binary_path(&codex_script)
+            .with_turn_timeout(Duration::from_secs(5)),
+    );
+    let registry = DuplicateAuthSnapshotRegistry::new();
+    let singleflight = Arc::new(SingleflightRefreshGroup::new());
+    let codex_connector = CodexAppServerConnector::register_new(
+        CodexAppServerConfig {
+            connector_id: "codex-cli-primary".to_string(),
+            model_id: "gpt-5-codex".to_string(),
+            model_family: "openai-gpt".to_string(),
+            issuer: "https://auth.openai.com".to_string(),
+            subject_account_id: "acct_codex_test".to_string(),
+            workspace_id: None,
+            min_lease_ttl_ms: 5_000,
+        },
+        &registry,
+        singleflight.clone(),
+        codex_transport.clone(),
+    )
+    .unwrap();
+
+    let mut stream = codex_connector
+        .stream_completion(CanonicalRequest::new(
+            ModelRole::SessionPrimary,
+            vec![CanonicalMessageIR::user_text("hello-codex")],
+        ))
+        .await
+        .unwrap();
+    let mut acc = StreamAccumulator::new();
+    while let Some(item) = stream.next().await {
+        acc.push(item.expect("codex chunk ok"));
+    }
+    let (msg, usage, finish) = acc.finish();
+    assert_eq!(finish, Some(FinishReason::Stop));
+    assert_eq!(msg.plain_text(), "Codex answered: hello-codex");
+    assert_eq!(msg.display_reasoning_blocks(), vec!["Planning step 1. "]);
+    assert_eq!(usage.input_tokens, 42);
+    assert_eq!(usage.cache_read_tokens, 10);
+    assert_eq!(usage.output_tokens, 18);
+
+    // Non-zero exit produces clean ProviderError::Transport.
+    let mut fail_stream = codex_transport.stream_turn("FAIL_EXIT").await.unwrap();
+    let mut saw_err = false;
+    while let Some(item) = fail_stream.next().await {
+        if item.is_err() {
+            saw_err = true;
+            break;
+        }
+    }
+    assert!(saw_err, "non-zero CLI exit must surface ProviderError");
+
+    // Early stream drop kills & reaps the background child process cleanly!
+    {
+        let mut hang_stream = codex_transport.stream_turn("HANG_DROP").await.unwrap();
+        let first = hang_stream.next().await.unwrap().unwrap();
+        assert!(matches!(first, CanonicalStreamChunk::MessageStart { .. }));
+        let second = hang_stream.next().await.unwrap().unwrap();
+        assert!(matches!(second, CanonicalStreamChunk::TextDelta { .. }));
+        // Drop `hang_stream` while `sleep 30` is still running in the child shell.
+    }
+
+    let pid_text = std::fs::read_to_string(&codex_pid_file).unwrap();
+    let child_pid: i32 = pid_text.trim().parse().unwrap();
+    let mut reaped = false;
+    for _ in 0..40 {
+        let status_probe = std::process::Command::new("/bin/kill")
+            .args(["-0", &child_pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        if !status_probe.success() {
+            reaped = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        reaped,
+        "dropped CLI stream must kill and reap child PID {child_pid}"
+    );
+
+    // 2. Mock `claude` shell script verifying `-p <prompt> --output-format stream-json --verbose`.
+    let claude_script = dir.path().join("mock-claude");
+    let claude_body = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "2.0.0 (Claude Code Mock)"
+  exit 0
+fi
+if [ "$1" = "-p" ] && [ "$3" = "--output-format" ] && [ "$4" = "stream-json" ] && [ "$5" = "--verbose" ]; then
+  PROMPT="$2"
+  echo '{"type":"system","subtype":"init","session_id":"ses_claude_1","model":"claude-sonnet-4-5"}'
+  echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Inspecting repo..."}}}'
+  echo '{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Claude streaming "}}}'
+  echo '{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"reply for '"$PROMPT"'"}}}'
+  echo '{"type":"result","subtype":"success","is_error":false,"result":"Claude streaming reply","usage":{"input_tokens":30,"output_tokens":12,"cache_read_input_tokens":5}}'
+  exit 0
+fi
+exit 9
+"#;
+    std::fs::write(&claude_script, claude_body).unwrap();
+    std::fs::set_permissions(&claude_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let claude_transport = Arc::new(
+        ClaudeCliAcpTransport::new()
+            .with_binary_path(&claude_script)
+            .with_turn_timeout(Duration::from_secs(5)),
+    );
+    let claude_connector = ClaudeOfficialAcpConnector::register_new(
+        ClaudeOfficialAcpConfig {
+            connector_id: "claude-cli-primary".to_string(),
+            model_id: "claude-sonnet-4-5".to_string(),
+            model_family: "anthropic-claude".to_string(),
+            issuer: "https://console.anthropic.com".to_string(),
+            subject_account_id: "acct_claude_test".to_string(),
+            workspace_id: None,
+            min_lease_ttl_ms: 5_000,
+        },
+        &registry,
+        singleflight,
+        claude_transport,
+    )
+    .unwrap();
+
+    let mut claude_stream = claude_connector
+        .stream_completion(CanonicalRequest::new(
+            ModelRole::SessionPrimary,
+            vec![CanonicalMessageIR::user_text("task-42")],
+        ))
+        .await
+        .unwrap();
+    let mut claude_acc = StreamAccumulator::new();
+    while let Some(item) = claude_stream.next().await {
+        claude_acc.push(item.expect("claude chunk ok"));
+    }
+    let (c_msg, c_usage, c_finish) = claude_acc.finish();
+    assert_eq!(c_finish, Some(FinishReason::Stop));
+    assert_eq!(c_msg.plain_text(), "Claude streaming reply for task-42");
+    assert_eq!(c_msg.display_reasoning_blocks(), vec!["Inspecting repo..."]);
+    assert_eq!(c_usage.input_tokens, 30);
+    assert_eq!(c_usage.output_tokens, 12);
+    assert_eq!(c_usage.cache_read_tokens, 5);
+}

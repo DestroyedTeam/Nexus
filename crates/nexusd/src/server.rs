@@ -11,7 +11,7 @@ use bytes::{Bytes, BytesMut};
 use nexus_memory::MemoryEngine;
 use nexus_policy::{AgentProcessRegistry, AuditChainEntry, AuditSink, PolicyEngine};
 use nexus_protocol::{ClientRequest, FrameTag, ServerResponse, WireFrame};
-use nexus_pty_shim::{PtyShimClient, recv_fds_with_payload, send_fds_with_payload};
+use nexus_pty_shim::{PtyShimClient, PtyShimServer, recv_fds_with_payload, send_fds_with_payload};
 use nexus_session::SessionManager;
 use nexus_storage::{SqliteStorage, StorageConfig, verify_local_apfs_ssd};
 use nexus_types::CallerOrigin;
@@ -92,9 +92,22 @@ pub struct InheritedListeners {
     pub agent_listener_fd: OwnedFd,
 }
 
+struct EmbeddedPtyShimGuard {
+    socket_path: PathBuf,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for EmbeddedPtyShimGuard {
+    fn drop(&mut self) {
+        self.task.abort();
+        let _ = fs::remove_file(&self.socket_path);
+    }
+}
+
 pub struct NexusDaemon {
     config: DaemonConfig,
     lock: Option<SingleInstanceLock>,
+    embedded_pty_shim: Option<EmbeddedPtyShimGuard>,
     ui_listener: UnixListener,
     agent_listener: UnixListener,
     vault: Arc<NexusVault>,
@@ -108,7 +121,7 @@ pub struct NexusDaemon {
 
 impl NexusDaemon {
     pub async fn boot(
-        config: DaemonConfig,
+        mut config: DaemonConfig,
         key_provider: Arc<dyn VaultKeyProvider>,
         inherited: Option<InheritedListeners>,
     ) -> Result<Self, NexusdError> {
@@ -123,6 +136,31 @@ impl NexusDaemon {
         }
 
         let lock = SingleInstanceLock::acquire(config.lock_path())?;
+
+        let (effective_pty_socket, embedded_pty_shim) = match config.pty_shim_socket.clone() {
+            Some(external_sock) => (external_sock, None),
+            None => {
+                let auto_pty_path = config.socket_dir.join("pty-shim.sock");
+                validate_sun_len(&auto_pty_path)?;
+                if auto_pty_path.exists() {
+                    let _ = fs::remove_file(&auto_pty_path);
+                }
+                let pty_listener = UnixListener::bind(&auto_pty_path)?;
+                fs::set_permissions(&auto_pty_path, fs::Permissions::from_mode(0o600))?;
+                let shim_server = Arc::new(PtyShimServer::new());
+                let shim_task = tokio::spawn(async move {
+                    let _ = shim_server.serve_unix_listener(pty_listener).await;
+                });
+                config.pty_shim_socket = Some(auto_pty_path.clone());
+                (
+                    auto_pty_path.clone(),
+                    Some(EmbeddedPtyShimGuard {
+                        socket_path: auto_pty_path,
+                        task: shim_task,
+                    }),
+                )
+            }
+        };
 
         let storage = SqliteStorage::open(StorageConfig {
             root_dir: config.data_dir.clone(),
@@ -163,10 +201,16 @@ impl NexusDaemon {
             Some(sink),
         )?);
 
-        let pty_client = config.pty_shim_socket.as_ref().map(PtyShimClient::new);
+        let pty_client = Some(PtyShimClient::new(&effective_pty_socket));
         let sessions = SessionManager::new(storage.clone(), policy.clone(), pty_client)?;
         let _ = sessions.run_startup_crash_recovery().await?;
-        let ecosystem = NexusEcosystemHub::new(vault.clone());
+        let ecosystem = NexusEcosystemHub::new_with_runtime(
+            vault.clone(),
+            policy.clone(),
+            storage.clone(),
+            memory.clone(),
+            Some(effective_pty_socket),
+        );
 
         let (ui_listener, agent_listener) = match inherited {
             Some(fds) => {
@@ -203,6 +247,7 @@ impl NexusDaemon {
         Ok(Self {
             config,
             lock: Some(lock),
+            embedded_pty_shim,
             ui_listener,
             agent_listener,
             vault,
@@ -256,6 +301,7 @@ impl NexusDaemon {
         ];
         send_fds_with_payload(control_sock_fd, b"NEXUSD_HOT_UPGRADE_V1", &fds)?;
         let _ = self.shutdown_tx.send(true);
+        let _ = self.embedded_pty_shim.take();
         if let Some(lock) = self.lock.take() {
             lock.release_for_hot_upgrade()?;
         }
@@ -281,7 +327,7 @@ impl NexusDaemon {
     }
 
     /// Runs the dual-socket accept loops until signaled via `shutdown_handle().send(true)`.
-    pub async fn run(self) -> Result<(), NexusdError> {
+    pub async fn run(mut self) -> Result<(), NexusdError> {
         let mut shutdown_rx = self.shutdown_tx.subscribe();
         let sessions = self.sessions.clone();
         let memory = self.memory.clone();
@@ -320,6 +366,7 @@ impl NexusDaemon {
             }
         }
         self.storage.flush().await?;
+        let _ = self.embedded_pty_shim.take();
         Ok(())
     }
 }

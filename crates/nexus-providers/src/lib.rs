@@ -41,11 +41,13 @@ pub use track_a::{
     OpenAiVendor, OpenAiWireMode, validate_loopback_endpoint,
 };
 pub use track_b::{
-    ClaudeAcpTransport, ClaudeOfficialAcpConfig, ClaudeOfficialAcpConnector, CodexAppServerConfig,
-    CodexAppServerConnector, CodexRpcTransport, DuplicateAuthSnapshotRegistry,
-    RegisteredSnapshotEntry, SingleflightRefreshGroup,
+    ClaudeAcpTransport, ClaudeCliAcpTransport, ClaudeOfficialAcpConfig, ClaudeOfficialAcpConnector,
+    CodexAppServerConfig, CodexAppServerConnector, CodexCliRpcTransport, CodexRpcTransport,
+    DuplicateAuthSnapshotRegistry, RegisteredSnapshotEntry, SingleflightRefreshGroup,
 };
 pub use traits::{
-    AuthLease, InMemorySecretResolver, ModelProvider, ProviderError, ProviderLocality,
-    ProviderStream, ProviderTrack, SecretEnvelopeResolver, SubscriptionConnector, SubscriptionKind,
+    AuthLease, EnvAndCallbackSecretResolver, FnSecretResolver, InMemorySecretResolver,
+    LayeredSecretResolver, ModelProvider, ProviderError, ProviderLocality, ProviderStream,
+    ProviderTrack, SecretEnvelopeResolver, SecretLookupFn, SubscriptionConnector, SubscriptionKind,
 };
+pub use zeroize::Zeroizing;

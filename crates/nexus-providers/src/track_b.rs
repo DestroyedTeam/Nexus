@@ -8,7 +8,10 @@
 //!   the unmodified official `claude` CLI / Agent Client Protocol (ACP) bridge and explicitly
 //!   forbids any spoofed browser or private first-party HTTP headers.
 
-use crate::ir::{CanonicalRequest, CanonicalStreamChunk};
+use crate::ir::{
+    CanonicalContentPart, CanonicalMessageIR, CanonicalRequest, CanonicalRole,
+    CanonicalStreamChunk, FinishReason, TokenUsage,
+};
 use crate::traits::{
     AuthLease, ModelProvider, ProviderError, ProviderLocality, ProviderStream, ProviderTrack,
     SubscriptionConnector, SubscriptionKind,
@@ -19,11 +22,18 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::task::{Context, Poll};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::watch;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::{mpsc, watch};
+use tokio_stream::wrappers::ReceiverStream;
+use zeroize::Zeroizing;
 
 fn current_epoch_ms() -> u64 {
     SystemTime::now()
@@ -683,5 +693,1004 @@ impl ModelProvider for ClaudeOfficialAcpConnector {
     async fn health_probe(&self) -> Result<(), ProviderError> {
         Self::assert_zero_spoofed_headers(self.transport.as_ref())?;
         self.transport.acp_ping().await
+    }
+}
+
+// ============================================================================
+// 5. Real CLI Subprocess Transports (`CodexCliRpcTransport` & `ClaudeCliAcpTransport`)
+// ============================================================================
+
+const DEFAULT_CLI_TURN_TIMEOUT: Duration = Duration::from_secs(120);
+const DEFAULT_CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+const DEFAULT_CLI_LEASE_TTL_MS: u64 = 300_000;
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn find_binary_in_path(binary_name: &str) -> Option<PathBuf> {
+    let path_os = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_os) {
+        let candidate = dir.join(binary_name);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn home_dir_path() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+fn extract_prompt_from_envelope(envelope: &Value) -> String {
+    if let Some(s) = envelope
+        .pointer("/params/prompt")
+        .or_else(|| envelope.get("prompt"))
+        .and_then(Value::as_str)
+        && !s.trim().is_empty()
+    {
+        return s.to_string();
+    }
+
+    let Some(msgs_val) = envelope.pointer("/params/messages") else {
+        return String::new();
+    };
+    let Ok(messages) = serde_json::from_value::<Vec<CanonicalMessageIR>>(msgs_val.clone()) else {
+        return String::new();
+    };
+
+    if messages.len() == 1 && messages[0].role == CanonicalRole::User {
+        return messages[0].plain_text();
+    }
+
+    let mut sections = Vec::with_capacity(messages.len());
+    for msg in &messages {
+        match msg.role {
+            CanonicalRole::System | CanonicalRole::Developer => {
+                let txt = msg.plain_text();
+                if !txt.trim().is_empty() {
+                    sections.push(format!("[System]\n{}", txt.trim()));
+                }
+            }
+            CanonicalRole::User => {
+                let txt = msg.plain_text();
+                if !txt.trim().is_empty() {
+                    sections.push(format!("[User]\n{}", txt.trim()));
+                }
+            }
+            CanonicalRole::Assistant => {
+                let mut parts_rendered = Vec::new();
+                let txt = msg.plain_text();
+                if !txt.trim().is_empty() {
+                    parts_rendered.push(txt.trim().to_string());
+                }
+                for part in &msg.parts {
+                    if let CanonicalContentPart::ToolCall {
+                        call_id,
+                        name,
+                        arguments_json,
+                    } = part
+                    {
+                        parts_rendered.push(format!(
+                            "ToolCall({call_id}, {name}): {arguments_json}"
+                        ));
+                    }
+                }
+                if !parts_rendered.is_empty() {
+                    sections.push(format!("[Assistant]\n{}", parts_rendered.join("\n")));
+                }
+            }
+            CanonicalRole::Tool => {
+                for part in &msg.parts {
+                    if let CanonicalContentPart::ToolResult {
+                        call_id,
+                        name,
+                        content,
+                        is_error,
+                        ..
+                    } = part
+                    {
+                        let label = name.as_deref().unwrap_or("tool");
+                        sections.push(format!(
+                            "[ToolResult call_id={call_id} name={label} error={is_error}]\n{content}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    sections.join("\n\n")
+}
+
+#[derive(Clone, Copy)]
+enum CliOutputFlavor {
+    CodexJsonl,
+    ClaudeStreamJson,
+}
+
+struct CliStreamParseState {
+    flavor: CliOutputFlavor,
+    emitted_start: bool,
+    emitted_incremental_text: bool,
+    emitted_incremental_reasoning: bool,
+}
+
+impl CliStreamParseState {
+    fn new(flavor: CliOutputFlavor) -> Self {
+        Self {
+            flavor,
+            emitted_start: false,
+            emitted_incremental_text: false,
+            emitted_incremental_reasoning: false,
+        }
+    }
+
+    fn ensure_started(&mut self, out: &mut Vec<CanonicalStreamChunk>, msg_id: Option<String>, model: Option<String>) {
+        if !self.emitted_start {
+            self.emitted_start = true;
+            out.push(CanonicalStreamChunk::MessageStart {
+                message_id: msg_id,
+                model,
+                role: CanonicalRole::Assistant,
+            });
+        }
+    }
+
+    fn parse_line(&mut self, line: &str, out: &mut Vec<CanonicalStreamChunk>) -> Result<(), ProviderError> {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            // Plain-text fallback line when CLI prints non-JSON output.
+            self.ensure_started(out, None, None);
+            out.push(CanonicalStreamChunk::TextDelta {
+                index: 0,
+                text: format!("{trimmed}\n"),
+            });
+            return Ok(());
+        };
+
+        match self.flavor {
+            CliOutputFlavor::CodexJsonl => self.parse_codex_json(&val, out),
+            CliOutputFlavor::ClaudeStreamJson => self.parse_claude_json(&val, out),
+        }
+    }
+
+    fn parse_codex_json(
+        &mut self,
+        val: &Value,
+        out: &mut Vec<CanonicalStreamChunk>,
+    ) -> Result<(), ProviderError> {
+        let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+        match event_type {
+            "thread.started" | "turn.started" | "message_start" => {
+                let msg_id = val
+                    .get("thread_id")
+                    .or_else(|| val.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let model = val
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                self.ensure_started(out, msg_id, model);
+            }
+            "reasoning"
+            | "reasoning_delta"
+            | "response.reasoning_summary_text.delta"
+            | "response.reasoning_text.delta" => {
+                if let Some(delta) = val
+                    .get("delta")
+                    .or_else(|| val.get("text"))
+                    .and_then(Value::as_str)
+                    && !delta.is_empty()
+                {
+                    self.ensure_started(out, None, None);
+                    self.emitted_incremental_reasoning = true;
+                    out.push(CanonicalStreamChunk::ReasoningDelta {
+                        index: 0,
+                        text: delta.to_string(),
+                        signature_delta: None,
+                        redacted_payload: None,
+                        provider_origin: Some("codex_cli".to_string()),
+                    });
+                }
+            }
+            "agent_message_delta" | "text_delta" | "response.output_text.delta" | "message" => {
+                if let Some(delta) = val
+                    .get("delta")
+                    .or_else(|| val.get("text"))
+                    .or_else(|| val.get("content"))
+                    .and_then(Value::as_str)
+                    && !delta.is_empty()
+                {
+                    self.ensure_started(out, None, None);
+                    self.emitted_incremental_text = true;
+                    out.push(CanonicalStreamChunk::TextDelta {
+                        index: 1,
+                        text: delta.to_string(),
+                    });
+                }
+            }
+            "item.completed" | "item.updated" => {
+                if let Some(item) = val.get("item") {
+                    let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+                    let item_text = item
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| {
+                            item.get("content")
+                                .and_then(Value::as_array)
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|p| p.get("text").and_then(Value::as_str))
+                                        .collect::<Vec<_>>()
+                                        .join("")
+                                })
+                        })
+                        .unwrap_or_default();
+
+                    if !item_text.is_empty() {
+                        self.ensure_started(
+                            out,
+                            item.get("id").and_then(Value::as_str).map(str::to_string),
+                            None,
+                        );
+                        match item_type {
+                            "reasoning" if !self.emitted_incremental_reasoning => {
+                                out.push(CanonicalStreamChunk::ReasoningDelta {
+                                    index: 0,
+                                    text: item_text,
+                                    signature_delta: None,
+                                    redacted_payload: None,
+                                    provider_origin: Some("codex_cli".to_string()),
+                                });
+                            }
+                            "agent_message" | "message" if !self.emitted_incremental_text => {
+                                out.push(CanonicalStreamChunk::TextDelta {
+                                    index: 1,
+                                    text: item_text,
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            "turn.completed" => {
+                if let Some(usage_obj) = val.get("usage") {
+                    let input_tokens = usage_obj
+                        .get("input_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let output_tokens = usage_obj
+                        .get("output_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let cache_read_tokens = usage_obj
+                        .get("cached_input_tokens")
+                        .or_else(|| usage_obj.get("cache_read_input_tokens"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    out.push(CanonicalStreamChunk::UsageDelta {
+                        usage: TokenUsage {
+                            input_tokens,
+                            output_tokens,
+                            cache_read_tokens,
+                            cache_write_tokens: 0,
+                            reasoning_tokens: 0,
+                        },
+                    });
+                }
+            }
+            "error" | "turn.failed" => {
+                let msg = val
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        val.get("error")
+                            .and_then(|e| e.get("message").or(Some(e)))
+                            .and_then(Value::as_str)
+                    })
+                    .unwrap_or("codex CLI reported turn failure");
+                return Err(ProviderError::Protocol(format!("codex CLI error: {msg}")));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn parse_claude_json(
+        &mut self,
+        val: &Value,
+        out: &mut Vec<CanonicalStreamChunk>,
+    ) -> Result<(), ProviderError> {
+        let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+        match event_type {
+            "system" => {
+                let msg_id = val
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let model = val
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                self.ensure_started(out, msg_id, model);
+            }
+            "stream_event" => {
+                if let Some(ev) = val.get("event") {
+                    self.parse_claude_stream_inner(ev, out);
+                }
+            }
+            "content_block_delta" | "message_start" => {
+                self.parse_claude_stream_inner(val, out);
+            }
+            "assistant" => {
+                if let Some(msg) = val.get("message") {
+                    let msg_id = msg.get("id").and_then(Value::as_str).map(str::to_string);
+                    let model = msg
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    self.ensure_started(out, msg_id, model);
+
+                    if let Some(arr) = msg.get("content").and_then(Value::as_array) {
+                        for block in arr {
+                            match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                                "thinking" if !self.emitted_incremental_reasoning => {
+                                    if let Some(t) = block.get("thinking").and_then(Value::as_str)
+                                        && !t.is_empty()
+                                    {
+                                        out.push(CanonicalStreamChunk::ReasoningDelta {
+                                            index: 0,
+                                            text: t.to_string(),
+                                            signature_delta: block
+                                                .get("signature")
+                                                .and_then(Value::as_str)
+                                                .map(str::to_string),
+                                            redacted_payload: None,
+                                            provider_origin: Some("claude_cli".to_string()),
+                                        });
+                                    }
+                                }
+                                "text" if !self.emitted_incremental_text => {
+                                    if let Some(t) = block.get("text").and_then(Value::as_str)
+                                        && !t.is_empty()
+                                    {
+                                        self.emitted_incremental_text = true;
+                                        out.push(CanonicalStreamChunk::TextDelta {
+                                            index: 1,
+                                            text: t.to_string(),
+                                        });
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            "result" => {
+                let is_err = val
+                    .get("is_error")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    || val.get("subtype").and_then(Value::as_str) == Some("error");
+                if is_err {
+                    let msg = val
+                        .get("result")
+                        .or_else(|| val.get("error"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("claude CLI returned error result");
+                    return Err(ProviderError::Protocol(format!("claude CLI error: {msg}")));
+                }
+                if !self.emitted_incremental_text
+                    && let Some(res_txt) = val.get("result").and_then(Value::as_str)
+                    && !res_txt.is_empty()
+                {
+                    self.ensure_started(out, None, None);
+                    self.emitted_incremental_text = true;
+                    out.push(CanonicalStreamChunk::TextDelta {
+                        index: 1,
+                        text: res_txt.to_string(),
+                    });
+                }
+                if let Some(usage_obj) = val.get("usage") {
+                    let input_tokens = usage_obj
+                        .get("input_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let output_tokens = usage_obj
+                        .get("output_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let cache_read_tokens = usage_obj
+                        .get("cache_read_input_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let cache_write_tokens = usage_obj
+                        .get("cache_creation_input_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    out.push(CanonicalStreamChunk::UsageDelta {
+                        usage: TokenUsage {
+                            input_tokens,
+                            output_tokens,
+                            cache_read_tokens,
+                            cache_write_tokens,
+                            reasoning_tokens: 0,
+                        },
+                    });
+                }
+            }
+            "error" => {
+                let msg = val
+                    .get("message")
+                    .or_else(|| val.pointer("/error/message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("claude CLI error");
+                return Err(ProviderError::Protocol(format!("claude CLI error: {msg}")));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn parse_claude_stream_inner(&mut self, ev: &Value, out: &mut Vec<CanonicalStreamChunk>) {
+        match ev.get("type").and_then(Value::as_str).unwrap_or("") {
+            "message_start" => {
+                let msg = ev.get("message").unwrap_or(ev);
+                self.ensure_started(
+                    out,
+                    msg.get("id").and_then(Value::as_str).map(str::to_string),
+                    msg.get("model").and_then(Value::as_str).map(str::to_string),
+                );
+            }
+            "content_block_delta" => {
+                if let Some(delta) = ev.get("delta") {
+                    match delta.get("type").and_then(Value::as_str).unwrap_or("") {
+                        "thinking_delta" => {
+                            if let Some(t) = delta.get("thinking").and_then(Value::as_str)
+                                && !t.is_empty()
+                            {
+                                self.ensure_started(out, None, None);
+                                self.emitted_incremental_reasoning = true;
+                                out.push(CanonicalStreamChunk::ReasoningDelta {
+                                    index: 0,
+                                    text: t.to_string(),
+                                    signature_delta: None,
+                                    redacted_payload: None,
+                                    provider_origin: Some("claude_cli".to_string()),
+                                });
+                            }
+                        }
+                        "text_delta" => {
+                            if let Some(t) = delta.get("text").and_then(Value::as_str)
+                                && !t.is_empty()
+                            {
+                                self.ensure_started(out, None, None);
+                                self.emitted_incremental_text = true;
+                                out.push(CanonicalStreamChunk::TextDelta {
+                                    index: 1,
+                                    text: t.to_string(),
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn spawn_cli_jsonl_stream(
+    bin: PathBuf,
+    args: Vec<String>,
+    flavor: CliOutputFlavor,
+    turn_timeout: Duration,
+    last_pid: Arc<AtomicU32>,
+) -> Result<ProviderStream, ProviderError> {
+    let mut cmd = Command::new(&bin);
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let mut child = cmd.spawn().map_err(|e| {
+        ProviderError::Transport(format!(
+            "failed to spawn CLI '{}' with args {:?}: {e}",
+            bin.display(),
+            args
+        ))
+    })?;
+
+    if let Some(pid) = child.id() {
+        last_pid.store(pid, Ordering::SeqCst);
+    }
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| ProviderError::Transport("failed to capture CLI stdout pipe".into()))?;
+    let mut stderr = child.stderr.take();
+
+    let (tx, rx) = mpsc::channel::<Result<CanonicalStreamChunk, ProviderError>>(64);
+    let timeout_ms = turn_timeout.as_millis() as u64;
+
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        let mut parser = CliStreamParseState::new(flavor);
+        let mut pending_chunks = Vec::with_capacity(4);
+        let deadline = tokio::time::Instant::now() + turn_timeout;
+
+        loop {
+            let line_res = tokio::select! {
+                biased;
+                _ = tx.closed() => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    return;
+                }
+                _ = tokio::time::sleep_until(deadline) => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    let _ = tx.send(Err(ProviderError::FirstTokenTimeout { timeout_ms })).await;
+                    return;
+                }
+                res = lines.next_line() => res,
+            };
+
+            match line_res {
+                Ok(Some(line)) => {
+                    pending_chunks.clear();
+                    if let Err(err) = parser.parse_line(&line, &mut pending_chunks) {
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                        let _ = tx.send(Err(err)).await;
+                        return;
+                    }
+                    for chunk in pending_chunks.drain(..) {
+                        if tx.send(Ok(chunk)).await.is_err() {
+                            let _ = child.kill().await;
+                            let _ = child.wait().await;
+                            return;
+                        }
+                    }
+                }
+                Ok(None) => break,
+                Err(io_err) => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    let _ = tx
+                        .send(Err(ProviderError::Transport(format!(
+                            "CLI stdout read error: {io_err}"
+                        ))))
+                        .await;
+                    return;
+                }
+            }
+        }
+
+        let wait_res = tokio::select! {
+            _ = tx.closed() => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return;
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                let _ = tx.send(Err(ProviderError::FirstTokenTimeout { timeout_ms })).await;
+                return;
+            }
+            st = child.wait() => st,
+        };
+
+        let mut stderr_buf = String::new();
+        if let Some(mut err_pipe) = stderr.take() {
+            let _ = err_pipe.read_to_string(&mut stderr_buf).await;
+        }
+
+        match wait_res {
+            Ok(status) if status.success() => {
+                pending_chunks.clear();
+                parser.ensure_started(&mut pending_chunks, None, None);
+                pending_chunks.push(CanonicalStreamChunk::Finish {
+                    reason: FinishReason::Stop,
+                });
+                for chunk in pending_chunks {
+                    if tx.send(Ok(chunk)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            Ok(status) => {
+                let detail = stderr_buf.trim();
+                let lower = detail.to_ascii_lowercase();
+                let err = if lower.contains("401")
+                    || lower.contains("unauthorized")
+                    || lower.contains("not logged in")
+                    || lower.contains("authentication")
+                {
+                    ProviderError::AuthRefreshFailed(format!(
+                        "CLI exited with {status}: {detail}"
+                    ))
+                } else {
+                    ProviderError::Transport(format!(
+                        "CLI subprocess exited with {status}: {detail}"
+                    ))
+                };
+                let _ = tx.send(Err(err)).await;
+            }
+            Err(wait_err) => {
+                let _ = tx
+                    .send(Err(ProviderError::Transport(format!(
+                        "failed waiting on CLI subprocess: {wait_err}"
+                    ))))
+                    .await;
+            }
+        }
+    });
+
+    Ok(Box::pin(ReceiverStream::new(rx)))
+}
+
+/// Real subprocess implementation of [`CodexRpcTransport`] driving the installed `codex` CLI
+/// (`codex exec --json --skip-git-repo-check <prompt>`) with `kill_on_drop(true)`.
+pub struct CodexCliRpcTransport {
+    bin_override: Option<PathBuf>,
+    auth_json_override: Option<PathBuf>,
+    turn_timeout: Duration,
+    lease_gen: AtomicU64,
+    last_spawned_pid: Arc<AtomicU32>,
+}
+
+impl Default for CodexCliRpcTransport {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CodexCliRpcTransport {
+    pub fn new() -> Self {
+        Self {
+            bin_override: None,
+            auth_json_override: None,
+            turn_timeout: DEFAULT_CLI_TURN_TIMEOUT,
+            lease_gen: AtomicU64::new(0),
+            last_spawned_pid: Arc::new(AtomicU32::new(0)),
+        }
+    }
+
+    pub fn with_binary_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.bin_override = Some(path.into());
+        self
+    }
+
+    pub fn with_auth_json_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.auth_json_override = Some(path.into());
+        self
+    }
+
+    pub fn with_turn_timeout(mut self, timeout: Duration) -> Self {
+        self.turn_timeout = timeout;
+        self
+    }
+
+    /// Returns the OS PID of the most recently spawned `codex` child process (for lifecycle tests).
+    pub fn last_spawned_pid(&self) -> u32 {
+        self.last_spawned_pid.load(Ordering::SeqCst)
+    }
+
+    /// Discovers the `codex` binary across `NEXUS_CODEX_BIN`, `/opt/homebrew/bin/codex`,
+    /// `~/.local/bin/codex`, and `PATH`.
+    pub fn discover_binary(&self) -> Option<PathBuf> {
+        if let Some(ref explicit) = self.bin_override {
+            return is_executable_file(explicit).then(|| explicit.clone());
+        }
+        if let Some(env_bin) = std::env::var_os("NEXUS_CODEX_BIN").map(PathBuf::from)
+            && is_executable_file(&env_bin)
+        {
+            return Some(env_bin);
+        }
+        let brew = PathBuf::from("/opt/homebrew/bin/codex");
+        if is_executable_file(&brew) {
+            return Some(brew);
+        }
+        if let Some(home) = home_dir_path() {
+            let local = home.join(".local/bin/codex");
+            if is_executable_file(&local) {
+                return Some(local);
+            }
+        }
+        find_binary_in_path("codex")
+    }
+
+    fn auth_json_exists(&self) -> bool {
+        if let Some(ref p) = self.auth_json_override {
+            return std::fs::metadata(p).is_ok_and(|m| m.is_file());
+        }
+        home_dir_path()
+            .map(|h| h.join(".codex/auth.json"))
+            .and_then(|p| std::fs::metadata(p).ok())
+            .is_some_and(|m| m.is_file())
+    }
+
+    /// Verifies `codex` CLI presence and auth readiness (`~/.codex/auth.json` stat OR `codex --version`)
+    /// without reading or exfiltrating raw credential files, issuing a short-lived metadata [`AuthLease`].
+    pub async fn refresh_auth(&self, account_fingerprint: &str) -> Result<AuthLease, ProviderError> {
+        let bin = self.discover_binary().ok_or_else(|| {
+            ProviderError::AuthRefreshFailed(
+                "codex CLI binary not found in NEXUS_CODEX_BIN, /opt/homebrew/bin/codex, ~/.local/bin/codex, or PATH".into(),
+            )
+        })?;
+
+        if !self.auth_json_exists() {
+            let probe = tokio::time::timeout(DEFAULT_CLI_PROBE_TIMEOUT, async {
+                Command::new(&bin)
+                    .arg("--version")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true)
+                    .output()
+                    .await
+            })
+            .await;
+
+            match probe {
+                Ok(Ok(out)) if out.status.success() => {}
+                Ok(Ok(out)) => {
+                    return Err(ProviderError::AuthRefreshFailed(format!(
+                        "codex --version failed ({}): {}",
+                        out.status,
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    )));
+                }
+                Ok(Err(e)) => {
+                    return Err(ProviderError::AuthRefreshFailed(format!(
+                        "failed to invoke codex --version: {e}"
+                    )));
+                }
+                Err(_) => {
+                    return Err(ProviderError::AuthRefreshFailed(
+                        "codex --version probe timed out".into(),
+                    ));
+                }
+            }
+        }
+
+        let generation = self.lease_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(AuthLease {
+            account_fingerprint: account_fingerprint.to_string(),
+            session_handle: Zeroizing::new(format!("codex-cli-meta-lease:{generation}")),
+            expires_at_epoch_ms: current_epoch_ms().saturating_add(DEFAULT_CLI_LEASE_TTL_MS),
+            generation,
+        })
+    }
+
+    /// Streams a prompt turn via `codex exec --json --skip-git-repo-check <prompt>`.
+    pub async fn stream_turn(&self, prompt: &str) -> Result<ProviderStream, ProviderError> {
+        let bin = self.discover_binary().ok_or_else(|| {
+            ProviderError::Transport("codex CLI binary not found for stream_turn".into())
+        })?;
+        let args = vec![
+            "exec".to_string(),
+            "--json".to_string(),
+            "--skip-git-repo-check".to_string(),
+            prompt.to_string(),
+        ];
+        spawn_cli_jsonl_stream(
+            bin,
+            args,
+            CliOutputFlavor::CodexJsonl,
+            self.turn_timeout,
+            Arc::clone(&self.last_spawned_pid),
+        )
+    }
+}
+
+#[async_trait]
+impl CodexRpcTransport for CodexCliRpcTransport {
+    async fn refresh_pkce_lease(&self, account_fingerprint: &str) -> Result<AuthLease, ProviderError> {
+        self.refresh_auth(account_fingerprint).await
+    }
+
+    async fn rpc_turn_stream(
+        &self,
+        _lease: &AuthLease,
+        jsonrpc_envelope: Value,
+    ) -> Result<ProviderStream, ProviderError> {
+        let prompt = extract_prompt_from_envelope(&jsonrpc_envelope);
+        self.stream_turn(&prompt).await
+    }
+
+    async fn rpc_ping(&self) -> Result<(), ProviderError> {
+        let _ = self.refresh_auth("ping").await?;
+        Ok(())
+    }
+}
+
+/// Real subprocess implementation of [`ClaudeAcpTransport`] driving the unmodified official
+/// `claude` CLI (`claude -p <prompt> --output-format stream-json --verbose`) with `kill_on_drop(true)`.
+pub struct ClaudeCliAcpTransport {
+    bin_override: Option<PathBuf>,
+    turn_timeout: Duration,
+    lease_gen: AtomicU64,
+    last_spawned_pid: Arc<AtomicU32>,
+}
+
+impl Default for ClaudeCliAcpTransport {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ClaudeCliAcpTransport {
+    pub fn new() -> Self {
+        Self {
+            bin_override: None,
+            turn_timeout: DEFAULT_CLI_TURN_TIMEOUT,
+            lease_gen: AtomicU64::new(0),
+            last_spawned_pid: Arc::new(AtomicU32::new(0)),
+        }
+    }
+
+    pub fn with_binary_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.bin_override = Some(path.into());
+        self
+    }
+
+    pub fn with_turn_timeout(mut self, timeout: Duration) -> Self {
+        self.turn_timeout = timeout;
+        self
+    }
+
+    /// Returns the OS PID of the most recently spawned `claude` child process (for lifecycle tests).
+    pub fn last_spawned_pid(&self) -> u32 {
+        self.last_spawned_pid.load(Ordering::SeqCst)
+    }
+
+    /// Discovers the `claude` binary across `NEXUS_CLAUDE_BIN`, `~/.local/bin/claude`,
+    /// `/opt/homebrew/bin/claude`, and `PATH`.
+    pub fn discover_binary(&self) -> Option<PathBuf> {
+        if let Some(ref explicit) = self.bin_override {
+            return is_executable_file(explicit).then(|| explicit.clone());
+        }
+        if let Some(env_bin) = std::env::var_os("NEXUS_CLAUDE_BIN").map(PathBuf::from)
+            && is_executable_file(&env_bin)
+        {
+            return Some(env_bin);
+        }
+        if let Some(home) = home_dir_path() {
+            let local = home.join(".local/bin/claude");
+            if is_executable_file(&local) {
+                return Some(local);
+            }
+        }
+        let brew = PathBuf::from("/opt/homebrew/bin/claude");
+        if is_executable_file(&brew) {
+            return Some(brew);
+        }
+        find_binary_in_path("claude")
+    }
+
+    /// Verifies unmodified official `claude` CLI readiness via `claude --version` without reading
+    /// or exfiltrating raw tokens, returning a short-lived metadata [`AuthLease`].
+    pub async fn refresh_auth(&self, account_fingerprint: &str) -> Result<AuthLease, ProviderError> {
+        let bin = self.discover_binary().ok_or_else(|| {
+            ProviderError::AuthRefreshFailed(
+                "claude CLI binary not found in NEXUS_CLAUDE_BIN, ~/.local/bin/claude, /opt/homebrew/bin/claude, or PATH".into(),
+            )
+        })?;
+
+        let probe = tokio::time::timeout(DEFAULT_CLI_PROBE_TIMEOUT, async {
+            Command::new(&bin)
+                .arg("--version")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .output()
+                .await
+        })
+        .await;
+
+        match probe {
+            Ok(Ok(out)) if out.status.success() => {}
+            Ok(Ok(out)) => {
+                return Err(ProviderError::AuthRefreshFailed(format!(
+                    "claude --version failed ({}): {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )));
+            }
+            Ok(Err(e)) => {
+                return Err(ProviderError::AuthRefreshFailed(format!(
+                    "failed to invoke claude --version: {e}"
+                )));
+            }
+            Err(_) => {
+                return Err(ProviderError::AuthRefreshFailed(
+                    "claude --version probe timed out".into(),
+                ));
+            }
+        }
+
+        let generation = self.lease_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(AuthLease {
+            account_fingerprint: account_fingerprint.to_string(),
+            session_handle: Zeroizing::new(format!("claude-cli-meta-lease:{generation}")),
+            expires_at_epoch_ms: current_epoch_ms().saturating_add(DEFAULT_CLI_LEASE_TTL_MS),
+            generation,
+        })
+    }
+
+    /// Streams a prompt turn via `claude -p <prompt> --output-format stream-json --verbose`.
+    pub async fn stream_turn(&self, prompt: &str) -> Result<ProviderStream, ProviderError> {
+        let bin = self.discover_binary().ok_or_else(|| {
+            ProviderError::Transport("claude CLI binary not found for stream_turn".into())
+        })?;
+        let args = vec![
+            "-p".to_string(),
+            prompt.to_string(),
+            "--output-format".to_string(),
+            "stream-json".to_string(),
+            "--verbose".to_string(),
+        ];
+        spawn_cli_jsonl_stream(
+            bin,
+            args,
+            CliOutputFlavor::ClaudeStreamJson,
+            self.turn_timeout,
+            Arc::clone(&self.last_spawned_pid),
+        )
+    }
+}
+
+#[async_trait]
+impl ClaudeAcpTransport for ClaudeCliAcpTransport {
+    fn custom_http_headers(&self) -> &[(String, String)] {
+        &[]
+    }
+
+    async fn verify_cli_lease(&self, account_fingerprint: &str) -> Result<AuthLease, ProviderError> {
+        self.refresh_auth(account_fingerprint).await
+    }
+
+    async fn acp_prompt_stream(
+        &self,
+        _lease: &AuthLease,
+        acp_envelope: Value,
+    ) -> Result<ProviderStream, ProviderError> {
+        let prompt = extract_prompt_from_envelope(&acp_envelope);
+        self.stream_turn(&prompt).await
+    }
+
+    async fn acp_ping(&self) -> Result<(), ProviderError> {
+        let _ = self.refresh_auth("ping").await?;
+        Ok(())
     }
 }

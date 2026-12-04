@@ -62,6 +62,13 @@ pub struct RoutedStream {
     pub stream: ProviderStream,
 }
 
+impl RoutedStream {
+    /// Polls the next [`CanonicalStreamChunk`] from the metered provider stream.
+    pub async fn next_chunk(&mut self) -> Option<Result<CanonicalStreamChunk, ProviderError>> {
+        self.stream.next().await
+    }
+}
+
 impl std::fmt::Debug for RoutedStream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RoutedStream")
