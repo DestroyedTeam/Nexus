@@ -17,7 +17,7 @@ use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
 use super::TransportError;
 use super::framing::{
     ClientStreamItem, ConnectionStatus, decode_pty_frame, decode_token_delta_frame,
-    encode_control_request,
+    encode_control_request, encode_pty_chunk,
 };
 use super::spawner::{SpawnOptions, ensure_daemon_and_connect};
 
@@ -84,6 +84,7 @@ fn next_handshake_channel(counter: &AtomicU32) -> u32 {
 #[derive(Clone)]
 pub struct UdsTransportClient {
     rpc_tx: mpsc::Sender<RpcCommand>,
+    pty_tx: mpsc::Sender<WireFrame>,
     stream_tx: broadcast::Sender<ClientStreamItem>,
     status_rx: watch::Receiver<ConnectionStatus>,
     tracker: Arc<Mutex<CursorTracker>>,
@@ -95,6 +96,7 @@ impl UdsTransportClient {
     pub async fn connect(config: UdsClientConfig) -> Result<Self, TransportError> {
         let stream = ensure_daemon_and_connect(&config.socket_path, &config.spawn).await?;
         let (rpc_tx, rpc_rx) = mpsc::channel::<RpcCommand>(128);
+        let (pty_tx, pty_rx) = mpsc::channel::<WireFrame>(256);
         let (stream_tx, _) = broadcast::channel::<ClientStreamItem>(1024);
         let (status_tx, status_rx) = watch::channel(ConnectionStatus::Connecting);
         let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>(1);
@@ -106,6 +108,7 @@ impl UdsTransportClient {
             config.clone(),
             stream,
             rpc_rx,
+            pty_rx,
             stream_tx.clone(),
             status_tx,
             tracker.clone(),
@@ -119,6 +122,7 @@ impl UdsTransportClient {
 
         Ok(Self {
             rpc_tx,
+            pty_tx,
             stream_tx,
             status_rx,
             tracker,
@@ -160,6 +164,18 @@ impl UdsTransportClient {
             .map_err(|_| TransportError::Disconnected("RPC channel dropped".into()))?
     }
 
+    pub async fn send_pty_stdin(
+        &self,
+        channel_id: u32,
+        raw_bytes: impl Into<bytes::Bytes>,
+    ) -> Result<(), TransportError> {
+        let frame = encode_pty_chunk(channel_id, raw_bytes);
+        self.pty_tx
+            .send(frame)
+            .await
+            .map_err(|_| TransportError::Disconnected("UDS PTY stdin channel closed".into()))
+    }
+
     pub async fn shutdown(&self) {
         let _ = self.shutdown_tx.send(()).await;
     }
@@ -170,6 +186,7 @@ async fn run_supervisor(
     config: UdsClientConfig,
     initial_stream: tokio::net::UnixStream,
     mut rpc_rx: mpsc::Receiver<RpcCommand>,
+    mut pty_rx: mpsc::Receiver<WireFrame>,
     stream_tx: broadcast::Sender<ClientStreamItem>,
     status_tx: watch::Sender<ConnectionStatus>,
     tracker: Arc<Mutex<CursorTracker>>,
@@ -296,6 +313,14 @@ async fn run_supervisor(
                         break io_err.to_string();
                     }
                     pending_rpcs.insert(ch_id, (cmd.req, cmd.reply));
+                }
+
+                Some(pty_frame) = pty_rx.recv() => {
+                    if let Ok(wire) = pty_frame.encode()
+                        && let Err(io_err) = writer.write_all(&wire).await
+                    {
+                        break io_err.to_string();
+                    }
                 }
 
                 read_res = reader.read_buf(&mut read_buf) => {

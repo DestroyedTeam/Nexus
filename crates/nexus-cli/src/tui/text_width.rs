@@ -1,5 +1,5 @@
-//! CJK / East Asian wide-character, Emoji ZWJ grapheme cluster, and horizontal input
-//! viewport utilities for Ratatui.
+//! CJK / East Asian wide-character, Emoji ZWJ grapheme cluster, and single/multi-line
+//! composer viewport utilities for Ratatui.
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -10,6 +10,15 @@ pub struct InputViewport {
     pub cursor_col_offset: u16,
     pub has_left_overflow: bool,
     pub has_right_overflow: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultilineInputViewport {
+    pub visible_lines: Vec<String>,
+    pub cursor_col_offset: u16,
+    pub cursor_row_offset: u16,
+    pub total_lines: usize,
+    pub has_overflow: bool,
 }
 
 /// Sanitizes control characters (`\n`, `\r`, `\t`) for single-line labels and titles.
@@ -139,8 +148,6 @@ pub fn wrap_lines_cjk(text: &str, max_cols: usize) -> Vec<String> {
         for g in clean.graphemes(true) {
             let gw = grapheme_width(g);
             if gw > max_cols {
-                // Narrow 1-column viewport encountering a 2-column CJK/Emoji grapheme:
-                // flush current line and emit single-column `…` placeholder without overflowing.
                 if !current.is_empty() {
                     lines.push(std::mem::take(&mut current));
                     current_w = 0;
@@ -215,7 +222,6 @@ pub fn compute_input_viewport(s: &str, byte_cursor: usize, max_cols: usize) -> I
             continue;
         }
         if g_col < scroll_col {
-            // Half-scrolled wide CJK char on left boundary: pad 1 space to preserve column sync
             visible.push(' ');
             first_kept_col = Some(scroll_col);
             used += 1;
@@ -242,6 +248,79 @@ pub fn compute_input_viewport(s: &str, byte_cursor: usize, max_cols: usize) -> I
         cursor_col_offset: cursor_offset,
         has_left_overflow: scroll_col > 0,
         has_right_overflow,
+    }
+}
+
+/// Computes a multi-line viewport (`Alt+Enter` composer `height: 3..=6`) with exact cursor `(col, row)`.
+pub fn compute_multiline_input_viewport(
+    s: &str,
+    byte_cursor: usize,
+    max_cols: usize,
+    max_rows: usize,
+) -> MultilineInputViewport {
+    if max_cols == 0 || max_rows == 0 {
+        return MultilineInputViewport {
+            visible_lines: Vec::new(),
+            cursor_col_offset: 0,
+            cursor_row_offset: 0,
+            total_lines: 1,
+            has_overflow: false,
+        };
+    }
+
+    let clamped = floor_char_boundary_compat(s, byte_cursor.min(s.len()));
+    let mut segments: Vec<(usize, usize, &str)> = Vec::new();
+    let mut start = 0usize;
+    for (idx, ch) in s.char_indices() {
+        if ch == '\n' {
+            segments.push((start, idx, &s[start..idx]));
+            start = idx + 1;
+        }
+    }
+    segments.push((start, s.len(), &s[start..]));
+
+    let mut cursor_line = segments.len().saturating_sub(1);
+    for (i, &(seg_start, seg_end, _)) in segments.iter().enumerate() {
+        if clamped >= seg_start && clamped <= seg_end {
+            cursor_line = i;
+            break;
+        }
+    }
+
+    let total_lines = segments.len();
+    let scroll_row = cursor_line.saturating_sub(max_rows.saturating_sub(1));
+    let end_row = (scroll_row + max_rows).min(total_lines);
+
+    let mut visible_lines = Vec::with_capacity(end_row - scroll_row);
+    let mut cursor_col_offset = 0u16;
+    let mut has_overflow = scroll_row > 0 || end_row < total_lines;
+
+    for (row_idx, &(seg_start, _, seg_str)) in segments
+        .iter()
+        .enumerate()
+        .take(end_row)
+        .skip(scroll_row)
+    {
+        if row_idx == cursor_line {
+            let local_cursor = clamped.saturating_sub(seg_start);
+            let vp = compute_input_viewport(seg_str, local_cursor, max_cols);
+            has_overflow |= vp.has_left_overflow || vp.has_right_overflow;
+            cursor_col_offset = vp.cursor_col_offset;
+            visible_lines.push(vp.visible);
+        } else {
+            if display_width(seg_str) > max_cols {
+                has_overflow = true;
+            }
+            visible_lines.push(truncate_to_cols(seg_str, max_cols, "…"));
+        }
+    }
+
+    MultilineInputViewport {
+        visible_lines,
+        cursor_col_offset,
+        cursor_row_offset: (cursor_line - scroll_row) as u16,
+        total_lines,
+        has_overflow,
     }
 }
 
@@ -327,5 +406,15 @@ mod tests {
         assert!(display_width(&vp.visible) <= 16);
         assert!(vp.visible.ends_with("光标对齐"));
         assert!(vp.cursor_col_offset < 16);
+    }
+
+    #[test]
+    fn multiline_composer_viewport_tracks_newline_rows_and_cjk_columns() {
+        let text = "第一行问题\n第二行补充说明";
+        let vp = compute_multiline_input_viewport(text, text.len(), 40, 4);
+        assert_eq!(vp.total_lines, 2);
+        assert_eq!(vp.cursor_row_offset, 1);
+        assert_eq!(vp.cursor_col_offset, 14);
+        assert_eq!(vp.visible_lines.len(), 2);
     }
 }

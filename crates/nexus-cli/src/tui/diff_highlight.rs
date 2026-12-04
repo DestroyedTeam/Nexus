@@ -1,9 +1,10 @@
 //! Compact unified Diff parser and lightweight token syntax highlighter for Ratatui
-//! with full `TuiPalette` (`NO_COLOR`) compliance.
+//! with full `TuiPalette` (`Auto` / `Dark` / `Light` / `NO_COLOR`) and `TuiLocale` compliance.
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use super::i18n::TuiLocale;
 use super::text_width::{display_width, truncate_to_cols};
 use super::theme::TuiPalette;
 
@@ -17,24 +18,28 @@ pub fn render_compact_diff(diff_text: &str, max_cols: usize) -> Vec<Line<'static
     render_compact_diff_with_palette(diff_text, max_cols, TuiPalette::resolve())
 }
 
-/// Renders a unified diff string into compact, syntax-highlighted `Line`s strictly bounded to `max_cols`.
 pub fn render_compact_diff_with_palette(
     diff_text: &str,
     max_cols: usize,
     pal: TuiPalette,
 ) -> Vec<Line<'static>> {
+    render_compact_diff_localized(diff_text, max_cols, pal, TuiLocale::ZhCn)
+}
+
+/// Renders a unified diff string into compact, syntax-highlighted `Line`s strictly bounded to `max_cols`.
+pub fn render_compact_diff_localized(
+    diff_text: &str,
+    max_cols: usize,
+    pal: TuiPalette,
+    locale: TuiLocale,
+) -> Vec<Line<'static>> {
     if max_cols == 0 {
         return Vec::new();
     }
     if diff_text.trim().is_empty() {
-        let muted = if pal.no_color {
-            Style::default().add_modifier(Modifier::DIM)
-        } else {
-            Style::default().fg(pal.text_muted)
-        };
         return vec![Line::from(Span::styled(
-            truncate_to_cols("  (暂无文件变更 Diff)", max_cols, "…"),
-            muted,
+            truncate_to_cols(locale.empty_diff_placeholder(), max_cols, "…"),
+            pal.muted_text(),
         ))];
     }
 
@@ -98,7 +103,7 @@ pub fn render_compact_diff_with_palette(
                 Style::default().add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
-                    .fg(Color::Green)
+                    .fg(pal.intent_success)
                     .add_modifier(Modifier::BOLD)
             };
             let mut spans = vec![Span::styled(prefix, pfx_style)];
@@ -123,7 +128,9 @@ pub fn render_compact_diff_with_palette(
             let pfx_style = if pal.no_color {
                 Style::default().add_modifier(Modifier::DIM)
             } else {
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(pal.intent_danger)
+                    .add_modifier(Modifier::BOLD)
             };
             let mut spans = vec![Span::styled(prefix, pfx_style)];
             if !clipped.is_empty() {
@@ -147,11 +154,7 @@ pub fn render_compact_diff_with_palette(
             let prefix = truncate_to_cols(&prefix_raw, max_cols, "");
             let body_budget = max_cols.saturating_sub(display_width(&prefix));
             let clipped = truncate_to_cols(ctx, body_budget, "…");
-            let pfx_style = if pal.no_color {
-                Style::default().add_modifier(Modifier::DIM)
-            } else {
-                Style::default().fg(pal.text_muted)
-            };
+            let pfx_style = pal.muted_text();
             let mut spans = vec![Span::styled(prefix, pfx_style)];
             if !clipped.is_empty() {
                 spans.extend(highlight_code_tokens(&clipped, pal.text_secondary, pal));

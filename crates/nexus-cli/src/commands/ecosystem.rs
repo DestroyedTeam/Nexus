@@ -201,17 +201,23 @@ pub async fn execute_plugin_command(
         .request(ClientRequest::ListPlugins { query })
         .await?
     {
-        ServerResponse::PluginCatalog { plugins } if !plugins.is_empty() => plugins,
-        _ => catalog_plugins()
-            .into_iter()
-            .map(|p| PluginStatusSummary {
-                id: p.id.to_string(),
-                format: p.format.to_string(),
-                installed: p.installed,
-                hooks_count: p.hooks_count,
-                description: p.description.to_string(),
-            })
-            .collect(),
+        ServerResponse::PluginCatalog { plugins } => plugins,
+        ServerResponse::Error { code, .. } if code == "NOT_IMPLEMENTED_IN_LOOPBACK" => {
+            catalog_plugins()
+                .into_iter()
+                .map(|p| PluginStatusSummary {
+                    id: p.id.to_string(),
+                    format: p.format.to_string(),
+                    installed: p.installed,
+                    hooks_count: p.hooks_count,
+                    description: p.description.to_string(),
+                })
+                .collect()
+        }
+        ServerResponse::Error { code, message } => {
+            return Err(TransportError::ServerError { code, message });
+        }
+        other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
     };
 
     match cmd {
@@ -220,9 +226,14 @@ pub async fn execute_plugin_command(
             if json_mode {
                 println!(
                     "{}",
-                    serde_json::to_string(&serde_json::json!({ "plugins": installed }))
-                        .unwrap_or_default()
+                    serde_json::to_string(&serde_json::json!({
+                        "installed_count": installed.len(),
+                        "plugins": installed,
+                    }))
+                    .unwrap_or_default()
                 );
+            } else if installed.is_empty() {
+                println!("0 installed plugins.");
             } else {
                 for p in installed {
                     println!(

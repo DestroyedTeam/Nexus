@@ -88,6 +88,31 @@ impl LoopbackTransportClient {
         self.stream_tx.subscribe()
     }
 
+    pub async fn send_pty_stdin(
+        &self,
+        channel_id: u32,
+        raw_bytes: impl Into<bytes::Bytes>,
+    ) -> Result<(), TransportError> {
+        let bytes: bytes::Bytes = raw_bytes.into();
+        let sid = self.attached.lock().await.attached_session.clone();
+        let mut echoed = Vec::with_capacity(bytes.len() + 4);
+        for &b in bytes.iter() {
+            match b {
+                b'\r' | b'\n' => echoed.extend_from_slice(b"\r\n$ "),
+                0x03 => echoed.extend_from_slice(b"^C\r\n$ "),
+                0x7f | 0x08 => echoed.extend_from_slice(b"\x08 \x08"),
+                _ => echoed.push(b),
+            }
+        }
+        let _ = self.stream_tx.send(ClientStreamItem::PtyOutput(PtyStreamEvent {
+            session_id: sid,
+            channel_id,
+            stream_seq: 0,
+            data: echoed,
+        }));
+        Ok(())
+    }
+
     pub fn emit_synthetic(&self, item: ClientStreamItem) {
         let _ = self.stream_tx.send(item);
     }
@@ -169,6 +194,7 @@ pub struct LoopbackUdsServer {
     socket_path: PathBuf,
     daemon: Arc<LoopbackDaemon>,
     extra_tx: broadcast::Sender<WireFrame>,
+    pty_stdin_tx: broadcast::Sender<(u32, Vec<u8>)>,
     drop_conn_tx: watch::Sender<u64>,
     shutdown_tx: watch::Sender<bool>,
 }
@@ -200,11 +226,13 @@ impl LoopbackUdsServer {
         }
 
         let (extra_tx, _) = broadcast::channel::<WireFrame>(512);
+        let (pty_stdin_tx, _) = broadcast::channel::<(u32, Vec<u8>)>(256);
         let (drop_conn_tx, drop_conn_rx) = watch::channel(0u64);
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
         let daemon_clone = daemon.clone();
         let extra_tx_clone = extra_tx.clone();
+        let pty_stdin_tx_clone = pty_stdin_tx.clone();
 
         tokio::spawn(async move {
             loop {
@@ -221,7 +249,8 @@ impl LoopbackUdsServer {
                             let ex_rx = extra_tx_clone.subscribe();
                             let drop_rx = drop_conn_rx.clone();
                             let stop_rx = shutdown_rx.clone();
-                            tokio::spawn(serve_uds_connection(stream, d, sem_rx, ex_rx, drop_rx, stop_rx));
+                            let pty_in = pty_stdin_tx_clone.clone();
+                            tokio::spawn(serve_uds_connection(stream, d, sem_rx, ex_rx, pty_in, drop_rx, stop_rx));
                         }
                     }
                 }
@@ -232,6 +261,7 @@ impl LoopbackUdsServer {
             socket_path: path,
             daemon,
             extra_tx,
+            pty_stdin_tx,
             drop_conn_tx,
             shutdown_tx,
         })
@@ -249,6 +279,10 @@ impl LoopbackUdsServer {
         if let Ok(frame) = encode_token_delta(channel_id, ev) {
             let _ = self.extra_tx.send(frame);
         }
+    }
+
+    pub fn subscribe_pty_stdin(&self) -> broadcast::Receiver<(u32, Vec<u8>)> {
+        self.pty_stdin_tx.subscribe()
     }
 
     pub fn broadcast_pty_bytes(&self, channel_id: u32, raw_ansi: impl Into<bytes::Bytes>) {
@@ -312,6 +346,7 @@ async fn serve_uds_connection(
     daemon: Arc<LoopbackDaemon>,
     mut sem_rx: broadcast::Receiver<SemanticEvent>,
     mut extra_rx: broadcast::Receiver<WireFrame>,
+    pty_stdin_tx: broadcast::Sender<(u32, Vec<u8>)>,
     mut drop_rx: watch::Receiver<u64>,
     mut stop_rx: watch::Receiver<bool>,
 ) {
@@ -322,6 +357,16 @@ async fn serve_uds_connection(
 
     loop {
         while let Ok(Some(frame)) = WireFrame::try_decode(&mut buf) {
+            if frame.tag == FrameTag::PtyStream {
+                let _ = pty_stdin_tx.send((frame.channel_id, frame.payload.to_vec()));
+                let echo = encode_pty_chunk(frame.channel_id, frame.payload.clone());
+                if let Ok(bytes) = echo.encode()
+                    && writer.write_all(&bytes).await.is_err()
+                {
+                    return;
+                }
+                continue;
+            }
             if frame.tag == FrameTag::ControlRpc
                 && let Ok(req) = serde_json::from_slice::<ClientRequest>(&frame.payload)
             {
@@ -431,7 +476,7 @@ pub async fn seed_loopback_showcase(
         session_id: Some(session_id.clone()),
         stream_seq: 2,
         lane: super::framing::TokenLane::Assistant,
-        delta: "已连接共享守护内核（Loopback 演练态），可按 Ctrl+A 注入 L1 敏感审批，按 Ctrl+D 模拟 Nexus.app 桌面端并发确认。"
+        delta: "已连接共享守护内核（Loopback 演练态）：按 Ctrl+D 展开变更 Diff，按 Ctrl+P 打开交互终端，按 Ctrl+L 切换中/EN，按 Ctrl+A 演练 L1 审批。"
             .to_string(),
     }));
     client.emit_synthetic(ClientStreamItem::PtyOutput(PtyStreamEvent {
