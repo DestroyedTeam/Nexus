@@ -1441,3 +1441,129 @@ async fn v2_dispatch_subagent_real_scheduler_with_disjoint_write_paths() {
     // Clean-room: exactly system + objective, no parent transcript.
     assert_eq!(first.messages.len(), 2);
 }
+
+
+#[tokio::test]
+async fn v2_b_rag_web_ssrf_local_ecosystem_and_ten_mcp_pillars_wired_in_nexusd() {
+    let h = boot().await;
+
+    let mcp_resp = h
+        .rpc(CallerOrigin::VerifiedHumanSurface, ClientRequest::ListMcpServers)
+        .await;
+    match mcp_resp {
+        ServerResponse::McpServerList { servers } => {
+            let names: Vec<&str> = servers.iter().map(|s| s.name.as_str()).collect();
+            assert!(names.contains(&"nexus-rag"), "missing nexus-rag in {names:?}");
+            assert!(names.contains(&"nexus-web"), "missing nexus-web in {names:?}");
+            assert!(
+                names.contains(&"nexus-computer-use"),
+                "missing nexus-computer-use in {names:?}"
+            );
+            assert!(
+                servers.len() >= 10,
+                "expected >=10 MCP pillars, got {}",
+                servers.len()
+            );
+        }
+        other => panic!("unexpected ListMcpServers response: {other:?}"),
+    }
+
+    let doc_path = h.data.path().join("architecture_notes.md");
+    std::fs::write(
+        &doc_path,
+        "# Hybrid Retrieval\n\nReciprocal Rank Fusion merges SQLite FTS5 BM25 with cosine vector search.\n\n## Circuit Breaker\n\nMagpie provider failover trips after consecutive 429 failures.\n",
+    )
+    .unwrap();
+
+    let idx_resp = h
+        .rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::RagIndexPaths {
+                command_id: CommandId::new(),
+                paths: vec![doc_path.to_string_lossy().into_owned()],
+            },
+        )
+        .await;
+    match idx_resp {
+        ServerResponse::RagIndexReport { stats } => {
+            assert_eq!(stats.total_documents, 1);
+            assert!(stats.total_chunks >= 2);
+        }
+        other => panic!("unexpected RagIndexPaths response: {other:?}"),
+    }
+
+    let q_resp = h
+        .rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::RagQuery {
+                query: "Reciprocal Rank Fusion BM25".into(),
+                top_k: 4,
+                project_id: None,
+            },
+        )
+        .await;
+    match q_resp {
+        ServerResponse::RagQueryResults { hits, .. } => {
+            assert!(!hits.is_empty(), "expected hybrid RAG hits");
+            assert!(hits[0].snippet.contains("Reciprocal Rank Fusion"));
+        }
+        other => panic!("unexpected RagQuery response: {other:?}"),
+    }
+
+    let ssrf_resp = h
+        .rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::WebFetch {
+                url: "http://169.254.169.254/latest/meta-data/".into(),
+                max_bytes: Some(4096),
+            },
+        )
+        .await;
+    assert!(
+        matches!(ssrf_resp, ServerResponse::Error { .. }),
+        "expected SSRF guard rejection, got {ssrf_resp:?}"
+    );
+
+    let agent_deny = h
+        .rpc(
+            CallerOrigin::AgentSubprocess,
+            ClientRequest::TogglePlugin {
+                command_id: CommandId::new(),
+                plugin_id: "claude-plugin/git-worktree-pr".into(),
+                enabled: false,
+            },
+        )
+        .await;
+    assert!(matches!(agent_deny, ServerResponse::Error { .. }));
+
+    let ok_toggle = h
+        .rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::TogglePlugin {
+                command_id: CommandId::new(),
+                plugin_id: "claude-plugin/git-worktree-pr".into(),
+                enabled: false,
+            },
+        )
+        .await;
+    assert!(matches!(ok_toggle, ServerResponse::CommandApplied { .. }));
+
+    let list_resp = h
+        .rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::ListPlugins {
+                query: Some("git-worktree-pr".into()),
+            },
+        )
+        .await;
+    match list_resp {
+        ServerResponse::PluginCatalog { plugins } => {
+            let p = plugins
+                .iter()
+                .find(|p| p.id == "claude-plugin/git-worktree-pr")
+                .expect("plugin present");
+            assert!(!p.installed, "toggle_plugin should disable plugin live");
+        }
+        other => panic!("unexpected ListPlugins response: {other:?}"),
+    }
+}

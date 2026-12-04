@@ -22,6 +22,7 @@ nexus-policy.workspace = true
 nexus-protocol.workspace = true
 nexus-providers.workspace = true
 nexus-pty-shim.workspace = true
+nexus-rag.workspace = true
 nexus-session.workspace = true
 nexus-storage.workspace = true
 nexus-tools.workspace = true

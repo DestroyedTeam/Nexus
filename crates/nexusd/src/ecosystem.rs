@@ -3,15 +3,20 @@
 //! `NexusVault`, `PolicyEngine`, `SqliteStorage`, `MemoryEngine`, `StateGraph`, and `SessionManager`.
 
 use nexus_mcp::builtin::{
-    GitStatusSummary, GitTurnSnapshot, PrChecksAndReviews, PrReviewReplyReceipt, TieredMemoryEntry,
-    WorktreeInfo,
+    DEFAULT_FETCH_MAX_BYTES, GitStatusSummary, GitTurnSnapshot, HttpWebBackend,
+    PrChecksAndReviews, PrReviewReplyReceipt, RagMcpBackend, TieredMemoryEntry, WebMcpBackend,
+    WorktreeInfo, html_to_markdown,
 };
 use nexus_mcp::{
     BuiltinBackends, ComputerUseIntentRouter, ComputerUseMcpBackend, GitPrMcpBackend,
     InProcessMcpRouter, LazyToolAssembler, LiveRwiBackend, McpCallContext, McpError,
     MemoryMcpBackend, MemoryTier, RwiDiscoveryConfig, SERVER_ID_COMPUTER_USE, SUBSTRATE_RWI,
-    SecretPresenceSidecar, SecretVaultSink, classify_rwi_tool_risk, normalize_rwi_tool_name,
-    probe_sandbox_exec_available,
+    SecretPresenceSidecar, SecretVaultSink, classify_rwi_tool_risk, discover_local_ecosystem,
+    normalize_rwi_tool_name, probe_sandbox_exec_available,
+};
+use nexus_rag::{
+    DeterministicHashEmbeddingProvider, EmbeddingProvider, LexicalProximityReranker,
+    OpenAiCompatibleEmbeddingProvider, RagEngine, VectorStore,
 };
 use nexus_memory::{MemoryEngine, inspect_for_prompt_injection};
 use nexus_policy::PolicyEngine;
@@ -522,6 +527,152 @@ impl EffectIntentWalSink for SqliteEffectWalSink {
     }
 }
 
+
+/// Production `RagMcpBackend` adapter backed by `nexus-rag::RagEngine` (SQLite FTS5 + dense
+/// vector store + Magpie/OpenAI/hash embeddings + lexical proximity reranker).
+pub(crate) struct LiveRagMcpAdapter {
+    engine: Arc<RagEngine>,
+}
+
+impl LiveRagMcpAdapter {
+    fn build_default(offline_local_only: bool) -> Self {
+        let store = VectorStore::open_in_memory().expect("in-memory SQLite RAG vector store");
+        let embedder: Arc<dyn EmbeddingProvider> = if offline_local_only {
+            Arc::new(DeterministicHashEmbeddingProvider::default())
+        } else if let Some(magpie) = OpenAiCompatibleEmbeddingProvider::from_magpie_env() {
+            Arc::new(magpie)
+        } else if let Some(openai) = OpenAiCompatibleEmbeddingProvider::from_openai_env() {
+            Arc::new(openai)
+        } else {
+            Arc::new(DeterministicHashEmbeddingProvider::default())
+        };
+        let engine = RagEngine::new(store, embedder)
+            .with_reranker(Arc::new(LexicalProximityReranker));
+        Self {
+            engine: Arc::new(engine),
+        }
+    }
+
+    pub(crate) async fn index_path_or_dir(
+        &self,
+        raw_path: &str,
+    ) -> Result<nexus_types::RagIndexStats, McpError> {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return Ok(self.engine.stats());
+        }
+        let path = PathBuf::from(trimmed);
+        if path.is_file() {
+            return self
+                .engine
+                .index_path(&path)
+                .await
+                .map_err(|e| McpError::BackendError(e.to_string()));
+        }
+        if path.is_dir() {
+            let mut files = Vec::new();
+            collect_rag_files(&path, &mut files, 200);
+            for file in files {
+                let _ = self.engine.index_path(&file).await;
+            }
+            return Ok(self.engine.stats());
+        }
+        Err(McpError::BackendError(format!(
+            "RAG index path not found: {trimmed}"
+        )))
+    }
+
+    pub(crate) async fn query_hits(
+        &self,
+        query: &str,
+        top_k: usize,
+    ) -> Result<(Vec<nexus_types::RagHitSummary>, String), McpError> {
+        let hits = self
+            .engine
+            .query(query, top_k.clamp(1, 32))
+            .await
+            .map_err(|e| McpError::BackendError(e.to_string()))?;
+        Ok((hits, self.engine.embedder().provider_name()))
+    }
+
+    pub(crate) fn current_stats(&self) -> nexus_types::RagIndexStats {
+        self.engine.stats()
+    }
+}
+
+fn collect_rag_files(dir: &Path, out: &mut Vec<PathBuf>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        if out.len() >= limit {
+            break;
+        }
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if p.is_dir() {
+            if matches!(
+                name,
+                ".git" | "target" | "node_modules" | "dist" | ".next" | ".turbo" | "build"
+            ) {
+                continue;
+            }
+            collect_rag_files(&p, out, limit);
+        } else if p.is_file() {
+            let ext = p
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            if matches!(
+                ext.as_str(),
+                "md" | "markdown" | "txt" | "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "toml" | "json" | "yaml" | "yml"
+            ) {
+                out.push(p);
+            }
+        }
+    }
+}
+
+impl RagMcpBackend for LiveRagMcpAdapter {
+    fn index<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        path: &'life1 str,
+    ) -> Pin<Box<dyn Future<Output = Result<nexus_types::RagIndexStats, McpError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let owned = path.to_string();
+        Box::pin(async move { self.index_path_or_dir(&owned).await })
+    }
+
+    fn query<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        query: &'life1 str,
+        limit: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<nexus_types::RagHitSummary>, McpError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let owned = query.to_string();
+        Box::pin(async move { self.query_hits(&owned, limit).await.map(|(hits, _)| hits) })
+    }
+
+    fn stats(&self) -> nexus_types::RagIndexStats {
+        self.current_stats()
+    }
+}
+
 /// Unified ecosystem runtime owned by `NexusDaemon`.
 #[derive(Clone)]
 pub struct NexusEcosystemHub {
@@ -534,6 +685,9 @@ pub struct NexusEcosystemHub {
     pub(crate) path_locks: LexicographicalPathLockTable,
     pub(crate) mcp_router: Arc<InProcessMcpRouter>,
     pub(crate) computer_use: Arc<LiveRwiBackend>,
+    pub(crate) rag: Arc<LiveRagMcpAdapter>,
+    pub(crate) web: Arc<HttpWebBackend>,
+    pub(crate) plugin_overrides: Arc<RwLock<BTreeMap<String, bool>>>,
     pub(crate) lazy_tools: Arc<Mutex<LazyToolAssembler>>,
     pub(crate) metrics: Arc<Mutex<BenchmarkMetrics>>,
     /// Persistent V2 kernel runtime state (resilience router, schedulers, pending questions,
@@ -603,13 +757,23 @@ impl NexusEcosystemHub {
             }
         }
 
+        let offline_lock = vault
+            .redacted_config_view()
+            .ok()
+            .and_then(|v| v.pointer("/security/offline_local_only").and_then(Value::as_bool))
+            .unwrap_or(false);
         let live_rwi = Arc::new(LiveRwiBackend::new(rwi_cfg, metrics.clone()));
+        let live_rag = Arc::new(LiveRagMcpAdapter::build_default(offline_lock));
+        let live_web = Arc::new(HttpWebBackend::new());
+        live_web.set_offline_local_only(offline_lock);
         let mut backends = BuiltinBackends::default()
             .with_secret_vault(Arc::new(VaultSecretSinkAdapter {
                 vault: vault.clone(),
             }))
             .with_git_pr(Arc::new(LiveGitPrMcpAdapter::new()))
-            .with_computer_use(live_rwi.clone());
+            .with_computer_use(live_rwi.clone())
+            .with_rag(live_rag.clone())
+            .with_web(live_web.clone());
 
         if let Some(ref mem_engine) = memory {
             backends = backends.with_memory(Arc::new(LiveMemoryMcpAdapter::new(mem_engine.clone())));
@@ -629,6 +793,9 @@ impl NexusEcosystemHub {
             path_locks: LexicographicalPathLockTable::new(),
             mcp_router,
             computer_use: live_rwi,
+            rag: live_rag,
+            web: live_web,
+            plugin_overrides: Arc::new(RwLock::new(BTreeMap::new())),
             lazy_tools: Arc::new(Mutex::new(assembler)),
             metrics,
             kernel: Arc::new(crate::kernel::KernelRuntime::new()),
@@ -813,6 +980,27 @@ impl NexusEcosystemHub {
                         });
                     }
                 }
+                if let Ok(home_str) = std::env::var("HOME") {
+                    let ws_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                    if let Ok(local_entries) =
+                        discover_local_ecosystem(Path::new(&home_str), &ws_root)
+                    {
+                        for entry in local_entries {
+                            if plugins.iter().any(|p| p.id == entry.id) {
+                                continue;
+                            }
+                            plugins.push(entry.to_status_summary());
+                        }
+                    }
+                }
+                {
+                    let overrides = self.plugin_overrides.read();
+                    for plugin in &mut plugins {
+                        if let Some(&enabled) = overrides.get(&plugin.id) {
+                            plugin.installed = enabled;
+                        }
+                    }
+                }
                 if let Some(q) = query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     let ql = q.to_ascii_lowercase();
                     plugins.retain(|p| {
@@ -875,6 +1063,116 @@ impl NexusEcosystemHub {
                     }
                     Err(err) => Some(mcp_error_to_response(err)),
                 }
+            }
+            ClientRequest::RagIndexPaths { paths, .. } => {
+                let mut latest = self.rag.current_stats();
+                for path in paths {
+                    match self.rag.index_path_or_dir(path).await {
+                        Ok(stats) => latest = stats,
+                        Err(err) => return Some(mcp_error_to_response(err)),
+                    }
+                }
+                Some(ServerResponse::RagIndexReport { stats: latest })
+            }
+            ClientRequest::RagQuery { query, top_k, .. } => {
+                let k = if *top_k == 0 {
+                    self.vault
+                        .redacted_config_view()
+                        .ok()
+                        .and_then(|v| v.pointer("/rag/top_k").and_then(Value::as_u64))
+                        .unwrap_or(8) as usize
+                } else {
+                    *top_k
+                };
+                match self.rag.query_hits(query, k).await {
+                    Ok((hits, provider)) => Some(ServerResponse::RagQueryResults { hits, provider }),
+                    Err(err) => Some(mcp_error_to_response(err)),
+                }
+            }
+            ClientRequest::RagStatus => Some(ServerResponse::RagIndexReport {
+                stats: self.rag.current_stats(),
+            }),
+            ClientRequest::WebSearch { query, limit } => {
+                let offline_lock = self
+                    .vault
+                    .redacted_config_view()
+                    .ok()
+                    .and_then(|v| v.pointer("/security/offline_local_only").and_then(Value::as_bool))
+                    .unwrap_or(false);
+                self.web.set_offline_local_only(offline_lock);
+                let provider = self
+                    .vault
+                    .redacted_config_view()
+                    .ok()
+                    .and_then(|v| {
+                        v.pointer("/web/search_provider")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_else(|| "auto".to_string());
+                match self.web.search(query, (*limit).clamp(1, 20), &provider).await {
+                    Ok(results) => Some(ServerResponse::WebSearchResults { results, provider }),
+                    Err(err) => Some(mcp_error_to_response(err)),
+                }
+            }
+            ClientRequest::WebFetch { url, max_bytes } => {
+                let offline_lock = self
+                    .vault
+                    .redacted_config_view()
+                    .ok()
+                    .and_then(|v| v.pointer("/security/offline_local_only").and_then(Value::as_bool))
+                    .unwrap_or(false);
+                self.web.set_offline_local_only(offline_lock);
+                let cap = max_bytes.unwrap_or(DEFAULT_FETCH_MAX_BYTES);
+                match self.web.fetch(url, cap).await {
+                    Ok(raw) => {
+                        let truncated = raw.len() >= cap;
+                        let markdown = if raw.contains("<html") || raw.contains("<body") || raw.contains("<p") {
+                            html_to_markdown(&raw)
+                        } else {
+                            raw
+                        };
+                        let title = markdown
+                            .lines()
+                            .find_map(|l| l.trim().strip_prefix("# ").map(str::trim))
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(url.as_str())
+                            .to_string();
+                        Some(ServerResponse::WebFetchResult {
+                            url: url.clone(),
+                            title,
+                            markdown,
+                            truncated,
+                        })
+                    }
+                    Err(err) => Some(mcp_error_to_response(err)),
+                }
+            }
+            ClientRequest::TogglePlugin {
+                command_id,
+                plugin_id,
+                enabled,
+            } => {
+                if !crate::kernel::is_human_origin(caller_origin) {
+                    return Some(ServerResponse::Error {
+                        code: nexus_policy::ERR_AGENT_PRIVILEGE_DENIED.to_string(),
+                        message: "toggle_plugin requires a verified human surface".to_string(),
+                    });
+                }
+                let trimmed = plugin_id.trim();
+                if trimmed.is_empty() {
+                    return Some(ServerResponse::Error {
+                        code: "ERR_INVALID_PLUGIN".to_string(),
+                        message: "plugin_id must not be empty".to_string(),
+                    });
+                }
+                self.plugin_overrides
+                    .write()
+                    .insert(trimmed.to_string(), *enabled);
+                Some(ServerResponse::CommandApplied {
+                    command_id: command_id.clone(),
+                    new_state_rev: 1,
+                })
             }
             _ => None,
         }
