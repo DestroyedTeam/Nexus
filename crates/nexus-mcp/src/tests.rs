@@ -85,7 +85,7 @@ async fn config_l0_cas_rollback_l1_origin_gate_l2_hard_intercept_and_secret_reda
         }
     ));
 
-    // Rollback restores "dark" and bumps monotonic revision to 3
+    // Rollback restores "auto" and bumps monotonic revision to 3
     let rb = router
         .call_tool(&agent_ctx, "nexus-config", "config_rollback", json!({}))
         .await
@@ -96,7 +96,8 @@ async fn config_l0_cas_rollback_l1_origin_gate_l2_hard_intercept_and_secret_reda
         .call_tool(&agent_ctx, "nexus-config", "config_get_view", json!({}))
         .await
         .unwrap();
-    assert_eq!(view_after_rb["values"]["ui"]["theme"], "dark");
+    assert_eq!(view_after_rb["values"]["ui"]["theme"], "auto");
+    assert_eq!(view_after_rb["values"]["ui"]["language"], "zh-CN");
 
     // 3. role("secret") write-only Vault handoff & strict redaction in get_view + explain
     let raw_secret = "sk-live-super-secret-do-not-leak-998877";

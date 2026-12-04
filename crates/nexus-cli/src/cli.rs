@@ -176,6 +176,15 @@ pub enum ConfigCommand {
         #[arg(long, default_value_t = 1)]
         expected_rev: u64,
     },
+    /// Seal a write-only credential into `nexus-vault` (`NXV2` independent DEK envelope).
+    SetSecret {
+        cred_id: String,
+        secret_value: String,
+        #[arg(long, default_value = "provider")]
+        scope: String,
+    },
+    /// List redacted write-only credential sidecars stored in `nexus-vault`.
+    Secrets,
 }
 
 #[derive(Debug, Clone, Subcommand)]

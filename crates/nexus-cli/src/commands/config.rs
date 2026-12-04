@@ -26,18 +26,35 @@ pub fn canonical_config_catalog() -> Vec<(ConfigFieldMeta, serde_json::Value)> {
             ConfigFieldMeta {
                 path: vec!["ui".into(), "theme".into()],
                 title: "界面主题 (Theme)".into(),
-                description_zh: "终端与桌面共享的配色语义主题（L0 安全直通，支持毫秒级热重载与随时回滚）。".into(),
+                title_en: "Appearance Theme".into(),
+                description_zh: "桌面与终端共享的外观主题（auto 跟随系统 / dark 深色 / light 浅色，L0 安全直通热切换）。".into(),
+                description_en: "Shared appearance mode across Nexus.app and CLI ('auto', 'dark', 'light'; L0 hot reload).".into(),
                 risk_level: ConfigRiskLevel::L0Safe,
                 is_secret: false,
                 volatile_hot_reload: true,
             },
-            serde_json::json!("carbon-dark"),
+            serde_json::json!("auto"),
+        ),
+        (
+            ConfigFieldMeta {
+                path: vec!["ui".into(), "language".into()],
+                title: "界面语言 (Language)".into(),
+                title_en: "Display Language".into(),
+                description_zh: "Nexus.app 与 nexus-cli 共享界面语言（zh-CN 简体中文 / en-US English，L0 实时生效）。".into(),
+                description_en: "Display language shared across Nexus.app and nexus-cli ('zh-CN' or 'en-US').".into(),
+                risk_level: ConfigRiskLevel::L0Safe,
+                is_secret: false,
+                volatile_hot_reload: true,
+            },
+            serde_json::json!("zh-CN"),
         ),
         (
             ConfigFieldMeta {
                 path: vec!["routing".into(), "role".into(), "session_primary".into()],
                 title: "主会话语义角色模型槽位".into(),
+                title_en: "Primary Session Model Slot".into(),
                 description_zh: "控制长程主会话默认选用的已授信模型槽位（L0 安全直通，同 session_id 保持 Prompt Cache 粘滞）。".into(),
+                description_en: "Trusted model slot used for primary interactive sessions with sticky prompt caching.".into(),
                 risk_level: ConfigRiskLevel::L0Safe,
                 is_secret: false,
                 volatile_hot_reload: true,
@@ -48,7 +65,9 @@ pub fn canonical_config_catalog() -> Vec<(ConfigFieldMeta, serde_json::Value)> {
             ConfigFieldMeta {
                 path: vec!["providers".into(), "custom_gateway".into(), "base_url".into()],
                 title: "第三方模型网关 Base URL".into(),
+                title_en: "Custom Provider Gateway Base URL".into(),
                 description_zh: "修改上游 HTTPS 网关端点可能改变代码上下文发往的外部域名（L1 敏感变更，需人类原生审批卡确认）。".into(),
+                description_en: "Changing an upstream HTTPS endpoint alters where code context is sent (L1 approval required).".into(),
                 risk_level: ConfigRiskLevel::L1Sensitive,
                 is_secret: false,
                 volatile_hot_reload: false,
@@ -59,7 +78,9 @@ pub fn canonical_config_catalog() -> Vec<(ConfigFieldMeta, serde_json::Value)> {
             ConfigFieldMeta {
                 path: vec!["mcp".into(), "external".into(), "enabled_servers".into()],
                 title: "外部 MCP 进程挂载列表".into(),
+                title_en: "Enabled External MCP Servers".into(),
                 description_zh: "新增外部 MCP 子进程涉及本地工具执行面扩展（L1 敏感变更，需在 CLI 或 Nexus.app 确认 Diff 审批卡）。".into(),
+                description_en: "Mounting external MCP subprocesses expands tool execution surface (L1 approval required).".into(),
                 risk_level: ConfigRiskLevel::L1Sensitive,
                 is_secret: false,
                 volatile_hot_reload: false,
@@ -70,7 +91,9 @@ pub fn canonical_config_catalog() -> Vec<(ConfigFieldMeta, serde_json::Value)> {
             ConfigFieldMeta {
                 path: vec!["providers".into(), "openai".into(), "api_key".into()],
                 title: "OpenAI API 密钥 (Write-Only Envelope Secret)".into(),
+                title_en: "OpenAI API Key (Write-Only Envelope Secret)".into(),
                 description_zh: "由 nexus-vault 以独立 DEK 信封加密存储于 vault.nxcfg；严格只写不读，CLI 与 AI 永远只能查询脱敏存在性状态。".into(),
+                description_en: "Envelope-encrypted with an independent DEK inside vault.nxcfg; strictly write-only.".into(),
                 risk_level: ConfigRiskLevel::L2Forbidden,
                 is_secret: true,
                 volatile_hot_reload: false,
@@ -81,7 +104,9 @@ pub fn canonical_config_catalog() -> Vec<(ConfigFieldMeta, serde_json::Value)> {
             ConfigFieldMeta {
                 path: vec!["security".into(), "seatbelt_sandbox".into()],
                 title: "macOS Seatbelt 内核强制沙箱开关".into(),
+                title_en: "macOS Seatbelt Mandatory Sandbox".into(),
                 description_zh: "L2 核心安全红线（100% 硬拦截任何 CLI/MCP 关闭请求，仅限人类在 Nexus.app 安全中心刷 Touch ID 修改）。".into(),
+                description_en: "L2 security baseline (100% hard-blocked over CLI/MCP; requires Touch ID in Nexus.app).".into(),
                 risk_level: ConfigRiskLevel::L2Forbidden,
                 is_secret: false,
                 volatile_hot_reload: false,
@@ -147,6 +172,7 @@ pub fn resolve_field_meta(
         ConfigFieldMeta {
             path: parts,
             title: format!("配置项 `{canonical_key}`"),
+            title_en: format!("Setting `{canonical_key}`"),
             description_zh: match risk_level {
                 ConfigRiskLevel::L0Safe => {
                     "常规偏好配置（L0 安全直通，经 Schema 校验后原子生效并记录可回滚版本）。".into()
@@ -156,6 +182,17 @@ pub fn resolve_field_meta(
                 }
                 ConfigRiskLevel::L2Forbidden => {
                     "核心安全与凭据保护域（L2 硬拦截：严禁明文读取或通过自动化修改，需 Nexus.app Touch ID）。".into()
+                }
+            },
+            description_en: match risk_level {
+                ConfigRiskLevel::L0Safe => {
+                    "Safe user preference (L0 direct apply with schema validation and instant rollback).".into()
+                }
+                ConfigRiskLevel::L1Sensitive => {
+                    "Sensitive runtime boundary setting (L1 human approval required).".into()
+                }
+                ConfigRiskLevel::L2Forbidden => {
+                    "L2 security & credential domain (plaintext export forbidden; Touch ID required).".into()
                 }
             },
             risk_level,
@@ -366,6 +403,72 @@ pub async fn execute_config_command(
                 })
                 .await?;
             render_patch_outcome(&format!("rollback->rev#{rev}"), resp, json_mode)
+        }
+        ConfigCommand::SetSecret {
+            cred_id,
+            secret_value,
+            scope,
+        } => {
+            match client
+                .request(ClientRequest::SealSecret {
+                    command_id: CommandId::new(),
+                    cred_id: cred_id.clone(),
+                    provider_scope: scope.clone(),
+                    secret_value: secret_value.clone(),
+                })
+                .await?
+            {
+                ServerResponse::SecretSealed { cred_id, sidecar } => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({
+                                "status": "sealed",
+                                "cred_id": cred_id,
+                                "sidecar": sidecar,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        println!(
+                            "Sealed write-only credential `{cred_id}` (scope={}, fp={}…)",
+                            sidecar.provider_scope, sidecar.fingerprint_prefix
+                        );
+                    }
+                    Ok(())
+                }
+                ServerResponse::Error { code, message } => {
+                    Err(TransportError::ServerError { code, message })
+                }
+                other => Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+            }
+        }
+        ConfigCommand::Secrets => {
+            match client.request(ClientRequest::ListSecretSidecars).await? {
+                ServerResponse::SecretSidecarList { sidecars } => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({ "sidecars": sidecars }))
+                                .unwrap_or_default()
+                        );
+                    } else if sidecars.is_empty() {
+                        println!("No write-only credentials sealed in nexus-vault yet.");
+                    } else {
+                        for sc in sidecars {
+                            println!(
+                                "{} [{}] fp={}… ({})",
+                                sc.cred_id, sc.provider_scope, sc.fingerprint_prefix, sc.created_by
+                            );
+                        }
+                    }
+                    Ok(())
+                }
+                ServerResponse::Error { code, message } => {
+                    Err(TransportError::ServerError { code, message })
+                }
+                other => Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+            }
         }
     }
 }

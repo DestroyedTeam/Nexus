@@ -76,15 +76,30 @@ pub enum ConfigRiskLevel {
     L2Forbidden,
 }
 
-/// DSH-inspired explainable metadata attached to every configuration field.
+/// DSH-inspired explainable metadata attached to every configuration field (bilingual zh-CN + en-US).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConfigFieldMeta {
     pub path: Vec<String>,
     pub title: String,
+    #[serde(default)]
+    pub title_en: String,
     pub description_zh: String,
+    #[serde(default)]
+    pub description_en: String,
     pub risk_level: ConfigRiskLevel,
     pub is_secret: bool,
     pub volatile_hot_reload: bool,
+}
+
+/// Redacted write-only credential sidecar summary exposed over UDS (`SealSecret` / `ListSecretSidecars`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SecretSidecarSummary {
+    pub cred_id: String,
+    pub provider_scope: String,
+    pub created_by: String,
+    pub updated_at_ms: i64,
+    #[serde(default)]
+    pub fingerprint_prefix: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

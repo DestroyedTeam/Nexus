@@ -7,7 +7,7 @@ use nexus_types::{
     ApprovalDecision, ApprovalId, ApprovalRequest, CommandId, ComputerUseRouteDecision,
     ComputerUseSubstrateStatus, ConfigFieldMeta, ConfigPatchOp, ConfigRevisionSummary,
     ConfigRiskLevel, McpServerStatusSummary, PROTOCOL_VERSION, PluginStatusSummary, ProjectId,
-    SessionId, SessionStatus, SessionSummary,
+    SecretSidecarSummary, SessionId, SessionStatus, SessionSummary,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -170,6 +170,13 @@ pub enum ClientRequest {
         target_revision: u64,
         expected_revision: u64,
     },
+    SealSecret {
+        command_id: CommandId,
+        cred_id: String,
+        provider_scope: String,
+        secret_value: String,
+    },
+    ListSecretSidecars,
     ListMcpServers,
     ListPlugins {
         query: Option<String>,
@@ -243,6 +250,13 @@ pub enum ServerResponse {
     ConfigHistoryList {
         current_revision: u64,
         entries: Vec<ConfigRevisionSummary>,
+    },
+    SecretSealed {
+        cred_id: String,
+        sidecar: SecretSidecarSummary,
+    },
+    SecretSidecarList {
+        sidecars: Vec<SecretSidecarSummary>,
     },
     McpServerList {
         servers: Vec<McpServerStatusSummary>,
@@ -492,10 +506,14 @@ impl LoopbackDaemon {
             | ClientRequest::GetConfig { .. }
             | ClientRequest::ExplainConfig { .. }
             | ClientRequest::ConfigHistory { .. }
-            | ClientRequest::RollbackConfig { .. } => Ok(ServerResponse::Error {
+            | ClientRequest::RollbackConfig { .. }
+            | ClientRequest::SealSecret { .. } => Ok(ServerResponse::Error {
                 code: "NOT_IMPLEMENTED_IN_LOOPBACK".to_string(),
                 message: "Config evaluation and encrypted vault reads run in nexus-vault / nexusd"
                     .to_string(),
+            }),
+            ClientRequest::ListSecretSidecars => Ok(ServerResponse::SecretSidecarList {
+                sidecars: Vec::new(),
             }),
             ClientRequest::ListMcpServers => Ok(ServerResponse::McpServerList {
                 servers: vec![

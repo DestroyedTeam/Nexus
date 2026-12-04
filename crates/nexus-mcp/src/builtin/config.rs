@@ -387,8 +387,12 @@ impl NexusConfigServer {
         SchemaFieldSpec {
             meta: ConfigFieldMeta {
                 path: path.to_vec(),
-                title: format!("Dynamic Setting ({dot})"),
+                title: format!("动态配置项 ({dot})"),
+                title_en: format!("Dynamic Setting ({dot})"),
                 description_zh: format!("未预置扩展配置项 `{dot}`，默认按安全最小权限策略管控。"),
+                description_en: format!(
+                    "Unregistered extension configuration key `{dot}` governed by fail-closed policy."
+                ),
                 risk_level,
                 is_secret,
                 volatile_hot_reload: false,
@@ -1235,7 +1239,9 @@ fn build_canonical_schema() -> Vec<SchemaFieldSpec> {
         meta: ConfigFieldMeta {
             path: dot.split('.').map(String::from).collect(),
             title: title.to_string(),
+            title_en: title.to_string(),
             description_zh: zh.to_string(),
+            description_en: en.to_string(),
             risk_level,
             is_secret,
             volatile_hot_reload,
@@ -1249,12 +1255,22 @@ fn build_canonical_schema() -> Vec<SchemaFieldSpec> {
         entry(
             "ui.theme",
             "Workbench Theme",
-            "Color appearance theme for the Nexus workbench ('dark', 'light', 'system').",
-            "Nexus 工作台外观主题模式（支持 dark、light、system 热切换）。",
+            "Color appearance theme for the Nexus workbench ('auto', 'dark', 'light').",
+            "Nexus 工作台外观主题模式（支持 auto 跟随系统、dark 深色、light 浅色热切换）。",
             ConfigRiskLevel::L0Safe,
             false,
             true,
-            Some(json!("dark")),
+            Some(json!("auto")),
+        ),
+        entry(
+            "ui.language",
+            "Interface Language",
+            "Display language shared across Nexus.app and nexus-cli ('zh-CN' or 'en-US').",
+            "Nexus 桌面与终端共享的界面语言（支持 zh-CN 简体中文与 en-US English 实时切换）。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            Some(json!("zh-CN")),
         ),
         entry(
             "ui.font_size",

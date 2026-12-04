@@ -25,7 +25,7 @@ pub use keys::{
 };
 pub use schema::{
     REDACTED_SECRET_SENTINEL, builtin_config_catalog, classify_config_path, classify_patch_ops,
-    explain_config_path,
+    explain_config_path, normalize_language_code, normalize_theme_mode,
 };
 pub use vault::NexusVault;
 
@@ -148,7 +148,11 @@ mod tests {
         assert!(rolled_rev > rev_after);
         assert_eq!(
             vault.redacted_config_view().unwrap()["ui"]["theme"],
-            json!("dark")
+            json!("auto")
+        );
+        assert_eq!(
+            vault.redacted_config_view().unwrap()["ui"]["language"],
+            json!("zh-CN")
         );
         // Credential still intact across L0 rollback and re-generations!
         vault

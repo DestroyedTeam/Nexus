@@ -273,7 +273,12 @@ impl NexusVault {
                     .general
                     .pointer("/ui/theme")
                     .and_then(Value::as_str)
-                    .unwrap_or("dark");
+                    .unwrap_or("auto");
+                let lang = snap
+                    .general
+                    .pointer("/ui/language")
+                    .and_then(Value::as_str)
+                    .unwrap_or("zh-CN");
                 let primary = snap
                     .routing
                     .pointer("/routing/session_primary")
@@ -288,7 +293,9 @@ impl NexusVault {
                     } else {
                         "nexus-vault (NXV2)".to_string()
                     },
-                    summary: format!("ui.theme={theme}, routing.session_primary={primary}"),
+                    summary: format!(
+                        "ui.theme={theme}, ui.language={lang}, routing.session_primary={primary}"
+                    ),
                 }
             })
             .collect();
@@ -609,7 +616,7 @@ impl NexusVault {
 
     fn default_inner() -> VaultInner {
         let general = json!({
-            "ui": { "theme": "dark", "font_size": 14 },
+            "ui": { "theme": "auto", "language": "zh-CN", "font_size": 14 },
             "context": { "compaction_threshold_pct": 80 },
             "logging": { "level": "info" },
             "computer_use": {
@@ -690,7 +697,18 @@ fn apply_op_to_inner(inner: &mut VaultInner, op: &ConfigPatchOp) {
         _ => &mut inner.general,
     };
     match op {
-        ConfigPatchOp::Set { path, value } => set_nested_value(target, path, value.clone()),
+        ConfigPatchOp::Set { path, value } => {
+            let normalized_val = match (path.join(".").as_str(), value.as_str()) {
+                ("ui.theme", Some(s)) => {
+                    json!(crate::schema::normalize_theme_mode(s).unwrap_or("auto"))
+                }
+                ("ui.language", Some(s)) => {
+                    json!(crate::schema::normalize_language_code(s).unwrap_or("zh-CN"))
+                }
+                _ => value.clone(),
+            };
+            set_nested_value(target, path, normalized_val)
+        }
         ConfigPatchOp::Unset { path } => unset_nested_value(target, path),
     }
 }

@@ -405,7 +405,9 @@ impl SessionManager {
                             meta: nexus_types::ConfigFieldMeta {
                                 path: parts.clone(),
                                 title: format!("配置项 `{}`", parts.join(".")),
+                                title_en: format!("Setting `{}`", parts.join(".")),
                                 description_zh: "按前缀归类到对应安全域的受控配置路径。".into(),
+                                description_en: "Governed configuration key classified by namespace risk policy.".into(),
                                 risk_level,
                                 is_secret: parts.first().map(String::as_str) == Some("credentials"),
                                 volatile_hot_reload: risk_level == nexus_types::ConfigRiskLevel::L0Safe,
@@ -467,6 +469,74 @@ impl SessionManager {
                     }),
                     Err(err) => Ok(ServerResponse::Error {
                         code: "ERR_CONFIG_ROLLBACK".to_string(),
+                        message: err.to_string(),
+                    }),
+                }
+            }
+            ClientRequest::SealSecret {
+                command_id: _,
+                cred_id,
+                provider_scope,
+                secret_value,
+            } => {
+                self.policy.require_verified_human_surface(
+                    caller_origin,
+                    peer_pid,
+                    "seal_secret",
+                    now_epoch_ms(),
+                )?;
+                let trimmed_id = cred_id.trim();
+                if trimmed_id.is_empty() || secret_value.trim().is_empty() {
+                    return Ok(ServerResponse::Error {
+                        code: "ERR_INVALID_SECRET_INPUT".to_string(),
+                        message: "cred_id and secret_value must be non-empty".to_string(),
+                    });
+                }
+                let scope = if provider_scope.trim().is_empty() {
+                    "custom".to_string()
+                } else {
+                    provider_scope.trim().to_string()
+                };
+                let vault = self.policy.vault();
+                match vault.store_credential(
+                    trimmed_id,
+                    &scope,
+                    secret_value.as_bytes(),
+                    now_epoch_ms(),
+                ) {
+                    Ok(sc) => Ok(ServerResponse::SecretSealed {
+                        cred_id: sc.cred_id.clone(),
+                        sidecar: nexus_types::SecretSidecarSummary {
+                            cred_id: sc.cred_id,
+                            provider_scope: sc.label,
+                            created_by: format!("VerifiedHumanSurface (pid:{peer_pid})"),
+                            updated_at_ms: sc.updated_at_ms,
+                            fingerprint_prefix: sc.fingerprint_prefix,
+                        },
+                    }),
+                    Err(err) => Ok(ServerResponse::Error {
+                        code: "ERR_VAULT_SEAL_SECRET".to_string(),
+                        message: err.to_string(),
+                    }),
+                }
+            }
+            ClientRequest::ListSecretSidecars => {
+                let vault = self.policy.vault();
+                match vault.list_credential_sidecars() {
+                    Ok(records) => Ok(ServerResponse::SecretSidecarList {
+                        sidecars: records
+                            .into_iter()
+                            .map(|sc| nexus_types::SecretSidecarSummary {
+                                cred_id: sc.cred_id,
+                                provider_scope: sc.label,
+                                created_by: "nexus-vault (NXV2 DEK envelope)".to_string(),
+                                updated_at_ms: sc.updated_at_ms,
+                                fingerprint_prefix: sc.fingerprint_prefix,
+                            })
+                            .collect(),
+                    }),
+                    Err(err) => Ok(ServerResponse::Error {
+                        code: "ERR_VAULT_LIST_SECRETS".to_string(),
                         message: err.to_string(),
                     }),
                 }
