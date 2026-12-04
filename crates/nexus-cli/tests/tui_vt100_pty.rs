@@ -64,7 +64,10 @@ fn full_width_layout_bilingual_ctrl_l_auto_theme_drawers_and_slash_commands() {
         assert!(welcome_txt.contains("◆ 欢迎使用 Nexus 终端工作台"));
         assert!(welcome_txt.contains("● 已连接 · UDS"));
         assert!(welcome_txt.contains("Auto · 中文"));
-        assert!(welcome_txt.contains("输入问题、/命令 或桌面操控指令"));
+        assert!(welcome_txt.contains("输入问题、@文件、/命令"));
+        for ch in ['┌', '┐', '└', '┘', '╭', '╮', '╰', '╯'] {
+            assert!(!welcome_txt.contains(ch), "box border `{ch}` leaked in welcome screen:\n{welcome_txt}");
+        }
         // Drawers MUST be closed by default (zero 5-box squeeze!)
         assert!(!welcome_txt.contains("变更 Diff ["));
         assert!(!welcome_txt.contains("终端 PTY ["));
@@ -367,12 +370,14 @@ async fn real_portable_pty_and_vt100_virtual_screen_drives_compiled_nexus_tui_bi
     });
 
     let mut parser = vt100::Parser::new(32, 116, 0);
+    let mut raw_pty_bytes: Vec<u8> = Vec::new();
 
     // 1. Wait for initial full-width TUI frame rendered on vt100 virtual screen
     let start = Instant::now();
     let mut initial_ready = false;
     while start.elapsed() < Duration::from_secs(4) {
         while let Ok(bytes) = chunk_rx.try_recv() {
+            raw_pty_bytes.extend_from_slice(&bytes);
             parser.process(&bytes);
         }
         let screen_txt = parser.screen().contents();
@@ -395,6 +400,7 @@ async fn real_portable_pty_and_vt100_virtual_screen_drives_compiled_nexus_tui_bi
     let mut en_seen = false;
     while t_lang.elapsed() < Duration::from_secs(2) {
         while let Ok(bytes) = chunk_rx.try_recv() {
+            raw_pty_bytes.extend_from_slice(&bytes);
             parser.process(&bytes);
         }
         if parser.screen().contents().contains("Connected · UDS") {
@@ -445,6 +451,7 @@ async fn real_portable_pty_and_vt100_virtual_screen_drives_compiled_nexus_tui_bi
     let mut modal_seen = false;
     while t_modal.elapsed() < Duration::from_secs(3) {
         while let Ok(bytes) = chunk_rx.try_recv() {
+            raw_pty_bytes.extend_from_slice(&bytes);
             parser.process(&bytes);
         }
         let txt = parser.screen().contents();
@@ -475,6 +482,7 @@ async fn real_portable_pty_and_vt100_virtual_screen_drives_compiled_nexus_tui_bi
     let mut banner_seen = false;
     while t_resolved.elapsed() < Duration::from_secs(3) {
         while let Ok(bytes) = chunk_rx.try_recv() {
+            raw_pty_bytes.extend_from_slice(&bytes);
             parser.process(&bytes);
         }
         let txt = parser.screen().contents();
@@ -510,4 +518,23 @@ async fn real_portable_pty_and_vt100_virtual_screen_drives_compiled_nexus_tui_bi
         .unwrap()
         .expect("wait PTY child");
     assert!(exit_status.success(), "PTY child exited cleanly: {exit_status:?}");
+    while let Ok(bytes) = chunk_rx.try_recv() {
+        raw_pty_bytes.extend_from_slice(&bytes);
+    }
+    let raw_lossy = String::from_utf8_lossy(&raw_pty_bytes);
+    // Default TUI MUST run inline on primary screen (NO EnterAlternateScreen `\x1b[?1049h`!)
+    assert!(
+        !raw_lossy.contains("\x1b[?1049h"),
+        "default primary-screen inline TUI must NEVER emit EnterAlternateScreen"
+    );
+    // Verify CSI 2026 Synchronized Output + Kitty Keyboard Protocol + OSC 133 markers
+    assert!(raw_lossy.contains("\x1b[?2026h"), "expected CSI 2026 sync begin");
+    assert!(raw_lossy.contains("\x1b[?2026l"), "expected CSI 2026 sync end");
+    assert!(raw_lossy.contains("\x1b[>7u"), "expected Kitty keyboard push \x1b[>7u");
+    assert!(raw_lossy.contains("\x1b[<u"), "expected Kitty keyboard pop \x1b[<u on exit");
+    assert!(raw_lossy.contains("\x1b]133;A\x07"), "expected OSC 133 prompt marker");
+    let final_screen = parser.screen().contents();
+    for ch in ['┌', '┐', '└', '┘'] {
+        assert!(!final_screen.contains(ch), "4-sided box corner `{ch}` leaked into PTY screen");
+    }
 }

@@ -1,22 +1,56 @@
-//! Pure thin-client TUI state projection driven exclusively by `nexus-protocol` events.
+//! Pure thin-client TUI state projection driven exclusively by `nexus-protocol` V2 events.
 
 use nexus_protocol::{SemanticEvent, SemanticEventPayload, ServerResponse};
 use nexus_types::{
-    ApprovalDecision, ApprovalId, ApprovalRequest, GraphNodeStatus, SessionId, SessionStatus,
-    SessionSummary,
+    ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactRecord, DiffBatchId, GraphNodeStatus,
+    ModelRole, PermissionMode, QuestionId, SessionId, SessionStatus, SessionSummary,
+    StagedDiffBatchSummary, SubAgentRunId, ToolCallStatus, ToolCallTrace, UserQuestionAnswer,
+    UserQuestionRequest,
 };
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use crate::transport::{
     ClientStreamItem, ConnectionStatus, PtyStreamEvent, TelemetrySnapshot, TokenDeltaEvent,
     TokenLane,
 };
+use super::autocomplete::{AutocompletePopup, compute_autocomplete, scan_workspace_files};
 use super::i18n::TuiLocale;
 use super::text_width::{next_grapheme_boundary, prev_grapheme_boundary};
-use super::theme::TuiThemeMode;
+use super::theme::{TuiPalette, TuiThemeMode};
+
+pub const BRAILLE_SPINNER_FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+pub fn next_permission_mode(mode: PermissionMode) -> PermissionMode {
+    match mode {
+        PermissionMode::Plan => PermissionMode::Ask,
+        PermissionMode::Ask => PermissionMode::AutoEdit,
+        PermissionMode::AutoEdit => PermissionMode::FullAccess,
+        PermissionMode::FullAccess => PermissionMode::Plan,
+    }
+}
+
+pub fn parse_permission_mode_str(raw: &str) -> Option<PermissionMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "plan" => Some(PermissionMode::Plan),
+        "ask" | "default" => Some(PermissionMode::Ask),
+        "auto_edit" | "autoedit" | "auto-edit" => Some(PermissionMode::AutoEdit),
+        "full_access" | "fullaccess" | "full-access" | "full" => Some(PermissionMode::FullAccess),
+        _ => None,
+    }
+}
+
+pub const fn permission_mode_to_config_str(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Plan => "plan",
+        PermissionMode::Ask => "ask",
+        PermissionMode::AutoEdit => "auto_edit",
+        PermissionMode::FullAccess => "full_access",
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneFocus {
@@ -66,6 +100,24 @@ impl SemanticMilestone {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphStepItem {
+    pub node: String,
+    pub status: GraphNodeStatus,
+    pub attempt: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubAgentCardData {
+    pub run_id: SubAgentRunId,
+    pub role: ModelRole,
+    pub objective: String,
+    pub finished: bool,
+    pub succeeded: bool,
+    pub summary: String,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum TranscriptEntry {
     Milestone(String),
     SemanticMilestone(SemanticMilestone),
@@ -78,11 +130,231 @@ pub enum TranscriptEntry {
         text: String,
         streaming: bool,
     },
+    ToolCall(ToolCallTrace),
+    StagedDiffBatch(StagedDiffBatchSummary),
+    GraphProgress {
+        steps: Vec<GraphStepItem>,
+        detail: Option<String>,
+    },
+    SubAgentCard(SubAgentCardData),
+    ArtifactPill(ArtifactRecord),
+    UserQuestionTrace {
+        question_id: QuestionId,
+        title: String,
+        answered_summary: Option<String>,
+    },
+    PermissionModeNotice {
+        mode: PermissionMode,
+        changed_by: String,
+    },
     ApprovalResolutionNotice {
         approval_id: ApprovalId,
         message: String,
         tone: ToastTone,
     },
+}
+
+impl TranscriptEntry {
+    /// Returns true once this transcript entry is completely finalized and safe to stream
+    /// into primary-screen terminal scrollback above `Viewport::Inline`.
+    pub fn is_finalized_for_scrollback(&self) -> bool {
+        match self {
+            Self::Milestone(_)
+            | Self::SemanticMilestone(_)
+            | Self::UserPrompt(_)
+            | Self::StagedDiffBatch(_)
+            | Self::ArtifactPill(_)
+            | Self::PermissionModeNotice { .. }
+            | Self::ApprovalResolutionNotice { .. } => true,
+            Self::Reasoning { streaming, .. } | Self::Assistant { streaming, .. } => !*streaming,
+            Self::ToolCall(trace) => !matches!(
+                trace.status,
+                ToolCallStatus::Pending | ToolCallStatus::Running
+            ),
+            Self::GraphProgress { steps, .. } => steps
+                .iter()
+                .all(|s| !matches!(s.status, GraphNodeStatus::Pending | GraphNodeStatus::Running)),
+            Self::SubAgentCard(sub) => sub.finished,
+            Self::UserQuestionTrace {
+                answered_summary, ..
+            } => answered_summary.is_some(),
+        }
+    }
+}
+
+/// Interactive per-question cursor & selection state inside an `AskUserQuestion` card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionTabDraft {
+    pub cursor: usize,
+    pub selected: BTreeSet<usize>,
+    pub freeform_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveQuestionCard {
+    pub request: UserQuestionRequest,
+    pub active_tab: usize,
+    pub drafts: Vec<QuestionTabDraft>,
+}
+
+impl ActiveQuestionCard {
+    pub fn new(request: UserQuestionRequest) -> Self {
+        let count = request.questions.len().max(1);
+        let drafts = (0..count)
+            .map(|_| QuestionTabDraft {
+                cursor: 0,
+                selected: BTreeSet::new(),
+                freeform_text: String::new(),
+            })
+            .collect();
+        Self {
+            request,
+            active_tab: 0,
+            drafts,
+        }
+    }
+
+    /// Total selectable rows on the active tab: `options.len()` + 1 (`Other...` freeform row).
+    pub fn option_row_count(&self) -> usize {
+        self.request
+            .questions
+            .get(self.active_tab)
+            .map(|q| q.options.len() + 1)
+            .unwrap_or(1)
+    }
+
+    pub fn is_on_other_row(&self) -> bool {
+        let Some(q) = self.request.questions.get(self.active_tab) else {
+            return true;
+        };
+        let Some(d) = self.drafts.get(self.active_tab) else {
+            return false;
+        };
+        d.cursor >= q.options.len()
+    }
+
+    pub fn move_up(&mut self) {
+        let total = self.option_row_count();
+        if let Some(d) = self.drafts.get_mut(self.active_tab) {
+            d.cursor = if d.cursor == 0 {
+                total.saturating_sub(1)
+            } else {
+                d.cursor - 1
+            };
+        }
+    }
+
+    pub fn move_down(&mut self) {
+        let total = self.option_row_count();
+        if let Some(d) = self.drafts.get_mut(self.active_tab) {
+            d.cursor = (d.cursor + 1) % total.max(1);
+        }
+    }
+
+    pub fn next_tab(&mut self) {
+        let len = self.request.questions.len();
+        if len > 1 {
+            self.active_tab = (self.active_tab + 1) % len;
+        }
+    }
+
+    pub fn prev_tab(&mut self) {
+        let len = self.request.questions.len();
+        if len > 1 {
+            self.active_tab = if self.active_tab == 0 {
+                len - 1
+            } else {
+                self.active_tab - 1
+            };
+        }
+    }
+
+    pub fn toggle_current(&mut self) {
+        let Some(q) = self.request.questions.get(self.active_tab) else {
+            return;
+        };
+        let opt_len = q.options.len();
+        let multi = q.multi_select;
+        if let Some(d) = self.drafts.get_mut(self.active_tab)
+            && d.cursor < opt_len
+        {
+            if multi {
+                if !d.selected.remove(&d.cursor) {
+                    d.selected.insert(d.cursor);
+                }
+            } else {
+                d.selected.clear();
+                d.selected.insert(d.cursor);
+            }
+        }
+    }
+
+    pub fn push_freeform_char(&mut self, c: char) {
+        let Some(q) = self.request.questions.get(self.active_tab) else {
+            return;
+        };
+        let other_idx = q.options.len();
+        if let Some(d) = self.drafts.get_mut(self.active_tab) {
+            d.cursor = other_idx;
+            d.freeform_text.push(c);
+        }
+    }
+
+    pub fn backspace_freeform(&mut self) {
+        if let Some(d) = self.drafts.get_mut(self.active_tab)
+            && !d.freeform_text.is_empty()
+        {
+            let prev = prev_grapheme_boundary(&d.freeform_text, d.freeform_text.len());
+            d.freeform_text.truncate(prev);
+        }
+    }
+
+    /// Confirms the current tab: advances to next tab if multiple tabs remain, otherwise returns
+    /// the finalized `Vec<UserQuestionAnswer>` payload ready for `ClientRequest::AnswerUserQuestion`.
+    pub fn confirm_or_advance(&mut self) -> Option<Vec<UserQuestionAnswer>> {
+        if let (Some(q), Some(d)) = (
+            self.request.questions.get(self.active_tab),
+            self.drafts.get_mut(self.active_tab),
+        ) && !q.multi_select
+            && d.cursor < q.options.len()
+            && d.selected.is_empty()
+        {
+            d.selected.insert(d.cursor);
+        }
+
+        if self.active_tab + 1 < self.request.questions.len() {
+            self.active_tab += 1;
+            return None;
+        }
+
+        let mut answers = Vec::with_capacity(self.request.questions.len());
+        for (idx, q) in self.request.questions.iter().enumerate() {
+            let draft = self.drafts.get(idx);
+            let mut labels = Vec::new();
+            let mut freeform = None;
+            if let Some(d) = draft {
+                for &sel_idx in &d.selected {
+                    if let Some(opt) = q.options.get(sel_idx) {
+                        labels.push(opt.label.clone());
+                    }
+                }
+                let trimmed_free = d.freeform_text.trim();
+                if !trimmed_free.is_empty() {
+                    freeform = Some(trimmed_free.to_string());
+                } else if labels.is_empty()
+                    && let Some(opt) = q.options.get(d.cursor)
+                {
+                    labels.push(opt.label.clone());
+                }
+            }
+            answers.push(UserQuestionAnswer {
+                question_item_id: q.id.clone(),
+                selected_labels: labels,
+                freeform_text: freeform,
+            });
+        }
+        Some(answers)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,8 +367,11 @@ pub struct ToastBanner {
 
 pub struct SessionViewProjection {
     pub messages: Vec<TranscriptEntry>,
+    pub flushed_scrollback_count: usize,
     pub reasoning_collapsed: bool,
+    pub permission_mode: PermissionMode,
     pub diff_preview: String,
+    pub latest_diff_batch_id: Option<DiffBatchId>,
     pub diff_scroll: u16,
     pub transcript_scroll: u16,
     pub max_diff_scroll: Cell<u16>,
@@ -106,14 +381,18 @@ pub struct SessionViewProjection {
     pub telemetry: TelemetrySnapshot,
     pub seen_ledger_seqs: BTreeSet<u64>,
     pub pending_approvals: BTreeMap<ApprovalId, ApprovalRequest>,
+    pub pending_questions: BTreeMap<QuestionId, UserQuestionRequest>,
 }
 
 impl SessionViewProjection {
     pub fn with_pty_size(rows: u16, cols: u16) -> Self {
         Self {
             messages: Vec::new(),
+            flushed_scrollback_count: 0,
             reasoning_collapsed: false,
+            permission_mode: PermissionMode::Ask,
             diff_preview: String::new(),
+            latest_diff_batch_id: None,
             diff_scroll: 0,
             transcript_scroll: 0,
             max_diff_scroll: Cell::new(0),
@@ -123,6 +402,7 @@ impl SessionViewProjection {
             telemetry: TelemetrySnapshot::default(),
             seen_ledger_seqs: BTreeSet::new(),
             pending_approvals: BTreeMap::new(),
+            pending_questions: BTreeMap::new(),
         }
     }
 
@@ -133,6 +413,12 @@ impl SessionViewProjection {
                 TranscriptEntry::UserPrompt(_)
                     | TranscriptEntry::Reasoning { .. }
                     | TranscriptEntry::Assistant { .. }
+                    | TranscriptEntry::ToolCall(_)
+                    | TranscriptEntry::StagedDiffBatch(_)
+                    | TranscriptEntry::GraphProgress { .. }
+                    | TranscriptEntry::SubAgentCard(_)
+                    | TranscriptEntry::ArtifactPill(_)
+                    | TranscriptEntry::UserQuestionTrace { .. }
             )
         })
     }
@@ -148,9 +434,18 @@ pub struct TuiState {
     pub connection: ConnectionStatus,
     pub locale: TuiLocale,
     pub theme_mode: TuiThemeMode,
+    pub custom_theme: Option<(String, TuiPalette)>,
+    pub permission_mode: PermissionMode,
     pub config_revision: u64,
     pub model_slot: String,
     pub rwi_active: bool,
+    pub workspace_root: PathBuf,
+    pub workspace_display: String,
+    pub git_branch_fallback: Option<String>,
+    pub workspace_files: Vec<String>,
+    pub autocomplete_idx: usize,
+    pub autocomplete_dismissed_query: Option<String>,
+    pub spinner_tick: usize,
     pub sessions: Vec<SessionSummary>,
     pub views: BTreeMap<SessionId, SessionViewProjection>,
     pub active_session_id: Option<SessionId>,
@@ -163,6 +458,7 @@ pub struct TuiState {
     pub last_opened_drawer: DrawerSlot,
     pub focus: PaneFocus,
     pub active_approval: Option<ApprovalRequest>,
+    pub active_question: Option<ActiveQuestionCard>,
     pub modal_diff_scroll: u16,
     pub max_modal_diff_scroll: Cell<u16>,
     pub modal_guard_ticks: u8,
@@ -171,6 +467,8 @@ pub struct TuiState {
     pub toast: Option<ToastBanner>,
     pub input: String,
     pub input_cursor: usize,
+    pub next_paste_id: usize,
+    pub collapsed_pastes: Vec<(String, String)>,
     pub should_quit: bool,
     pty_dims: (u16, u16),
     resolved_decisions: BTreeMap<ApprovalId, (ApprovalDecision, String)>,
@@ -180,13 +478,25 @@ pub struct TuiState {
 
 impl Default for TuiState {
     fn default() -> Self {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let ws_display = shorten_home_path(&cwd);
+        let git_branch = detect_git_head_branch(&cwd);
         Self {
             connection: ConnectionStatus::Connecting,
             locale: TuiLocale::ZhCn,
             theme_mode: TuiThemeMode::Auto,
+            custom_theme: None,
+            permission_mode: PermissionMode::Ask,
             config_revision: 1,
             model_slot: "auto/deepseek-v4-pro".to_string(),
             rwi_active: false,
+            workspace_root: cwd,
+            workspace_display: ws_display,
+            git_branch_fallback: git_branch,
+            workspace_files: Vec::new(),
+            autocomplete_idx: 0,
+            autocomplete_dismissed_query: None,
+            spinner_tick: 0,
             sessions: Vec::new(),
             views: BTreeMap::new(),
             active_session_id: None,
@@ -199,6 +509,7 @@ impl Default for TuiState {
             last_opened_drawer: DrawerSlot::Diff,
             focus: PaneFocus::Input,
             active_approval: None,
+            active_question: None,
             modal_diff_scroll: 0,
             max_modal_diff_scroll: Cell::new(0),
             modal_guard_ticks: 0,
@@ -207,6 +518,8 @@ impl Default for TuiState {
             toast: None,
             input: String::new(),
             input_cursor: 0,
+            next_paste_id: 1,
+            collapsed_pastes: Vec::new(),
             should_quit: false,
             pty_dims: (16, 72),
             resolved_decisions: BTreeMap::new(),
@@ -219,6 +532,97 @@ impl Default for TuiState {
 impl TuiState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_workspace_root(&mut self, path: impl Into<PathBuf>) {
+        let root = path.into();
+        self.workspace_display = shorten_home_path(&root);
+        self.git_branch_fallback = detect_git_head_branch(&root);
+        self.workspace_files = scan_workspace_files(&root, 4_000);
+        self.workspace_root = root;
+    }
+
+    pub fn ensure_workspace_files_loaded(&mut self) {
+        if self.workspace_files.is_empty() {
+            self.workspace_files = scan_workspace_files(&self.workspace_root, 4_000);
+        }
+    }
+
+    pub fn active_palette(&self) -> TuiPalette {
+        let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+        if no_color {
+            return TuiPalette::from_theme(self.theme_mode, true);
+        }
+        if self.theme_mode == TuiThemeMode::Custom
+            && let Some((_, pal)) = &self.custom_theme
+        {
+            return *pal;
+        }
+        TuiPalette::from_theme(self.theme_mode, false)
+    }
+
+    pub fn active_theme_status_tag(&self) -> &str {
+        if self.theme_mode == TuiThemeMode::Custom
+            && let Some((name, _)) = &self.custom_theme
+        {
+            return name.as_str();
+        }
+        self.theme_mode.status_tag()
+    }
+
+    pub fn spinner_glyph(&self) -> char {
+        BRAILLE_SPINNER_FRAMES[self.spinner_tick % BRAILLE_SPINNER_FRAMES.len()]
+    }
+
+    pub fn cycle_permission_mode(&mut self) -> PermissionMode {
+        let next = next_permission_mode(self.permission_mode);
+        self.set_permission_mode_local(next);
+        next
+    }
+
+    pub fn set_permission_mode_local(&mut self, mode: PermissionMode) {
+        self.permission_mode = mode;
+        if let Some(view) = self.active_view_mut() {
+            view.permission_mode = mode;
+        }
+    }
+
+    pub fn current_autocomplete(&self) -> Option<AutocompletePopup> {
+        if self.focus != PaneFocus::Input
+            || self.active_approval.is_some()
+            || self.active_question.is_some()
+            || self.show_session_modal
+            || self.show_help
+        {
+            return None;
+        }
+        let pop = compute_autocomplete(
+            &self.input,
+            self.input_cursor,
+            &self.workspace_files,
+            self.locale,
+        )?;
+        if self.autocomplete_dismissed_query.as_deref() == Some(pop.query.as_str()) {
+            return None;
+        }
+        Some(pop)
+    }
+
+    pub fn accept_autocomplete_selection(&mut self) -> Option<(String, bool)> {
+        let pop = self.current_autocomplete()?;
+        if pop.items.is_empty() {
+            return None;
+        }
+        let idx = self.autocomplete_idx.min(pop.items.len() - 1);
+        let chosen = &pop.items[idx];
+        let replacement = chosen.replacement.clone();
+        let execute_now = chosen.execute_on_enter;
+        let range = pop.replace_range;
+        self.input.replace_range(range.clone(), &replacement);
+        self.input_cursor = range.start + replacement.len();
+        self.autocomplete_idx = 0;
+        self.autocomplete_dismissed_query = None;
+        Some((replacement, execute_now))
     }
 
     pub fn set_toast(&mut self, message: impl Into<String>, tone: ToastTone) {
@@ -344,6 +748,7 @@ impl TuiState {
     pub fn clear_active_transcript(&mut self) {
         if let Some(v) = self.active_view_mut() {
             v.messages.clear();
+            v.flushed_scrollback_count = 0;
             v.transcript_scroll = 0;
             v.max_transcript_scroll.set(0);
         }
@@ -458,9 +863,14 @@ impl TuiState {
             self.sessions.push(summary.clone());
         }
         let (r, c) = self.pty_dims;
+        let default_mode = self.permission_mode;
         self.views
             .entry(summary.session_id.clone())
-            .or_insert_with(|| SessionViewProjection::with_pty_size(r, c));
+            .or_insert_with(|| {
+                let mut v = SessionViewProjection::with_pty_size(r, c);
+                v.permission_mode = default_mode;
+                v
+            });
         if self.active_session_id.is_none() {
             self.active_session_id = Some(summary.session_id);
         }
@@ -477,6 +887,19 @@ impl TuiState {
                 let sid = summary.session_id.clone();
                 self.upsert_session_summary(summary);
                 self.switch_active_session(sid);
+            }
+            ServerResponse::SessionForked { summary, meta } => {
+                let sid = summary.session_id.clone();
+                self.upsert_session_summary(summary);
+                if let Some(v) = self.views.get_mut(&sid) {
+                    v.permission_mode = meta.permission_mode;
+                }
+                self.switch_active_session(sid);
+                let msg = match self.locale {
+                    TuiLocale::ZhCn => "✓ 已分叉并切换至新会话".to_string(),
+                    TuiLocale::EnUs => "✓ Forked and attached to new session".to_string(),
+                };
+                self.set_toast(msg, ToastTone::Positive);
             }
             ServerResponse::Attached {
                 summary,
@@ -515,12 +938,28 @@ impl TuiState {
                                 self.locale = loc;
                             }
                         }
-                        "ui.theme" => {
+                        "ui.theme" | "ui.theme_preset" => {
                             if let Some(tm) = TuiThemeMode::from_config_str(s) {
-                                self.theme_mode = tm;
+                                // Only let `ui.theme = "dark"` override when not already on a specific dark preset
+                                if key == "ui.theme_preset"
+                                    || tm == TuiThemeMode::Auto
+                                    || tm == TuiThemeMode::Light
+                                    || self.theme_mode == TuiThemeMode::Auto
+                                    || self.theme_mode == TuiThemeMode::Light
+                                {
+                                    self.theme_mode = tm;
+                                    self.custom_theme = None;
+                                }
                             }
                         }
-                        "routing.session_primary" | "routing.role.session_primary" if !s.trim().is_empty() => {
+                        "permissions.default_mode" => {
+                            if let Some(pm) = parse_permission_mode_str(s) {
+                                self.set_permission_mode_local(pm);
+                            }
+                        }
+                        "routing.session_primary" | "routing.role.session_primary"
+                            if !s.trim().is_empty() =>
+                        {
                             self.model_slot = s.trim().to_string();
                         }
                         _ => {}
@@ -529,6 +968,135 @@ impl TuiState {
             }
             ServerResponse::ComputerUseStatusReport { status } => {
                 self.rwi_active = status.rwi_agent_running || !status.active_leases.is_empty();
+            }
+            ServerResponse::DiffBatchRolledBack {
+                batch_id,
+                restored_files,
+            } => {
+                let text = match self.locale {
+                    TuiLocale::ZhCn => format!(
+                        "✓ 已回滚补丁批次 {batch_id}（恢复 {} 个文件）",
+                        restored_files.len()
+                    ),
+                    TuiLocale::EnUs => format!(
+                        "✓ Rolled back diff batch {batch_id} ({} files restored)",
+                        restored_files.len()
+                    ),
+                };
+                self.set_toast(text.clone(), ToastTone::Positive);
+                if let Some(v) = self.active_view_mut() {
+                    v.messages.push(TranscriptEntry::Milestone(text));
+                }
+            }
+            ServerResponse::ProviderHealthReport {
+                entries,
+                total_cost_usd,
+            } => {
+                let summary = if entries.is_empty() {
+                    match self.locale {
+                        TuiLocale::ZhCn => {
+                            format!("Provider 健康状态：当前槽位 `{}` 就绪 · 累计 ${total_cost_usd:.4}", self.model_slot)
+                        }
+                        TuiLocale::EnUs => {
+                            format!("Provider health: active slot `{}` healthy · total ${total_cost_usd:.4}", self.model_slot)
+                        }
+                    }
+                } else {
+                    let parts: Vec<String> = entries
+                        .iter()
+                        .map(|e| {
+                            let st = if e.healthy && !e.in_cooldown { "✓" } else { "⚠" };
+                            format!("{st} {} ({} req)", e.model_id, e.total_requests)
+                        })
+                        .collect();
+                    format!("Provider Health (${total_cost_usd:.4}): {}", parts.join(" · "))
+                };
+                if let Some(v) = self.active_view_mut() {
+                    v.messages.push(TranscriptEntry::Milestone(summary));
+                }
+            }
+            ServerResponse::RagQueryResults { hits, provider } => {
+                let msg = if hits.is_empty() {
+                    match self.locale {
+                        TuiLocale::ZhCn => format!("RAG 检索 [{provider}]：未命中匹配切片"),
+                        TuiLocale::EnUs => format!("RAG search [{provider}]: 0 matching chunks"),
+                    }
+                } else {
+                    let mut md = format!("### RAG Results ({provider})\n\n");
+                    for h in hits.iter().take(5) {
+                        md.push_str(&format!(
+                            "- **{}** (score `{:.2}`): {}\n",
+                            h.source_path,
+                            h.score,
+                            h.snippet.replace('\n', " ")
+                        ));
+                    }
+                    md
+                };
+                if let Some(v) = self.active_view_mut() {
+                    v.messages.push(TranscriptEntry::Assistant {
+                        text: msg,
+                        streaming: false,
+                    });
+                }
+            }
+            ServerResponse::WebSearchResults { results, provider } => {
+                let msg = if results.is_empty() {
+                    match self.locale {
+                        TuiLocale::ZhCn => format!("联网检索 [{provider}]：暂无结果"),
+                        TuiLocale::EnUs => format!("Web search [{provider}]: no results"),
+                    }
+                } else {
+                    let mut md = format!("### Web Search ({provider})\n\n");
+                    for r in results.iter().take(5) {
+                        md.push_str(&format!(
+                            "- [{}]({}) — {}\n",
+                            r.title,
+                            r.url,
+                            r.snippet.replace('\n', " ")
+                        ));
+                    }
+                    md
+                };
+                if let Some(v) = self.active_view_mut() {
+                    v.messages.push(TranscriptEntry::Assistant {
+                        text: msg,
+                        streaming: false,
+                    });
+                }
+            }
+            ServerResponse::ArtifactList { artifacts } => {
+                let loc = self.locale;
+                if let Some(v) = self.active_view_mut() {
+                    if artifacts.is_empty() {
+                        let empty = match loc {
+                            TuiLocale::ZhCn => "当前会话暂无已发布 Artifact".to_string(),
+                            TuiLocale::EnUs => "No published artifacts in current session".to_string(),
+                        };
+                        v.messages.push(TranscriptEntry::Milestone(empty));
+                    } else {
+                        for a in artifacts {
+                            v.messages.push(TranscriptEntry::ArtifactPill(a));
+                        }
+                    }
+                }
+            }
+            ServerResponse::PermissionRuleList { rules } => {
+                let msg = if rules.is_empty() {
+                    match self.locale {
+                        TuiLocale::ZhCn => "权限规则表：当前无自定义持久化规则（使用会话模式默认策略）".to_string(),
+                        TuiLocale::EnUs => "Permission rules: 0 custom rules configured".to_string(),
+                    }
+                } else {
+                    let items: Vec<String> = rules
+                        .iter()
+                        .map(|r| format!("{} -> {:?} ({})", r.tool_pattern, r.decision, r.scope))
+                        .collect();
+                    format!("Permission rules: {}", items.join(" · "))
+                };
+                if let Some(v) = self.active_view_mut() {
+                    v.messages.push(TranscriptEntry::Milestone(msg));
+                }
             }
             ServerResponse::AlreadyResolvedIdempotent {
                 current_state_rev,
@@ -574,8 +1142,6 @@ impl TuiState {
                         self.active_approval = Some(next_req);
                     }
 
-                    // UIOS Invariant #5 (Strict Zero-Frame No-False-Success):
-                    // Never claim `✓ Approved` before `ApprovalResolved` confirms the decision!
                     if let Some((known_decision, known_by)) =
                         self.resolved_decisions.get(&target_aid).cloned()
                     {
@@ -689,6 +1255,7 @@ impl TuiState {
 
         let is_active_session = self.active_session_id.as_ref() == Some(&sid);
         let (r, c) = self.pty_dims;
+        let locale = self.locale;
         let view = self
             .views
             .entry(sid.clone())
@@ -711,6 +1278,7 @@ impl TuiState {
                     summary.status = SessionStatus::Running;
                 }
                 view.telemetry.node_status = GraphNodeStatus::Running;
+                view.telemetry.metrics.input_tokens += (prompt.len().max(1) as u64).div_ceil(4);
                 view.messages.push(TranscriptEntry::UserPrompt(prompt));
             }
             SemanticEventPayload::ApprovalPending { mut request } => {
@@ -842,15 +1410,240 @@ impl TuiState {
                     SemanticMilestone::TurnCompleted { summary },
                 ));
             }
-            SemanticEventPayload::ToolCallObserved { .. }
-            | SemanticEventPayload::UserQuestionPending { .. }
-            | SemanticEventPayload::UserQuestionAnswered { .. }
-            | SemanticEventPayload::GraphNodeTransition { .. }
-            | SemanticEventPayload::SubAgentSpawned { .. }
-            | SemanticEventPayload::SubAgentCompleted { .. }
-            | SemanticEventPayload::StagedDiffBatch { .. }
-            | SemanticEventPayload::ArtifactPublished { .. }
-            | SemanticEventPayload::PermissionModeChanged { .. } => {}
+            SemanticEventPayload::ToolCallObserved { trace } => {
+                // Close any active streaming prose before inserting a new tool card,
+                // or update an existing tool card matching `call_id` in-place!
+                let mut updated_in_place = false;
+                for (idx, entry) in view.messages.iter_mut().enumerate().rev() {
+                    if idx < view.flushed_scrollback_count {
+                        break;
+                    }
+                    if let TranscriptEntry::ToolCall(existing) = entry
+                        && existing.call_id == trace.call_id
+                    {
+                        *existing = trace.clone();
+                        updated_in_place = true;
+                        break;
+                    }
+                }
+                if !updated_in_place {
+                    for m in view.messages.iter_mut().rev().take(2) {
+                        if let TranscriptEntry::Reasoning { streaming, .. }
+                        | TranscriptEntry::Assistant { streaming, .. } = m
+                        {
+                            *streaming = false;
+                        }
+                    }
+                    view.messages.push(TranscriptEntry::ToolCall(trace));
+                }
+            }
+            SemanticEventPayload::UserQuestionPending { request } => {
+                let qid = request.question_id.clone();
+                let title = request.title.clone();
+                view.pending_questions.insert(qid.clone(), request.clone());
+                view.messages.push(TranscriptEntry::UserQuestionTrace {
+                    question_id: qid,
+                    title,
+                    answered_summary: None,
+                });
+                if is_active_session && self.active_question.is_none() {
+                    self.active_question = Some(ActiveQuestionCard::new(request));
+                }
+            }
+            SemanticEventPayload::UserQuestionAnswered {
+                question_id,
+                answers,
+                ..
+            } => {
+                view.pending_questions.remove(&question_id);
+                let summary_str = summarize_question_answers(&answers);
+                for entry in view.messages.iter_mut().rev() {
+                    if let TranscriptEntry::UserQuestionTrace {
+                        question_id: qid,
+                        answered_summary,
+                        ..
+                    } = entry
+                        && *qid == question_id
+                    {
+                        *answered_summary = Some(summary_str.clone());
+                        break;
+                    }
+                }
+                if self
+                    .active_question
+                    .as_ref()
+                    .is_some_and(|q| q.request.question_id == question_id)
+                {
+                    self.active_question = None;
+                }
+                if self.active_question.is_none()
+                    && is_active_session
+                    && let Some(next_q) = view.pending_questions.values().next().cloned()
+                {
+                    self.active_question = Some(ActiveQuestionCard::new(next_q));
+                }
+            }
+            SemanticEventPayload::GraphNodeTransition {
+                node,
+                status,
+                attempt,
+                detail,
+            } => {
+                view.telemetry.node_status = status;
+                view.telemetry.current_node = node.clone();
+                let mut merged = false;
+                for (idx, entry) in view.messages.iter_mut().enumerate().rev() {
+                    if idx < view.flushed_scrollback_count {
+                        break;
+                    }
+                    if matches!(entry, TranscriptEntry::UserPrompt(_)) {
+                        break;
+                    }
+                    if let TranscriptEntry::GraphProgress {
+                        steps,
+                        detail: existing_detail,
+                    } = entry
+                    {
+                        if let Some(step) = steps.iter_mut().find(|s| s.node == node) {
+                            step.status = status;
+                            step.attempt = attempt;
+                        } else {
+                            steps.push(GraphStepItem {
+                                node: node.clone(),
+                                status,
+                                attempt,
+                            });
+                        }
+                        if detail.is_some() {
+                            *existing_detail = detail.clone();
+                        }
+                        merged = true;
+                        break;
+                    }
+                }
+                if !merged {
+                    view.messages.push(TranscriptEntry::GraphProgress {
+                        steps: vec![GraphStepItem {
+                            node,
+                            status,
+                            attempt,
+                        }],
+                        detail,
+                    });
+                }
+            }
+            SemanticEventPayload::SubAgentSpawned {
+                run_id,
+                role,
+                objective,
+            } => {
+                view.messages
+                    .push(TranscriptEntry::SubAgentCard(SubAgentCardData {
+                        run_id,
+                        role,
+                        objective,
+                        finished: false,
+                        succeeded: false,
+                        summary: String::new(),
+                        duration_ms: 0,
+                    }));
+            }
+            SemanticEventPayload::SubAgentCompleted {
+                run_id,
+                succeeded,
+                summary,
+                duration_ms,
+            } => {
+                let mut updated = false;
+                for (idx, entry) in view.messages.iter_mut().enumerate().rev() {
+                    if idx < view.flushed_scrollback_count {
+                        break;
+                    }
+                    if let TranscriptEntry::SubAgentCard(card) = entry
+                        && card.run_id == run_id
+                    {
+                        card.finished = true;
+                        card.succeeded = succeeded;
+                        card.summary = summary.clone();
+                        card.duration_ms = duration_ms;
+                        updated = true;
+                        break;
+                    }
+                }
+                if !updated {
+                    view.messages
+                        .push(TranscriptEntry::SubAgentCard(SubAgentCardData {
+                            run_id,
+                            role: ModelRole::SubagentExplore,
+                            objective: summary.clone(),
+                            finished: true,
+                            succeeded,
+                            summary,
+                            duration_ms,
+                        }));
+                }
+            }
+            SemanticEventPayload::StagedDiffBatch { batch } => {
+                view.latest_diff_batch_id = Some(batch.batch_id.clone());
+                let combined_diff = batch
+                    .files
+                    .iter()
+                    .map(|f| f.unified_diff.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !combined_diff.trim().is_empty() {
+                    view.diff_preview = combined_diff;
+                }
+                view.messages.push(TranscriptEntry::StagedDiffBatch(batch));
+            }
+            SemanticEventPayload::ArtifactPublished { artifact } => {
+                view.messages.push(TranscriptEntry::ArtifactPill(artifact));
+            }
+            SemanticEventPayload::PermissionModeChanged { mode, changed_by } => {
+                view.permission_mode = mode;
+                view.messages.push(TranscriptEntry::PermissionModeNotice {
+                    mode,
+                    changed_by,
+                });
+                if is_active_session {
+                    self.permission_mode = mode;
+                    if !is_replay {
+                        self.set_toast(locale.toast_mode_switched(mode), ToastTone::Neutral);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Collapses a pending `ActiveQuestionCard` optimistically on user submit so UI feedback is instant.
+    pub fn record_local_question_submission(
+        &mut self,
+        session_id: &SessionId,
+        question_id: &QuestionId,
+        answers: &[UserQuestionAnswer],
+    ) {
+        let summary_str = summarize_question_answers(answers);
+        if let Some(view) = self.views.get_mut(session_id) {
+            view.pending_questions.remove(question_id);
+            for entry in view.messages.iter_mut().rev() {
+                if let TranscriptEntry::UserQuestionTrace {
+                    question_id: qid,
+                    answered_summary,
+                    ..
+                } = entry
+                    && qid == question_id
+                {
+                    *answered_summary = Some(summary_str.clone());
+                    break;
+                }
+            }
+        }
+        if self
+            .active_question
+            .as_ref()
+            .is_some_and(|q| &q.request.question_id == question_id)
+        {
+            self.active_question = None;
         }
     }
 
@@ -957,16 +1750,46 @@ impl TuiState {
         self.active_session_id = Some(sid.clone());
         self.modal_diff_scroll = 0;
         self.max_modal_diff_scroll.set(0);
-        self.active_approval = self
-            .views
-            .get(&sid)
-            .and_then(|v| v.pending_approvals.values().next().cloned());
+        if let Some(view) = self.views.get(&sid) {
+            self.permission_mode = view.permission_mode;
+            self.active_approval = view.pending_approvals.values().next().cloned();
+            self.active_question = view
+                .pending_questions
+                .values()
+                .next()
+                .cloned()
+                .map(ActiveQuestionCard::new);
+        } else {
+            self.active_approval = None;
+            self.active_question = None;
+        }
     }
 
     pub fn insert_input_str(&mut self, s: &str) {
+        if s.contains('@') || s.starts_with('/') {
+            self.ensure_workspace_files_loaded();
+        }
         let idx = self.input_cursor.min(self.input.len());
         self.input.insert_str(idx, s);
         self.input_cursor = idx + s.len();
+        self.autocomplete_idx = 0;
+        self.autocomplete_dismissed_query = None;
+    }
+
+    /// Handles bracketed paste: pastes exceeding 6 lines collapse into `[paste #1 +N lines]`
+    /// token pills in the composer while expanding to the full text upon `Enter` submission!
+    pub fn insert_pasted_text(&mut self, raw_paste: &str) {
+        let normalized = raw_paste.replace("\r\n", "\n").replace('\r', "\n");
+        let line_count = normalized.split('\n').count();
+        if line_count > 6 {
+            let pid = self.next_paste_id;
+            self.next_paste_id += 1;
+            let pill = format!("[paste #{pid} +{line_count} lines]");
+            self.collapsed_pastes.push((pill.clone(), normalized));
+            self.insert_input_str(&pill);
+        } else {
+            self.insert_input_str(&normalized);
+        }
     }
 
     pub fn backspace_input(&mut self) {
@@ -976,6 +1799,8 @@ impl TuiState {
         let prev = prev_grapheme_boundary(&self.input, self.input_cursor);
         self.input.drain(prev..self.input_cursor);
         self.input_cursor = prev;
+        self.autocomplete_idx = 0;
+        self.autocomplete_dismissed_query = None;
     }
 
     pub fn delete_forward_input(&mut self) {
@@ -984,6 +1809,7 @@ impl TuiState {
         }
         let next = next_grapheme_boundary(&self.input, self.input_cursor);
         self.input.drain(self.input_cursor..next);
+        self.autocomplete_idx = 0;
     }
 
     pub fn clear_input_to_start(&mut self) {
@@ -992,6 +1818,7 @@ impl TuiState {
         }
         self.input.drain(..self.input_cursor);
         self.input_cursor = 0;
+        self.autocomplete_idx = 0;
     }
 
     pub fn delete_prev_word_input(&mut self) {
@@ -1011,6 +1838,7 @@ impl TuiState {
             self.input.drain(prev..self.input_cursor);
             self.input_cursor = prev;
         }
+        self.autocomplete_idx = 0;
     }
 
     pub fn move_cursor_left(&mut self) {
@@ -1040,9 +1868,15 @@ impl TuiState {
     }
 
     pub fn take_submitted_input(&mut self) -> Option<String> {
-        let trimmed = self.input.trim().to_string();
+        let mut expanded = self.input.clone();
+        for (pill, full_text) in self.collapsed_pastes.drain(..) {
+            expanded = expanded.replace(&pill, &full_text);
+        }
         self.input.clear();
         self.input_cursor = 0;
+        self.autocomplete_idx = 0;
+        self.autocomplete_dismissed_query = None;
+        let trimmed = expanded.trim().to_string();
         if trimmed.is_empty() {
             None
         } else {
@@ -1051,6 +1885,7 @@ impl TuiState {
     }
 
     pub fn tick(&mut self) {
+        self.spinner_tick = self.spinner_tick.wrapping_add(1);
         if self.modal_guard_ticks > 0 {
             self.modal_guard_ticks -= 1;
         }
@@ -1064,6 +1899,78 @@ impl TuiState {
                 t.ticks_remaining -= 1;
             }
         }
+    }
+}
+
+fn summarize_question_answers(answers: &[UserQuestionAnswer]) -> String {
+    let mut parts = Vec::new();
+    for ans in answers {
+        let mut vals = ans.selected_labels.clone();
+        if let Some(free) = &ans.freeform_text
+            && !free.trim().is_empty()
+        {
+            vals.push(free.trim().to_string());
+        }
+        if !vals.is_empty() {
+            parts.push(vals.join(", "));
+        }
+    }
+    if parts.is_empty() {
+        "OK".to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn shorten_home_path(path: &std::path::Path) -> String {
+    let raw = path.display().to_string();
+    if let Some(home) = std::env::var_os("HOME") {
+        let h = PathBuf::from(home).display().to_string();
+        if !h.is_empty() && raw.starts_with(&h) {
+            let suffix = &raw[h.len()..];
+            if suffix.is_empty() {
+                return "~".to_string();
+            }
+            return format!("~{suffix}");
+        }
+    }
+    raw
+}
+
+fn detect_git_head_branch(dir: &std::path::Path) -> Option<String> {
+    let mut cur = Some(dir);
+    while let Some(p) = cur {
+        let dot_git = p.join(".git");
+        if dot_git.is_dir() {
+            let head = std::fs::read_to_string(dot_git.join("HEAD")).ok()?;
+            return parse_git_head_content(&head);
+        } else if dot_git.is_file() {
+            // Git worktree `.git` file pointing to `gitdir: .../worktrees/<name>`
+            let ptr = std::fs::read_to_string(&dot_git).ok()?;
+            if let Some(gitdir) = ptr.trim().strip_prefix("gitdir:") {
+                let gd_path = PathBuf::from(gitdir.trim());
+                let resolved = if gd_path.is_absolute() {
+                    gd_path
+                } else {
+                    p.join(gd_path)
+                };
+                let head = std::fs::read_to_string(resolved.join("HEAD")).ok()?;
+                return parse_git_head_content(&head);
+            }
+        }
+        cur = p.parent();
+    }
+    None
+}
+
+fn parse_git_head_content(head: &str) -> Option<String> {
+    let trimmed = head.trim();
+    if let Some(rest) = trimmed.strip_prefix("ref: refs/heads/") {
+        Some(rest.trim().to_string())
+    } else if trimmed.len() >= 7 {
+        Some(trimmed[..7].to_string())
+    } else {
+        None
     }
 }
 

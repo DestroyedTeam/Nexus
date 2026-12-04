@@ -238,7 +238,7 @@ pub async fn execute_run(
                                 Some(ev.state_rev),
                                 Some(ev.ledger_seq),
                                 None,
-                                serde_json::to_value(&other).unwrap_or(serde_json::Value::Null),
+                                serde_json::to_value(other).unwrap_or(serde_json::Value::Null),
                             );
                         }
                     }

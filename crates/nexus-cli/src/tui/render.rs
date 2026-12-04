@@ -1,22 +1,28 @@
-//! Clean Claude-Code / Codex-style full-width Ratatui layout guided by UI Quality OS:
-//! - Row `0`: Quiet 1-line header (` NEXUS ` · connection · project/branch · optional `● RWI` · right-aligned priority toast)
-//! - Center: `100%` full-width calm conversation transcript + rounded bottom composer (`3..=6` rows),
-//!   plus optional on-demand Diff (`Ctrl+D`) / interactive PTY (`Ctrl+P`) split drawer (`58%/42%` wide or bottom sheet `<96` cols)
-//! - Row `H-1`: Calm 1-line status bar (active session + model slot + `Auto/Dark/Light · 中文/EN` + budgeted key hints)
-//! - Zero fake telemetry (`ReasonNode ⇄ ActNode`, `KV Cache Hit`, `Pool Quota` completely purged)
-//! - Strict `Auto` (`Color::Reset`), `Dark`, `Light`, and `NO_COLOR` parity
+//! `pi` / `omp` / Claude-Code-grade borderless inline Ratatui renderer:
+//! - ZERO 4-sided ASCII/Unicode box borders (`┌┐└┘╭╮╰╯╔╗╚╝`) anywhere in transcript, composer, or cards!
+//! - User turn: full-width TrueColor surface (`#262834` dark / `#eceef3` light) + `▎` accent bar + 1-row padding.
+//! - Assistant prose: completely borderless CommonMark/GFM Markdown + multi-language syntax-highlighted code blocks.
+//! - Structured inline cards for `ToolCallObserved` (`⏺` + `⎿` + braille spinner), `StagedDiffBatch` (intra-line diff),
+//!   `GraphNodeTransition` (`plan → fanout → edit → verify`), `SubAgent` tree (`├─ ◈` / `⎿ ◈`), and `ArtifactPublished`.
+//! - Interactive borderless `AskUserQuestion` card, L1 Approval card (`a/s/d`), `@file` & `/` autocomplete menu.
+//! - Hairline composer (`─` top & bottom rules ONLY, colored by active `PermissionMode`) + 2-line minimal footer strip.
 
-use nexus_types::{ApprovalRequest, SessionStatus};
+use nexus_types::{
+    ApprovalRequest, ArtifactKind, GraphNodeStatus, PermissionMode, SessionStatus, ToolCallStatus,
+};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::transport::ConnectionStatus;
+use super::autocomplete::AutocompletePopup;
 use super::diff_highlight::render_compact_diff_localized;
+use super::markdown::render_markdown_prose;
 use super::state::{
-    DrawerSlot, PaneFocus, SessionViewProjection, ToastTone, TranscriptEntry, TuiState,
+    ActiveQuestionCard, DrawerSlot, PaneFocus, SessionViewProjection, ToastTone, TranscriptEntry,
+    TuiState,
 };
 use super::text_width::{
     compute_input_viewport, compute_multiline_input_viewport, display_width, sanitize_single_line,
@@ -33,10 +39,16 @@ pub fn compute_pty_inner_size(root: Rect) -> (u16, u16) {
 /// Computes the exact inner `(rows, cols)` of the `Pty` drawer accounting for whether the Diff
 /// drawer is simultaneously open alongside PTY on wide terminals.
 pub fn compute_pty_inner_size_with_drawers(root: Rect, both_drawers_open: bool) -> (u16, u16) {
-    if root.width < 12 || root.height < 5 {
+    if root.width < 12 || root.height < 6 {
         return (2, 8);
     }
-    let body = Rect::new(root.x, root.y + 1, root.width, root.height.saturating_sub(2));
+    let footer_h = if root.height >= 10 { 2 } else { 1 };
+    let body = Rect::new(
+        root.x,
+        root.y + 1,
+        root.width,
+        root.height.saturating_sub(1 + footer_h),
+    );
     let pty_rect = if body.width >= 96 && body.height >= 6 {
         let right = Layout::default()
             .direction(Direction::Horizontal)
@@ -69,17 +81,16 @@ pub fn compute_pty_inner_size_with_drawers(root: Rect, both_drawers_open: bool) 
 }
 
 pub fn render_tui(frame: &mut Frame<'_>, state: &TuiState) {
-    let pal = TuiPalette::resolve_for(state.theme_mode);
+    let pal = state.active_palette();
     render_tui_with_palette(frame, state, pal);
 }
 
 pub fn render_tui_with_palette(frame: &mut Frame<'_>, state: &TuiState, pal: TuiPalette) {
     let root = frame.area();
 
-    // Paint explicit canvas surface ONLY for `Dark` / `Light` overrides; `Auto` and `NO_COLOR`
-    // keep `Color::Reset` so the user's native terminal profile shines through cleanly!
     if !pal.no_color && pal.canvas_bg != Color::Reset {
-        let canvas = Block::default().style(Style::default().bg(pal.canvas_bg).fg(pal.text_primary));
+        let canvas =
+            Block::default().style(Style::default().bg(pal.canvas_bg).fg(pal.text_primary));
         frame.render_widget(canvas, root);
     }
 
@@ -94,25 +105,26 @@ pub fn render_tui_with_palette(frame: &mut Frame<'_>, state: &TuiState, pal: Tui
         return;
     }
 
+    let footer_h: u16 = if root.height >= 9 { 2 } else { 1 };
     let vertical = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
             Constraint::Min(3),
-            Constraint::Length(1),
+            Constraint::Length(footer_h),
         ])
         .split(root);
 
     render_top_bar(frame, vertical[0], state, pal);
     render_workspace_center(frame, vertical[1], state, pal);
-    render_bottom_status_bar(frame, vertical[2], state, pal);
+    render_footer_strip(frame, vertical[2], state, pal);
 
     if let Some(approval) = &state.active_approval {
-        render_l1_approval_modal(frame, root, state, approval, pal);
+        render_l1_approval_card(frame, root, state, approval, pal);
     } else if state.show_session_modal {
-        render_session_switcher_modal(frame, root, state, pal);
+        render_session_switcher_card(frame, root, state, pal);
     } else if state.show_help {
-        render_keymap_help_modal(frame, root, state, pal);
+        render_keymap_help_card(frame, root, state, pal);
     }
 }
 
@@ -120,29 +132,18 @@ fn render_top_bar(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiP
     let max_cols = area.width as usize;
     let loc = state.locale;
 
-    let (conn_badge, conn_color) = match &state.connection {
-        ConnectionStatus::Connected { mode, .. } => {
-            if mode == "loopback" {
-                (loc.conn_loopback(), pal.focus_border)
-            } else {
-                (loc.conn_uds(), pal.intent_success)
-            }
-        }
-        ConnectionStatus::Reconnecting { .. } => (loc.conn_reconnecting(), pal.intent_warning),
-        ConnectionStatus::Connecting => (loc.conn_connecting(), pal.intent_warning),
-        ConnectionStatus::Disconnected { .. } => (loc.conn_offline(), pal.intent_danger),
-    };
+    let (conn_badge, conn_color) = connection_badge_and_color(&state.connection, loc, pal);
 
     let brand_txt = " NEXUS ";
     let prefix_min_cols = display_width(brand_txt) + 1 + display_width(conn_badge);
 
-    // Priority 1 on right: active Toast (ensures `✓ Approved on Nexus.app` is NEVER clipped!)
+    // Priority 1 on right: active Toast (`✓ Approved on Nexus.app` is NEVER clipped!)
     let right_budget = max_cols.saturating_sub(prefix_min_cols + 2);
     let rendered_toast = state.toast.as_ref().and_then(|t| {
         if right_budget < 6 {
             None
         } else {
-            let txt = truncate_to_cols(&t.message, right_budget.min(48), "…");
+            let txt = truncate_to_cols(&t.message, right_budget.min(52), "…");
             Some((txt, t.tone))
         }
     });
@@ -167,21 +168,9 @@ fn render_top_bar(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiP
         .or_else(|| right_hints.map(|h| display_width(h) + 1))
         .unwrap_or(0);
 
-    let rwi_txt = if state.rwi_active {
-        Some(loc.rwi_active_badge())
-    } else {
-        None
-    };
-    let rwi_cols = rwi_txt
-        .map(|r| 3 + display_width(r))
-        .unwrap_or(0);
-
-    let branch_info = state
+    let ses_info = state
         .active_summary()
-        .map(|s| match s.branch.as_deref() {
-            Some(b) if !b.is_empty() => format!("{} · git:{b}", s.project_id),
-            _ => s.project_id.to_string(),
-        })
+        .map(|s| s.title.clone())
         .unwrap_or_else(|| "dev.nexus.harness".to_string());
 
     let mut used_left = prefix_min_cols;
@@ -198,52 +187,19 @@ fn render_top_bar(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiP
         ),
     ];
 
-    if let Some(rwi) = rwi_txt
-        && used_left + rwi_cols + right_cols < max_cols
-    {
+    let title_budget = max_cols.saturating_sub(used_left + right_cols + 4);
+    if title_budget >= 6 {
+        let clipped_title = truncate_to_cols(&ses_info, title_budget, "…");
+        used_left += 3 + display_width(&clipped_title);
         spans.push(Span::styled(" · ", pal.muted_text()));
-        spans.push(Span::styled(
-            rwi,
-            if pal.no_color {
-                Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-            } else {
-                Style::default()
-                    .fg(pal.intent_success)
-                    .add_modifier(Modifier::BOLD)
-            },
-        ));
-        used_left += rwi_cols;
-    }
-
-    let branch_budget = max_cols.saturating_sub(used_left + right_cols + 4);
-    if branch_budget >= 6 {
-        let clipped_branch = truncate_to_cols(&branch_info, branch_budget, "…");
-        used_left += 3 + display_width(&clipped_branch);
-        spans.push(Span::styled(" · ", pal.muted_text()));
-        spans.push(Span::styled(clipped_branch, pal.secondary_text()));
+        spans.push(Span::styled(clipped_title, pal.secondary_text()));
     }
 
     if let Some((toast_txt, tone)) = rendered_toast {
         let toast_w = display_width(&toast_txt);
         let pad = max_cols.saturating_sub(used_left + toast_w + 1).max(1);
         spans.push(Span::raw(" ".repeat(pad)));
-        let toast_style = if pal.no_color {
-            match tone {
-                ToastTone::Positive => Style::default().add_modifier(Modifier::BOLD),
-                ToastTone::Neutral => Style::default().add_modifier(Modifier::ITALIC),
-                ToastTone::Danger => {
-                    Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-                }
-            }
-        } else {
-            let fg = match tone {
-                ToastTone::Positive => pal.intent_success,
-                ToastTone::Neutral => pal.intent_info,
-                ToastTone::Danger => pal.intent_danger,
-            };
-            Style::default().fg(fg).add_modifier(Modifier::BOLD)
-        };
-        spans.push(Span::styled(toast_txt, toast_style));
+        spans.push(Span::styled(toast_txt, toast_style(tone, pal)));
     } else if let Some(hints) = right_hints {
         let hw = display_width(hints);
         let pad = max_cols.saturating_sub(used_left + hw + 1).max(1);
@@ -261,13 +217,11 @@ fn render_top_bar(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiP
 fn render_workspace_center(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
     let any_drawer = state.show_diff_drawer || state.show_pty_drawer;
     if !any_drawer {
-        // Default: 100% full-width conversation + rounded bottom composer!
         render_conversation_and_composer(frame, area, state, pal);
         return;
     }
 
     if area.width >= 96 && area.height >= 6 {
-        // Wide split: 58% Conversation/Composer on left + 42% active Drawer(s) on right
         let split = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(58), Constraint::Percentage(42)])
@@ -286,7 +240,6 @@ fn render_workspace_center(frame: &mut Frame<'_>, area: Rect, state: &TuiState, 
             render_diff_drawer(frame, split[1], state, pal);
         }
     } else {
-        // Narrow (< 96 cols): clean bottom sheet (or swap on very short terminals) so 80x24 stays crisp!
         let active_drawer = choose_narrow_drawer(state);
         if area.height >= 12 {
             let split = Layout::default()
@@ -315,7 +268,7 @@ fn render_workspace_center(frame: &mut Frame<'_>, area: Rect, state: &TuiState, 
                 DrawerSlot::Diff => render_diff_drawer(frame, split[0], state, pal),
                 DrawerSlot::Pty => render_pty_drawer(frame, split[0], state, pal),
             }
-            render_composer_box(frame, split[1], state, pal);
+            render_composer_hairline(frame, split[1], state, pal);
         }
     }
 }
@@ -339,9 +292,9 @@ fn compute_composer_height(area_h: u16, input: &str) -> u16 {
     if area_h < 9 {
         return 3;
     }
-    let logical_lines = input.split('\n').count().clamp(1, 4) as u16;
-    let desired = (logical_lines + 2).clamp(3, 6);
-    desired.min(area_h.saturating_sub(4).max(3))
+    let logical_lines = input.split('\n').count().clamp(1, 5) as u16;
+    let desired = (logical_lines + 2).clamp(3, 7);
+    desired.min(area_h.saturating_sub(3).max(3))
 }
 
 fn render_conversation_and_composer(
@@ -351,13 +304,558 @@ fn render_conversation_and_composer(
     pal: TuiPalette,
 ) {
     let composer_h = compute_composer_height(area.height, &state.input);
+    let remaining_above = area.height.saturating_sub(composer_h);
+
+    // Optional interactive `AskUserQuestion` card or `@file` / `/` autocomplete popup right above composer!
+    let question_h = if let Some(qcard) = &state.active_question {
+        desired_question_card_height(qcard, remaining_above)
+    } else {
+        0
+    };
+
+    let autocomplete = if question_h == 0 {
+        state.current_autocomplete()
+    } else {
+        None
+    };
+    let popup_h = if let Some(pop) = &autocomplete {
+        let rows = (pop.items.len().min(7) + 1) as u16;
+        if remaining_above >= rows + 2 {
+            rows
+        } else {
+            remaining_above.saturating_sub(2)
+        }
+    } else {
+        0
+    };
+
+    let middle_h = question_h.max(popup_h);
     let split = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(2), Constraint::Length(composer_h)])
+        .constraints([
+            Constraint::Min(1),
+            Constraint::Length(middle_h),
+            Constraint::Length(composer_h),
+        ])
         .split(area);
 
     render_transcript_surface(frame, split[0], state, pal);
-    render_composer_box(frame, split[1], state, pal);
+    if question_h > 0
+        && middle_h > 0
+        && let Some(qcard) = &state.active_question
+    {
+        render_user_question_card(frame, split[1], state, qcard, pal);
+    } else if popup_h > 0
+        && middle_h > 0
+        && let Some(pop) = &autocomplete
+    {
+        render_autocomplete_popup(frame, split[1], state, pop, pal);
+    }
+    render_composer_hairline(frame, split[2], state, pal);
+}
+
+/// Renders a single `TranscriptEntry` into borderless `Line`s (shared between live viewport and
+/// primary-screen `terminal.insert_before(...)` scrollback streaming).
+pub fn render_transcript_entry_lines(
+    state: &TuiState,
+    view: &SessionViewProjection,
+    entry_idx: usize,
+    max_w: usize,
+    pal: TuiPalette,
+) -> Vec<Line<'static>> {
+    if max_w == 0 {
+        return Vec::new();
+    }
+    let Some(entry) = view.messages.get(entry_idx) else {
+        return Vec::new();
+    };
+    let loc = state.locale;
+    let mut lines = Vec::new();
+
+    match entry {
+        TranscriptEntry::Milestone(text) => {
+            for wrapped in wrap_lines_cjk(&format!("◈ {text}"), max_w) {
+                lines.push(Line::from(Span::styled(wrapped, pal.muted_text())));
+            }
+        }
+        TranscriptEntry::SemanticMilestone(ms) => {
+            let text = ms.format(loc);
+            for wrapped in wrap_lines_cjk(&format!("◈ {text}"), max_w) {
+                lines.push(Line::from(Span::styled(wrapped, pal.muted_text())));
+            }
+        }
+        TranscriptEntry::UserPrompt(prompt) => {
+            // Full-width subtle TrueColor surface block (`#262834` dark / `#eceef3` light)
+            // with 1-cell left accent bar (`▎`) and 1-row breathing padding — ZERO ASCII box!
+            let bg = if pal.no_color {
+                Color::Reset
+            } else {
+                pal.user_surface_bg
+            };
+            let bar_style = with_bg(
+                if pal.no_color {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.user_accent_fg)
+                },
+                bg,
+            );
+            let pad_style = with_bg(Style::default(), bg);
+
+            // Top 1-row breathing padding
+            lines.push(padded_bar_line("▎ ", "", max_w, bar_style, pad_style, pad_style));
+
+            let role_hdr = format!("› {}", loc.role_user());
+            let hdr_style = with_bg(
+                if pal.no_color {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                        .fg(pal.user_accent_fg)
+                        .add_modifier(Modifier::BOLD)
+                },
+                bg,
+            );
+            lines.push(padded_bar_line(
+                "▎ ",
+                &truncate_to_cols(&role_hdr, max_w.saturating_sub(2).max(1), "…"),
+                max_w,
+                bar_style,
+                hdr_style,
+                pad_style,
+            ));
+
+            let body_w = max_w.saturating_sub(3).max(1);
+            let body_style = with_bg(
+                if pal.no_color || pal.text_primary == Color::Reset {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                        .fg(pal.text_primary)
+                        .add_modifier(Modifier::BOLD)
+                },
+                bg,
+            );
+            for wrapped in wrap_lines_cjk(prompt, body_w) {
+                lines.push(padded_bar_line(
+                    "▎ ",
+                    &wrapped,
+                    max_w,
+                    bar_style,
+                    body_style,
+                    pad_style,
+                ));
+            }
+
+            // Bottom 1-row breathing padding
+            lines.push(padded_bar_line("▎ ", "", max_w, bar_style, pad_style, pad_style));
+        }
+        TranscriptEntry::Reasoning { text, streaming } => {
+            if view.reasoning_collapsed {
+                let summary = loc.reasoning_collapsed_label(text.chars().count(), *streaming);
+                lines.push(Line::from(Span::styled(
+                    truncate_to_cols(&summary, max_w, "…"),
+                    pal.muted_text().add_modifier(Modifier::ITALIC),
+                )));
+            } else {
+                let tag = loc.reasoning_expanded_label(*streaming);
+                lines.push(Line::from(Span::styled(
+                    truncate_to_cols(tag, max_w, "…"),
+                    if pal.no_color {
+                        Style::default().add_modifier(Modifier::ITALIC | Modifier::DIM)
+                    } else {
+                        Style::default()
+                            .fg(pal.intent_accent)
+                            .add_modifier(Modifier::ITALIC)
+                    },
+                )));
+                let body_w = max_w.saturating_sub(2).max(1);
+                for wrapped in wrap_lines_cjk(text, body_w) {
+                    lines.push(Line::from(vec![
+                        Span::styled("▎ ", pal.muted_text()),
+                        Span::styled(
+                            wrapped,
+                            pal.secondary_text().add_modifier(Modifier::ITALIC),
+                        ),
+                    ]));
+                }
+            }
+        }
+        TranscriptEntry::Assistant { text, streaming } => {
+            // Completely borderless flowing Markdown prose on native terminal background!
+            let hdr = format!("◆ {}", loc.role_assistant());
+            lines.push(Line::from(Span::styled(
+                truncate_to_cols(&hdr, max_w, "…"),
+                if pal.no_color {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                        .fg(pal.focus_border)
+                        .add_modifier(Modifier::BOLD)
+                },
+            )));
+            let md_w = max_w.saturating_sub(2).max(1);
+            let md_lines = render_markdown_prose(text, md_w, pal, *streaming);
+            for mut ml in md_lines {
+                let mut indented = Vec::with_capacity(ml.spans.len() + 1);
+                indented.push(Span::raw("  "));
+                indented.append(&mut ml.spans);
+                lines.push(Line::from(indented));
+            }
+        }
+        TranscriptEntry::ToolCall(trace) => {
+            let (bg, status_glyph, glyph_fg) = match trace.status {
+                ToolCallStatus::Pending | ToolCallStatus::Running => (
+                    pal.tool_pending_bg,
+                    state.spinner_glyph().to_string(),
+                    pal.intent_info,
+                ),
+                ToolCallStatus::Succeeded => {
+                    (pal.tool_success_bg, "✓".to_string(), pal.intent_success)
+                }
+                ToolCallStatus::Failed => (pal.tool_error_bg, "✗".to_string(), pal.intent_danger),
+                ToolCallStatus::Denied => (pal.tool_error_bg, "⊘".to_string(), pal.intent_danger),
+            };
+            let card_bg = if pal.no_color { Color::Reset } else { bg };
+            let dur = trace
+                .duration_ms
+                .map(|ms| format!(" ({ms}ms)"))
+                .unwrap_or_default();
+            let header_raw = if trace.summary.trim().is_empty() {
+                format!("⏺ {} {}{dur}", trace.tool_name, status_glyph)
+            } else {
+                format!(
+                    "⏺ {} {} · {}{dur}",
+                    trace.tool_name, status_glyph, trace.summary
+                )
+            };
+            let clipped_hdr = truncate_to_cols(&header_raw, max_w.saturating_sub(2).max(1), "…");
+            let hdr_fg = if pal.no_color {
+                Color::Reset
+            } else {
+                glyph_fg
+            };
+            lines.push(tinted_full_line(
+                &format!(" {clipped_hdr}"),
+                max_w,
+                with_bg(
+                    Style::default().fg(hdr_fg).add_modifier(Modifier::BOLD),
+                    card_bg,
+                ),
+                card_bg,
+            ));
+
+            if let Some(args) = &trace.arguments_preview
+                && !args.trim().is_empty()
+                && !view.reasoning_collapsed
+            {
+                let arg_line = truncate_to_cols(
+                    &format!("  ⎿ args: {}", sanitize_single_line(args)),
+                    max_w.saturating_sub(1).max(1),
+                    "…",
+                );
+                lines.push(tinted_full_line(
+                    &arg_line,
+                    max_w,
+                    with_bg(pal.muted_text(), card_bg),
+                    card_bg,
+                ));
+            }
+
+            if let Some(out_prev) = &trace.output_preview
+                && !out_prev.trim().is_empty()
+            {
+                let raw_out_lines: Vec<&str> = out_prev.lines().collect();
+                if view.reasoning_collapsed {
+                    let hint = loc.tool_output_collapsed_hint(raw_out_lines.len().max(1));
+                    let clipped = truncate_to_cols(&format!("  {hint}"), max_w, "…");
+                    lines.push(tinted_full_line(
+                        &clipped,
+                        max_w,
+                        with_bg(pal.muted_text().add_modifier(Modifier::ITALIC), card_bg),
+                        card_bg,
+                    ));
+                } else {
+                    for (li, raw_l) in raw_out_lines.iter().take(8).enumerate() {
+                        let tree_pfx = if li == 0 { "  ⎿ " } else { "    " };
+                        let budget = max_w.saturating_sub(display_width(tree_pfx) + 1).max(1);
+                        let body = truncate_to_cols(raw_l, budget, "…");
+                        lines.push(tinted_full_line(
+                            &format!("{tree_pfx}{body}"),
+                            max_w,
+                            with_bg(pal.secondary_text(), card_bg),
+                            card_bg,
+                        ));
+                    }
+                    if raw_out_lines.len() > 8 {
+                        let more = format!("    … (+{} lines · Ctrl+O)", raw_out_lines.len() - 8);
+                        lines.push(tinted_full_line(
+                            &truncate_to_cols(&more, max_w, "…"),
+                            max_w,
+                            with_bg(pal.muted_text(), card_bg),
+                            card_bg,
+                        ));
+                    }
+                }
+            }
+        }
+        TranscriptEntry::StagedDiffBatch(batch) => {
+            let total_add: usize = batch.files.iter().map(|f| f.added_lines).sum();
+            let total_del: usize = batch.files.iter().map(|f| f.removed_lines).sum();
+            let bg = if pal.no_color {
+                Color::Reset
+            } else {
+                pal.card_surface_bg
+            };
+            let hdr = loc.staged_diff_header(&batch.label, batch.files.len(), total_add, total_del);
+            lines.push(tinted_full_line(
+                &format!(" {}", truncate_to_cols(&hdr, max_w.saturating_sub(2).max(1), "…")),
+                max_w,
+                with_bg(
+                    if pal.no_color {
+                        Style::default().add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default()
+                            .fg(pal.intent_info)
+                            .add_modifier(Modifier::BOLD)
+                    },
+                    bg,
+                ),
+                bg,
+            ));
+
+            for f in &batch.files {
+                let file_row = format!("  ⎿ {}  +{} -{}", f.path, f.added_lines, f.removed_lines);
+                lines.push(tinted_full_line(
+                    &truncate_to_cols(&file_row, max_w, "…"),
+                    max_w,
+                    with_bg(pal.secondary_text(), bg),
+                    bg,
+                ));
+            }
+
+            if !view.reasoning_collapsed {
+                let combined: String = batch
+                    .files
+                    .iter()
+                    .map(|f| f.unified_diff.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !combined.trim().is_empty() {
+                    let diff_lines = render_compact_diff_localized(
+                        &combined,
+                        max_w.saturating_sub(4).max(8),
+                        pal,
+                        loc,
+                    );
+                    for dl in diff_lines.into_iter().take(12) {
+                        let mut spans = vec![Span::styled("    ", pal.muted_text())];
+                        spans.extend(dl.spans);
+                        lines.push(Line::from(spans));
+                    }
+                }
+            }
+
+            if batch.rollback_available {
+                let hint = loc.staged_diff_rollback_hint(batch.batch_id.as_str());
+                lines.push(Line::from(Span::styled(
+                    truncate_to_cols(&format!("  ⎿ {hint}"), max_w, "…"),
+                    pal.muted_text(),
+                )));
+            }
+        }
+        TranscriptEntry::GraphProgress { steps, detail } => {
+            let mut spans = vec![Span::styled(
+                "◈ ",
+                if pal.no_color {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                        .fg(pal.intent_accent)
+                        .add_modifier(Modifier::BOLD)
+                },
+            )];
+            for (si, step) in steps.iter().enumerate() {
+                if si > 0 {
+                    spans.push(Span::styled(" → ", pal.muted_text()));
+                }
+                let (mark, fg) = match step.status {
+                    GraphNodeStatus::Pending => ("○", pal.text_muted),
+                    GraphNodeStatus::Running => {
+                        return_running_step_glyph(state.spinner_glyph(), pal)
+                    }
+                    GraphNodeStatus::Interrupted => ("⏸", pal.intent_warning),
+                    GraphNodeStatus::Completed => ("✓", pal.intent_success),
+                    GraphNodeStatus::Failed => ("✗", pal.intent_danger),
+                    GraphNodeStatus::Skipped => ("–", pal.text_muted),
+                };
+                let attempt_suffix = if step.attempt > 1 {
+                    format!("(#{})", step.attempt)
+                } else {
+                    String::new()
+                };
+                let label = format!("{} {}{}", step.node, mark, attempt_suffix);
+                spans.push(Span::styled(
+                    label,
+                    if pal.no_color {
+                        Style::default().add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(fg).add_modifier(Modifier::BOLD)
+                    },
+                ));
+            }
+            if let Some(det) = detail
+                && !det.trim().is_empty()
+            {
+                spans.push(Span::styled(
+                    format!(" · {}", truncate_to_cols(det, max_w / 2, "…")),
+                    pal.muted_text(),
+                ));
+            }
+            lines.push(Line::from(spans));
+        }
+        TranscriptEntry::SubAgentCard(sub) => {
+            let next_is_sub = matches!(
+                view.messages.get(entry_idx + 1),
+                Some(TranscriptEntry::SubAgentCard(_))
+            );
+            let branch = if next_is_sub { "├─" } else { "⎿" };
+            let role_tag = loc.subagent_role_tag(sub.role);
+            let (status_mark, fg) = if !sub.finished {
+                (state.spinner_glyph().to_string(), pal.intent_info)
+            } else if sub.succeeded {
+                ("✓".to_string(), pal.intent_success)
+            } else {
+                ("✗".to_string(), pal.intent_danger)
+            };
+            let dur = if sub.finished && sub.duration_ms > 0 {
+                format!(" ({}ms)", sub.duration_ms)
+            } else {
+                String::new()
+            };
+            let head = format!(
+                "{branch} ◈ SubAgent [{role_tag}] {status_mark} · {}{dur}",
+                sanitize_single_line(&sub.objective)
+            );
+            lines.push(Line::from(Span::styled(
+                truncate_to_cols(&head, max_w, "…"),
+                if pal.no_color {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(fg).add_modifier(Modifier::BOLD)
+                },
+            )));
+            if sub.finished && !sub.summary.trim().is_empty() && !view.reasoning_collapsed {
+                let pipe = if next_is_sub { "│  ⎿ " } else { "   ⎿ " };
+                let body = truncate_to_cols(
+                    &sanitize_single_line(&sub.summary),
+                    max_w.saturating_sub(display_width(pipe)).max(1),
+                    "…",
+                );
+                lines.push(Line::from(vec![
+                    Span::styled(pipe, pal.muted_text()),
+                    Span::styled(body, pal.secondary_text()),
+                ]));
+            }
+        }
+        TranscriptEntry::ArtifactPill(art) => {
+            let kind_str = match art.kind {
+                ArtifactKind::Markdown => "markdown",
+                ArtifactKind::Html => "html",
+                ArtifactKind::Mermaid => "mermaid",
+                ArtifactKind::Code => art.language.as_deref().unwrap_or("code"),
+                ArtifactKind::Image => "image",
+                ArtifactKind::Diff => "diff",
+            };
+            let pill_txt = format!(" ◆ Artifact: {} [{kind_str}] ", art.title);
+            let st = if pal.no_color {
+                Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else {
+                let mut s = Style::default()
+                    .fg(pal.intent_accent)
+                    .add_modifier(Modifier::BOLD);
+                if pal.card_surface_bg != Color::Reset {
+                    s = s.bg(pal.card_surface_bg);
+                }
+                s
+            };
+            lines.push(Line::from(Span::styled(
+                truncate_to_cols(&pill_txt, max_w, "…"),
+                st,
+            )));
+        }
+        TranscriptEntry::UserQuestionTrace {
+            title,
+            answered_summary,
+            ..
+        } => {
+            if let Some(ans) = answered_summary {
+                let line = loc.question_answered_trace(title, ans);
+                let st = if pal.no_color {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                        .fg(pal.intent_success)
+                        .add_modifier(Modifier::BOLD)
+                };
+                lines.push(Line::from(Span::styled(
+                    truncate_to_cols(&line, max_w, "…"),
+                    st,
+                )));
+            } else {
+                let line = loc.question_pending_trace(title);
+                lines.push(Line::from(Span::styled(
+                    truncate_to_cols(&line, max_w, "…"),
+                    pal.muted_text(),
+                )));
+            }
+        }
+        TranscriptEntry::PermissionModeNotice { mode, changed_by } => {
+            let mode_color = pal.permission_mode_color(*mode);
+            let txt = match loc {
+                super::i18n::TuiLocale::ZhCn => format!(
+                    "◈ 权限模式 -> {} ({changed_by})",
+                    loc.permission_mode_title(*mode)
+                ),
+                super::i18n::TuiLocale::EnUs => format!(
+                    "◈ Permission mode -> {} ({changed_by})",
+                    loc.permission_mode_title(*mode)
+                ),
+            };
+            lines.push(Line::from(Span::styled(
+                truncate_to_cols(&txt, max_w, "…"),
+                if pal.no_color {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(mode_color).add_modifier(Modifier::BOLD)
+                },
+            )));
+        }
+        TranscriptEntry::ApprovalResolutionNotice { message, tone, .. } => {
+            let notice_style = toast_style(*tone, pal);
+            for wrapped in wrap_lines_cjk(message, max_w) {
+                lines.push(Line::from(Span::styled(wrapped, notice_style)));
+            }
+        }
+    }
+
+    lines
+}
+
+fn return_running_step_glyph(spinner: char, pal: TuiPalette) -> (&'static str, Color) {
+    let glyph = match spinner {
+        '⠋' => "⠋",
+        '⠙' => "⠙",
+        '⠹' => "⠹",
+        '⠸' => "⠸",
+        '⠼' => "⠼",
+        '⠴' => "⠴",
+        '⠦' => "⠦",
+        '⠧' => "⠧",
+        '⠇' => "⠇",
+        _ => "⠏",
+    };
+    (glyph, pal.intent_info)
 }
 
 fn render_transcript_surface(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
@@ -367,7 +865,6 @@ fn render_transcript_surface(frame: &mut Frame<'_>, area: Rect, state: &TuiState
     let loc = state.locale;
     let focused = state.focus == PaneFocus::Transcript;
 
-    // Subtle 1-col horizontal margin on normal/wide terminals so full-width prose breathes calmly
     let h_pad: u16 = if area.width >= 28 { 1 } else { 0 };
     let content_area = Rect::new(
         area.x + h_pad,
@@ -413,142 +910,30 @@ fn render_transcript_surface(frame: &mut Frame<'_>, area: Rect, state: &TuiState
     }
 
     if let Some(view) = state.active_view() {
-        for entry in &view.messages {
-            // Skip redundant "Session ready" milestone when the full welcome card is already shown
+        let start_idx = view.flushed_scrollback_count.min(view.messages.len());
+        for idx in start_idx..view.messages.len() {
+            let entry = &view.messages[idx];
             if show_welcome
                 && matches!(
                     entry,
-                    TranscriptEntry::SemanticMilestone(super::state::SemanticMilestone::SessionCreated { .. })
+                    TranscriptEntry::SemanticMilestone(
+                        super::state::SemanticMilestone::SessionCreated { .. }
+                    )
                 )
             {
                 continue;
             }
-            if !lines.is_empty() {
+            // Keep consecutive SubAgent siblings tight without extra blank lines between `├─` and `└─`!
+            let prev_is_sub = idx > start_idx
+                && matches!(
+                    view.messages.get(idx - 1),
+                    Some(TranscriptEntry::SubAgentCard(_))
+                )
+                && matches!(entry, TranscriptEntry::SubAgentCard(_));
+            if !lines.is_empty() && !prev_is_sub {
                 lines.push(Line::from(""));
             }
-            match entry {
-                TranscriptEntry::Milestone(text) => {
-                    for wrapped in wrap_lines_cjk(&format!("◈ {text}"), max_w) {
-                        lines.push(Line::from(Span::styled(wrapped, pal.muted_text())));
-                    }
-                }
-                TranscriptEntry::SemanticMilestone(ms) => {
-                    let text = ms.format(loc);
-                    for wrapped in wrap_lines_cjk(&format!("◈ {text}"), max_w) {
-                        lines.push(Line::from(Span::styled(wrapped, pal.muted_text())));
-                    }
-                }
-                TranscriptEntry::UserPrompt(prompt) => {
-                    let role_hdr = format!("› {}", loc.role_user());
-                    lines.push(Line::from(Span::styled(
-                        truncate_to_cols(&role_hdr, max_w, "…"),
-                        if pal.no_color {
-                            Style::default().add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default()
-                                .fg(pal.intent_info)
-                                .add_modifier(Modifier::BOLD)
-                        },
-                    )));
-                    let body_w = max_w.saturating_sub(2).max(1);
-                    for wrapped in wrap_lines_cjk(prompt, body_w) {
-                        lines.push(Line::from(vec![
-                            Span::styled(
-                                "▎ ",
-                                if pal.no_color {
-                                    Style::default().add_modifier(Modifier::DIM)
-                                } else {
-                                    Style::default().fg(pal.intent_info)
-                                },
-                            ),
-                            Span::styled(
-                                wrapped,
-                                Style::default()
-                                    .fg(pal.text_primary)
-                                    .add_modifier(Modifier::BOLD),
-                            ),
-                        ]));
-                    }
-                }
-                TranscriptEntry::Reasoning { text, streaming } => {
-                    if view.reasoning_collapsed {
-                        let summary =
-                            loc.reasoning_collapsed_label(text.chars().count(), *streaming);
-                        lines.push(Line::from(Span::styled(
-                            truncate_to_cols(&summary, max_w, "…"),
-                            pal.muted_text().add_modifier(Modifier::ITALIC),
-                        )));
-                    } else {
-                        let tag = loc.reasoning_expanded_label(*streaming);
-                        lines.push(Line::from(Span::styled(
-                            truncate_to_cols(tag, max_w, "…"),
-                            if pal.no_color {
-                                Style::default().add_modifier(Modifier::ITALIC | Modifier::DIM)
-                            } else {
-                                Style::default()
-                                    .fg(pal.intent_accent)
-                                    .add_modifier(Modifier::ITALIC)
-                            },
-                        )));
-                        let body_w = max_w.saturating_sub(2).max(1);
-                        for wrapped in wrap_lines_cjk(text, body_w) {
-                            lines.push(Line::from(vec![
-                                Span::styled("│ ", pal.muted_text()),
-                                Span::styled(
-                                    wrapped,
-                                    pal.secondary_text().add_modifier(Modifier::ITALIC),
-                                ),
-                            ]));
-                        }
-                    }
-                }
-                TranscriptEntry::Assistant { text, streaming } => {
-                    let hdr = format!("◆ {}", loc.role_assistant());
-                    lines.push(Line::from(Span::styled(
-                        truncate_to_cols(&hdr, max_w, "…"),
-                        if pal.no_color {
-                            Style::default().add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default()
-                                .fg(pal.focus_border)
-                                .add_modifier(Modifier::BOLD)
-                        },
-                    )));
-                    let body = if *streaming {
-                        format!("{text}▍")
-                    } else {
-                        text.clone()
-                    };
-                    let body_w = max_w.saturating_sub(2).max(1);
-                    for wrapped in wrap_lines_cjk(&body, body_w) {
-                        lines.push(Line::from(vec![
-                            Span::raw("  "),
-                            Span::styled(wrapped, Style::default().fg(pal.text_primary)),
-                        ]));
-                    }
-                }
-                TranscriptEntry::ApprovalResolutionNotice { message, tone, .. } => {
-                    let notice_style = if pal.no_color {
-                        match tone {
-                            ToastTone::Positive => Style::default().add_modifier(Modifier::BOLD),
-                            ToastTone::Neutral => Style::default().add_modifier(Modifier::ITALIC),
-                            ToastTone::Danger => {
-                                Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-                            }
-                        }
-                    } else {
-                        let fg = match tone {
-                            ToastTone::Positive => pal.intent_success,
-                            ToastTone::Neutral => pal.intent_info,
-                            ToastTone::Danger => pal.intent_danger,
-                        };
-                        Style::default().fg(fg).add_modifier(Modifier::BOLD)
-                    };
-                    for wrapped in wrap_lines_cjk(message, max_w) {
-                        lines.push(Line::from(Span::styled(wrapped, notice_style)));
-                    }
-                }
-            }
+            lines.extend(render_transcript_entry_lines(state, view, idx, max_w, pal));
         }
     }
 
@@ -577,10 +962,7 @@ fn render_transcript_surface(frame: &mut Frame<'_>, area: Rect, state: &TuiState
         let banner_area = Rect::new(content_area.x, content_area.y, content_area.width, 1);
         let focus_txt = truncate_to_cols(loc.transcript_focus_badge(), max_w, "…");
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                focus_txt,
-                pal.pane_border(true),
-            ))),
+            Paragraph::new(Line::from(Span::styled(focus_txt, pal.pane_border(true)))),
             banner_area,
         );
     }
@@ -608,33 +990,310 @@ fn render_transcript_surface(frame: &mut Frame<'_>, area: Rect, state: &TuiState
     }
 }
 
-fn render_composer_box(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
+fn desired_question_card_height(qcard: &ActiveQuestionCard, max_avail: u16) -> u16 {
+    let opts = qcard.option_row_count() as u16;
+    let tabs_extra = u16::from(qcard.request.questions.len() > 1);
+    let wanted = (opts + 4 + tabs_extra).clamp(5, 11);
+    if max_avail <= 4 {
+        max_avail
+    } else {
+        wanted.min(max_avail.saturating_sub(1))
+    }
+}
+
+fn render_user_question_card(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &TuiState,
+    qcard: &ActiveQuestionCard,
+    pal: TuiPalette,
+) {
+    if area.width < 6 || area.height == 0 {
+        return;
+    }
+    let max_w = area.width as usize;
+    let bg = if pal.no_color {
+        Color::Reset
+    } else {
+        pal.card_surface_bg
+    };
+    if !pal.no_color && bg != Color::Reset {
+        frame.render_widget(Block::default().style(Style::default().bg(bg)), area);
+    }
+
+    let loc = state.locale;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let bar_style = with_bg(
+        if pal.no_color {
+            Style::default().add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+                .fg(pal.intent_accent)
+                .add_modifier(Modifier::BOLD)
+        },
+        bg,
+    );
+
+    // Top hairline with title + optional multi-question tabs
+    let mut tab_hdr = format!(" ◆ {} ", qcard.request.title);
+    if qcard.request.questions.len() > 1 {
+        let tabs: Vec<String> = qcard
+            .request
+            .questions
+            .iter()
+            .enumerate()
+            .map(|(i, q)| {
+                if i == qcard.active_tab {
+                    format!("[{}. {}]", i + 1, q.header)
+                } else {
+                    format!("{}. {}", i + 1, q.header)
+                }
+            })
+            .collect();
+        tab_hdr.push_str(&tabs.join("  "));
+        tab_hdr.push(' ');
+    }
+    lines.push(hairline_header_line(&tab_hdr, max_w, pal.intent_accent, bg, pal.no_color));
+
+    if let (Some(q), Some(draft)) = (
+        qcard.request.questions.get(qcard.active_tab),
+        qcard.drafts.get(qcard.active_tab),
+    ) {
+        let q_txt = truncate_to_cols(&q.question, max_w.saturating_sub(3).max(1), "…");
+        lines.push(Line::from(vec![
+            Span::styled("▎ ", bar_style),
+            Span::styled(
+                q_txt,
+                with_bg(
+                    if pal.no_color || pal.text_primary == Color::Reset {
+                        Style::default().add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default()
+                            .fg(pal.text_primary)
+                            .add_modifier(Modifier::BOLD)
+                    },
+                    bg,
+                ),
+            ),
+        ]));
+
+        let avail_opt_rows = (area.height as usize).saturating_sub(lines.len() + 1).max(1);
+        let total_rows = q.options.len() + 1;
+        let scroll = (draft.cursor + 1).saturating_sub(avail_opt_rows);
+
+        for row_idx in scroll..(scroll + avail_opt_rows).min(total_rows) {
+            let is_cursor = row_idx == draft.cursor;
+            let ptr = if is_cursor { "▸ " } else { "  " };
+            if let Some(opt) = q.options.get(row_idx) {
+                let checked = draft.selected.contains(&row_idx);
+                let mark = if q.multi_select {
+                    if checked { "[✓] " } else { "[ ] " }
+                } else if checked || is_cursor {
+                    "● "
+                } else {
+                    "○ "
+                };
+                let label_part = format!("{ptr}{mark}{}", opt.label);
+                let desc_budget = max_w
+                    .saturating_sub(display_width(&label_part) + 6)
+                    .min(48);
+                let desc_part = if desc_budget >= 6 && !opt.description.is_empty() {
+                    format!(" — {}", truncate_to_cols(&opt.description, desc_budget, "…"))
+                } else {
+                    String::new()
+                };
+                let label_style = if is_cursor {
+                    with_bg(
+                        if pal.no_color {
+                            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+                        } else {
+                            Style::default()
+                                .fg(pal.intent_info)
+                                .add_modifier(Modifier::BOLD)
+                        },
+                        bg,
+                    )
+                } else {
+                    with_bg(pal.secondary_text(), bg)
+                };
+                lines.push(Line::from(vec![
+                    Span::styled("▎ ", bar_style),
+                    Span::styled(
+                        truncate_to_cols(&label_part, max_w.saturating_sub(2).max(1), "…"),
+                        label_style,
+                    ),
+                    Span::styled(desc_part, with_bg(pal.muted_text(), bg)),
+                ]));
+            } else {
+                // `Other...` custom freeform row
+                let typed = if draft.freeform_text.is_empty() {
+                    loc.question_other_label().to_string()
+                } else {
+                    format!("Other: {}▏", draft.freeform_text)
+                };
+                let other_line = format!("{ptr}✎ {typed}");
+                let style = if is_cursor {
+                    with_bg(
+                        if pal.no_color {
+                            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+                        } else {
+                            Style::default()
+                                .fg(pal.intent_warning)
+                                .add_modifier(Modifier::BOLD)
+                        },
+                        bg,
+                    )
+                } else {
+                    with_bg(pal.muted_text(), bg)
+                };
+                lines.push(Line::from(vec![
+                    Span::styled("▎ ", bar_style),
+                    Span::styled(
+                        truncate_to_cols(&other_line, max_w.saturating_sub(2).max(1), "…"),
+                        style,
+                    ),
+                ]));
+            }
+        }
+
+        let hint = loc.question_card_hints(q.multi_select, qcard.request.questions.len() > 1);
+        lines.push(Line::from(vec![
+            Span::styled("▎ ", bar_style),
+            Span::styled(
+                truncate_to_cols(hint, max_w.saturating_sub(2).max(1), "…"),
+                with_bg(pal.muted_text(), bg),
+            ),
+        ]));
+    }
+
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn render_autocomplete_popup(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &TuiState,
+    popup: &AutocompletePopup,
+    pal: TuiPalette,
+) {
+    if area.width < 6 || area.height == 0 {
+        return;
+    }
+    let max_w = area.width as usize;
+    let bg = if pal.no_color {
+        Color::Reset
+    } else {
+        pal.card_surface_bg
+    };
+    if !pal.no_color && bg != Color::Reset {
+        frame.render_widget(Block::default().style(Style::default().bg(bg)), area);
+    }
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let hdr = match (state.locale, popup.kind) {
+        (super::i18n::TuiLocale::ZhCn, super::autocomplete::AutocompleteKind::AtFile) => {
+            " @文件模糊补全 (↑/↓选择 · Tab/Enter插入 · Esc关闭) "
+        }
+        (super::i18n::TuiLocale::EnUs, super::autocomplete::AutocompleteKind::AtFile) => {
+            " @file autocomplete (↑/↓ · Tab/Enter insert · Esc) "
+        }
+        (super::i18n::TuiLocale::ZhCn, super::autocomplete::AutocompleteKind::SlashCommand) => {
+            " /斜杠命令菜单 (↑/↓选择 · Tab补全 · Enter执行 · Esc关闭) "
+        }
+        (super::i18n::TuiLocale::EnUs, super::autocomplete::AutocompleteKind::SlashCommand) => {
+            " /slash commands (↑/↓ · Tab complete · Enter run · Esc) "
+        }
+    };
+    lines.push(hairline_header_line(hdr, max_w, pal.focus_border, bg, pal.no_color));
+
+    let max_items = (area.height as usize).saturating_sub(1).max(1);
+    let sel = state.autocomplete_idx.min(popup.items.len().saturating_sub(1));
+    let scroll = (sel + 1).saturating_sub(max_items);
+
+    let bar_style = with_bg(
+        if pal.no_color {
+            Style::default().add_modifier(Modifier::DIM)
+        } else {
+            Style::default().fg(pal.focus_border)
+        },
+        bg,
+    );
+
+    for (idx, item) in popup
+        .items
+        .iter()
+        .enumerate()
+        .skip(scroll)
+        .take(max_items)
+    {
+        let is_sel = idx == sel;
+        let ptr = if is_sel { "▸ " } else { "  " };
+        let disp_budget = (max_w * 3 / 5).max(14).min(max_w.saturating_sub(4));
+        let disp = truncate_to_cols(&format!("{ptr}{}", item.display), disp_budget, "…");
+        let rem = max_w.saturating_sub(display_width(&disp) + 4);
+        let desc = if rem >= 8 {
+            format!("  {}", truncate_to_cols(&item.description, rem, "…"))
+        } else {
+            String::new()
+        };
+        let item_style = if is_sel {
+            with_bg(
+                if pal.no_color {
+                    Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+                } else {
+                    Style::default()
+                        .fg(pal.intent_info)
+                        .add_modifier(Modifier::BOLD)
+                },
+                bg,
+            )
+        } else {
+            with_bg(pal.secondary_text(), bg)
+        };
+        lines.push(Line::from(vec![
+            Span::styled("▎", bar_style),
+            Span::styled(disp, item_style),
+            Span::styled(desc, with_bg(pal.muted_text(), bg)),
+        ]));
+    }
+
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// Renders the `pi`/`omp`-grade Composer: top & bottom horizontal hairlines (`─`) ONLY
+/// (ZERO left/right vertical borders `│`, ZERO corners `┌┐└┘╭╮╰╯`!), colored by `PermissionMode`.
+fn render_composer_hairline(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &TuiState,
+    pal: TuiPalette,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
     let input_focused = state.focus == PaneFocus::Input;
     let cursor_active = input_focused
         && state.active_approval.is_none()
+        && state.active_question.is_none()
         && !state.show_session_modal
         && !state.show_help;
     let loc = state.locale;
+    let hairline_style = pal.permission_hairline_style(state.permission_mode, input_focused);
+    let max_cols = area.width as usize;
 
     if area.height < 3 {
-        let (prefix, pfx_cols, style) = if input_focused {
-            (
-                "◆ › ",
-                4usize,
-                Style::default()
-                    .fg(pal.text_primary)
-                    .add_modifier(Modifier::BOLD),
-            )
-        } else {
-            ("  › ", 4usize, pal.secondary_text())
-        };
-        let body_w = (area.width as usize).saturating_sub(pfx_cols);
+        let pfx = "› ";
+        let pfx_cols = 2usize;
+        let body_w = max_cols.saturating_sub(pfx_cols);
         let vp = compute_input_viewport(&state.input, state.input_cursor, body_w);
         frame.render_widget(
-            Paragraph::new(format!("{prefix}{}", vp.visible)).style(style),
+            Paragraph::new(Line::from(vec![
+                Span::styled(pfx, hairline_style),
+                Span::styled(vp.visible, Style::default().fg(pal.text_primary)),
+            ])),
             area,
         );
-        if cursor_active && area.width as usize > pfx_cols {
+        if cursor_active && max_cols > pfx_cols {
             frame.set_cursor_position((
                 area.x
                     + pfx_cols as u16
@@ -646,39 +1305,61 @@ fn render_composer_box(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal:
         return;
     }
 
-    let inner_probe = Block::default().borders(Borders::ALL).inner(area);
+    // Row 0: Top horizontal hairline `─` ONLY (with subtle mode label embedded, zero corners!)
+    let top_rect = Rect::new(area.x, area.y, area.width, 1);
+    let bottom_rect = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
+    let inner = Rect::new(
+        area.x,
+        area.y + 1,
+        area.width,
+        area.height.saturating_sub(2),
+    );
+
+    let pfx = "› ";
+    let pfx_cols: u16 = 2;
+    let text_cols = inner.width.saturating_sub(pfx_cols) as usize;
     let vp = compute_multiline_input_viewport(
         &state.input,
         state.input_cursor,
-        inner_probe.width as usize,
-        inner_probe.height as usize,
+        text_cols,
+        inner.height as usize,
     );
 
-    let line_tag = if vp.total_lines > 1 {
-        format!(" · {}L", vp.total_lines)
-    } else if vp.has_overflow {
-        " · …".to_string()
+    let line_badge = if vp.total_lines > 1 {
+        format!(" {}L ", vp.total_lines)
     } else {
         String::new()
     };
-    let title = format!(" › {}{line_tag}", loc.role_user());
-    let block = build_pane_block(&title, area.width, input_focused, pal);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let top_line = if !line_badge.is_empty() && max_cols > display_width(&line_badge) + 6 {
+        let left_dashes = "───";
+        let right_len = max_cols.saturating_sub(3 + display_width(&line_badge));
+        Line::from(vec![
+            Span::styled(left_dashes, hairline_style),
+            Span::styled(line_badge, pal.muted_text()),
+            Span::styled("─".repeat(right_len), hairline_style),
+        ])
+    } else {
+        Line::from(Span::styled("─".repeat(max_cols), hairline_style))
+    };
+    frame.render_widget(Paragraph::new(top_line), top_rect);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled("─".repeat(max_cols), hairline_style))),
+        bottom_rect,
+    );
 
     if inner.width == 0 || inner.height == 0 {
         return;
     }
-    let max_w = inner.width as usize;
 
     if state.input.is_empty() {
-        let placeholder = Span::styled(
-            truncate_to_cols(loc.composer_placeholder(), max_w, "…"),
-            pal.muted_text(),
-        );
-        frame.render_widget(Paragraph::new(Line::from(placeholder)), inner);
+        let placeholder = truncate_to_cols(loc.composer_placeholder(), text_cols, "…");
+        let row = Line::from(vec![
+            Span::styled(pfx, hairline_style),
+            Span::styled(placeholder, pal.muted_text()),
+        ]);
+        frame.render_widget(Paragraph::new(row), inner);
         if cursor_active {
-            frame.set_cursor_position((inner.x, inner.y));
+            frame.set_cursor_position((inner.x + pfx_cols, inner.y));
         }
         return;
     }
@@ -686,51 +1367,117 @@ fn render_composer_box(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal:
     let lines: Vec<Line<'static>> = vp
         .visible_lines
         .into_iter()
-        .map(|row| Line::from(Span::styled(row, Style::default().fg(pal.text_primary))))
+        .enumerate()
+        .map(|(ri, row_txt)| {
+            let lead = if ri == 0 { pfx } else { "  " };
+            let mut spans = vec![Span::styled(lead, hairline_style)];
+            spans.extend(style_composer_tokens(&row_txt, pal));
+            Line::from(spans)
+        })
         .collect();
     frame.render_widget(Paragraph::new(lines), inner);
 
-    if cursor_active {
-        let cx = inner.x + vp.cursor_col_offset.min(inner.width.saturating_sub(1));
+    if cursor_active && inner.width > pfx_cols {
+        let cx = inner.x
+            + pfx_cols
+            + vp.cursor_col_offset
+                .min(inner.width.saturating_sub(pfx_cols + 1));
         let cy = inner.y + vp.cursor_row_offset.min(inner.height.saturating_sub(1));
         frame.set_cursor_position((cx, cy));
     }
 }
 
-fn build_pane_block(title: &str, area_w: u16, focused: bool, pal: TuiPalette) -> Block<'static> {
-    let marker = if focused { "◆" } else { "" };
-    let decorated = if marker.is_empty() {
-        format!(" {} ", title.trim())
+/// Highlights `[paste #1 +N lines]` pills and `@file` references inside composer rows.
+fn style_composer_tokens(row: &str, pal: TuiPalette) -> Vec<Span<'static>> {
+    let base_style = if pal.no_color || pal.text_primary == Color::Reset {
+        Style::default()
     } else {
-        format!(" {marker} {} ", title.trim())
+        Style::default().fg(pal.text_primary)
     };
-    let clipped = truncate_to_cols(&decorated, area_w.saturating_sub(2) as usize, "…");
-    Block::default()
-        .title(clipped)
-        .borders(Borders::ALL)
-        .border_type(if focused {
-            BorderType::Thick
+    if pal.no_color {
+        return vec![Span::styled(row.to_string(), base_style)];
+    }
+
+    let mut out = Vec::new();
+    let mut rest = row;
+    while !rest.is_empty() {
+        if let Some(p_idx) = rest.find("[paste #")
+            && let Some(end_rel) = rest[p_idx..].find(']')
+        {
+            if p_idx > 0 {
+                out.extend(style_at_mentions(&rest[..p_idx], base_style, pal));
+            }
+            let pill_end = p_idx + end_rel + 1;
+            let pill = &rest[p_idx..pill_end];
+            let mut pill_st = Style::default()
+                .fg(pal.intent_warning)
+                .add_modifier(Modifier::BOLD);
+            if pal.code_block_bg != Color::Reset {
+                pill_st = pill_st.bg(pal.code_block_bg);
+            }
+            out.push(Span::styled(pill.to_string(), pill_st));
+            rest = &rest[pill_end..];
+            continue;
+        }
+        out.extend(style_at_mentions(rest, base_style, pal));
+        break;
+    }
+    out
+}
+
+fn style_at_mentions(chunk: &str, base_style: Style, pal: TuiPalette) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut plain = String::new();
+    let mut chars = chunk.char_indices().peekable();
+
+    while let Some((idx, ch)) = chars.next() {
+        let prev_ok = idx == 0
+            || chunk[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_whitespace);
+        if ch == '@' && prev_ok {
+            if !plain.is_empty() {
+                spans.push(Span::styled(std::mem::take(&mut plain), base_style));
+            }
+            let mut mention = String::from('@');
+            while let Some(&(_, c)) = chars.peek() {
+                if c.is_whitespace() {
+                    break;
+                }
+                mention.push(c);
+                chars.next();
+            }
+            spans.push(Span::styled(
+                mention,
+                Style::default()
+                    .fg(pal.intent_info)
+                    .add_modifier(Modifier::BOLD),
+            ));
         } else {
-            BorderType::Rounded
-        })
-        .border_style(pal.pane_border(focused))
+            plain.push(ch);
+        }
+    }
+    if !plain.is_empty() {
+        spans.push(Span::styled(plain, base_style));
+    }
+    spans
 }
 
 fn render_diff_drawer(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
-    let inner_probe = Block::default().borders(Borders::ALL).inner(area);
+    if area.width < 4 || area.height < 2 {
+        return;
+    }
+    let focused = state.focus == PaneFocus::Diff;
+    let body_w = area.width.saturating_sub(2) as usize;
+    let body_h = area.height.saturating_sub(1) as usize;
+
     let diff_src = state
         .active_view()
         .map(|v| v.diff_preview.as_str())
         .unwrap_or("");
-    let lines = if inner_probe.width >= 2 {
-        render_compact_diff_localized(diff_src, inner_probe.width as usize, pal, state.locale)
-    } else {
-        Vec::new()
-    };
-
-    let max_scroll = lines
-        .len()
-        .saturating_sub(inner_probe.height as usize) as u16;
+    let lines = render_compact_diff_localized(diff_src, body_w, pal, state.locale);
+    let max_scroll = lines.len().saturating_sub(body_h) as u16;
     let effective_scroll = state
         .active_view()
         .map(|v| {
@@ -739,29 +1486,64 @@ fn render_diff_drawer(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: 
         })
         .unwrap_or(0);
 
-    let title = state
-        .locale
-        .diff_drawer_title(effective_scroll, max_scroll, lines.len());
-    let block = build_pane_block(&title, area.width, state.focus == PaneFocus::Diff, pal);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let title = format!(
+        " {} ",
+        state
+            .locale
+            .diff_drawer_title(effective_scroll, max_scroll, lines.len())
+    );
+    let hdr_fg = if focused {
+        pal.focus_border
+    } else {
+        pal.unfocused_border
+    };
+    frame.render_widget(
+        Paragraph::new(hairline_header_line(
+            &title,
+            area.width as usize,
+            hdr_fg,
+            Color::Reset,
+            pal.no_color,
+        )),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
 
-    if inner.width < 2 || inner.height == 0 {
-        return;
-    }
+    let inner = Rect::new(area.x + 1, area.y + 1, area.width.saturating_sub(1), body_h as u16);
     frame.render_widget(Paragraph::new(lines).scroll((effective_scroll, 0)), inner);
 }
 
 fn render_pty_drawer(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
+    if area.width < 4 || area.height < 2 {
+        return;
+    }
     let pty_focused = state.focus == PaneFocus::Pty;
-    let title = state.locale.pty_drawer_title(pty_focused);
-    let block = build_pane_block(title, area.width, pty_focused, pal);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let title = format!(" {} ", state.locale.pty_drawer_title(pty_focused));
+    let hdr_fg = if pty_focused {
+        pal.focus_border
+    } else {
+        pal.unfocused_border
+    };
+    frame.render_widget(
+        Paragraph::new(hairline_header_line(
+            &title,
+            area.width as usize,
+            hdr_fg,
+            Color::Reset,
+            pal.no_color,
+        )),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
 
+    let inner = Rect::new(
+        area.x + 1,
+        area.y + 1,
+        area.width.saturating_sub(1),
+        area.height.saturating_sub(1),
+    );
     if inner.width < 2 || inner.height == 0 {
         return;
     }
+
     let (lines, cursor_pos) = if let Some(view) = state.active_view()
         && view.pty_has_output
     {
@@ -783,6 +1565,7 @@ fn render_pty_drawer(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: T
 
     if pty_focused
         && state.active_approval.is_none()
+        && state.active_question.is_none()
         && !state.show_session_modal
         && !state.show_help
     {
@@ -871,7 +1654,9 @@ fn project_vt100_screen(
         out_lines.push(Line::from(spans));
     }
 
-    let rel_r = cursor_r.saturating_sub(start_r).min(rows_to_draw.saturating_sub(1));
+    let rel_r = cursor_r
+        .saturating_sub(start_r)
+        .min(rows_to_draw.saturating_sub(1));
     let rel_c = cursor_c.min(cols_to_draw.saturating_sub(1));
     (out_lines, (rel_r, rel_c))
 }
@@ -892,15 +1677,149 @@ fn map_vt100_color(c: vt100::Color, default_color: Color) -> Color {
     }
 }
 
-fn render_bottom_status_bar(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    state: &TuiState,
-    pal: TuiPalette,
-) {
+/// Ultra-clean 2-line minimal footer strip below the bottom composer hairline:
+/// - Line 1 (left): `~/path (git:main)` · `● UDS / ● Loopback` · `[Plan | Ask | AutoEdit | Full]` · `auto/deepseek-v4-pro` · `● RWI`
+/// - Line 1 (right): `↑in ↓out` tokens · `ctx %` · `Theme · 中文/EN`
+/// - Line 2 (left): active session status + unread badge `[!N]`
+/// - Line 2 (right): `Shift+Tab 切模式 · @文件 · /命令 · Ctrl+O 展开 · ^S 会话(N)`
+fn render_footer_strip(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
     let max_cols = area.width as usize;
     let loc = state.locale;
 
+    let mut bar_style = Style::default();
+    if !pal.no_color && pal.surface_footer_bg != Color::Reset {
+        bar_style = bar_style.bg(pal.surface_footer_bg);
+    }
+
+    // ── Line 1: Path/Branch · Conn · [Mode] · Model · RWI   |   Tokens · Ctx% · Theme/Lang ──
+    let branch = state
+        .active_summary()
+        .and_then(|s| s.branch.as_deref())
+        .or(state.git_branch_fallback.as_deref())
+        .unwrap_or("main");
+    let raw_ws = state
+        .active_summary()
+        .and_then(|s| s.worktree_path.as_deref())
+        .unwrap_or(state.workspace_display.as_str());
+    let ws_short = compact_workspace_label(raw_ws, 18);
+    let path_seg = format!(" {ws_short} (git:{branch})");
+
+    let (conn_short, conn_color) = match &state.connection {
+        ConnectionStatus::Connected { mode, .. } if mode == "loopback" => {
+            ("● Loopback", pal.focus_border)
+        }
+        ConnectionStatus::Connected { .. } => ("● UDS", pal.intent_success),
+        ConnectionStatus::Reconnecting { .. } => ("↻ Reconn", pal.intent_warning),
+        ConnectionStatus::Connecting => ("◌ Conn", pal.intent_warning),
+        ConnectionStatus::Disconnected { .. } => ("○ Offline", pal.intent_danger),
+    };
+
+    let (in_tok, out_tok) = state
+        .active_view()
+        .map(|v| (v.telemetry.metrics.input_tokens, v.telemetry.metrics.output_tokens))
+        .unwrap_or((0, 0));
+    let ctx_pct = (((in_tok + out_tok) as f64 / 128_000.0) * 100.0)
+        .round()
+        .clamp(0.0, 100.0) as u64;
+    let tok_right = format!(
+        "↑{} ↓{} · {}% · {} · {}",
+        format_compact_tokens(in_tok),
+        format_compact_tokens(out_tok),
+        ctx_pct,
+        state.active_theme_status_tag(),
+        loc.short_tag()
+    );
+    let right1_clipped = truncate_to_cols(&tok_right, max_cols / 2, "…");
+    let right1_w = display_width(&right1_clipped);
+
+    let mode_color = pal.permission_mode_color(state.permission_mode);
+    let mode_pill = format!(
+        "[{}]",
+        match state.permission_mode {
+            PermissionMode::Plan => "Plan",
+            PermissionMode::Ask => "Ask",
+            PermissionMode::AutoEdit => "AutoEdit",
+            PermissionMode::FullAccess => "Full",
+        }
+    );
+
+    let left1_budget = max_cols.saturating_sub(right1_w + 2);
+    let mut row1_spans: Vec<Span<'static>> = Vec::new();
+    let mut used1 = 0usize;
+
+    let p_clip = truncate_to_cols(&path_seg, left1_budget.min(48), "…");
+    used1 += display_width(&p_clip);
+    row1_spans.push(Span::styled(p_clip, pal.secondary_text()));
+
+    if used1 + 3 + display_width(conn_short) <= left1_budget {
+        row1_spans.push(Span::styled(" · ", pal.muted_text()));
+        row1_spans.push(Span::styled(
+            conn_short,
+            if pal.no_color {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(conn_color).add_modifier(Modifier::BOLD)
+            },
+        ));
+        used1 += 3 + display_width(conn_short);
+    }
+
+    if used1 + 3 + display_width(&mode_pill) <= left1_budget {
+        row1_spans.push(Span::styled(" · ", pal.muted_text()));
+        row1_spans.push(Span::styled(
+            mode_pill.clone(),
+            if pal.no_color {
+                Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+            } else {
+                Style::default().fg(mode_color).add_modifier(Modifier::BOLD)
+            },
+        ));
+        used1 += 3 + display_width(&mode_pill);
+    }
+
+    let model_budget = left1_budget.saturating_sub(used1 + 3);
+    if model_budget >= 8 {
+        let m_clip = truncate_to_cols(&state.model_slot, model_budget.min(28), "…");
+        used1 += 3 + display_width(&m_clip);
+        row1_spans.push(Span::styled(" · ", pal.muted_text()));
+        row1_spans.push(Span::styled(m_clip, pal.muted_text()));
+    }
+
+    if state.rwi_active && used1 + 8 <= left1_budget {
+        let rwi = loc.rwi_active_badge();
+        used1 += 3 + display_width(rwi);
+        row1_spans.push(Span::styled(" · ", pal.muted_text()));
+        row1_spans.push(Span::styled(
+            rwi,
+            if pal.no_color {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(pal.intent_success)
+                    .add_modifier(Modifier::BOLD)
+            },
+        ));
+    }
+
+    if !right1_clipped.is_empty() && used1 + right1_w < max_cols {
+        let pad = max_cols.saturating_sub(used1 + right1_w + 1).max(1);
+        row1_spans.push(Span::raw(" ".repeat(pad)));
+        row1_spans.push(Span::styled(right1_clipped, pal.muted_text()));
+    }
+
+    frame.render_widget(
+        Paragraph::new(Line::from(row1_spans)).style(bar_style),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+
+    if area.height < 2 {
+        return;
+    }
+
+    // ── Line 2: Active Session Status + Unread Badge   |   Key Hints ──
     let (ses_glyph, ses_color, ses_title, unread) = if let Some(s) = state.active_summary() {
         let (g, c) = match s.status {
             SessionStatus::Running => ("●", pal.intent_success),
@@ -925,26 +1844,24 @@ fn render_bottom_status_bar(
     } else {
         String::new()
     };
-    let mode_lang = format!(
-        "{} · {}",
-        state.theme_mode.status_tag(),
-        loc.short_tag()
-    );
 
-    let right_str = if state.active_approval.is_some() {
-        truncate_to_cols(loc.status_bar_approval_hints(), max_cols.saturating_sub(14), "…")
+    let right2_str = if state.active_approval.is_some() {
+        truncate_to_cols(
+            loc.status_bar_approval_hints(),
+            max_cols.saturating_sub(16),
+            "…",
+        )
     } else if state.focus == PaneFocus::Pty {
-        truncate_to_cols(loc.status_bar_pty_hints(), max_cols.saturating_sub(14), "…")
+        truncate_to_cols(loc.status_bar_pty_hints(), max_cols.saturating_sub(16), "…")
     } else {
-        // Priority-budgeted shortcut hints (`^S`, `^D`, `^P`, `^L`, `?:`, `q`)
         let segments = loc.status_bar_hints(state.sessions.len());
-        let max_hint_budget = max_cols.saturating_sub(24);
+        let max_hint_budget = max_cols.saturating_sub(22);
         let mut acc = String::new();
         for seg in segments {
             let candidate = if acc.is_empty() {
                 seg
             } else {
-                format!("{acc}  {seg}")
+                format!("{acc} · {seg}")
             };
             if display_width(&candidate) <= max_hint_budget {
                 acc = candidate;
@@ -955,17 +1872,12 @@ fn render_bottom_status_bar(
         acc
     };
 
-    let right_w = display_width(&right_str);
-    let left_budget = max_cols.saturating_sub(right_w + 3);
+    let right2_w = display_width(&right2_str);
+    let left2_budget = max_cols.saturating_sub(right2_w + 3);
+    let title_budget = left2_budget.saturating_sub(3 + display_width(&unread_badge));
+    let clipped_ses = truncate_to_cols(ses_title, title_budget.max(6), "…");
 
-    let meta_suffix = format!(" · {} · {mode_lang}", state.model_slot);
-    let meta_w = display_width(&meta_suffix);
-    let title_budget = left_budget
-        .saturating_sub(3 + display_width(&unread_badge) + meta_w)
-        .max(left_budget.saturating_sub(4 + display_width(&unread_badge)).min(18));
-
-    let clipped_ses = truncate_to_cols(ses_title, title_budget, "…");
-    let mut spans = vec![
+    let mut row2_spans = vec![
         Span::raw(" "),
         Span::styled(
             ses_glyph,
@@ -978,11 +1890,11 @@ fn render_bottom_status_bar(
         Span::raw(" "),
         Span::styled(clipped_ses.clone(), pal.secondary_text()),
     ];
-    let mut used_left = 3 + display_width(&clipped_ses);
+    let mut used2 = 3 + display_width(&clipped_ses);
 
-    if !unread_badge.is_empty() && used_left + display_width(&unread_badge) <= left_budget {
-        used_left += display_width(&unread_badge);
-        spans.push(Span::styled(
+    if !unread_badge.is_empty() && used2 + display_width(&unread_badge) <= left2_budget {
+        used2 += display_width(&unread_badge);
+        row2_spans.push(Span::styled(
             unread_badge,
             if pal.no_color {
                 Style::default().add_modifier(Modifier::BOLD)
@@ -994,38 +1906,36 @@ fn render_bottom_status_bar(
         ));
     }
 
-    if used_left + meta_w <= left_budget {
-        used_left += meta_w;
-        spans.push(Span::styled(meta_suffix, pal.muted_text()));
-    } else {
-        let short_meta = format!(" · {mode_lang}");
-        if used_left + display_width(&short_meta) <= left_budget {
-            used_left += display_width(&short_meta);
-            spans.push(Span::styled(short_meta, pal.muted_text()));
-        }
+    if !right2_str.is_empty() && used2 + right2_w < max_cols {
+        let pad = max_cols.saturating_sub(used2 + right2_w + 1).max(1);
+        row2_spans.push(Span::raw(" ".repeat(pad)));
+        row2_spans.push(Span::styled(right2_str, pal.muted_text()));
     }
 
-    if !right_str.is_empty() && used_left + right_w < max_cols {
-        let pad = max_cols.saturating_sub(used_left + right_w + 1).max(1);
-        spans.push(Span::raw(" ".repeat(pad)));
-        spans.push(Span::styled(right_str, pal.muted_text()));
-    }
-
-    let mut bar_style = Style::default();
-    if !pal.no_color && pal.surface_footer_bg != Color::Reset {
-        bar_style = bar_style.bg(pal.surface_footer_bg);
-    }
-    frame.render_widget(Paragraph::new(Line::from(spans)).style(bar_style), area);
+    frame.render_widget(
+        Paragraph::new(Line::from(row2_spans)).style(bar_style),
+        Rect::new(area.x, area.y + 1, area.width, 1),
+    );
 }
 
-fn render_session_switcher_modal(
+fn format_compact_tokens(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+fn render_session_switcher_card(
     frame: &mut Frame<'_>,
     root: Rect,
     state: &TuiState,
     pal: TuiPalette,
 ) {
-    let w = root.width.saturating_sub(8).clamp(28, 78).min(root.width);
-    let h = root.height.saturating_sub(6).clamp(8, 20).min(root.height);
+    let w = root.width.saturating_sub(6).clamp(28, 84).min(root.width);
+    let h = root.height.saturating_sub(6).clamp(8, 18).min(root.height);
     let rect = Rect::new(
         root.x + root.width.saturating_sub(w) / 2,
         root.y + root.height.saturating_sub(h) / 2,
@@ -1034,21 +1944,53 @@ fn render_session_switcher_modal(
     );
     frame.render_widget(Clear, rect);
 
-    let filter_clean = sanitize_single_line(&state.sidebar_filter);
-    let title = state
-        .locale
-        .session_modal_title(state.filtering_sidebar, &filter_clean);
-    let mut block = build_pane_block(&title, w, true, pal).border_type(BorderType::Rounded);
-    if !pal.no_color && pal.surface_modal_bg != Color::Reset {
-        block = block.style(Style::default().bg(pal.surface_modal_bg));
+    let bg = if pal.no_color {
+        Color::Reset
+    } else {
+        pal.card_surface_bg
+    };
+    if !pal.no_color && bg != Color::Reset {
+        frame.render_widget(Block::default().style(Style::default().bg(bg)), rect);
     }
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
 
+    let max_w = rect.width as usize;
+    let filter_clean = sanitize_single_line(&state.sidebar_filter);
+    let title = format!(
+        " ◆ {} ",
+        state
+            .locale
+            .session_modal_title(state.filtering_sidebar, &filter_clean)
+    );
+
+    frame.render_widget(
+        Paragraph::new(hairline_header_line(
+            &title,
+            max_w,
+            pal.focus_border,
+            bg,
+            pal.no_color,
+        )),
+        Rect::new(rect.x, rect.y, rect.width, 1),
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "─".repeat(max_w),
+            with_bg(pal.pane_border(true), bg),
+        ))),
+        Rect::new(rect.x, rect.y + rect.height - 1, rect.width, 1),
+    );
+
+    let inner = Rect::new(
+        rect.x + 1,
+        rect.y + 1,
+        rect.width.saturating_sub(2),
+        rect.height.saturating_sub(2),
+    );
     if inner.width < 4 || inner.height == 0 {
         return;
     }
-    let max_w = inner.width as usize;
+
+    let inner_w = inner.width as usize;
     let visible = state.visible_sessions();
     let mut lines: Vec<Line<'static>> = Vec::new();
     let selected_idx = if visible.is_empty() {
@@ -1059,8 +2001,8 @@ fn render_session_switcher_modal(
 
     if visible.is_empty() {
         lines.push(Line::from(Span::styled(
-            truncate_to_cols(state.locale.session_modal_empty(), max_w, "…"),
-            pal.muted_text(),
+            truncate_to_cols(state.locale.session_modal_empty(), inner_w, "…"),
+            with_bg(pal.muted_text(), bg),
         )));
     } else {
         for (vis_idx, (_, s)) in visible.iter().enumerate() {
@@ -1094,7 +2036,7 @@ fn render_session_switcher_modal(
                 + 1
                 + display_width(active_star)
                 + display_width(&badge);
-            let remaining = max_w.saturating_sub(fixed_w);
+            let remaining = inner_w.saturating_sub(fixed_w);
             let branch_clipped = if remaining > 24 && !branch_tag.is_empty() {
                 truncate_to_cols(&branch_tag, remaining / 3, "…")
             } else {
@@ -1104,50 +2046,62 @@ fn render_session_switcher_modal(
             let clipped_title = truncate_to_cols(&s.title, title_budget, "…");
 
             let title_style = if is_selected {
-                if pal.no_color {
-                    Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
-                } else {
-                    Style::default()
-                        .fg(pal.focus_border)
-                        .add_modifier(Modifier::BOLD)
-                }
+                with_bg(
+                    if pal.no_color {
+                        Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                    } else {
+                        Style::default()
+                            .fg(pal.focus_border)
+                            .add_modifier(Modifier::BOLD)
+                    },
+                    bg,
+                )
             } else if is_active {
-                Style::default()
-                    .fg(pal.text_primary)
-                    .add_modifier(Modifier::BOLD)
+                with_bg(
+                    Style::default()
+                        .fg(pal.text_primary)
+                        .add_modifier(Modifier::BOLD),
+                    bg,
+                )
             } else {
-                pal.secondary_text()
+                with_bg(pal.secondary_text(), bg)
             };
 
             let mut row = vec![
-                Span::styled(cursor_mark, pal.pane_border(is_selected)),
+                Span::styled(cursor_mark, with_bg(pal.pane_border(is_selected), bg)),
                 Span::styled(
                     status_glyph,
-                    if pal.no_color {
-                        Style::default()
-                    } else {
-                        Style::default().fg(status_color)
-                    },
+                    with_bg(
+                        if pal.no_color {
+                            Style::default()
+                        } else {
+                            Style::default().fg(status_color)
+                        },
+                        bg,
+                    ),
                 ),
-                Span::raw(" "),
+                Span::styled(" ", with_bg(Style::default(), bg)),
                 Span::styled(clipped_title, title_style),
             ];
             if !active_star.is_empty() {
-                row.push(Span::styled(active_star, pal.muted_text()));
+                row.push(Span::styled(active_star, with_bg(pal.muted_text(), bg)));
             }
             if !branch_clipped.is_empty() {
-                row.push(Span::styled(branch_clipped, pal.muted_text()));
+                row.push(Span::styled(branch_clipped, with_bg(pal.muted_text(), bg)));
             }
             if !badge.is_empty() {
                 row.push(Span::styled(
                     badge,
-                    if pal.no_color {
-                        Style::default().add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default()
-                            .fg(pal.intent_warning)
-                            .add_modifier(Modifier::BOLD)
-                    },
+                    with_bg(
+                        if pal.no_color {
+                            Style::default().add_modifier(Modifier::BOLD)
+                        } else {
+                            Style::default()
+                                .fg(pal.intent_warning)
+                                .add_modifier(Modifier::BOLD)
+                        },
+                        bg,
+                    ),
                 ));
             }
             lines.push(Line::from(row));
@@ -1158,7 +2112,7 @@ fn render_session_switcher_modal(
     frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), inner);
 }
 
-fn render_l1_approval_modal(
+fn render_l1_approval_card(
     frame: &mut Frame<'_>,
     root: Rect,
     state: &TuiState,
@@ -1166,7 +2120,7 @@ fn render_l1_approval_modal(
     pal: TuiPalette,
 ) {
     let loc = state.locale;
-    let modal_w = root.width.saturating_sub(6).clamp(24, 86).min(root.width);
+    let modal_w = root.width.saturating_sub(4).clamp(24, 90).min(root.width);
     let modal_h = root.height.saturating_sub(4).clamp(8, 22).min(root.height);
     let modal_x = root.x + root.width.saturating_sub(modal_w) / 2;
     let modal_y = root.y + root.height.saturating_sub(modal_h) / 2;
@@ -1174,39 +2128,66 @@ fn render_l1_approval_modal(
 
     frame.render_widget(Clear, modal_rect);
 
+    let bg = if pal.no_color {
+        Color::Reset
+    } else {
+        pal.card_surface_bg
+    };
+    if !pal.no_color && bg != Color::Reset {
+        frame.render_widget(Block::default().style(Style::default().bg(bg)), modal_rect);
+    }
+
     let queue_total = state.unread_approval_count(&req.session_id).max(1);
     let ses_label = state
         .session_title(&req.session_id)
         .unwrap_or_else(|| req.session_id.as_str());
-    let header = truncate_to_cols(
-        &loc.l1_modal_header(queue_total, req.expected_state_rev, ses_label),
-        modal_w.saturating_sub(2) as usize,
-        "…",
+    let header = format!(
+        " {} ",
+        loc.l1_modal_header(queue_total, req.expected_state_rev, ses_label)
     );
-    let mut block = Block::default()
-        .title(header)
-        .borders(Borders::ALL)
-        .border_type(BorderType::Double)
-        .border_style(if pal.no_color {
-            Style::default().add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
-                .fg(pal.intent_warning)
-                .add_modifier(Modifier::BOLD)
-        });
-    if !pal.no_color && pal.surface_modal_bg != Color::Reset {
-        block = block.style(Style::default().bg(pal.surface_modal_bg));
-    }
-    let inner = block.inner(modal_rect);
-    frame.render_widget(block, modal_rect);
+    frame.render_widget(
+        Paragraph::new(hairline_header_line(
+            &header,
+            modal_w as usize,
+            pal.intent_warning,
+            bg,
+            pal.no_color,
+        )),
+        Rect::new(modal_rect.x, modal_rect.y, modal_rect.width, 1),
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "─".repeat(modal_w as usize),
+            with_bg(
+                if pal.no_color {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.intent_warning)
+                },
+                bg,
+            ),
+        ))),
+        Rect::new(
+            modal_rect.x,
+            modal_rect.y + modal_rect.height - 1,
+            modal_rect.width,
+            1,
+        ),
+    );
 
+    let inner = Rect::new(
+        modal_rect.x + 1,
+        modal_rect.y + 1,
+        modal_rect.width.saturating_sub(2),
+        modal_rect.height.saturating_sub(2),
+    );
     if inner.width < 6 || inner.height < 3 {
         return;
     }
+
     let max_w = inner.width as usize;
     let total_rows = inner.height as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
-
     let label_cols = 10usize;
     let content_budget = max_w.saturating_sub(label_cols).max(1);
 
@@ -1214,7 +2195,7 @@ fn render_l1_approval_modal(
         lines.push(Line::from(vec![
             Span::styled(
                 truncate_to_cols(loc.l1_id_label(), max_w, ""),
-                pal.muted_text(),
+                with_bg(pal.muted_text(), bg),
             ),
             Span::styled(
                 truncate_to_cols(
@@ -1222,7 +2203,7 @@ fn render_l1_approval_modal(
                     content_budget,
                     "…",
                 ),
-                pal.secondary_text(),
+                with_bg(pal.secondary_text(), bg),
             ),
         ]));
     }
@@ -1230,19 +2211,25 @@ fn render_l1_approval_modal(
     lines.push(Line::from(vec![
         Span::styled(
             truncate_to_cols(loc.l1_title_label(), max_w, ""),
-            if pal.no_color {
-                Style::default().add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-                    .fg(pal.intent_warning)
-                    .add_modifier(Modifier::BOLD)
-            },
+            with_bg(
+                if pal.no_color {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                        .fg(pal.intent_warning)
+                        .add_modifier(Modifier::BOLD)
+                },
+                bg,
+            ),
         ),
         Span::styled(
             truncate_to_cols(&req.title, content_budget, "…"),
-            Style::default()
-                .fg(pal.text_primary)
-                .add_modifier(Modifier::BOLD),
+            with_bg(
+                Style::default()
+                    .fg(pal.text_primary)
+                    .add_modifier(Modifier::BOLD),
+                bg,
+            ),
         ),
     ]));
 
@@ -1262,13 +2249,16 @@ fn render_l1_approval_modal(
         lines.push(Line::from(vec![
             Span::styled(
                 truncate_to_cols(label, max_w, ""),
-                if pal.no_color {
-                    Style::default().add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(pal.intent_danger)
-                },
+                with_bg(
+                    if pal.no_color {
+                        Style::default().add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(pal.intent_danger)
+                    },
+                    bg,
+                ),
             ),
-            Span::styled(wrapped, Style::default().fg(pal.text_primary)),
+            Span::styled(wrapped, with_bg(Style::default().fg(pal.text_primary), bg)),
         ]));
     }
 
@@ -1290,7 +2280,10 @@ fn render_l1_approval_modal(
         } else {
             "─".repeat(max_w)
         };
-        lines.push(Line::from(Span::styled(divider_txt, pal.muted_text())));
+        lines.push(Line::from(Span::styled(
+            divider_txt,
+            with_bg(pal.muted_text(), bg),
+        )));
     }
 
     if diff_budget_rows > 0 {
@@ -1320,13 +2313,13 @@ fn render_l1_approval_modal(
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn render_keymap_help_modal(
+fn render_keymap_help_card(
     frame: &mut Frame<'_>,
     root: Rect,
     state: &TuiState,
     pal: TuiPalette,
 ) {
-    let w = root.width.saturating_sub(8).clamp(28, 76).min(root.width);
+    let w = root.width.saturating_sub(6).clamp(28, 84).min(root.width);
     let h = root.height.saturating_sub(4).clamp(8, 16).min(root.height);
     let rect = Rect::new(
         root.x + root.width.saturating_sub(w) / 2,
@@ -1335,15 +2328,43 @@ fn render_keymap_help_modal(
         h,
     );
     frame.render_widget(Clear, rect);
-    let mut block =
-        build_pane_block(state.locale.help_modal_title(), w, true, pal).border_type(BorderType::Rounded);
-    if !pal.no_color && pal.surface_modal_bg != Color::Reset {
-        block = block.style(Style::default().bg(pal.surface_modal_bg));
-    }
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
 
-    let max_w = inner.width as usize;
+    let bg = if pal.no_color {
+        Color::Reset
+    } else {
+        pal.card_surface_bg
+    };
+    if !pal.no_color && bg != Color::Reset {
+        frame.render_widget(Block::default().style(Style::default().bg(bg)), rect);
+    }
+
+    let max_w = rect.width as usize;
+    let title = format!(" ◆ {} ", state.locale.help_modal_title());
+    frame.render_widget(
+        Paragraph::new(hairline_header_line(
+            &title,
+            max_w,
+            pal.focus_border,
+            bg,
+            pal.no_color,
+        )),
+        Rect::new(rect.x, rect.y, rect.width, 1),
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "─".repeat(max_w),
+            with_bg(pal.pane_border(true), bg),
+        ))),
+        Rect::new(rect.x, rect.y + rect.height - 1, rect.width, 1),
+    );
+
+    let inner = Rect::new(
+        rect.x + 1,
+        rect.y + 1,
+        rect.width.saturating_sub(2),
+        rect.height.saturating_sub(2),
+    );
+    let inner_w = inner.width as usize;
     let lines: Vec<Line<'static>> = state
         .locale
         .help_modal_rows()
@@ -1351,10 +2372,137 @@ fn render_keymap_help_modal(
         .take(inner.height as usize)
         .map(|row| {
             Line::from(Span::styled(
-                truncate_to_cols(row, max_w, "…"),
-                Style::default().fg(pal.text_primary),
+                truncate_to_cols(row, inner_w, "…"),
+                with_bg(Style::default().fg(pal.text_primary), bg),
             ))
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn connection_badge_and_color(
+    conn: &ConnectionStatus,
+    loc: super::i18n::TuiLocale,
+    pal: TuiPalette,
+) -> (&'static str, Color) {
+    match conn {
+        ConnectionStatus::Connected { mode, .. } => {
+            if mode == "loopback" {
+                (loc.conn_loopback(), pal.focus_border)
+            } else {
+                (loc.conn_uds(), pal.intent_success)
+            }
+        }
+        ConnectionStatus::Reconnecting { .. } => (loc.conn_reconnecting(), pal.intent_warning),
+        ConnectionStatus::Connecting => (loc.conn_connecting(), pal.intent_warning),
+        ConnectionStatus::Disconnected { .. } => (loc.conn_offline(), pal.intent_danger),
+    }
+}
+
+fn toast_style(tone: ToastTone, pal: TuiPalette) -> Style {
+    if pal.no_color {
+        match tone {
+            ToastTone::Positive => Style::default().add_modifier(Modifier::BOLD),
+            ToastTone::Neutral => Style::default().add_modifier(Modifier::ITALIC),
+            ToastTone::Danger => {
+                Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            }
+        }
+    } else {
+        let fg = match tone {
+            ToastTone::Positive => pal.intent_success,
+            ToastTone::Neutral => pal.intent_info,
+            ToastTone::Danger => pal.intent_danger,
+        };
+        Style::default().fg(fg).add_modifier(Modifier::BOLD)
+    }
+}
+
+fn with_bg(style: Style, bg: Color) -> Style {
+    if bg == Color::Reset {
+        style
+    } else {
+        style.bg(bg)
+    }
+}
+
+fn padded_bar_line(
+    bar: &str,
+    content: &str,
+    max_w: usize,
+    bar_style: Style,
+    content_style: Style,
+    pad_style: Style,
+) -> Line<'static> {
+    let bw = display_width(bar);
+    let cw = display_width(content);
+    let pad = max_w.saturating_sub(bw + cw);
+    Line::from(vec![
+        Span::styled(bar.to_string(), bar_style),
+        Span::styled(content.to_string(), content_style),
+        Span::styled(" ".repeat(pad), pad_style),
+    ])
+}
+
+fn tinted_full_line(text: &str, max_w: usize, style: Style, bg: Color) -> Line<'static> {
+    let clipped = truncate_to_cols(text, max_w, "…");
+    let pad = max_w.saturating_sub(display_width(&clipped));
+    Line::from(vec![
+        Span::styled(clipped, style),
+        Span::styled(" ".repeat(pad), with_bg(Style::default(), bg)),
+    ])
+}
+
+fn hairline_header_line(
+    title: &str,
+    max_w: usize,
+    accent: Color,
+    bg: Color,
+    no_color: bool,
+) -> Line<'static> {
+    if max_w < 4 {
+        return Line::from(Span::raw("─".repeat(max_w)));
+    }
+    let clipped = truncate_to_cols(title, max_w.saturating_sub(4).max(1), "…");
+    let used = 2 + display_width(&clipped);
+    let right_dashes = max_w.saturating_sub(used);
+    let rule_style = with_bg(
+        if no_color {
+            Style::default().add_modifier(Modifier::DIM)
+        } else {
+            Style::default().fg(accent)
+        },
+        bg,
+    );
+    let title_style = with_bg(
+        if no_color {
+            Style::default().add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(accent).add_modifier(Modifier::BOLD)
+        },
+        bg,
+    );
+    Line::from(vec![
+        Span::styled("──", rule_style),
+        Span::styled(clipped, title_style),
+        Span::styled("─".repeat(right_dashes), rule_style),
+    ])
+}
+
+fn compact_workspace_label(raw: &str, max_cols: usize) -> String {
+    if display_width(raw) <= max_cols {
+        return raw.to_string();
+    }
+    let trimmed = raw.trim_end_matches('/');
+    if let Some(last) = trimmed.rsplit('/').next()
+        && !last.is_empty()
+    {
+        let candidate = if raw.starts_with('~') {
+            format!("~/…/{last}")
+        } else {
+            format!("…/{last}")
+        };
+        return truncate_to_cols(&candidate, max_cols, "…");
+    }
+    truncate_to_cols(raw, max_cols, "…")
 }

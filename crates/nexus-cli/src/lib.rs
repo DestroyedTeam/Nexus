@@ -1,5 +1,5 @@
-//! `nexus-cli` (`T3`): Thin Ratatui TUI & Headless JSON CLI surface talking to `nexusd`
-//! over `nexus-protocol` (`nexusd-ui.sock` 9-byte multiplexed framing + `LoopbackDaemon`).
+//! `nexus-cli` (`T3`): Pure-Rust `pi`/`omp`-grade Primary-Screen Inline TUI & Headless JSON CLI
+//! talking to `nexusd` over `nexus-protocol` (`nexusd-ui.sock` 9-byte multiplexed framing + `LoopbackDaemon`).
 //!
 //! Architectural invariant: Zero embedded Agent loop, zero LLM HTTP requests, and zero
 //! local `vault.nxcfg` / Keychain decryption.
@@ -91,7 +91,7 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
     .await?;
 
     let res = match &cli.command {
-        None => tui::run_interactive_tui(&client, None).await,
+        None => tui::run_interactive_tui_with_mode(&client, None, cli.fullscreen).await,
         Some(Commands::Attach {
             session_id,
             headless,
@@ -112,7 +112,12 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
                 .await
                 .map(|_| ())
             } else {
-                tui::run_interactive_tui(&client, Some(SessionId(session_id.clone()))).await
+                tui::run_interactive_tui_with_mode(
+                    &client,
+                    Some(SessionId(session_id.clone())),
+                    cli.fullscreen,
+                )
+                .await
             }
         }
         Some(Commands::Run {
@@ -137,7 +142,7 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
             if let Some(tui_sid) =
                 commands::session::execute_session_command(&client, action, cli.json).await?
             {
-                tui::run_interactive_tui(&client, Some(tui_sid)).await
+                tui::run_interactive_tui_with_mode(&client, Some(tui_sid), cli.fullscreen).await
             } else {
                 Ok(())
             }
@@ -154,6 +159,7 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
         Some(Commands::Plugin { action }) => {
             commands::ecosystem::execute_plugin_command(&client, action, cli.json).await
         }
+        Some(Commands::Status) => commands::status::execute_status(&client, cli.json).await,
         Some(Commands::Acp { .. }) => commands::acp::execute_acp_stdio(&client).await,
         Some(Commands::Doctor) => unreachable!(),
     };

@@ -1,8 +1,10 @@
-//! Full bilingual (`简体中文 zh-CN` / `English en-US`) copy catalog for `nexus-cli` TUI.
+//! Full bilingual (`简体中文 zh-CN` / `English en-US`) copy catalog for `nexus-cli` V2 inline TUI.
 //!
 //! Craft invariant: Zero mixed Chinglish chrome. Every visible header, empty-state guide,
-//! role label, drawer header, status-bar hint, modal, and local command toast switches
-//! atomically when `state.locale` changes (`Ctrl+L` or `/lang`).
+//! role label, tool/diff/graph/subagent card, interactive `AskUserQuestion` card, footer strip,
+//! and local command toast switches atomically when `state.locale` changes (`Ctrl+L` or `/lang`).
+
+use nexus_types::{ModelRole, PermissionMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TuiLocale {
@@ -46,7 +48,7 @@ impl TuiLocale {
         }
     }
 
-    // ── Row 0: Quiet Header ──────────────────────────────────────────────────
+    // ── Connection & Substrate Badges ────────────────────────────────────────
 
     pub const fn conn_uds(self) -> &'static str {
         match self {
@@ -85,22 +87,22 @@ impl TuiLocale {
 
     pub const fn rwi_active_badge(self) -> &'static str {
         match self {
-            Self::ZhCn => "● RWI 托管",
-            Self::EnUs => "● RWI Active",
+            Self::ZhCn => "● RWI",
+            Self::EnUs => "● RWI",
         }
     }
 
     pub const fn header_right_hints(self) -> &'static str {
         match self {
-            Self::ZhCn => "[Ctrl+L 中文/EN] [?:帮助]",
-            Self::EnUs => "[Ctrl+L 中文/EN] [?:Help]",
+            Self::ZhCn => "Ctrl+L 中文/EN · /help",
+            Self::EnUs => "Ctrl+L 中文/EN · /help",
         }
     }
 
     pub const fn header_help_compact(self) -> &'static str {
         match self {
-            Self::ZhCn => "[?:帮助]",
-            Self::EnUs => "[?:Help]",
+            Self::ZhCn => "/help",
+            Self::EnUs => "/help",
         }
     }
 
@@ -108,6 +110,38 @@ impl TuiLocale {
         match self {
             Self::ZhCn => "Nexus 终端窗口过小，请放大窗口",
             Self::EnUs => "Nexus TUI — enlarge terminal window",
+        }
+    }
+
+    // ── Permission Mode Copy ─────────────────────────────────────────────────
+
+    pub const fn permission_mode_short(self, mode: PermissionMode) -> &'static str {
+        let _ = self;
+        match mode {
+            PermissionMode::Plan => "Plan",
+            PermissionMode::Ask => "Ask",
+            PermissionMode::AutoEdit => "AutoEdit",
+            PermissionMode::FullAccess => "Full",
+        }
+    }
+
+    pub const fn permission_mode_title(self, mode: PermissionMode) -> &'static str {
+        match (self, mode) {
+            (Self::ZhCn, PermissionMode::Plan) => "Plan（只读规划）",
+            (Self::ZhCn, PermissionMode::Ask) => "Ask（写操作询问）",
+            (Self::ZhCn, PermissionMode::AutoEdit) => "AutoEdit（自动补丁）",
+            (Self::ZhCn, PermissionMode::FullAccess) => "FullAccess（沙箱全自动）",
+            (Self::EnUs, PermissionMode::Plan) => "Plan (Read-only)",
+            (Self::EnUs, PermissionMode::Ask) => "Ask (Prompt on edits)",
+            (Self::EnUs, PermissionMode::AutoEdit) => "AutoEdit (2PC auto-patch)",
+            (Self::EnUs, PermissionMode::FullAccess) => "FullAccess (Sandboxed)",
+        }
+    }
+
+    pub fn toast_mode_switched(self, mode: PermissionMode) -> String {
+        match self {
+            Self::ZhCn => format!("权限模式已切换为 {}", self.permission_mode_title(mode)),
+            Self::EnUs => format!("Permission mode set to {}", self.permission_mode_title(mode)),
         }
     }
 
@@ -122,29 +156,29 @@ impl TuiLocale {
 
     pub const fn welcome_subtitle(self) -> &'static str {
         match self {
-            Self::ZhCn => "与 Nexus.app 实时共享会话、加密凭据库与 RWI 桌面操控",
-            Self::EnUs => "Live shared sessions, encrypted vault, and RWI Computer Use with Nexus.app",
+            Self::ZhCn => "原生主屏内联流式终端 · 与 Nexus.app 实时共享会话、加密凭据库与 RWI 操控",
+            Self::EnUs => "Primary-screen inline harness · Live shared sessions, vault, and RWI with Nexus.app",
         }
     }
 
     pub const fn welcome_tips(self) -> [&'static str; 4] {
         match self {
             Self::ZhCn => [
-                "• 提问与引用：直接输入问题、@文件 或 /read，输入 /help 查看斜杠命令",
-                "• 会话切换：按 Ctrl+S 打开会话列表（n 新建 · / 模糊搜索）",
-                "• 按需抽屉：Ctrl+D 展开文件变更 Diff · Ctrl+P 打开交互式终端",
-                "• 语言与主题：Ctrl+L 切换 简体中文 / English · Alt+T 切换 Auto/Dark/Light",
+                "• 引用与命令：输入 @ 模糊搜索工作区文件，输入 / 打开命令补全菜单",
+                "• 权限与换行：Shift+Tab 切换 Plan/Ask/AutoEdit/Full · Shift/Alt+Enter 换行",
+                "• 会话与终端：Ctrl+K / Ctrl+S 切换会话 · Ctrl+P 交互终端 · Ctrl+D 变更视图",
+                "• 语言与主题：Ctrl+L 切换 简体中文 / English · /theme 切换 5 套 TrueColor 主题",
             ],
             Self::EnUs => [
-                "• Context & commands: Ask anything, @file or /read, or type /help",
-                "• Switch sessions: Press Ctrl+S for session list (n new · / filter)",
-                "• On-demand drawers: Ctrl+D for Diff view · Ctrl+P for interactive Terminal",
-                "• Language & theme: Ctrl+L toggles 中文 / English · Alt+T cycles Auto/Dark/Light",
+                "• Context & commands: Type @ for fuzzy file picker, / for slash commands",
+                "• Mode & multiline: Shift+Tab cycles Plan/Ask/AutoEdit/Full · Shift/Alt+Enter newline",
+                "• Sessions & shell: Ctrl+K / Ctrl+S sessions · Ctrl+P live PTY · Ctrl+D Diff",
+                "• Language & theme: Ctrl+L toggles 中文 / English · /theme switches TrueColor presets",
             ],
         }
     }
 
-    // ── Transcript Role Labels & Indicators ──────────────────────────────────
+    // ── Transcript Role Labels & Structured Cards ────────────────────────────
 
     pub const fn role_user(self) -> &'static str {
         match self {
@@ -176,6 +210,72 @@ impl TuiLocale {
             (Self::ZhCn, false) => "▾ 思考与工具轨迹 (Ctrl+O 折叠)",
             (Self::EnUs, true) => "▾ Reasoning & tools · thinking▍ (Ctrl+O to collapse)",
             (Self::EnUs, false) => "▾ Reasoning & tools (Ctrl+O to collapse)",
+        }
+    }
+
+    pub fn tool_output_collapsed_hint(self, line_count: usize) -> String {
+        match self {
+            Self::ZhCn => format!("⎿ 输出已折叠（共 {line_count} 行 · 按 Ctrl+O 展开）"),
+            Self::EnUs => format!("⎿ Output collapsed ({line_count} lines · press Ctrl+O to expand)"),
+        }
+    }
+
+    pub fn staged_diff_header(self, label: &str, files: usize, added: usize, removed: usize) -> String {
+        match self {
+            Self::ZhCn => format!("⏺ 暂存变更批次 · {label} ({files} 个文件 · +{added} -{removed})"),
+            Self::EnUs => format!("⏺ Staged Diff Batch · {label} ({files} files · +{added} -{removed})"),
+        }
+    }
+
+    pub fn staged_diff_rollback_hint(self, batch_id: &str) -> String {
+        match self {
+            Self::ZhCn => format!("回滚: /rollback {batch_id} 或 Ctrl+R · Ctrl+O 展开/折叠补丁"),
+            Self::EnUs => format!("Rollback: /rollback {batch_id} or Ctrl+R · Ctrl+O toggle diff"),
+        }
+    }
+
+    pub const fn subagent_role_tag(self, role: ModelRole) -> &'static str {
+        let _ = self;
+        match role {
+            ModelRole::SessionPrimary => "primary",
+            ModelRole::SubagentExplore => "explore",
+            ModelRole::SubagentImplement => "implement",
+            ModelRole::SubagentReview => "review",
+            ModelRole::BackgroundUtility => "utility",
+        }
+    }
+
+    pub fn question_answered_trace(self, title: &str, summary: &str) -> String {
+        match self {
+            Self::ZhCn => format!("✓ 已回答 · {title}: {summary}"),
+            Self::EnUs => format!("✓ Answered · {title}: {summary}"),
+        }
+    }
+
+    pub fn question_pending_trace(self, title: &str) -> String {
+        match self {
+            Self::ZhCn => format!("◌ 等待澄清回答 · {title}"),
+            Self::EnUs => format!("◌ Awaiting answer · {title}"),
+        }
+    }
+
+    pub const fn question_other_label(self) -> &'static str {
+        match self {
+            Self::ZhCn => "Other...（输入自定义回答）",
+            Self::EnUs => "Other... (Type custom answer)",
+        }
+    }
+
+    pub const fn question_card_hints(self, multi_select: bool, multi_tabs: bool) -> &'static str {
+        match (self, multi_select, multi_tabs) {
+            (Self::ZhCn, true, true) => "↑/↓ 移动 · Space 多选 · Tab 切题 · Enter 提交 · Esc 取消输入",
+            (Self::ZhCn, true, false) => "↑/↓ 移动 · Space 多选 · Enter 确认提交 · 直接打字输入自定义项",
+            (Self::ZhCn, false, true) => "↑/↓ 选择 · Tab 切换问题 · Enter 确认 · 选中 Other 可直接输入",
+            (Self::ZhCn, false, false) => "↑/↓ 选择 · Enter 确认提交 · 选中 Other 可直接输入自定义内容",
+            (Self::EnUs, true, true) => "↑/↓ move · Space toggle · Tab next tab · Enter submit",
+            (Self::EnUs, true, false) => "↑/↓ move · Space toggle · Enter confirm · Type on Other...",
+            (Self::EnUs, false, true) => "↑/↓ select · Tab switch question · Enter confirm",
+            (Self::EnUs, false, false) => "↑/↓ select · Enter confirm · Type custom reply on Other...",
         }
     }
 
@@ -218,8 +318,8 @@ impl TuiLocale {
 
     pub const fn composer_placeholder(self) -> &'static str {
         match self {
-            Self::ZhCn => "输入问题、/命令 或桌面操控指令（Enter 发送 · Alt+Enter 换行）",
-            Self::EnUs => "Ask anything, /command, or Computer Use task (Enter send · Alt+Enter newline)",
+            Self::ZhCn => "输入问题、@文件、/命令 或桌面操控指令（Enter 发送 · Shift/Alt+Enter 换行）",
+            Self::EnUs => "Ask anything, @file, /command, or Computer Use task (Enter send · Shift/Alt+Enter newline)",
         }
     }
 
@@ -255,10 +355,10 @@ impl TuiLocale {
 
     pub const fn pty_drawer_title(self, focused: bool) -> &'static str {
         match (self, focused) {
-            (Self::ZhCn, true) => "交互终端 PTY [直通输入 · Esc返回输入 · ^P关闭]",
-            (Self::ZhCn, false) => "终端 PTY [Tab聚焦输入 · ^P关闭]",
-            (Self::EnUs, true) => "Interactive PTY [Live stdin · Esc input · ^P close]",
-            (Self::EnUs, false) => "Terminal PTY [Tab focus · ^P close]",
+            (Self::ZhCn, true) => "交互终端 PTY · 直通输入 · Esc返回输入 · ^P关闭",
+            (Self::ZhCn, false) => "终端 PTY · Tab聚焦输入 · ^P关闭",
+            (Self::EnUs, true) => "Interactive PTY · Live stdin · Esc input · ^P close",
+            (Self::EnUs, false) => "Terminal PTY · Tab focus · ^P close",
         }
     }
 
@@ -269,7 +369,7 @@ impl TuiLocale {
         }
     }
 
-    // ── Row H-1: Calm Status Bar ─────────────────────────────────────────────
+    // ── 2-Line Minimal Footer Strip ──────────────────────────────────────────
 
     pub const fn no_session_label(self) -> &'static str {
         match self {
@@ -278,23 +378,34 @@ impl TuiLocale {
         }
     }
 
+    pub fn footer_shortcut_hints(self, session_count: usize) -> String {
+        match self {
+            Self::ZhCn => format!(
+                "Shift+Tab 切模式 · @文件 · /命令 · Ctrl+O 展开 · ^S 会话({session_count})"
+            ),
+            Self::EnUs => format!(
+                "Shift+Tab Mode · @file · /cmd · Ctrl+O expand · ^S Sessions({session_count})"
+            ),
+        }
+    }
+
     pub fn status_bar_hints(self, session_count: usize) -> [String; 6] {
         match self {
             Self::ZhCn => [
+                "Shift+Tab 切模式".to_string(),
+                "@文件 · /命令".to_string(),
+                "Ctrl+O 展开".to_string(),
                 format!("^S 会话({session_count})"),
-                "^D 变更".to_string(),
                 "^P 终端".to_string(),
                 "^L 中/EN".to_string(),
-                "?:帮助".to_string(),
-                "q 退出".to_string(),
             ],
             Self::EnUs => [
+                "Shift+Tab Mode".to_string(),
+                "@file · /cmd".to_string(),
+                "Ctrl+O expand".to_string(),
                 format!("^S Sessions({session_count})"),
-                "^D Diff".to_string(),
                 "^P Term".to_string(),
                 "^L 中/EN".to_string(),
-                "?:Help".to_string(),
-                "q Quit".to_string(),
             ],
         }
     }
@@ -308,20 +419,20 @@ impl TuiLocale {
 
     pub const fn status_bar_approval_hints(self) -> &'static str {
         match self {
-            Self::ZhCn => "[y]批准  [a]本会话批准  [n/Esc]拒绝  [j/k]滚审",
-            Self::EnUs => "[y]Approve  [a]Session  [n/Esc]Deny  [j/k]Scroll",
+            Self::ZhCn => "[a/y]批准  [s]本会话批准  [d/n/Esc]拒绝  [j/k]滚审",
+            Self::EnUs => "[a/y]Approve  [s]Session  [d/n/Esc]Deny  [j/k]Scroll",
         }
     }
 
-    // ── Modals ───────────────────────────────────────────────────────────────
+    // ── Borderless Cards (L1 Approval / Session Switcher / Help) ─────────────
 
     pub fn l1_modal_header(self, queue_total: usize, rev: u64, ses_label: &str) -> String {
         match self {
             Self::ZhCn => {
-                format!(" ⚠ L1 敏感变更审批 [!{queue_total}] (rev#{rev} · {ses_label}) ")
+                format!("⚠ L1 敏感变更审批 [!{queue_total}] (rev#{rev} · {ses_label})")
             }
             Self::EnUs => {
-                format!(" ⚠ L1 Sensitive Approval [!{queue_total}] (rev#{rev} · {ses_label}) ")
+                format!("⚠ L1 Sensitive Approval [!{queue_total}] (rev#{rev} · {ses_label})")
             }
         }
     }
@@ -349,15 +460,15 @@ impl TuiLocale {
 
     pub fn l1_diff_scroll_tag(self, start: usize, end: usize, total: usize) -> String {
         match self {
-            Self::ZhCn => format!("── [Diff {start}..{end}/{total} · j/k滚审] "),
-            Self::EnUs => format!("── [Diff {start}..{end}/{total} · j/k scroll] "),
+            Self::ZhCn => format!("── Diff {start}..{end}/{total} · j/k滚审 "),
+            Self::EnUs => format!("── Diff {start}..{end}/{total} · j/k scroll "),
         }
     }
 
     pub const fn l1_action_bar(self) -> &'static str {
         match self {
-            Self::ZhCn => " [y] 批准  [a] 本会话批准  [n/Esc] 拒绝  [j/k] 滚审Diff (与 Nexus.app 实时互消) ",
-            Self::EnUs => " [y] Approve  [a] Allow Session  [n/Esc] Deny  [j/k] Scroll Diff (Nexus.app synced) ",
+            Self::ZhCn => " [a/y] 批准  [s] 本会话批准  [d/n/Esc] 拒绝  [j/k] 滚审Diff (与 Nexus.app 实时互消) ",
+            Self::EnUs => " [a/y] Approve  [s] Allow Session  [d/n/Esc] Deny  [j/k] Scroll Diff (Nexus.app synced) ",
         }
     }
 
@@ -408,30 +519,30 @@ impl TuiLocale {
     pub const fn help_modal_rows(self) -> &'static [&'static str] {
         match self {
             Self::ZhCn => &[
-                "Enter / Alt+Enter   发送消息 / 在输入框内插入换行（3..6行自适应）",
-                "Ctrl+S  (/sessions) 打开或关闭会话切换浮层（j/k选择 · Enter切换 · n新建）",
-                "Ctrl+D  (/diff)     展开或收起右侧/底部文件变更 Diff 抽屉",
-                "Ctrl+P  (/pty)      打开交互式终端抽屉（直接输入命令 · Esc 返回输入框）",
-                "Ctrl+O              展开或折叠当前回合思考与工具轨迹",
-                "Ctrl+L  (/lang)     实时切换 简体中文 / English 并同步至 nexusd",
-                "Alt+T   (/theme)    切换终端外观模式 Auto（跟随终端）/ Dark / Light",
-                "Tab / Esc           在可见区域间切换焦点 / 从输入或终端返回上一层",
-                "j/k · g/G           浏览态上下滚动历史消息或 Diff / g 跳顶 · G 回底",
-                "y / a / n           L1 敏感审批：批准本次 / 本会话批准 / 拒绝",
-                "/clear · q / ^Q     清空当前屏幕消息 / 安全退出 TUI（后台会话继续运行）",
+                "Enter / Shift+Enter 发送消息 / 在细线输入框内插入换行（多行粘贴自动折叠）",
+                "Shift+Tab (/mode)   循环切换会话权限模式 Plan -> Ask -> AutoEdit -> FullAccess",
+                "@文件 / /命令       实时工作区模糊文件选择器 / 斜杠命令自动补全菜单",
+                "Ctrl+K / Ctrl+S     打开会话切换卡片（j/k选择 · Enter切换 · n新建 · /过滤）",
+                "Ctrl+O              展开或折叠思考过程、工具输出详情与长补丁预览",
+                "Ctrl+P / Ctrl+D     打开交互式 PTY 终端直通 / 文件变更 Diff 分栏视图",
+                "Ctrl+R (/rollback)  一键回滚最新 2PC 暂存文件补丁批次",
+                "Ctrl+L (/lang)      实时切换 简体中文 / English 并同步至 nexusd",
+                "Alt+T  (/theme)     循环切换 5 套 TrueColor 主题或加载 ~/.nexus/themes/<name>.json",
+                "a/y · s · d/n       L1 敏感审批：批准本次 / 本会话批准 / 拒绝",
+                "/fork /rag /web     分叉当前会话 / 混合知识库检索 / 实时联网搜索",
             ],
             Self::EnUs => &[
-                "Enter / Alt+Enter   Send prompt / Insert newline in composer (3..6 rows)",
-                "Ctrl+S  (/sessions) Toggle Session Switcher modal (j/k · Enter · n new)",
-                "Ctrl+D  (/diff)     Toggle Diff changes split drawer",
-                "Ctrl+P  (/pty)      Open interactive Terminal drawer (Esc returns to input)",
-                "Ctrl+O              Expand or collapse Reasoning & tools trace",
-                "Ctrl+L  (/lang)     Toggle 简体中文 / English live & sync to nexusd",
-                "Alt+T   (/theme)    Cycle appearance Auto (terminal native) / Dark / Light",
-                "Tab / Esc           Cycle focus across open panes / Return from PTY or input",
-                "j/k · g/G           Scroll transcript or Diff / g top · G bottom",
-                "y / a / n           L1 Approval: Approve once / Allow for session / Deny",
-                "/clear · q / ^Q     Clear screen transcript / Quit TUI (daemon keeps running)",
+                "Enter / Shift+Enter Send prompt / Insert newline (pastes >6 lines collapse to pills)",
+                "Shift+Tab (/mode)   Cycle permission mode Plan -> Ask -> AutoEdit -> FullAccess",
+                "@file / /command    Fuzzy workspace file picker / Interactive slash command menu",
+                "Ctrl+K / Ctrl+S     Toggle Session Switcher card (j/k · Enter · n new · / filter)",
+                "Ctrl+O              Expand or collapse reasoning, tool outputs, and diff previews",
+                "Ctrl+P / Ctrl+D     Toggle live interactive PTY shell / Diff split view",
+                "Ctrl+R (/rollback)  Atomically roll back latest 2PC staged diff batch",
+                "Ctrl+L (/lang)      Toggle 简体中文 / English live & sync to nexusd",
+                "Alt+T  (/theme)     Cycle 5 TrueColor presets or load ~/.nexus/themes/<name>.json",
+                "a/y · s · d/n       L1 Approval: Approve once / Allow for session / Deny",
+                "/fork /rag /web     Fork session / Hybrid RAG query / Live web search",
             ],
         }
     }
@@ -461,10 +572,10 @@ impl TuiLocale {
 
     pub const fn toast_diff_toggled(self, open: bool) -> &'static str {
         match (self, open) {
-            (Self::ZhCn, true) => "已展开文件变更 Diff 抽屉 (^D 关闭)",
-            (Self::ZhCn, false) => "已收起文件变更 Diff 抽屉",
-            (Self::EnUs, true) => "Opened Diff drawer (^D to close)",
-            (Self::EnUs, false) => "Closed Diff drawer",
+            (Self::ZhCn, true) => "已展开文件变更 Diff 视图 (^D 关闭)",
+            (Self::ZhCn, false) => "已收起文件变更 Diff 视图",
+            (Self::EnUs, true) => "Opened Diff view (^D to close)",
+            (Self::EnUs, false) => "Closed Diff view",
         }
     }
 
@@ -479,15 +590,22 @@ impl TuiLocale {
 
     pub const fn toast_lang_usage(self) -> &'static str {
         match self {
-            Self::ZhCn => "用法：/lang [zh|en]",
-            Self::EnUs => "Usage: /lang [zh|en]",
+            Self::ZhCn => "用法：/lang <zh|en>",
+            Self::EnUs => "Usage: /lang <zh|en>",
         }
     }
 
     pub const fn toast_theme_usage(self) -> &'static str {
         match self {
-            Self::ZhCn => "用法：/theme [auto|dark|light]",
-            Self::EnUs => "Usage: /theme [auto|dark|light]",
+            Self::ZhCn => "用法：/theme <auto|dark|light|tokyo-night|codex-slate|paper-light|solarized-dark>",
+            Self::EnUs => "Usage: /theme <auto|dark|light|tokyo-night|codex-slate|paper-light|solarized-dark>",
+        }
+    }
+
+    pub const fn toast_mode_usage(self) -> &'static str {
+        match self {
+            Self::ZhCn => "用法：/mode <plan|ask|auto_edit|full_access>",
+            Self::EnUs => "Usage: /mode <plan|ask|auto_edit|full_access>",
         }
     }
 }
