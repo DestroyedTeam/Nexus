@@ -1,92 +1,92 @@
 {
   "test_id": "GT-01-competitors-and-footprint",
   "nexus_footprint_and_startup": {
-    "nexus_cli_bytes": 5949712,
-    "nexus_cli_mib": 5.67,
-    "nexusd_daemon_bytes": 21986160,
-    "nexusd_daemon_mib": 20.97,
+    "nexus_cli_bytes": 7245776,
+    "nexus_cli_mib": 6.91,
+    "nexusd_daemon_bytes": 24805200,
+    "nexusd_daemon_mib": 23.66,
     "nexus_pty_shim_bytes": 1498720,
     "nexus_pty_shim_mib": 1.43,
-    "nexus_desktop_tauri_bytes": 13771152,
-    "nexus_desktop_tauri_mib": 13.13,
-    "nexus_desktop_dist_bytes": 958464,
-    "nexus_desktop_dist_mib": 0.91,
-    "full_stack_total_bytes": 44164208,
-    "full_stack_total_mib": 42.12,
+    "nexus_desktop_tauri_bytes": 15657616,
+    "nexus_desktop_tauri_mib": 14.93,
+    "nexus_desktop_dist_bytes": 1040384,
+    "nexus_desktop_dist_mib": 0.99,
+    "full_stack_total_bytes": 50247696,
+    "full_stack_total_mib": 47.92,
     "cli_version_cold_start": {
       "command": "/Users/vincentadamnemessis/.t3/projects/nexus/target/release/nexus --version",
       "version_or_first_line": "nexus 0.1.0-alpha.0",
       "latency_ms": {
         "n": 7,
-        "min": 2.962,
-        "p50": 3.124,
-        "p95": 8.72,
-        "max": 8.72,
-        "mean": 3.913,
+        "min": 2.977,
+        "p50": 3.288,
+        "p95": 3.587,
+        "max": 3.587,
+        "mean": 3.305,
         "samples": [
-          8.72,
-          3.289,
-          3.124,
-          3.022,
-          3.045,
-          2.962,
-          3.228
+          3.587,
+          3.513,
+          3.238,
+          3.393,
+          3.288,
+          2.977,
+          3.143
         ]
       },
-      "peak_rss_bytes": 3588096,
-      "peak_rss_mib": 3.42
+      "peak_rss_bytes": 3702784,
+      "peak_rss_mib": 3.53
     },
     "daemon_version_cold_start": {
       "command": "/Users/vincentadamnemessis/.t3/projects/nexus/target/release/nexusd --version",
       "version_or_first_line": "nexusd 0.1.0-alpha.0 (namespace: dev.nexus.harness, protocol v1)",
       "latency_ms": {
         "n": 7,
-        "min": 5.087,
-        "p50": 5.572,
-        "p95": 10.173,
-        "max": 10.173,
-        "mean": 6.179,
+        "min": 4.804,
+        "p50": 4.993,
+        "p95": 12.304,
+        "max": 12.304,
+        "mean": 6.016,
         "samples": [
-          10.173,
-          5.087,
-          6.033,
-          5.848,
-          5.572,
-          5.429,
-          5.107
+          12.304,
+          5.136,
+          4.875,
+          5.077,
+          4.993,
+          4.804,
+          4.923
         ]
       },
-      "peak_rss_bytes": 5439488,
-      "peak_rss_mib": 5.19
+      "peak_rss_bytes": 5455872,
+      "peak_rss_mib": 5.2
     },
     "cold_flock_kqueue_autospawn_handshake_rtt_ms": {
       "n": 5,
-      "min": 91.961,
-      "p50": 98.337,
-      "p95": 122.332,
-      "max": 122.332,
-      "mean": 102.977,
+      "min": 55.383,
+      "p50": 59.777,
+      "p95": 78.937,
+      "max": 78.937,
+      "mean": 62.813,
       "samples": [
-        122.332,
-        91.961,
-        97.606,
-        98.337,
-        104.649
+        78.937,
+        55.383,
+        59.777,
+        60.223,
+        59.746
       ]
     },
     "warm_uds_session_list_rtt_ms": {
       "n": 5,
-      "min": 5.917,
-      "p50": 6.639,
-      "p95": 7.662,
-      "max": 7.662,
-      "mean": 6.604,
+      "min": 4.42,
+      "p50": 5.079,
+      "p95": 5.761,
+      "max": 5.761,
+      "mean": 5.1,
       "samples": [
-        5.917,
-        5.931,
-        7.662,
-        6.639,
-        6.871
+        4.42,
+        5.36,
+        4.88,
+        5.761,
+        5.079
       ]
     }
   },
@@ -106,23 +106,23 @@
         "version_or_first_line": "codex-cli 0.174.0",
         "latency_ms": {
           "n": 7,
-          "min": 54.765,
-          "p50": 55.34,
-          "p95": 87.656,
-          "max": 87.656,
-          "mean": 61.558,
+          "min": 48.545,
+          "p50": 49.302,
+          "p95": 103.761,
+          "max": 103.761,
+          "mean": 56.994,
           "samples": [
-            66.406,
-            55.34,
-            55.296,
-            56.199,
-            87.656,
-            55.243,
-            54.765
+            103.761,
+            49.822,
+            49.302,
+            49.06,
+            48.545,
+            49.065,
+            49.406
           ]
         },
-        "peak_rss_bytes": 16171008,
-        "peak_rss_mib": 15.42
+        "peak_rss_bytes": 16138240,
+        "peak_rss_mib": 15.39
       },
       "help_exit_code": 0,
       "help_excerpt_lines": [
@@ -165,23 +165,23 @@
         "version_or_first_line": "2.1.336 (Claude Code)",
         "latency_ms": {
           "n": 7,
-          "min": 13.043,
-          "p50": 13.573,
-          "p95": 41.775,
-          "max": 41.775,
-          "mean": 17.697,
+          "min": 12.522,
+          "p50": 13.215,
+          "p95": 141.779,
+          "max": 141.779,
+          "mean": 31.578,
           "samples": [
-            41.775,
-            14.816,
-            13.105,
-            13.043,
-            13.565,
-            14.002,
-            13.573
+            141.779,
+            14.652,
+            13.215,
+            12.522,
+            13.517,
+            12.721,
+            12.642
           ]
         },
-        "peak_rss_bytes": 30539776,
-        "peak_rss_mib": 29.12
+        "peak_rss_bytes": 30523392,
+        "peak_rss_mib": 29.11
       },
       "help_exit_code": 0,
       "help_excerpt_lines": [
@@ -224,23 +224,23 @@
         "version_or_first_line": "0.73.1",
         "latency_ms": {
           "n": 7,
-          "min": 411.38,
-          "p50": 414.578,
-          "p95": 624.826,
-          "max": 624.826,
-          "mean": 445.405,
+          "min": 376.37,
+          "p50": 392.694,
+          "p95": 588.845,
+          "max": 588.845,
+          "mean": 415.505,
           "samples": [
-            624.826,
-            414.578,
-            422.381,
-            411.38,
-            412.38,
-            417.928,
-            414.361
+            588.845,
+            376.37,
+            392.818,
+            384.709,
+            377.916,
+            392.694,
+            395.185
           ]
         },
-        "peak_rss_bytes": 163971072,
-        "peak_rss_mib": 156.38
+        "peak_rss_bytes": 163266560,
+        "peak_rss_mib": 155.7
       },
       "help_exit_code": 0,
       "help_excerpt_lines": [
@@ -283,19 +283,19 @@
         "version_or_first_line": "omp/19.4.0",
         "latency_ms": {
           "n": 7,
-          "min": 15.218,
-          "p50": 16.667,
-          "p95": 102.415,
-          "max": 102.415,
-          "mean": 30.058,
+          "min": 9.939,
+          "p50": 10.29,
+          "p95": 110.118,
+          "max": 110.118,
+          "mean": 24.648,
           "samples": [
-            102.415,
-            15.218,
-            16.667,
-            16.505,
-            25.74,
-            18.612,
-            15.247
+            110.118,
+            11.312,
+            10.532,
+            10.231,
+            10.29,
+            9.939,
+            10.111
           ]
         },
         "peak_rss_bytes": 29327360,
@@ -342,23 +342,23 @@
         "version_or_first_line": "0.2.2-rc.5",
         "latency_ms": {
           "n": 7,
-          "min": 73.039,
-          "p50": 75.364,
-          "p95": 98.213,
-          "max": 98.213,
-          "mean": 78.51,
+          "min": 64.032,
+          "p50": 64.268,
+          "p95": 79.405,
+          "max": 79.405,
+          "mean": 66.933,
           "samples": [
-            98.213,
-            75.364,
-            74.226,
-            73.039,
-            74.716,
-            77.888,
-            76.12
+            79.405,
+            64.57,
+            67.968,
+            64.045,
+            64.243,
+            64.032,
+            64.268
           ]
         },
-        "peak_rss_bytes": 61308928,
-        "peak_rss_mib": 58.47
+        "peak_rss_bytes": 60948480,
+        "peak_rss_mib": 58.12
       },
       "help_exit_code": 0,
       "help_excerpt_lines": [
@@ -401,23 +401,23 @@
         "version_or_first_line": "opencode v2.4.1",
         "latency_ms": {
           "n": 7,
-          "min": 50.644,
-          "p50": 53.49,
-          "p95": 215.126,
-          "max": 215.126,
-          "mean": 76.208,
+          "min": 45.335,
+          "p50": 47.08,
+          "p95": 207.654,
+          "max": 207.654,
+          "mean": 69.646,
           "samples": [
-            215.126,
-            54.515,
-            54.562,
-            52.379,
-            53.49,
-            52.744,
-            50.644
+            207.654,
+            47.349,
+            46.496,
+            47.08,
+            45.335,
+            46.018,
+            47.591
           ]
         },
-        "peak_rss_bytes": 94027776,
-        "peak_rss_mib": 89.67
+        "peak_rss_bytes": 93814784,
+        "peak_rss_mib": 89.47
       },
       "help_exit_code": 0,
       "help_excerpt_lines": [
@@ -460,23 +460,23 @@
         "version_or_first_line": "1.61.1",
         "latency_ms": {
           "n": 7,
-          "min": 10.862,
-          "p50": 11.129,
-          "p95": 59.82,
-          "max": 59.82,
-          "mean": 19.853,
+          "min": 9.227,
+          "p50": 9.306,
+          "p95": 58.891,
+          "max": 58.891,
+          "mean": 16.445,
           "samples": [
-            59.82,
-            11.129,
-            10.862,
-            11.091,
-            11.113,
-            15.269,
-            19.685
+            58.891,
+            9.839,
+            9.306,
+            9.328,
+            9.246,
+            9.276,
+            9.227
           ]
         },
-        "peak_rss_bytes": 18677760,
-        "peak_rss_mib": 17.81
+        "peak_rss_bytes": 18726912,
+        "peak_rss_mib": 17.86
       },
       "help_exit_code": 0,
       "help_excerpt_lines": [

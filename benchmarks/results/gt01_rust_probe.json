@@ -16,22 +16,22 @@
   },
   "lazy_tool_assembler_50k": {
     "bm25_search_latency_us": {
-      "max": 4458.208,
-      "mean": 1500.861,
-      "min": 19.833000000000002,
+      "max": 4114.5,
+      "mean": 1384.083,
+      "min": 15.333,
       "n": 3,
-      "p50": 24.542,
-      "p95": 4458.208,
+      "p50": 22.416,
+      "p95": 4114.5,
       "samples": [
-        19.833,
-        24.542,
-        4458.208
+        15.333,
+        22.416,
+        4114.5
       ]
     },
     "builtin_first_party_tools": 44,
     "catalog_indexed_tools": 50000,
     "hard_ceiling_tokens": 3800,
-    "index_50k_tools_ms": 185.11,
+    "index_50k_tools_ms": 154.7,
     "initial_active_prompt_tokens": 3389,
     "kv_cache_prefix_zero_drift": {
       "compaction_report": {
@@ -75,9 +75,9 @@
     },
     "naive_eager_50k_tokens": 5230764,
     "naive_eager_builtin_plus_rwi_tokens": 13143,
-    "rss_after_bytes": 244908032,
+    "rss_after_bytes": 243974144,
     "rss_before_bytes": 5128192,
-    "rss_delta_mib": 228.67,
+    "rss_delta_mib": 227.78,
     "tier0_pinned_count": 5,
     "tier0_tokens": 2453,
     "tier1_directory_tokens": 936,

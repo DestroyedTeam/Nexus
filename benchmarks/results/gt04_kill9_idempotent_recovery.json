@@ -5,58 +5,58 @@
     "dirty_fs_rolled_back_runs": 5,
     "duplicate_external_side_effects": 0,
     "full_daemon_boot_and_crash_recovery_ms": {
-      "max": 248.27575,
-      "mean": 239.062,
-      "min": 232.74075,
+      "max": 65.68525,
+      "mean": 53.744,
+      "min": 47.61,
       "n": 5,
-      "p50": 239.889042,
-      "p95": 248.27575,
+      "p50": 48.357334,
+      "p95": 65.68525,
       "samples": [
-        232.741,
-        233.175,
-        239.889,
-        241.23,
-        248.276
+        47.61,
+        47.727,
+        48.357,
+        59.34,
+        65.685
       ]
     },
     "inflight_external_suspended_runs": 5,
     "kernel_checkpoint_restore_ms": {
-      "max": 0.223,
-      "mean": 0.144,
-      "min": 0.089,
+      "max": 0.47,
+      "mean": 0.14,
+      "min": 0.043,
       "n": 5,
-      "p50": 0.137,
-      "p95": 0.223,
+      "p50": 0.057,
+      "p95": 0.47,
       "samples": [
-        0.089,
-        0.129,
-        0.137,
-        0.141,
-        0.223
+        0.043,
+        0.05,
+        0.057,
+        0.079,
+        0.47
       ]
     },
     "kernel_checkpoint_restore_us": {
-      "max": 223.0,
-      "mean": 143.8,
-      "min": 89.0,
+      "max": 470.0,
+      "mean": 139.8,
+      "min": 43.0,
       "n": 5,
-      "p50": 137.0,
-      "p95": 223.0,
+      "p50": 57.0,
+      "p95": 470.0,
       "samples": [
-        89.0,
-        129.0,
-        137.0,
-        141.0,
-        223.0
+        43.0,
+        50.0,
+        57.0,
+        79.0,
+        470.0
       ]
     },
     "pty_shim_survived_single_exec_runs": 5
   },
   "sigterm_graceful": {
-    "daemon_idle_rss_bytes": 11468800,
-    "daemon_idle_rss_mib": 10.94,
-    "initial_daemon_boot_ms": 102.31,
-    "sigterm_reboot_rehydrate_ms": 59.71
+    "daemon_idle_rss_bytes": 11894784,
+    "daemon_idle_rss_mib": 11.34,
+    "initial_daemon_boot_ms": 94.51,
+    "sigterm_reboot_rehydrate_ms": 23.2
   },
   "test_id": "GT-04"
 }
