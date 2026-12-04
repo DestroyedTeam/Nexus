@@ -164,7 +164,7 @@ impl NexusDaemon {
 
         let storage = SqliteStorage::open(StorageConfig {
             root_dir: config.data_dir.clone(),
-            group_commit_interval_ms: 50,
+            group_commit_interval_ms: 5,
             max_batch_size: 64,
             enforce_apfs: config.enforce_apfs,
         })?;
