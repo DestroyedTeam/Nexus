@@ -842,6 +842,15 @@ impl TuiState {
                     SemanticMilestone::TurnCompleted { summary },
                 ));
             }
+            SemanticEventPayload::ToolCallObserved { .. }
+            | SemanticEventPayload::UserQuestionPending { .. }
+            | SemanticEventPayload::UserQuestionAnswered { .. }
+            | SemanticEventPayload::GraphNodeTransition { .. }
+            | SemanticEventPayload::SubAgentSpawned { .. }
+            | SemanticEventPayload::SubAgentCompleted { .. }
+            | SemanticEventPayload::StagedDiffBatch { .. }
+            | SemanticEventPayload::ArtifactPublished { .. }
+            | SemanticEventPayload::PermissionModeChanged { .. } => {}
         }
     }
 

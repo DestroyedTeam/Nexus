@@ -45,6 +45,52 @@ pub fn default_event_index_text(payload: &SemanticEventPayload) -> String {
         }
         SemanticEventPayload::ApprovalResolved { resolved_by, .. } => resolved_by.clone(),
         SemanticEventPayload::TurnCompleted { summary } => summary.clone(),
+        SemanticEventPayload::ToolCallObserved { trace } => {
+            format!("{} {}", trace.tool_name, trace.summary)
+        }
+        SemanticEventPayload::UserQuestionPending { request } => {
+            let qs: Vec<&str> = request
+                .questions
+                .iter()
+                .map(|q| q.question.as_str())
+                .collect();
+            format!("{} {}", request.title, qs.join(" "))
+        }
+        SemanticEventPayload::UserQuestionAnswered {
+            answered_by,
+            answers,
+            ..
+        } => {
+            let texts: Vec<String> = answers
+                .iter()
+                .map(|a| {
+                    let mut s = a.selected_labels.join(", ");
+                    if let Some(ref ft) = a.freeform_text {
+                        if !s.is_empty() {
+                            s.push(' ');
+                        }
+                        s.push_str(ft);
+                    }
+                    s
+                })
+                .collect();
+            format!("{} {}", answered_by, texts.join(" "))
+        }
+        SemanticEventPayload::GraphNodeTransition { node, detail, .. } => {
+            format!("{} {}", node, detail.as_deref().unwrap_or_default())
+        }
+        SemanticEventPayload::SubAgentSpawned { objective, .. } => objective.clone(),
+        SemanticEventPayload::SubAgentCompleted { summary, .. } => summary.clone(),
+        SemanticEventPayload::StagedDiffBatch { batch } => {
+            let files: Vec<&str> = batch.files.iter().map(|f| f.path.as_str()).collect();
+            format!("{} {}", batch.label, files.join(" "))
+        }
+        SemanticEventPayload::ArtifactPublished { artifact } => {
+            format!("{} {}", artifact.title, artifact.content.chars().take(240).collect::<String>())
+        }
+        SemanticEventPayload::PermissionModeChanged { mode, changed_by } => {
+            format!("{:?} {}", mode, changed_by)
+        }
     }
 }
 

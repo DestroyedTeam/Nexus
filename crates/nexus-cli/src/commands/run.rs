@@ -229,6 +229,18 @@ pub async fn execute_run(
                             );
                             return Ok(());
                         }
+                        other => {
+                            emit_event(
+                                &mut out_seq,
+                                &session_id,
+                                json_mode,
+                                "semantic_v2",
+                                Some(ev.state_rev),
+                                Some(ev.ledger_seq),
+                                None,
+                                serde_json::to_value(&other).unwrap_or(serde_json::Value::Null),
+                            );
+                        }
                     }
                 }
                 ClientStreamItem::TokenDelta(tok)

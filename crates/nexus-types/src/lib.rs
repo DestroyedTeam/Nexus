@@ -48,6 +48,11 @@ define_id!(CommandId, "cmd");
 define_id!(ApprovalId, "apr");
 define_id!(EffectId, "eff");
 define_id!(MailboxMessageId, "mbx");
+define_id!(SectionId, "sec");
+define_id!(QuestionId, "qst");
+define_id!(ArtifactId, "art");
+define_id!(PermissionRuleId, "prm");
+define_id!(DiffBatchId, "dfb");
 
 /// Caller trust origin resolved by `nexusd` using macOS `LOCAL_PEERTOKEN` (`audit_token_t`),
 /// process ancestry tracing, and controlling TTY device inspection.
@@ -369,6 +374,227 @@ pub struct ComputerUseRouteDecision {
     pub recommended_tools: Vec<String>,
     pub deprioritized_fallbacks: Vec<String>,
     pub policy_summary: String,
+}
+
+
+/// Four-tier runtime permission posture selectable per session in CLI & Desktop.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    /// Strictly read-only research & planning; file edits and mutating commands are blocked.
+    Plan,
+    /// Default balanced mode: prompts human approval for mutating edits, shell, and L1 RWI.
+    #[default]
+    Ask,
+    /// Auto-applies 2PC CAS workspace file edits while still gating destructive shell & L1 RWI.
+    AutoEdit,
+    /// Autonomous execution within immutable L2 macOS Seatbelt & self-tamper safety baselines.
+    FullAccess,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionDecision {
+    Allow,
+    Ask,
+    Deny,
+}
+
+/// Persistent granular allow/ask/deny tool permission rule (e.g. `pty_exec` + `cargo test*`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolPermissionRule {
+    pub rule_id: PermissionRuleId,
+    pub tool_pattern: String,
+    pub argument_pattern: Option<String>,
+    pub decision: PermissionDecision,
+    /// `"global"` or a specific `project_id` / `session_id`.
+    pub scope: String,
+    pub note: String,
+    pub created_at_ms: i64,
+}
+
+/// Workspace project descriptor for Projects -> Sections -> Sessions hierarchy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectRecord {
+    pub project_id: ProjectId,
+    pub name: String,
+    pub root_path: String,
+    pub git_branch: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+/// User-defined collapsible sidebar folder/section grouping sessions inside a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SectionRecord {
+    pub section_id: SectionId,
+    pub project_id: ProjectId,
+    pub name: String,
+    pub sort_order: i32,
+    pub collapsed: bool,
+    pub updated_at_ms: i64,
+}
+
+/// Extended V2 session metadata kept alongside `SessionSummary` to preserve wire compatibility.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionOrganizationMeta {
+    pub session_id: SessionId,
+    pub section_id: Option<SectionId>,
+    pub parent_session_id: Option<SessionId>,
+    pub forked_from_ledger_seq: Option<u64>,
+    pub permission_mode: PermissionMode,
+    pub pinned: bool,
+    pub active_subagents: Vec<SubAgentRunId>,
+}
+
+/// Single option in an interactive `AskUserQuestion` clarification prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UserQuestionOption {
+    pub label: String,
+    pub description: String,
+}
+
+/// One question card inside an `AskUserQuestion` turn pause.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UserQuestionItem {
+    pub id: String,
+    pub header: String,
+    pub question: String,
+    pub options: Vec<UserQuestionOption>,
+    pub multi_select: bool,
+}
+
+/// Structured clarification request emitted by the agent to both CLI TUI and macOS Desktop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UserQuestionRequest {
+    pub question_id: QuestionId,
+    pub session_id: SessionId,
+    pub title: String,
+    pub questions: Vec<UserQuestionItem>,
+    pub created_at_ms: i64,
+}
+
+/// User response to one item in a `UserQuestionRequest`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UserQuestionAnswer {
+    pub question_item_id: String,
+    pub selected_labels: Vec<String>,
+    pub freeform_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCallStatus {
+    Pending,
+    Running,
+    Succeeded,
+    Failed,
+    Denied,
+}
+
+/// Structured inline tool execution card emitted to CLI & Desktop streams.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolCallTrace {
+    pub call_id: String,
+    pub tool_name: String,
+    pub summary: String,
+    pub arguments_preview: Option<String>,
+    pub output_preview: Option<String>,
+    pub status: ToolCallStatus,
+    pub duration_ms: Option<u64>,
+}
+
+/// Per-file unified diff & CAS hash pair inside a 2PC `StagedDiffBatchSummary`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StagedFileDiff {
+    pub path: String,
+    pub before_sha256: Option<String>,
+    pub after_sha256: Option<String>,
+    pub unified_diff: String,
+    pub added_lines: usize,
+    pub removed_lines: usize,
+}
+
+/// Atomic 2PC edit batch summary enabling one-click diff inspection and instant rollback.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StagedDiffBatchSummary {
+    pub batch_id: DiffBatchId,
+    pub session_id: SessionId,
+    pub label: String,
+    pub files: Vec<StagedFileDiff>,
+    pub rollback_available: bool,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactKind {
+    Markdown,
+    Html,
+    Mermaid,
+    Code,
+    Image,
+    Diff,
+}
+
+/// First-class persistent session artifact rendered in the Desktop Artifacts & Preview workbench.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactRecord {
+    pub artifact_id: ArtifactId,
+    pub session_id: SessionId,
+    pub title: String,
+    pub kind: ArtifactKind,
+    pub language: Option<String>,
+    pub content: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// Live circuit-breaker, cooldown, retry, and token/billing health snapshot per model slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProviderHealthEntry {
+    pub provider_id: String,
+    pub model_id: String,
+    pub role: ModelRole,
+    pub healthy: bool,
+    pub in_cooldown: bool,
+    pub cooldown_remaining_ms: u64,
+    pub consecutive_failures: u32,
+    pub total_requests: u64,
+    pub total_input_tokens: u64,
+    pub total_output_tokens: u64,
+    pub last_error: Option<String>,
+}
+
+/// Hybrid BM25 + Vector + Rerank RAG search hit returned by `nexus-rag`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RagHitSummary {
+    pub chunk_id: String,
+    pub source_path: String,
+    pub heading: Option<String>,
+    pub snippet: String,
+    pub score: f32,
+    pub bm25_rank: Option<usize>,
+    pub vector_rank: Option<usize>,
+    pub rerank_score: Option<f32>,
+}
+
+/// Knowledge-base index statistics for `nexus-rag`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RagIndexStats {
+    pub total_documents: usize,
+    pub total_chunks: usize,
+    pub embedding_provider: String,
+    pub embedding_dimensions: usize,
+    pub last_indexed_at_ms: i64,
+}
+
+/// Structured citation entry returned by `nexus-web` `web_search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WebSearchResultItem {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+    pub source: String,
 }
 
 #[cfg(test)]

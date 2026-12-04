@@ -64,6 +64,56 @@ pub fn builtin_config_catalog() -> Vec<ConfigFieldMeta> {
             true,
         ),
         meta_entry(
+            &["ui", "theme_preset"],
+            "视觉主题预设",
+            "Visual Theme Preset",
+            "选择 CLI 与桌面共享视觉预设（tahoe-glass / linear-carbon / tokyo-night / paper-light / solarized）。",
+            "Select shared CLI & Desktop visual preset (`tahoe-glass`, `linear-carbon`, `tokyo-night`, `paper-light`, `solarized`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["ui", "font_family"],
+            "界面正文字体",
+            "UI Font Family",
+            "切换桌面界面正文字体（system / inter / geist / pingfang / sf-pro）。",
+            "Select Desktop UI body font family (`system`, `inter`, `geist`, `pingfang`, `sf-pro`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["ui", "mono_font_family"],
+            "代码等宽字体",
+            "Monospace Font Family",
+            "切换代码块、Diff 与终端使用的等宽字体（sf-mono / jetbrains-mono / fira-code / menlo）。",
+            "Select monospace font for code blocks, diffs, and terminal (`sf-mono`, `jetbrains-mono`, `fira-code`, `menlo`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["ui", "density"],
+            "界面排版密度",
+            "Interface Density",
+            "在舒适阅读模式（comfortable）与高密度工程模式（compact）间切换。",
+            "Switch between `comfortable` and high-density `compact` workspace rhythm.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["permissions", "default_mode"],
+            "默认权限策略模式",
+            "Default Permission Mode",
+            "设置新会话默认运行权限模式（plan 只读规划 / ask 写操作询问 / auto_edit 自动应用代码补丁 / full_access 沙箱内全自动）。",
+            "Default per-session runtime permission mode (`plan`, `ask`, `auto_edit`, `full_access`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
             &["routing", "session_primary"],
             "主会话默认模型",
             "Primary Session Model",
@@ -109,6 +159,86 @@ pub fn builtin_config_catalog() -> Vec<ConfigFieldMeta> {
             "Background Utility Model",
             "配置摘要压缩、标题生成与轻量路由模型。",
             "Select lightweight model for title generation and rolling compaction.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["routing", "fallback_chain"],
+            "故障降级回退链",
+            "Model Fallback Chain",
+            "主模型出现 429/5xx 或熔断时按顺序自动切换的备选模型池（严禁包含 Antigravity 模型）。",
+            "Ordered failover model list invoked on 429/5xx errors or circuit-breaker trips (never includes Antigravity models).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["routing", "max_retries"],
+            "请求最大指数退避重试次数",
+            "Max Exponential Backoff Retries",
+            "单次 Provider 调用遇 429/5xx 瞬时失败的最大重试次数（0–8）。",
+            "Maximum transient retry attempts with exponential backoff per provider request (0–8).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["routing", "circuit_breaker_threshold"],
+            "Provider 熔断连续失败阈值",
+            "Circuit Breaker Failure Threshold",
+            "连续失败达到该次数后自动进入冷却退避并切换下一模型（1–10）。",
+            "Consecutive failure count before tripping provider cooldown circuit breaker (1–10).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["rag", "embedding_provider"],
+            "RAG 向量化引擎",
+            "RAG Embedding Provider",
+            "选择混合检索向量化后端（auto / magpie / openai / ollama / local_hash）。",
+            "Select hybrid RAG embedding backend (`auto`, `magpie`, `openai`, `ollama`, `local_hash`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["rag", "embedding_model"],
+            "RAG Embedding 模型",
+            "RAG Embedding Model",
+            "配置知识库切片向量化模型 ID（如 text-embedding-3-small 或 bge-m3）。",
+            "Embedding model ID for knowledge base chunk indexing (e.g. `text-embedding-3-small` or `bge-m3`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["rag", "rerank_enabled"],
+            "RAG 二阶段重排开关",
+            "RAG Reranker Enabled",
+            "在 BM25 + 向量 RRF 召回后启用精排重排提升相关性。",
+            "Enable second-stage reranking after hybrid BM25 + vector RRF retrieval.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["rag", "top_k"],
+            "RAG 默认召回条数",
+            "RAG Default Top-K",
+            "单次检索返回给代理上下文的最大切片数量（1–32）。",
+            "Maximum knowledge chunks returned per RAG query (1–32).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["web", "search_provider"],
+            "联网搜索引擎后端",
+            "Web Search Provider",
+            "配置原生联网检索后端（auto / brave / tavily / searxng / duckduckgo），受 L2 离线锁约束。",
+            "Web search backend (`auto`, `brave`, `tavily`, `searxng`, `duckduckgo`); blocked when L2 offline lock is enabled.",
             ConfigRiskLevel::L0Safe,
             false,
             true,
@@ -213,6 +343,16 @@ pub fn builtin_config_catalog() -> Vec<ConfigFieldMeta> {
             ConfigRiskLevel::L1Sensitive,
             false,
             false,
+        ),
+        meta_entry(
+            &["providers", "magpie", "base_url"],
+            "Magpie 模型网关地址",
+            "Magpie Gateway Base URL",
+            "配置本地或私有 Magpie OpenAI 兼容网关端点（如 http://127.0.0.1:xxxx/v1，L1 敏感变更）。",
+            "Configure local or private Magpie OpenAI-compatible gateway URL (L1 sensitive change).",
+            ConfigRiskLevel::L1Sensitive,
+            false,
+            true,
         ),
         meta_entry(
             &["network", "proxy_url"],
@@ -444,6 +584,72 @@ fn validate_op_value(op: &ConfigPatchOp) -> Result<(), VaultError> {
             | "computer_use.live_hud_default"
                 if !value.is_boolean() =>
             {
+                return Err(VaultError::InvalidConfigValue {
+                    path: joined,
+                    reason: "expected boolean".into(),
+                });
+            }
+            "ui.theme_preset" => {
+                let Some(s) = value.as_str() else {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: "expected string theme preset".into(),
+                    });
+                };
+                if !matches!(
+                    s,
+                    "tahoe-glass" | "linear-carbon" | "tokyo-night" | "paper-light" | "solarized"
+                ) {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: format!("unsupported theme_preset '{s}'"),
+                    });
+                }
+            }
+            "ui.density" => {
+                if !matches!(value.as_str(), Some("comfortable" | "compact")) {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: "expected 'comfortable' or 'compact'".into(),
+                    });
+                }
+            }
+            "permissions.default_mode" => {
+                if !matches!(
+                    value.as_str(),
+                    Some("plan" | "ask" | "auto_edit" | "full_access")
+                ) {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: "expected plan | ask | auto_edit | full_access".into(),
+                    });
+                }
+            }
+            "routing.max_retries" => {
+                if !value.as_u64().is_some_and(|n| n <= 8) {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: "expected integer 0..=8".into(),
+                    });
+                }
+            }
+            "routing.circuit_breaker_threshold" => {
+                if !value.as_u64().is_some_and(|n| (1..=10).contains(&n)) {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: "expected integer 1..=10".into(),
+                    });
+                }
+            }
+            "rag.top_k" => {
+                if !value.as_u64().is_some_and(|n| (1..=32).contains(&n)) {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: "expected integer 1..=32".into(),
+                    });
+                }
+            }
+            "rag.rerank_enabled" if !value.is_boolean() => {
                 return Err(VaultError::InvalidConfigValue {
                     path: joined,
                     reason: "expected boolean".into(),

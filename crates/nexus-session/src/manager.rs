@@ -547,7 +547,30 @@ impl SessionManager {
             | ClientRequest::ComputerUseTargets { .. }
             | ClientRequest::ComputerUseRoute { .. }
             | ClientRequest::ComputerUseCall { .. }
-            | ClientRequest::ComputerUseEmergencyStop { .. } => Ok(ServerResponse::Error {
+            | ClientRequest::ComputerUseEmergencyStop { .. }
+            | ClientRequest::ListProjects
+            | ClientRequest::RegisterProject { .. }
+            | ClientRequest::ListSections { .. }
+            | ClientRequest::UpsertSection { .. }
+            | ClientRequest::ListSessionMeta { .. }
+            | ClientRequest::MoveSessionToSection { .. }
+            | ClientRequest::ForkSession { .. }
+            | ClientRequest::SetSessionPermissionMode { .. }
+            | ClientRequest::ListPermissionRules
+            | ClientRequest::UpsertPermissionRule { .. }
+            | ClientRequest::DeletePermissionRule { .. }
+            | ClientRequest::AnswerUserQuestion { .. }
+            | ClientRequest::ListArtifacts { .. }
+            | ClientRequest::CreateArtifact { .. }
+            | ClientRequest::RollbackDiffBatch { .. }
+            | ClientRequest::ProviderHealthStatus
+            | ClientRequest::RagIndexPaths { .. }
+            | ClientRequest::RagQuery { .. }
+            | ClientRequest::RagStatus
+            | ClientRequest::WebSearch { .. }
+            | ClientRequest::WebFetch { .. }
+            | ClientRequest::TogglePlugin { .. }
+            | ClientRequest::DispatchSubAgent { .. } => Ok(ServerResponse::Error {
                 code: "ERR_ECOSYSTEM_HUB_REQUIRED".to_string(),
                 message: "Ecosystem and Computer Use RPCs are served by nexusd::NexusEcosystemHub"
                     .to_string(),

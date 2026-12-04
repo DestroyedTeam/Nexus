@@ -644,7 +644,27 @@ impl NexusVault {
 
     fn default_inner() -> VaultInner {
         let general = json!({
-            "ui": { "theme": "auto", "language": "zh-CN", "font_size": 14 },
+            "ui": {
+                "theme": "auto",
+                "theme_preset": "tahoe-glass",
+                "language": "zh-CN",
+                "font_size": 14,
+                "font_family": "system",
+                "mono_font_family": "sf-mono",
+                "density": "comfortable"
+            },
+            "permissions": {
+                "default_mode": "ask"
+            },
+            "rag": {
+                "embedding_provider": "auto",
+                "embedding_model": "text-embedding-3-small",
+                "rerank_enabled": true,
+                "top_k": 8
+            },
+            "web": {
+                "search_provider": "auto"
+            },
             "context": { "compaction_threshold_pct": 80 },
             "logging": { "level": "info" },
             "computer_use": {
@@ -659,13 +679,23 @@ impl NexusVault {
                 "subagent_explore": "auto/deepseek-v4.1-flash",
                 "subagent_implement": "auto/deepseek-v4-pro",
                 "subagent_review": "group/kimi-k3.1-pro",
-                "background_utility": "auto/deepseek-v4.1-flash"
+                "background_utility": "auto/deepseek-v4.1-flash",
+                "fallback_chain": [
+                    "auto/deepseek-v4-pro",
+                    "group/glm-5.4",
+                    "group/kimi-k3.1-pro",
+                    "ollama/qwen3-coder"
+                ],
+                "max_retries": 3,
+                "circuit_breaker_threshold": 3
             }
         });
         let extensions_l1 = json!({
             "mcp": { "servers": {} },
             "plugins": { "enabled": [] },
-            "providers": {},
+            "providers": {
+                "magpie": { "base_url": "" }
+            },
             "network": {},
             "computer_use": {
                 "rwi_binary_path": null,

@@ -4,10 +4,15 @@
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use nexus_types::{
-    ApprovalDecision, ApprovalId, ApprovalRequest, CommandId, ComputerUseRouteDecision,
-    ComputerUseSubstrateStatus, ConfigFieldMeta, ConfigPatchOp, ConfigRevisionSummary,
-    ConfigRiskLevel, McpServerStatusSummary, PROTOCOL_VERSION, PluginStatusSummary, ProjectId,
-    SecretSidecarSummary, SessionId, SessionStatus, SessionSummary,
+    ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactId, ArtifactKind, ArtifactRecord,
+    CommandId, ComputerUseRouteDecision, ComputerUseSubstrateStatus, ConfigFieldMeta,
+    ConfigPatchOp, ConfigRevisionSummary, ConfigRiskLevel, DiffBatchId, GraphNodeStatus,
+    McpServerStatusSummary, ModelRole, PROTOCOL_VERSION, PermissionMode, PermissionRuleId,
+    PluginStatusSummary, ProjectId, ProjectRecord, ProviderHealthEntry, QuestionId, RagHitSummary,
+    RagIndexStats, SecretSidecarSummary, SectionId, SectionRecord, SessionId,
+    SessionOrganizationMeta, SessionStatus, SessionSummary, StagedDiffBatchSummary,
+    SubAgentRequest, SubAgentRunId, ToolCallTrace, ToolPermissionRule, UserQuestionAnswer,
+    UserQuestionRequest, WebSearchResultItem,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -198,6 +203,102 @@ pub enum ClientRequest {
         command_id: CommandId,
         reason: String,
     },
+    ListProjects,
+    RegisterProject {
+        command_id: CommandId,
+        name: String,
+        root_path: String,
+    },
+    ListSections {
+        project_id: Option<ProjectId>,
+    },
+    UpsertSection {
+        command_id: CommandId,
+        section_id: Option<SectionId>,
+        project_id: ProjectId,
+        name: String,
+        sort_order: i32,
+        collapsed: bool,
+    },
+    ListSessionMeta {
+        project_id: Option<ProjectId>,
+    },
+    MoveSessionToSection {
+        command_id: CommandId,
+        session_id: SessionId,
+        section_id: Option<SectionId>,
+        pinned: Option<bool>,
+    },
+    ForkSession {
+        command_id: CommandId,
+        parent_session_id: SessionId,
+        at_ledger_seq: Option<u64>,
+        title: Option<String>,
+    },
+    SetSessionPermissionMode {
+        command_id: CommandId,
+        session_id: SessionId,
+        mode: PermissionMode,
+    },
+    ListPermissionRules,
+    UpsertPermissionRule {
+        command_id: CommandId,
+        rule: ToolPermissionRule,
+    },
+    DeletePermissionRule {
+        command_id: CommandId,
+        rule_id: PermissionRuleId,
+    },
+    AnswerUserQuestion {
+        command_id: CommandId,
+        session_id: SessionId,
+        question_id: QuestionId,
+        answers: Vec<UserQuestionAnswer>,
+    },
+    ListArtifacts {
+        session_id: Option<SessionId>,
+    },
+    CreateArtifact {
+        command_id: CommandId,
+        session_id: SessionId,
+        title: String,
+        kind: ArtifactKind,
+        language: Option<String>,
+        content: String,
+    },
+    RollbackDiffBatch {
+        command_id: CommandId,
+        session_id: SessionId,
+        batch_id: DiffBatchId,
+    },
+    ProviderHealthStatus,
+    RagIndexPaths {
+        command_id: CommandId,
+        paths: Vec<String>,
+    },
+    RagQuery {
+        query: String,
+        top_k: usize,
+        project_id: Option<ProjectId>,
+    },
+    RagStatus,
+    WebSearch {
+        query: String,
+        limit: usize,
+    },
+    WebFetch {
+        url: String,
+        max_bytes: Option<usize>,
+    },
+    TogglePlugin {
+        command_id: CommandId,
+        plugin_id: String,
+        enabled: bool,
+    },
+    DispatchSubAgent {
+        command_id: CommandId,
+        request: SubAgentRequest,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -284,6 +385,63 @@ pub enum ServerResponse {
         canceled_ops: usize,
         note: String,
     },
+    ProjectList {
+        projects: Vec<ProjectRecord>,
+    },
+    ProjectRegistered {
+        project: ProjectRecord,
+    },
+    SectionList {
+        sections: Vec<SectionRecord>,
+    },
+    SectionUpserted {
+        section: SectionRecord,
+    },
+    SessionMetaList {
+        items: Vec<SessionOrganizationMeta>,
+    },
+    SessionForked {
+        summary: SessionSummary,
+        meta: SessionOrganizationMeta,
+    },
+    PermissionRuleList {
+        rules: Vec<ToolPermissionRule>,
+    },
+    ArtifactList {
+        artifacts: Vec<ArtifactRecord>,
+    },
+    ArtifactCreated {
+        artifact: ArtifactRecord,
+    },
+    DiffBatchRolledBack {
+        batch_id: DiffBatchId,
+        restored_files: Vec<String>,
+    },
+    ProviderHealthReport {
+        entries: Vec<ProviderHealthEntry>,
+        total_cost_usd: f64,
+    },
+    RagIndexReport {
+        stats: RagIndexStats,
+    },
+    RagQueryResults {
+        hits: Vec<RagHitSummary>,
+        provider: String,
+    },
+    WebSearchResults {
+        results: Vec<WebSearchResultItem>,
+        provider: String,
+    },
+    WebFetchResult {
+        url: String,
+        title: String,
+        markdown: String,
+        truncated: bool,
+    },
+    SubAgentDispatched {
+        run_id: SubAgentRunId,
+        status: String,
+    },
     Error {
         code: String,
         message: String,
@@ -310,6 +468,40 @@ pub enum SemanticEventPayload {
         resolved_by: String,
     },
     TurnCompleted { summary: String },
+    ToolCallObserved { trace: ToolCallTrace },
+    UserQuestionPending { request: UserQuestionRequest },
+    UserQuestionAnswered {
+        question_id: QuestionId,
+        answers: Vec<UserQuestionAnswer>,
+        answered_by: String,
+    },
+    GraphNodeTransition {
+        node: String,
+        status: GraphNodeStatus,
+        attempt: u32,
+        detail: Option<String>,
+    },
+    SubAgentSpawned {
+        run_id: SubAgentRunId,
+        role: ModelRole,
+        objective: String,
+    },
+    SubAgentCompleted {
+        run_id: SubAgentRunId,
+        succeeded: bool,
+        summary: String,
+        duration_ms: u64,
+    },
+    StagedDiffBatch {
+        batch: StagedDiffBatchSummary,
+    },
+    ArtifactPublished {
+        artifact: ArtifactRecord,
+    },
+    PermissionModeChanged {
+        mode: PermissionMode,
+        changed_by: String,
+    },
 }
 
 /// In-memory `LoopbackDaemon` implementing `nexus-protocol` semantics for Day-1 parallel
@@ -331,6 +523,11 @@ struct SessionRecord {
 #[derive(Default)]
 struct LoopbackState {
     sessions: BTreeMap<SessionId, SessionRecord>,
+    projects: BTreeMap<ProjectId, ProjectRecord>,
+    sections: BTreeMap<SectionId, SectionRecord>,
+    session_meta: BTreeMap<SessionId, SessionOrganizationMeta>,
+    permission_rules: BTreeMap<PermissionRuleId, ToolPermissionRule>,
+    artifacts: BTreeMap<ArtifactId, ArtifactRecord>,
 }
 
 impl Default for LoopbackDaemon {
@@ -614,6 +811,385 @@ impl LoopbackDaemon {
                     released_leases: 0,
                     canceled_ops: 0,
                     note: format!("loopback emergency stop acknowledged: {reason}"),
+                })
+            }
+            ClientRequest::ListProjects => {
+                let guard = self.state.read().await;
+                Ok(ServerResponse::ProjectList {
+                    projects: guard.projects.values().cloned().collect(),
+                })
+            }
+            ClientRequest::RegisterProject {
+                name, root_path, ..
+            } => {
+                let mut guard = self.state.write().await;
+                let project = ProjectRecord {
+                    project_id: ProjectId::new(),
+                    name,
+                    root_path,
+                    git_branch: Some("main".into()),
+                    updated_at_ms: 0,
+                };
+                guard
+                    .projects
+                    .insert(project.project_id.clone(), project.clone());
+                Ok(ServerResponse::ProjectRegistered { project })
+            }
+            ClientRequest::ListSections { project_id } => {
+                let guard = self.state.read().await;
+                let sections = guard
+                    .sections
+                    .values()
+                    .filter(|s| project_id.as_ref().is_none_or(|p| &s.project_id == p))
+                    .cloned()
+                    .collect();
+                Ok(ServerResponse::SectionList { sections })
+            }
+            ClientRequest::UpsertSection {
+                section_id,
+                project_id,
+                name,
+                sort_order,
+                collapsed,
+                ..
+            } => {
+                let mut guard = self.state.write().await;
+                let section = SectionRecord {
+                    section_id: section_id.unwrap_or_default(),
+                    project_id,
+                    name,
+                    sort_order,
+                    collapsed,
+                    updated_at_ms: 0,
+                };
+                guard
+                    .sections
+                    .insert(section.section_id.clone(), section.clone());
+                Ok(ServerResponse::SectionUpserted { section })
+            }
+            ClientRequest::ListSessionMeta { project_id } => {
+                let guard = self.state.read().await;
+                let items = guard
+                    .sessions
+                    .iter()
+                    .filter(|(_, rec)| {
+                        project_id
+                            .as_ref()
+                            .is_none_or(|p| &rec.summary.project_id == p)
+                    })
+                    .map(|(sid, _)| {
+                        guard
+                            .session_meta
+                            .get(sid)
+                            .cloned()
+                            .unwrap_or(SessionOrganizationMeta {
+                                session_id: sid.clone(),
+                                section_id: None,
+                                parent_session_id: None,
+                                forked_from_ledger_seq: None,
+                                permission_mode: PermissionMode::Ask,
+                                pinned: false,
+                                active_subagents: Vec::new(),
+                            })
+                    })
+                    .collect();
+                Ok(ServerResponse::SessionMetaList { items })
+            }
+            ClientRequest::MoveSessionToSection {
+                command_id,
+                session_id,
+                section_id,
+                pinned,
+            } => {
+                let mut guard = self.state.write().await;
+                let rev = guard
+                    .sessions
+                    .get(&session_id)
+                    .ok_or_else(|| ProtocolError::SessionNotFound(session_id.clone()))?
+                    .summary
+                    .state_rev;
+                let entry = guard
+                    .session_meta
+                    .entry(session_id.clone())
+                    .or_insert_with(|| SessionOrganizationMeta {
+                        session_id,
+                        section_id: None,
+                        parent_session_id: None,
+                        forked_from_ledger_seq: None,
+                        permission_mode: PermissionMode::Ask,
+                        pinned: false,
+                        active_subagents: Vec::new(),
+                    });
+                entry.section_id = section_id;
+                if let Some(p) = pinned {
+                    entry.pinned = p;
+                }
+                Ok(ServerResponse::CommandApplied {
+                    command_id,
+                    new_state_rev: rev,
+                })
+            }
+            ClientRequest::ForkSession {
+                parent_session_id,
+                at_ledger_seq,
+                title,
+                ..
+            } => {
+                let mut guard = self.state.write().await;
+                let parent = guard
+                    .sessions
+                    .get(&parent_session_id)
+                    .ok_or_else(|| ProtocolError::SessionNotFound(parent_session_id.clone()))?;
+                let cutoff = at_ledger_seq.unwrap_or(parent.summary.last_ledger_seq);
+                let new_id = SessionId::new();
+                let new_title = title.unwrap_or_else(|| format!("{} (Fork)", parent.summary.title));
+                let mut ledger: Vec<SemanticEvent> = parent
+                    .ledger
+                    .iter()
+                    .filter(|ev| ev.ledger_seq <= cutoff)
+                    .cloned()
+                    .map(|mut ev| {
+                        ev.session_id = new_id.clone();
+                        ev
+                    })
+                    .collect();
+                let last_seq = ledger.last().map(|e| e.ledger_seq).unwrap_or(0);
+                let summary = SessionSummary {
+                    session_id: new_id.clone(),
+                    project_id: parent.summary.project_id.clone(),
+                    title: new_title.clone(),
+                    worktree_path: parent.summary.worktree_path.clone(),
+                    branch: parent.summary.branch.clone(),
+                    status: SessionStatus::Idle,
+                    state_rev: last_seq.max(1),
+                    last_ledger_seq: last_seq.max(1),
+                    last_stream_seq: 0,
+                    updated_at_ms: 0,
+                };
+                if ledger.is_empty() {
+                    ledger.push(SemanticEvent {
+                        session_id: new_id.clone(),
+                        ledger_seq: 1,
+                        state_rev: 1,
+                        payload: SemanticEventPayload::SessionCreated { title: new_title },
+                    });
+                }
+                let parent_meta = guard.session_meta.get(&parent_session_id).cloned();
+                let meta = SessionOrganizationMeta {
+                    session_id: new_id.clone(),
+                    section_id: parent_meta.as_ref().and_then(|m| m.section_id.clone()),
+                    parent_session_id: Some(parent_session_id),
+                    forked_from_ledger_seq: Some(cutoff),
+                    permission_mode: parent_meta
+                        .map(|m| m.permission_mode)
+                        .unwrap_or(PermissionMode::Ask),
+                    pinned: false,
+                    active_subagents: Vec::new(),
+                };
+                guard.sessions.insert(
+                    new_id.clone(),
+                    SessionRecord {
+                        summary: summary.clone(),
+                        ledger,
+                        pending_approvals: BTreeMap::new(),
+                        resolved_approvals: BTreeMap::new(),
+                    },
+                );
+                guard.session_meta.insert(new_id, meta.clone());
+                Ok(ServerResponse::SessionForked { summary, meta })
+            }
+            ClientRequest::SetSessionPermissionMode {
+                command_id,
+                session_id,
+                mode,
+            } => {
+                let mut guard = self.state.write().await;
+                let (next_seq, next_rev) = {
+                    let rec = guard
+                        .sessions
+                        .get_mut(&session_id)
+                        .ok_or_else(|| ProtocolError::SessionNotFound(session_id.clone()))?;
+                    rec.summary.state_rev += 1;
+                    rec.summary.last_ledger_seq += 1;
+                    let ev = SemanticEvent {
+                        session_id: session_id.clone(),
+                        ledger_seq: rec.summary.last_ledger_seq,
+                        state_rev: rec.summary.state_rev,
+                        payload: SemanticEventPayload::PermissionModeChanged {
+                            mode,
+                            changed_by: client_label.to_string(),
+                        },
+                    };
+                    rec.ledger.push(ev.clone());
+                    let _ = self.events_tx.send(ev);
+                    (rec.summary.last_ledger_seq, rec.summary.state_rev)
+                };
+                let _ = next_seq;
+                let entry = guard
+                    .session_meta
+                    .entry(session_id.clone())
+                    .or_insert_with(|| SessionOrganizationMeta {
+                        session_id,
+                        section_id: None,
+                        parent_session_id: None,
+                        forked_from_ledger_seq: None,
+                        permission_mode: mode,
+                        pinned: false,
+                        active_subagents: Vec::new(),
+                    });
+                entry.permission_mode = mode;
+                Ok(ServerResponse::CommandApplied {
+                    command_id,
+                    new_state_rev: next_rev,
+                })
+            }
+            ClientRequest::ListPermissionRules => {
+                let guard = self.state.read().await;
+                Ok(ServerResponse::PermissionRuleList {
+                    rules: guard.permission_rules.values().cloned().collect(),
+                })
+            }
+            ClientRequest::UpsertPermissionRule { command_id, rule } => {
+                let mut guard = self.state.write().await;
+                guard.permission_rules.insert(rule.rule_id.clone(), rule);
+                Ok(ServerResponse::CommandApplied {
+                    command_id,
+                    new_state_rev: 1,
+                })
+            }
+            ClientRequest::DeletePermissionRule {
+                command_id,
+                rule_id,
+            } => {
+                let mut guard = self.state.write().await;
+                guard.permission_rules.remove(&rule_id);
+                Ok(ServerResponse::CommandApplied {
+                    command_id,
+                    new_state_rev: 1,
+                })
+            }
+            ClientRequest::AnswerUserQuestion {
+                command_id,
+                session_id,
+                question_id,
+                answers,
+            } => {
+                let mut guard = self.state.write().await;
+                let rec = guard
+                    .sessions
+                    .get_mut(&session_id)
+                    .ok_or_else(|| ProtocolError::SessionNotFound(session_id.clone()))?;
+                rec.summary.state_rev += 1;
+                rec.summary.last_ledger_seq += 1;
+                rec.summary.status = SessionStatus::Running;
+                let ev = SemanticEvent {
+                    session_id,
+                    ledger_seq: rec.summary.last_ledger_seq,
+                    state_rev: rec.summary.state_rev,
+                    payload: SemanticEventPayload::UserQuestionAnswered {
+                        question_id,
+                        answers,
+                        answered_by: client_label.to_string(),
+                    },
+                };
+                rec.ledger.push(ev.clone());
+                let _ = self.events_tx.send(ev);
+                Ok(ServerResponse::CommandApplied {
+                    command_id,
+                    new_state_rev: rec.summary.state_rev,
+                })
+            }
+            ClientRequest::ListArtifacts { session_id } => {
+                let guard = self.state.read().await;
+                let artifacts = guard
+                    .artifacts
+                    .values()
+                    .filter(|a| session_id.as_ref().is_none_or(|s| &a.session_id == s))
+                    .cloned()
+                    .collect();
+                Ok(ServerResponse::ArtifactList { artifacts })
+            }
+            ClientRequest::CreateArtifact {
+                session_id,
+                title,
+                kind,
+                language,
+                content,
+                ..
+            } => {
+                let mut guard = self.state.write().await;
+                let artifact = ArtifactRecord {
+                    artifact_id: ArtifactId::new(),
+                    session_id: session_id.clone(),
+                    title,
+                    kind,
+                    language,
+                    content,
+                    created_at_ms: 0,
+                    updated_at_ms: 0,
+                };
+                guard
+                    .artifacts
+                    .insert(artifact.artifact_id.clone(), artifact.clone());
+                if let Some(rec) = guard.sessions.get_mut(&session_id) {
+                    rec.summary.state_rev += 1;
+                    rec.summary.last_ledger_seq += 1;
+                    let ev = SemanticEvent {
+                        session_id,
+                        ledger_seq: rec.summary.last_ledger_seq,
+                        state_rev: rec.summary.state_rev,
+                        payload: SemanticEventPayload::ArtifactPublished {
+                            artifact: artifact.clone(),
+                        },
+                    };
+                    rec.ledger.push(ev.clone());
+                    let _ = self.events_tx.send(ev);
+                }
+                Ok(ServerResponse::ArtifactCreated { artifact })
+            }
+            ClientRequest::RollbackDiffBatch { batch_id, .. } => {
+                Ok(ServerResponse::DiffBatchRolledBack {
+                    batch_id,
+                    restored_files: Vec::new(),
+                })
+            }
+            ClientRequest::ProviderHealthStatus => Ok(ServerResponse::ProviderHealthReport {
+                entries: Vec::new(),
+                total_cost_usd: 0.0,
+            }),
+            ClientRequest::RagIndexPaths { .. } | ClientRequest::RagStatus => {
+                Ok(ServerResponse::RagIndexReport {
+                    stats: RagIndexStats {
+                        total_documents: 0,
+                        total_chunks: 0,
+                        embedding_provider: "loopback".into(),
+                        embedding_dimensions: 256,
+                        last_indexed_at_ms: 0,
+                    },
+                })
+            }
+            ClientRequest::RagQuery { .. } => Ok(ServerResponse::RagQueryResults {
+                hits: Vec::new(),
+                provider: "loopback".into(),
+            }),
+            ClientRequest::WebSearch { .. } => Ok(ServerResponse::WebSearchResults {
+                results: Vec::new(),
+                provider: "loopback".into(),
+            }),
+            ClientRequest::WebFetch { url, .. } => Ok(ServerResponse::WebFetchResult {
+                url,
+                title: "Loopback Web Fetch".into(),
+                markdown: "Live web_fetch runs in nexusd".into(),
+                truncated: false,
+            }),
+            ClientRequest::TogglePlugin { command_id, .. } => Ok(ServerResponse::CommandApplied {
+                command_id,
+                new_state_rev: 1,
+            }),
+            ClientRequest::DispatchSubAgent { request, .. } => {
+                Ok(ServerResponse::SubAgentDispatched {
+                    run_id: request.run_id,
+                    status: "loopback_queued".into(),
                 })
             }
         }
