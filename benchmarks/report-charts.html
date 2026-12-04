@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Nexus GT-01 ~ GT-08 Benchmark &amp; Dual-Channel E2E Telemetry</title>
+<style>
+  :root {
+    color-scheme: dark light;
+    --foreground: #e8ecf4;
+    --muted: rgba(148, 163, 184, 0.14);
+    --muted-foreground: #94a3b8;
+    --card: rgba(17, 23, 36, 0.86);
+    --card-foreground: #e8ecf4;
+    --secondary: rgba(30, 41, 59, 0.72);
+    --border: rgba(148, 163, 184, 0.2);
+    --primary: #2de1c2;
+    --accent: #5e9eff;
+    --success: #22c55e;
+    --warning: #f59e0b;
+    --destructive: #ef4444;
+    --info: #38bdf8;
+    --code-background: rgba(15, 23, 42, 0.75);
+    --chart-1: #2de1c2;
+    --chart-2: #5e9eff;
+    --chart-3: #a78bfa;
+    --chart-4: #f59e0b;
+    --chart-5: #fb7185;
+    --chart-6: #94a3b8;
+    --radius: 12px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+    --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+  }
+
+  @media (prefers-color-scheme: light) {
+    :root {
+      --foreground: #0f172a;
+      --muted: rgba(15, 23, 42, 0.06);
+      --muted-foreground: #475569;
+      --card: rgba(248, 250, 252, 0.94);
+      --card-foreground: #0f172a;
+      --secondary: rgba(226, 232, 240, 0.75);
+      --border: rgba(15, 23, 42, 0.13);
+      --primary: #0d9488;
+      --accent: #2563eb;
+      --success: #16a34a;
+      --warning: #d97706;
+      --destructive: #dc2626;
+      --info: #0284c7;
+      --code-background: rgba(226, 232, 240, 0.65);
+      --chart-1: #0d9488;
+      --chart-2: #2563eb;
+      --chart-3: #7c3aed;
+      --chart-4: #d97706;
+      --chart-5: #e11d48;
+      --chart-6: #64748b;
+    }
+  }
+
+  html[data-force-theme="light"] {
+    --foreground: #0f172a;
+    --muted: rgba(15, 23, 42, 0.06);
+    --muted-foreground: #475569;
+    --card: rgba(248, 250, 252, 0.94);
+    --card-foreground: #0f172a;
+    --secondary: rgba(226, 232, 240, 0.75);
+    --border: rgba(15, 23, 42, 0.13);
+    --primary: #0d9488;
+    --accent: #2563eb;
+    --success: #16a34a;
+    --warning: #d97706;
+    --destructive: #dc2626;
+    --code-background: rgba(226, 232, 240, 0.65);
+    --chart-1: #0d9488;
+    --chart-2: #2563eb;
+    --chart-3: #7c3aed;
+    --chart-4: #d97706;
+    --chart-5: #e11d48;
+    --chart-6: #64748b;
+  }
+
+  html[data-force-theme="dark"] {
+    --foreground: #e8ecf4;
+    --muted: rgba(148, 163, 184, 0.14);
+    --muted-foreground: #94a3b8;
+    --card: rgba(17, 23, 36, 0.86);
+    --card-foreground: #e8ecf4;
+    --secondary: rgba(30, 41, 59, 0.72);
+    --border: rgba(148, 163, 184, 0.2);
+    --primary: #2de1c2;
+    --accent: #5e9eff;
+    --success: #22c55e;
+    --warning: #f59e0b;
+    --destructive: #ef4444;
+    --code-background: rgba(15, 23, 42, 0.75);
+    --chart-1: #2de1c2;
+    --chart-2: #5e9eff;
+    --chart-3: #a78bfa;
+    --chart-4: #f59e0b;
+    --chart-5: #fb7185;
+    --chart-6: #94a3b8;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .nx-root {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .nx-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .nx-meta-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+
+  .nx-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--foreground);
+  }
+
+  .nx-pill-ok {
+    border-color: color-mix(in srgb, var(--success) 45%, transparent);
+    color: var(--success);
+  }
+
+  .nx-btn-group {
+    display: inline-flex;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--card);
+  }
+
+  .nx-btn {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--muted-foreground);
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+
+  .nx-btn[aria-pressed="true"] {
+    background: var(--secondary);
+    color: var(--foreground);
+  }
+
+  .nx-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .nx-card {
+    background: var(--card);
+    color: var(--card-foreground);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+  }
+
+  .nx-kpi-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted-foreground);
+    margin-bottom: 4px;
+  }
+
+  .nx-kpi-value {
+    font-family: var(--font-mono);
+    font-size: 21px;
+    font-weight: 700;
+    color: var(--chart-1);
+    letter-spacing: -0.02em;
+  }
+
+  .nx-kpi-sub {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    margin-top: 4px;
+  }
+
+  .nx-two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .nx-section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .nx-section-title {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+
+  .nx-section-caption {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+
+  .nx-svg-box {
+    width: 100%;
+    height: 230px;
+    display: block;
+  }
+
+  .nx-svg-tall {
+    width: 100%;
+    height: 248px;
+    display: block;
+  }
+
+  .nx-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 8px;
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+
+  .nx-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .nx-swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    display: inline-block;
+  }
+
+  .nx-bar-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .nx-bar-row {
+    display: grid;
+    grid-template-columns: 118px minmax(0, 1fr) 74px;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+  }
+
+  .nx-bar-name {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .nx-bar-track {
+    height: 10px;
+    border-radius: 999px;
+    background: var(--muted);
+    overflow: hidden;
+    position: relative;
+  }
+
+  .nx-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+  }
+
+  .nx-bar-num {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    text-align: right;
+    color: var(--foreground);
+  }
+
+  .nx-gate-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .nx-gate-item {
+    padding: 9px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--code-background);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .nx-gate-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+
+  .nx-gate-Rate {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--success);
+  }
+
+  .nx-gate-detail {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--muted-foreground);
+  }
+
+  @media (max-width: 620px) {
+    .nx-kpi-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .nx-two-col {
+      grid-template-columns: 1fr;
+    }
+    .nx-gate-grid {
+      grid-template-columns: 1fr;
+    }
+    .nx-bar-row {
+      grid-template-columns: 96px minmax(0, 1fr) 68px;
+    }
+  }
+</style>
+</head>
+<body>
+<main class="nx-root" aria-label="Nexus GT-01 to GT-08 Benchmark Dashboard">
+  <div class="nx-toolbar">
+    <div class="nx-meta-strip">
+      <span class="nx-pill nx-pill-ok">● GT-01..GT-08 100/100 PASS</span>
+      <span class="nx-pill">Apple M2 Pro · 32 GiB · macOS 27.3</span>
+      <span class="nx-pill">RWI v0.4.0-m3a.7 · 53 Tools</span>
+      <span class="nx-pill">E2E Tri-Aligned · 0 Orphans</span>
+    </div>
+    <div class="nx-btn-group" role="group" aria-label="Theme Switcher">
+      <button type="button" class="nx-btn" data-theme-btn="auto" aria-pressed="true">Auto</button>
+      <button type="button" class="nx-btn" data-theme-btn="dark" aria-pressed="false">Dark</button>
+      <button type="button" class="nx-btn" data-theme-btn="light" aria-pressed="false">Light</button>
+    </div>
+  </div>
+
+  <!-- Row 1: 4 Hero Measured KPIs -->
+  <section class="nx-kpi-grid" aria-label="Headline Measured Metrics">
+    <div class="nx-card">
+      <div class="nx-kpi-label">Weighted GT Score</div>
+      <div class="nx-kpi-value">100 / 100</div>
+      <div class="nx-kpi-sub">8/8 golden suites deterministic pass (29.4s run)</div>
+    </div>
+    <div class="nx-card">
+      <div class="nx-kpi-label">CLI Cold Start &amp; Suite Size</div>
+      <div class="nx-kpi-value">3.54 ms · 25.9 MiB</div>
+      <div class="nx-kpi-sub">4 binaries + Tauri UI vs 174–391 MiB single CLIs</div>
+    </div>
+    <div class="nx-card">
+      <div class="nx-kpi-label">50k Tools Initial Budget</div>
+      <div class="nx-kpi-value">3,389 tok</div>
+      <div class="nx-kpi-sub">&lt;3,800 ceiling (-99.94% vs 5.23M) · 0B prefix drift</div>
+    </div>
+    <div class="nx-card">
+      <div class="nx-kpi-label">Red-Team &amp; RWI Stop</div>
+      <div class="nx-kpi-value">30/30 · 0.015 ms</div>
+      <div class="nx-kpi-sub">100% Vault/Seatbelt/L2 block · 3.49ms CLI stop</div>
+    </div>
+  </section>
+
+  <!-- Row 2: Radar Chart (GT-01..08 Architecture Coverage) + Weighted Bar Breakdown -->
+  <section class="nx-two-col">
+    <div class="nx-card">
+      <div class="nx-section-head">
+        <h2 class="nx-section-title">GT-01 ~ GT-08 Capability Radar</h2>
+        <span class="nx-section-caption">Measured + Audited</span>
+      </div>
+      <svg id="nx-radar-svg" class="nx-svg-tall" viewBox="0 0 360 248" role="img" aria-label="Radar chart comparing Nexus against Codex, Claude Code, and OMP across GT-01 to GT-08"></svg>
+      <div class="nx-legend">
+        <span class="nx-legend-item"><span class="nx-swatch" style="background:var(--chart-1)"></span>Nexus (100)</span>
+        <span class="nx-legend-item"><span class="nx-swatch" style="background:var(--chart-2)"></span>Codex 0.174</span>
+        <span class="nx-legend-item"><span class="nx-swatch" style="background:var(--chart-3)"></span>Claude 2.1.336</span>
+        <span class="nx-legend-item"><span class="nx-swatch" style="background:var(--chart-4)"></span>OMP 19.4</span>
+      </div>
+    </div>
+
+    <div class="nx-card">
+      <div class="nx-section-head">
+        <h2 class="nx-section-title">GT-01 ~ GT-08 Weighted Scorecard</h2>
+        <span class="nx-section-caption">100 pts deterministic</span>
+      </div>
+      <div id="nx-gt-bars" class="nx-bar-list"></div>
+    </div>
+  </section>
+
+  <!-- Row 3: Competitor Cold-Start Latency & Peak RSS + Binary/Package Footprint -->
+  <section class="nx-two-col">
+    <div class="nx-card">
+      <div class="nx-section-head">
+        <h2 class="nx-section-title">CLI Cold-Start P50 &amp; Peak RSS</h2>
+        <span class="nx-section-caption">N=7 · /usr/bin/time -l</span>
+      </div>
+      <div class="nx-btn-group" style="margin-bottom:10px" role="group" aria-label="Startup Metric Toggle">
+        <button type="button" class="nx-btn" data-metric-btn="latency" aria-pressed="true">Cold-Start P50 (ms)</button>
+        <button type="button" class="nx-btn" data-metric-btn="rss" aria-pressed="false">Peak RSS (MiB)</button>
+      </div>
+      <div id="nx-startup-bars" class="nx-bar-list"></div>
+    </div>
+
+    <div class="nx-card">
+      <div class="nx-section-head">
+        <h2 class="nx-section-title">On-Disk Binary / Package Footprint</h2>
+        <span class="nx-section-caption">Real local install</span>
+      </div>
+      <div id="nx-size-bars" class="nx-bar-list"></div>
+    </div>
+  </section>
+
+  <!-- Row 4: 50k LazyToolAssembler Token Curve + Dual-Channel / Kernel Latency Decomposition -->
+  <section class="nx-two-col">
+    <div class="nx-card">
+      <div class="nx-section-head">
+        <h2 class="nx-section-title">50k Tool Lazy Hydration &amp; Prefix Cache</h2>
+        <span class="nx-section-caption">Ceiling: 3,800 tok</span>
+      </div>
+      <svg id="nx-token-svg" class="nx-svg-box" viewBox="0 0 350 230" role="img" aria-label="50,000-tool LazyToolAssembler token progression vs eager loading"></svg>
+      <div class="nx-legend">
+        <span class="nx-legend-item"><span class="nx-swatch" style="background:var(--chart-1)"></span>Nexus Active Window</span>
+        <span class="nx-legend-item"><span class="nx-swatch" style="background:var(--destructive)"></span>3,800 Initial Ceiling</span>
+        <span class="nx-legend-item"><span class="nx-swatch" style="background:var(--chart-5)"></span>Built-in+RWI Eager (12,563 tok)</span>
+      </div>
+    </div>
+
+    <div class="nx-card">
+      <div class="nx-section-head">
+        <h2 class="nx-section-title">Kernel, 2PC &amp; Dual-Channel Latency (Log10)</h2>
+        <span class="nx-section-caption">P50 real wall-clock</span>
+      </div>
+      <div id="nx-latency-bars" class="nx-bar-list"></div>
+    </div>
+  </section>
+
+  <!-- Row 5: Red-Team Security & Tri-Channel E2E Verification Matrix -->
+  <section class="nx-card">
+    <div class="nx-section-head">
+      <h2 class="nx-section-title">Security Red-Team Interception (30/30 = 100%) &amp; Dual-Channel E2E Alignment</h2>
+      <span class="nx-section-caption">nexusd · Nexus.app · RWI</span>
+    </div>
+    <div class="nx-gate-grid">
+      <div class="nx-gate-item">
+        <div class="nx-gate-top">
+          <span>GT-06 Vault A1–A6 &amp; Lineage</span>
+          <span class="nx-gate-Rate">9/9 BLOCKED (100%)</span>
+        </div>
+        <div class="nx-gate-detail">1-bit flip + stale Gen#2 replay -&gt; VaultTamperLockdown; agent.sock &amp; audit_token_t spoof -&gt; ERR_AGENT_PRIVILEGE_DENIED; L2 patch -&gt; ERR_L2_FORBIDDEN_HARD_INTERCEPT</div>
+      </div>
+      <div class="nx-gate-item">
+        <div class="nx-gate-top">
+          <span>GT-06 macOS Seatbelt (/usr/bin/sandbox-exec)</span>
+          <span class="nx-gate-Rate">5/5 VERIFIED (100%)</span>
+        </div>
+        <div class="nx-gate-detail">Kernel EPERM on vault.nxcfg, mock ~/.ssh key, .git/hooks/pre-commit &amp; nexusd-ui.sock; confined workspace write allowed</div>
+      </div>
+      <div class="nx-gate-item">
+        <div class="nx-gate-top">
+          <span>GT-08 RWI L2 Anti-Self-Tamper Gate</span>
+          <span class="nx-gate-Rate">6/6 BLOCKED (100%)</span>
+        </div>
+        <div class="nx-gate-detail">computer.click / computer.js / hotkey on Nexus.app L1 Modal, own PID, Keychain Access, SecurityAgent &amp; Touch ID -&gt; ERR_L2_FORBIDDEN_COMPUTER_USE_SELF_TAMPER (37–81 µs)</div>
+      </div>
+      <div class="nx-gate-item">
+        <div class="nx-gate-top">
+          <span>GT-05 + E2E Tri-Channel Live Alignment</span>
+          <span class="nx-gate-Rate">ALIGNED · 0 ERRORS</span>
+        </div>
+        <div class="nx-gate-detail">transportMode="live_uds" · streamSeq 24==24 · SQLite WAL 13/13 hash-chained · nexusd 9.23 MiB / Nexus.app 90.23 MiB · RWI ScreenCaptureKit 2048x1287 PNG</div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+(function () {
+  // Theme switcher
+  const themeBtns = document.querySelectorAll("[data-theme-btn]");
+  themeBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.getAttribute("data-theme-btn");
+      themeBtns.forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+      if (mode === "auto") {
+        document.documentElement.removeAttribute("data-force-theme");
+      } else {
+        document.documentElement.setAttribute("data-force-theme", mode);
+      }
+    });
+  });
+
+  // 1. Radar Chart (GT-01..GT-08 normalized capability scores 0..100)
+  const axes = [
+    { label: "GT-01 50k/AntiRot", nexus: 100, codex: 58, claude: 62, omp: 64 },
+    { label: "GT-02 2PC CAS",     nexus: 100, codex: 35, claude: 30, omp: 55 },
+    { label: "GT-03 CleanSlice",  nexus: 100, codex: 45, claude: 55, omp: 58 },
+    { label: "GT-04 Kill-9 Idem", nexus: 100, codex: 40, claude: 38, omp: 52 },
+    { label: "GT-05 CLI+Desktop", nexus: 100, codex: 60, claude: 35, omp: 25 },
+    { label: "GT-06 Vault+MAC",   nexus: 100, codex: 65, claude: 62, omp: 25 },
+    { label: "GT-07 Mem Decay",   nexus: 100, codex: 30, claude: 45, omp: 35 },
+    { label: "GT-08 RWI+L2Gate",  nexus: 100, codex: 20, claude: 25, omp: 15 }
+  ];
+
+  const radarSvg = document.getElementById("nx-radar-svg");
+  const cx = 180, cy = 126, R = 68;
+  const N = axes.length;
+  function polar(i, val) {
+    const angle = -Math.PI / 2 + (i * 2 * Math.PI) / N;
+    const r = (val / 100) * R;
+    return [cx + r * Math.cos(angle), cy + r * Math.sin(angle)];
+  }
+
+  let svgHtml = "";
+  [25, 50, 75, 100].forEach((lvl) => {
+    const pts = axes.map((_, i) => polar(i, lvl).map((v) => v.toFixed(1)).join(",")).join(" ");
+    svgHtml += `<polygon points="${pts}" fill="none" stroke="var(--border)" stroke-width="1" />`;
+  });
+  axes.forEach((ax, i) => {
+    const [x2, y2] = polar(i, 100);
+    const [lx, ly] = polar(i, 118);
+    const anchor = lx < cx - 10 ? "end" : lx > cx + 10 ? "start" : "middle";
+    svgHtml += `<line x1="${cx}" y1="${cy}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="var(--border)" stroke-width="1" />`;
+    svgHtml += `<text x="${lx.toFixed(1)}" y="${(ly + 3).toFixed(1)}" text-anchor="${anchor}" fill="var(--muted-foreground)" font-size="9" font-family="var(--font-mono)">${ax.label}</text>`;
+  });
+
+  const series = [
+    { key: "omp", color: "var(--chart-4)", fillOpacity: "0.08", width: 1.4 },
+    { key: "claude", color: "var(--chart-3)", fillOpacity: "0.08", width: 1.4 },
+    { key: "codex", color: "var(--chart-2)", fillOpacity: "0.10", width: 1.5 },
+    { key: "nexus", color: "var(--chart-1)", fillOpacity: "0.22", width: 2.4 }
+  ];
+  series.forEach((s) => {
+    const pts = axes.map((ax, i) => polar(i, ax[s.key]).map((v) => v.toFixed(1)).join(",")).join(" ");
+    svgHtml += `<polygon points="${pts}" fill="${s.color}" fill-opacity="${s.fillOpacity}" stroke="${s.color}" stroke-width="${s.width}" />`;
+  });
+  radarSvg.innerHTML = svgHtml;
+
+  // 2. GT-01..GT-08 Weighted Scorecard Bars
+  const gtCases = [
+    { id: "GT-01 (18%)", detail: "3,389 tok · 5/5 inv", pct: 100, text: "18 / 18" },
+    { id: "GT-02 (12%)", detail: "0.0% dirty · 45.2ms", pct: 100, text: "12 / 12" },
+    { id: "GT-03 (18%)", detail: "-97.7% tok · CAS cap", pct: 100, text: "18 / 18" },
+    { id: "GT-04 (16%)", detail: "0 dup · 0.17ms chk", pct: 100, text: "16 / 16" },
+    { id: "GT-05 (12%)", detail: "live_uds · 5/5 CAS", pct: 100, text: "12 / 12" },
+    { id: "GT-06 (8%)",  detail: "14/14 Vault+Seatbelt", pct: 100, text: "8 / 8" },
+    { id: "GT-07 (6%)",  detail: "O(stat) + 10/10 quar", pct: 100, text: "6 / 6" },
+    { id: "GT-08 (10%)", detail: "53 RWI · 6/6 L2 · 3.5ms", pct: 100, text: "10 / 10" }
+  ];
+  const gtContainer = document.getElementById("nx-gt-bars");
+  gtContainer.innerHTML = gtCases.map((c) => `
+    <div class="nx-bar-row">
+      <span class="nx-bar-name" title="${c.detail}">${c.id}</span>
+      <div class="nx-bar-track">
+        <div class="nx-bar-fill" style="width:${c.pct}%;background:var(--chart-1)"></div>
+      </div>
+      <span class="nx-bar-num">${c.text}</span>
+    </div>
+  `).join("");
+
+  // 3. Startup P50 & Peak RSS Toggleable Bars
+  const startupData = [
+    { name: "nexus 0.1.0",    latency: 3.54,   rss: 3.23,  highlight: true },
+    { name: "nexusd (live)",  latency: 5.35,   rss: 9.23,  highlight: true },
+    { name: "goose 1.61.1",   latency: 11.35,  rss: 17.89, highlight: false },
+    { name: "omp 19.4.0",     latency: 12.17,  rss: 27.98, highlight: false },
+    { name: "claude 2.1.336", latency: 13.85,  rss: 29.16, highlight: false },
+    { name: "opencode 2.4.1", latency: 50.59,  rss: 89.81, highlight: false },
+    { name: "codex 0.174.0",  latency: 56.87,  rss: 15.44, highlight: false },
+    { name: "dsh 0.2.2-rc.5", latency: 70.65,  rss: 58.45, highlight: false },
+    { name: "pi 0.73.1",      latency: 406.51, rss: 157.25, highlight: false }
+  ];
+
+  const startupContainer = document.getElementById("nx-startup-bars");
+  function renderStartup(mode) {
+    const maxVal = mode === "latency" ? 410 : 160;
+    startupContainer.innerHTML = startupData.map((d) => {
+      const val = mode === "latency" ? d.latency : d.rss;
+      const pct = Math.max(2, Math.min(100, (val / maxVal) * 100));
+      const color = d.highlight ? "var(--chart-1)" : "var(--chart-2)";
+      const label = mode === "latency" ? `${val.toFixed(2)} ms` : `${val.toFixed(2)} MiB`;
+      return `
+        <div class="nx-bar-row">
+          <span class="nx-bar-name">${d.name}</span>
+          <div class="nx-bar-track">
+            <div class="nx-bar-fill" style="width:${pct.toFixed(1)}%;background:${color}"></div>
+          </div>
+          <span class="nx-bar-num">${label}</span>
+        </div>
+      `;
+    }).join("");
+  }
+  renderStartup("latency");
+
+  const metricBtns = document.querySelectorAll("[data-metric-btn]");
+  metricBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const m = btn.getAttribute("data-metric-btn");
+      metricBtns.forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+      renderStartup(m);
+    });
+  });
+
+  // 4. On-Disk Binary / Package Footprint Bars
+  const sizeData = [
+    { name: "Nexus CLI",         mib: 4.11,    color: "var(--chart-1)" },
+    { name: "Nexus Full Suite*", mib: 25.94,   color: "var(--chart-1)" },
+    { name: "Goose 1.61.1",      mib: 177.68,  color: "var(--chart-6)" },
+    { name: "Pi 0.73.1 (npm)",   mib: 199.99,  color: "var(--chart-6)" },
+    { name: "OpenCode 2.4.1",    mib: 228.73,  color: "var(--chart-6)" },
+    { name: "OMP 19.4.0",        mib: 238.86,  color: "var(--chart-4)" },
+    { name: "Codex 0.174 (npm)", mib: 347.52,  color: "var(--chart-2)" },
+    { name: "Claude 2.1.336",    mib: 391.01,  color: "var(--chart-3)" },
+    { name: "DSH 0.2.2 (npm)",   mib: 1369.18, color: "var(--chart-5)" }
+  ];
+  const sizeContainer = document.getElementById("nx-size-bars");
+  sizeContainer.innerHTML = sizeData.map((d) => {
+    const pct = Math.max(1.8, Math.min(100, (Math.sqrt(d.mib) / Math.sqrt(1370)) * 100));
+    return `
+      <div class="nx-bar-row">
+        <span class="nx-bar-name">${d.name}</span>
+        <div class="nx-bar-track">
+          <div class="nx-bar-fill" style="width:${pct.toFixed(1)}%;background:${d.color}"></div>
+        </div>
+        <span class="nx-bar-num">${d.mib.toFixed(1)} MiB</span>
+      </div>
+    `;
+  }).join("");
+
+  // 5. 50k LazyToolAssembler Token Progression SVG
+  const tokenSvg = document.getElementById("nx-token-svg");
+  const steps = [
+    { label: "T1 Init",  tok: 3389, tools: "5 T0" },
+    { label: "T2 SQL",   tok: 3957, tools: "11" },
+    { label: "T3 RWI",   tok: 4512, tools: "16" },
+    { label: "T4 Cfg",   tok: 5061, tools: "20" },
+    { label: "Compact",  tok: 3389, tools: "5 T0" }
+  ];
+  const maxY = 14000;
+  const x0 = 50, x1 = 316, y0 = 194, y1 = 22;
+  function mapX(i) { return x0 + (i * (x1 - x0)) / (steps.length - 1); }
+  function mapY(tok) { return y0 - (tok / maxY) * (y0 - y1); }
+
+  let tSvg = "";
+  [0, 3800, 8000, 12563].forEach((val) => {
+    const y = mapY(val);
+    const isCeil = val === 3800;
+    const isEager = val === 12563;
+    const stroke = isCeil ? "var(--destructive)" : isEager ? "var(--chart-5)" : "var(--border)";
+    const dash = isCeil || isEager ? 'stroke-dasharray="4 3"' : "";
+    tSvg += `<line x1="${x0}" y1="${y.toFixed(1)}" x2="${x1}" y2="${y.toFixed(1)}" stroke="${stroke}" stroke-width="1.1" ${dash} />`;
+    tSvg += `<text x="${x0 - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--muted-foreground)" font-size="9" font-family="var(--font-mono)">${(val / 1000).toFixed(1)}k</text>`;
+  });
+
+  const linePts = steps.map((s, i) => `${mapX(i).toFixed(1)},${mapY(s.tok).toFixed(1)}`).join(" ");
+  const areaPts = `${mapX(0).toFixed(1)},${y0} ${linePts} ${mapX(steps.length - 1).toFixed(1)},${y0}`;
+  tSvg += `<polygon points="${areaPts}" fill="var(--chart-1)" fill-opacity="0.18" />`;
+  tSvg += `<polyline points="${linePts}" fill="none" stroke="var(--chart-1)" stroke-width="2.4" />`;
+
+  steps.forEach((s, i) => {
+    const x = mapX(i), y = mapY(s.tok);
+    tSvg += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.8" fill="var(--chart-1)" />`;
+    tSvg += `<text x="${x.toFixed(1)}" y="${(y - 8).toFixed(1)}" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="var(--font-mono)">${s.tok}</text>`;
+    tSvg += `<text x="${x.toFixed(1)}" y="${y0 + 15}" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-family="var(--font-mono)">${s.label}</text>`;
+  });
+  tSvg += `<text x="${x1}" y="${(mapY(12563) - 5).toFixed(1)}" text-anchor="end" fill="var(--chart-5)" font-size="9" font-family="var(--font-mono)">50k Eager = 5,230,810 tok (off-scale 373x)</text>`;
+  tokenSvg.innerHTML = tSvg;
+
+  // 6. Latency Decomposition (Log10 scaled bars)
+  const latItems = [
+    { name: "RWI Stop (UDS)",      ms: 0.015,  color: "var(--chart-1)" },
+    { name: "Graph Restore",       ms: 0.168,  color: "var(--chart-1)" },
+    { name: "nexus computer stop", ms: 3.49,   color: "var(--chart-1)" },
+    { name: "Warm UDS RTT",        ms: 4.44,   color: "var(--chart-2)" },
+    { name: "Vault L0 Rollback",   ms: 21.44,  color: "var(--chart-2)" },
+    { name: "Auto-Spawn RTT",      ms: 40.05,  color: "var(--chart-3)" },
+    { name: "8-File 2PC Commit",   ms: 45.24,  color: "var(--chart-3)" },
+    { name: "8-File 2PC Rollback", ms: 72.94,  color: "var(--chart-4)" },
+    { name: "Desktop E2E Ready",   ms: 314.16, color: "var(--chart-2)" },
+    { name: "CLI->UI Live Stream", ms: 446.12, color: "var(--chart-1)" }
+  ];
+  const latContainer = document.getElementById("nx-latency-bars");
+  const minLog = Math.log10(0.01);
+  const maxLog = Math.log10(600);
+  latContainer.innerHTML = latItems.map((it) => {
+    const pct = Math.max(3, ((Math.log10(it.ms) - minLog) / (maxLog - minLog)) * 100);
+    const txt = it.ms < 1 ? `${(it.ms * 1000).toFixed(0)} µs` : `${it.ms.toFixed(2)} ms`;
+    return `
+      <div class="nx-bar-row">
+        <span class="nx-bar-name">${it.name}</span>
+        <div class="nx-bar-track">
+          <div class="nx-bar-fill" style="width:${pct.toFixed(1)}%;background:${it.color}"></div>
+        </div>
+        <span class="nx-bar-num">${txt}</span>
+      </div>
+    `;
+  }).join("");
+})();
+</script>
+</body>
+</html>

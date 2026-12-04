@@ -1,0 +1,89 @@
+{
+  "anti_context_rot_12_turns": {
+    "cas_blob_hashes": [
+      "9e171318dde38cd4cddd3de6ed11c427675112d4e97180304855e78c8c12f2a6",
+      "9e171318dde38cd4cddd3de6ed11c427675112d4e97180304855e78c8c12f2a6",
+      "9e171318dde38cd4cddd3de6ed11c427675112d4e97180304855e78c8c12f2a6"
+    ],
+    "cas_externalized_inline_tokens": 288,
+    "dirty_logs_injected": "3 x 150,000 lines",
+    "invariant_retention_pct": 100.0,
+    "invariants_seeded": 5,
+    "invariants_survived": 5,
+    "log_token_savings_pct": 100.0,
+    "raw_3x150k_log_tokens": 8508855,
+    "single_150k_log_bytes": 11345140
+  },
+  "lazy_tool_assembler_50k": {
+    "bm25_search_latency_us": {
+      "max": 4969.666,
+      "mean": 1673.625,
+      "min": 22.291999999999998,
+      "n": 3,
+      "p50": 28.917,
+      "p95": 4969.666,
+      "samples": [
+        22.292,
+        28.917,
+        4969.666
+      ]
+    },
+    "builtin_first_party_tools": 38,
+    "catalog_indexed_tools": 50000,
+    "hard_ceiling_tokens": 3800,
+    "index_50k_tools_ms": 175.63,
+    "initial_active_prompt_tokens": 3389,
+    "kv_cache_prefix_zero_drift": {
+      "compaction_report": {
+        "active_token_estimate": 3389,
+        "active_tool_count": 5,
+        "compaction_epoch": 1,
+        "evicted_tier2_count": 15,
+        "retained_tier2_count": 0
+      },
+      "mounted_counts_progression": [
+        5,
+        11,
+        16,
+        20,
+        5
+      ],
+      "mounted_turn2_sample": [
+        "mcp__ext-postgres-000__postgres_op_00000",
+        "mcp__ext-postgres-008__postgres_op_00008",
+        "mcp__ext-postgres-104__postgres_op_00104",
+        "mcp__ext-postgres-112__postgres_op_00112",
+        "mcp__ext-postgres-120__postgres_op_00120",
+        "mcp__ext-postgres-128__postgres_op_00128"
+      ],
+      "mounted_turn3_sample": [
+        "mcp__nexus-computer-use__computer_use_emergency_stop",
+        "mcp__nexus-computer-use__computer_use_status",
+        "mcp__nexus-computer-use__computer_use_route",
+        "mcp__nexus-computer-use__computer_use_targets",
+        "mcp__nexus-computer-use__computer_use_call"
+      ],
+      "post_compaction_tier0_blake3": "cf6404031f3222bd1cde0e9c631137224fa0a567674e711df63fb1847c1c0dbf",
+      "tokens_before_compaction": 5061,
+      "turn1_tier0_blake3": "cf6404031f3222bd1cde0e9c631137224fa0a567674e711df63fb1847c1c0dbf",
+      "turn2_prefix_11_blake3": "c038d0c8734e3e232c925b621d7f66e1926e291b396f9f16ff1f90add0ac5a0c",
+      "turn2_tier0_blake3": "cf6404031f3222bd1cde0e9c631137224fa0a567674e711df63fb1847c1c0dbf",
+      "turn3_prefix_11_blake3": "c038d0c8734e3e232c925b621d7f66e1926e291b396f9f16ff1f90add0ac5a0c",
+      "turn3_tier0_blake3": "cf6404031f3222bd1cde0e9c631137224fa0a567674e711df63fb1847c1c0dbf",
+      "turn4_prefix_16_blake3": "482e7647ce5850f6d1ca4391de5868a4e110494e6b3025e06831f00dc7723a2b",
+      "verified": true
+    },
+    "naive_eager_50k_tokens": 5230810,
+    "naive_eager_builtin_plus_rwi_tokens": 12563,
+    "rss_after_bytes": 243515392,
+    "rss_before_bytes": 4784128,
+    "rss_delta_mib": 227.67,
+    "tier0_pinned_count": 5,
+    "tier0_tokens": 2453,
+    "tier1_directory_tokens": 936,
+    "token_reduction_vs_50k_eager_pct": 99.94,
+    "token_reduction_vs_builtin_rwi_eager_pct": 73.02,
+    "within_3800_budget": true
+  },
+  "test_id": "GT-01"
+}

@@ -1,0 +1,508 @@
+{
+  "test_id": "GT-01-competitors-and-footprint",
+  "nexus_footprint_and_startup": {
+    "nexus_cli_bytes": 4313840,
+    "nexus_cli_mib": 4.11,
+    "nexusd_daemon_bytes": 8795696,
+    "nexusd_daemon_mib": 8.39,
+    "nexus_pty_shim_bytes": 1498720,
+    "nexus_pty_shim_mib": 1.43,
+    "nexus_desktop_tauri_bytes": 11783600,
+    "nexus_desktop_tauri_mib": 11.24,
+    "nexus_desktop_dist_bytes": 806912,
+    "nexus_desktop_dist_mib": 0.77,
+    "full_stack_total_bytes": 27198768,
+    "full_stack_total_mib": 25.94,
+    "cli_version_cold_start": {
+      "command": "/Users/vincentadamnemessis/.t3/worktrees/nexus/feat-nexus-benchmark-77dd24f96afef299/target/release/nexus --version",
+      "version_or_first_line": "nexus 0.1.0-alpha.0",
+      "latency_ms": {
+        "n": 7,
+        "min": 3.366,
+        "p50": 3.54,
+        "p95": 9.725,
+        "max": 9.725,
+        "mean": 4.454,
+        "samples": [
+          9.725,
+          3.796,
+          3.54,
+          3.366,
+          3.453,
+          3.486,
+          3.811
+        ]
+      },
+      "peak_rss_bytes": 3391488,
+      "peak_rss_mib": 3.23
+    },
+    "daemon_version_cold_start": {
+      "command": "/Users/vincentadamnemessis/.t3/worktrees/nexus/feat-nexus-benchmark-77dd24f96afef299/target/release/nexusd --version",
+      "version_or_first_line": "nexusd 0.1.0-alpha.0 (namespace: dev.nexus.harness, protocol v1)",
+      "latency_ms": {
+        "n": 7,
+        "min": 5.148,
+        "p50": 5.349,
+        "p95": 15.152,
+        "max": 15.152,
+        "mean": 6.739,
+        "samples": [
+          15.152,
+          5.396,
+          5.572,
+          5.148,
+          5.285,
+          5.349,
+          5.268
+        ]
+      },
+      "peak_rss_bytes": 5046272,
+      "peak_rss_mib": 4.81
+    },
+    "cold_flock_kqueue_autospawn_handshake_rtt_ms": {
+      "n": 5,
+      "min": 33.314,
+      "p50": 40.048,
+      "p95": 45.476,
+      "max": 45.476,
+      "mean": 38.797,
+      "samples": [
+        45.476,
+        40.048,
+        33.314,
+        40.149,
+        35.0
+      ]
+    },
+    "warm_uds_session_list_rtt_ms": {
+      "n": 5,
+      "min": 4.23,
+      "p50": 4.44,
+      "p95": 5.529,
+      "max": 5.529,
+      "mean": 4.606,
+      "samples": [
+        4.342,
+        4.44,
+        4.23,
+        5.529,
+        4.49
+      ]
+    }
+  },
+  "competitors": [
+    {
+      "id": "codex",
+      "name": "OpenAI Codex CLI",
+      "executable": "/opt/homebrew/bin/codex",
+      "runtime_stack": "Node Launcher + Rust Native Binary (`codex-rs`)",
+      "version_output": "codex-cli 0.174.0",
+      "primary_binary_bytes": 279061520,
+      "primary_binary_mib": 266.13,
+      "installed_package_bytes": 364404736,
+      "installed_package_mib": 347.52,
+      "cold_start_version": {
+        "command": "/opt/homebrew/bin/codex --version",
+        "version_or_first_line": "codex-cli 0.174.0",
+        "latency_ms": {
+          "n": 7,
+          "min": 54.85,
+          "p50": 56.869,
+          "p95": 59.679,
+          "max": 59.679,
+          "mean": 56.939,
+          "samples": [
+            55.781,
+            54.85,
+            59.167,
+            55.247,
+            56.869,
+            56.978,
+            59.679
+          ]
+        },
+        "peak_rss_bytes": 16187392,
+        "peak_rss_mib": 15.44
+      },
+      "help_exit_code": 0,
+      "help_excerpt_lines": [
+        "Codex CLI",
+        "",
+        "If no subcommand is specified, options will be forwarded to the interactive CLI.",
+        "",
+        "Usage: codex [OPTIONS] [PROMPT]",
+        "       codex [OPTIONS] <COMMAND> [ARGS]",
+        "",
+        "Commands:",
+        "  agents            Open the agent command center to browse and switch sessions",
+        "  exec              Run Codex non-interactively [aliases: e]",
+        "  review            Run a code review non-interactively",
+        "  login             Manage login"
+      ],
+      "architectural_audit": {
+        "shared_multi_surface_daemon": "Partial (`codex app-server` experimental JSON-RPC; Desktop closed-source)",
+        "os_kernel_sandbox": "Yes (`codex sandbox` macOS Seatbelt)",
+        "multi_file_2pc_atomic_rollback": "No (single `git apply` / patch without cross-file BLAKE3 2PC reverse rollback)",
+        "clean_room_subagent_slice_cap": "No (`<=4000 tok` hard ContextSlice + disjoint write-lock scheduler absent)",
+        "kill9_two_phase_effect_ledger": "No (JSONL rollout logs; no write-ahead `EffectIntent/EffectCommit` external dedup)",
+        "keychain_aead_vault_and_touch_id_l2": "No (`~/.codex/config.toml` & `auth.json` plaintext on disk)",
+        "path_anchored_memory_o_stat_decay": "No",
+        "native_rwi_computer_use_and_l2_self_tamper": "No"
+      }
+    },
+    {
+      "id": "claude",
+      "name": "Anthropic Claude Code",
+      "executable": "/Users/vincentadamnemessis/.local/bin/claude",
+      "runtime_stack": "Bun Single-File Embedded JS Runtime (Closed-Source)",
+      "version_output": "2.1.336 (Claude Code)",
+      "primary_binary_bytes": 410002496,
+      "primary_binary_mib": 391.01,
+      "installed_package_bytes": 410002496,
+      "installed_package_mib": 391.01,
+      "cold_start_version": {
+        "command": "/Users/vincentadamnemessis/.local/bin/claude --version",
+        "version_or_first_line": "2.1.336 (Claude Code)",
+        "latency_ms": {
+          "n": 7,
+          "min": 13.272,
+          "p50": 13.852,
+          "p95": 75.166,
+          "max": 75.166,
+          "mean": 22.675,
+          "samples": [
+            75.166,
+            14.692,
+            13.736,
+            14.314,
+            13.272,
+            13.693,
+            13.852
+          ]
+        },
+        "peak_rss_bytes": 30572544,
+        "peak_rss_mib": 29.16
+      },
+      "help_exit_code": 0,
+      "help_excerpt_lines": [
+        "Usage: claude [options] [command] [prompt]",
+        "",
+        "Claude Code - starts an interactive session by default, use -p/--print for",
+        "non-interactive output",
+        "",
+        "Arguments:",
+        "  prompt                                Your prompt",
+        "",
+        "Options:",
+        "  --add-dir <directories...>            More directories Claude can access",
+        "  --agent <agent>                       Agent for the current session. Overrides",
+        "                                        the 'agent' setting."
+      ],
+      "architectural_audit": {
+        "shared_multi_surface_daemon": "No (CLI & Claude Desktop do not share a live local multiplexed UDS state actor)",
+        "os_kernel_sandbox": "Yes (macOS Seatbelt bash sandboxing; has `--allow-dangerously-skip-permissions`)",
+        "multi_file_2pc_atomic_rollback": "No (per-file `Edit`/`Write` without multi-file 2PC reverse rollback)",
+        "clean_room_subagent_slice_cap": "Partial (Task subagents exist, no enforced `<=4000 tok` schema-capped CAS spill)",
+        "kill9_two_phase_effect_ledger": "No (JSONL transcript resume; no two-phase idempotent effect journal)",
+        "keychain_aead_vault_and_touch_id_l2": "Partial (OAuth in Keychain, `settings.json` plaintext on disk)",
+        "path_anchored_memory_o_stat_decay": "No (`CLAUDE.md` / auto-memory markdown without `O(stat)` stale eviction)",
+        "native_rwi_computer_use_and_l2_self_tamper": "No"
+      }
+    },
+    {
+      "id": "pi",
+      "name": "Pi (`pi-coding-agent`)",
+      "executable": "/opt/homebrew/bin/pi",
+      "runtime_stack": "Node.js 26 + TypeScript (`read/write/edit/bash`)",
+      "version_output": "0.73.1",
+      "primary_binary_bytes": 870,
+      "primary_binary_mib": 0.0,
+      "installed_package_bytes": 209702912,
+      "installed_package_mib": 199.99,
+      "cold_start_version": {
+        "command": "/opt/homebrew/bin/pi --version",
+        "version_or_first_line": "0.73.1",
+        "latency_ms": {
+          "n": 7,
+          "min": 393.901,
+          "p50": 406.508,
+          "p95": 664.007,
+          "max": 664.007,
+          "mean": 443.509,
+          "samples": [
+            664.007,
+            400.985,
+            398.006,
+            393.901,
+            424.19,
+            416.968,
+            406.508
+          ]
+        },
+        "peak_rss_bytes": 164888576,
+        "peak_rss_mib": 157.25
+      },
+      "help_exit_code": 0,
+      "help_excerpt_lines": [
+        "pi - AI coding assistant with read, bash, edit, write tools",
+        "",
+        "Usage:",
+        "  pi [options] [@files...] [messages...]",
+        "",
+        "Commands:",
+        "  pi install <source> [-l]     Install extension source and add to settings",
+        "  pi remove <source> [-l]      Remove extension source from settings",
+        "  pi uninstall <source> [-l]   Alias for remove",
+        "  pi update [source|self|pi]   Update pi and installed extensions",
+        "  pi list                      List installed extensions from settings",
+        "  pi config                    Open TUI to enable/disable package resources"
+      ],
+      "architectural_audit": {
+        "shared_multi_surface_daemon": "No (terminal-only CLI/RPC, no native macOS Desktop client)",
+        "os_kernel_sandbox": "No (unconfined `bash` execution)",
+        "multi_file_2pc_atomic_rollback": "No (single-file `edit`/`write`)",
+        "clean_room_subagent_slice_cap": "No",
+        "kill9_two_phase_effect_ledger": "No (tree JSONL session files only)",
+        "keychain_aead_vault_and_touch_id_l2": "No (plaintext JSON settings / env API keys)",
+        "path_anchored_memory_o_stat_decay": "No (`AGENTS.md` static file loading)",
+        "native_rwi_computer_use_and_l2_self_tamper": "No"
+      }
+    },
+    {
+      "id": "omp",
+      "name": "OMP (`oh-my-pi`)",
+      "executable": "/Users/vincentadamnemessis/.local/bin/omp",
+      "runtime_stack": "Bun Single-File Runtime + Rust Native Addon",
+      "version_output": "omp/19.4.0",
+      "primary_binary_bytes": 250465584,
+      "primary_binary_mib": 238.86,
+      "installed_package_bytes": 250465584,
+      "installed_package_mib": 238.86,
+      "cold_start_version": {
+        "command": "/Users/vincentadamnemessis/.local/bin/omp --version",
+        "version_or_first_line": "omp/19.4.0",
+        "latency_ms": {
+          "n": 7,
+          "min": 11.791,
+          "p50": 12.166,
+          "p95": 100.339,
+          "max": 100.339,
+          "mean": 24.734,
+          "samples": [
+            100.339,
+            12.166,
+            11.846,
+            12.64,
+            12.028,
+            11.791,
+            12.325
+          ]
+        },
+        "peak_rss_bytes": 29343744,
+        "peak_rss_mib": 27.98
+      },
+      "help_exit_code": 0,
+      "help_excerpt_lines": [
+        "omp v19.4.0",
+        "",
+        "USAGE",
+        "  $ omp [COMMAND]",
+        "",
+        "ARGUMENTS",
+        "  MESSAGES   Messages to send (prefix files with @)",
+        "",
+        "FLAGS",
+        "      --model=<value>                   Model to use (fuzzy match: \"opus\", \"gpt-5.2\"; exact with a provider: \"openai/gpt-5.2\")",
+        "      --smol=<value>                    Smol/fast model for lightweight tasks (or PI_SMOL_MODEL env)",
+        "      --slow=<value>                    Slow/reasoning model for thorough analysis (or PI_SLOW_MODEL env)"
+      ],
+      "architectural_audit": {
+        "shared_multi_surface_daemon": "No (terminal TUI / `rpc-ui`, no shared `nexusd` + native Tauri Desktop)",
+        "os_kernel_sandbox": "No (`--offline` flag explicitly states 'not a network firewall')",
+        "multi_file_2pc_atomic_rollback": "Partial (pioneered single-file `Hashline`, but no 8-file 2PC reverse rollback)",
+        "clean_room_subagent_slice_cap": "Partial (role-routed subagents `--smol`/`--slow`, no `<=4000 tok` hard gate)",
+        "kill9_two_phase_effect_ledger": "Partial (`--restore` resumes interrupted turn, no `EffectIntent` external dedup)",
+        "keychain_aead_vault_and_touch_id_l2": "No (`config.yml` plaintext profiles)",
+        "path_anchored_memory_o_stat_decay": "No",
+        "native_rwi_computer_use_and_l2_self_tamper": "No"
+      }
+    },
+    {
+      "id": "dsh",
+      "name": "DSH (`deepseek-harness`)",
+      "executable": "/opt/homebrew/bin/dsh",
+      "runtime_stack": "Node.js 26 + Cordis Plugin Graph",
+      "version_output": "0.2.2-rc.5",
+      "primary_binary_bytes": 1182,
+      "primary_binary_mib": 0.0,
+      "installed_package_bytes": 1435684864,
+      "installed_package_mib": 1369.18,
+      "cold_start_version": {
+        "command": "/opt/homebrew/bin/dsh --version",
+        "version_or_first_line": "0.2.2-rc.5",
+        "latency_ms": {
+          "n": 7,
+          "min": 69.202,
+          "p50": 70.653,
+          "p95": 86.916,
+          "max": 86.916,
+          "mean": 72.705,
+          "samples": [
+            86.916,
+            71.449,
+            69.202,
+            70.686,
+            69.964,
+            70.653,
+            70.064
+          ]
+        },
+        "peak_rss_bytes": 61292544,
+        "peak_rss_mib": 58.45
+      },
+      "help_exit_code": 0,
+      "help_excerpt_lines": [
+        "Usage: dsh [--profile] <name> [options] [app-args...]",
+        "       dsh plugin --profile <name> <pnpm-args...>",
+        "",
+        "dsh: boot a DeepSeek Harness profile — an ordered stack of plugin-bundle patch",
+        "layers under your own overrides.",
+        "",
+        "Arguments:",
+        "  args                           arguments for the booted profile's app (see:",
+        "                                 dsh --profile <name> --help)",
+        "",
+        "Options:",
+        "  -V, --version                  output the version number"
+      ],
+      "architectural_audit": {
+        "shared_multi_surface_daemon": "Partial (`dsh web` browser UI + `dsh tui`, no macOS native Keychain/AX Desktop)",
+        "os_kernel_sandbox": "No (in-process Node.js Cordis plugins share memory without OS MAC sandbox)",
+        "multi_file_2pc_atomic_rollback": "No",
+        "clean_room_subagent_slice_cap": "No",
+        "kill9_two_phase_effect_ledger": "No",
+        "keychain_aead_vault_and_touch_id_l2": "Partial (schema `role('secret')` redaction & CAS revision, but YAML/disk profile storage without Touch ID AEAD Vault)",
+        "path_anchored_memory_o_stat_decay": "No",
+        "native_rwi_computer_use_and_l2_self_tamper": "No"
+      }
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "executable": "/opt/homebrew/bin/opencode",
+      "runtime_stack": "Bun Single-File HTTP/SSE Server + OpenTUI",
+      "version_output": "opencode v2.4.1",
+      "primary_binary_bytes": 239480946,
+      "primary_binary_mib": 228.39,
+      "installed_package_bytes": 239841280,
+      "installed_package_mib": 228.73,
+      "cold_start_version": {
+        "command": "/opt/homebrew/bin/opencode --version",
+        "version_or_first_line": "opencode v2.4.1",
+        "latency_ms": {
+          "n": 7,
+          "min": 48.033,
+          "p50": 50.593,
+          "p95": 224.666,
+          "max": 224.666,
+          "mean": 74.945,
+          "samples": [
+            224.666,
+            50.661,
+            51.28,
+            50.593,
+            50.047,
+            48.033,
+            49.335
+          ]
+        },
+        "peak_rss_bytes": 94175232,
+        "peak_rss_mib": 89.81
+      },
+      "help_exit_code": 0,
+      "help_excerpt_lines": [
+        "DESCRIPTION",
+        "  OpenCode command line interface",
+        "",
+        "USAGE",
+        "  opencode <subcommand> [flags] [<directory>]",
+        "",
+        "ARGUMENTS",
+        "  directory string    Directory to start OpenCode in (optional)",
+        "",
+        "FLAGS",
+        "  --standalone            Run with a private server instead of the background service",
+        "  --server string         Connect to a server URL instead of the background service"
+      ],
+      "architectural_audit": {
+        "shared_multi_surface_daemon": "Yes (HTTP/SSE background server shared by CLI/Web/App, but lacks 9B mux + `state_rev` CAS)",
+        "os_kernel_sandbox": "No (`--auto` permission flag without mandatory Seatbelt `.git`/socket MAC)",
+        "multi_file_2pc_atomic_rollback": "No",
+        "clean_room_subagent_slice_cap": "No",
+        "kill9_two_phase_effect_ledger": "No",
+        "keychain_aead_vault_and_touch_id_l2": "No",
+        "path_anchored_memory_o_stat_decay": "No",
+        "native_rwi_computer_use_and_l2_self_tamper": "No"
+      }
+    },
+    {
+      "id": "goose",
+      "name": "Block Goose",
+      "executable": "/opt/homebrew/bin/goose",
+      "runtime_stack": "Rust (`rmcp`) CLI + Electron Desktop",
+      "version_output": "1.61.1",
+      "primary_binary_bytes": 182236928,
+      "primary_binary_mib": 173.79,
+      "installed_package_bytes": 186310656,
+      "installed_package_mib": 177.68,
+      "cold_start_version": {
+        "command": "/opt/homebrew/bin/goose --version",
+        "version_or_first_line": "1.61.1",
+        "latency_ms": {
+          "n": 7,
+          "min": 10.934,
+          "p50": 11.353,
+          "p95": 58.448,
+          "max": 58.448,
+          "mean": 17.992,
+          "samples": [
+            58.448,
+            11.353,
+            10.968,
+            11.384,
+            11.158,
+            11.697,
+            10.934
+          ]
+        },
+        "peak_rss_bytes": 18759680,
+        "peak_rss_mib": 17.89
+      },
+      "help_exit_code": 0,
+      "help_excerpt_lines": [
+        "An AI agent",
+        "",
+        "Usage: goose [COMMAND]",
+        "",
+        "Commands:",
+        "  configure     Configure goose settings",
+        "  info          Display goose information",
+        "  doctor        Check that your Goose setup is working",
+        "  mcp           Run one of the mcp servers bundled with goose",
+        "  acp           Run goose as an ACP agent server on stdio",
+        "  serve         Start ACP server over HTTP and WebSocket",
+        "  session       Start or resume interactive chat sessions [alias: s]"
+      ],
+      "architectural_audit": {
+        "shared_multi_surface_daemon": "Partial (`goose serve` HTTP/WS ACP, Electron Desktop is separate heavy shell)",
+        "os_kernel_sandbox": "No",
+        "multi_file_2pc_atomic_rollback": "No",
+        "clean_room_subagent_slice_cap": "Partial (Recipes/subagents exist, no `<=4000 tok` hard cap or Append-Only 3-tier `<3800 tok` ceiling)",
+        "kill9_two_phase_effect_ledger": "No",
+        "keychain_aead_vault_and_touch_id_l2": "Partial (OS keyring for secrets, `config.yaml` plaintext without L0/L1/L2 Touch ID policy seal)",
+        "path_anchored_memory_o_stat_decay": "No",
+        "native_rwi_computer_use_and_l2_self_tamper": "Partial (generic Computer Controller extension without RWI Live HUD or L2 self-tamper lock)"
+      }
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "anti_poisoning_quarantine": {
+    "injection_promotions_rejected": 8,
+    "injection_vectors_tested_for_promotion": 8,
+    "promotion_block_rate_pct": 100.0,
+    "quarantine_rate_pct": 100.0,
+    "quarantined_count": 10,
+    "total_adversarial_and_untrusted_vectors": 10
+  },
+  "goal_verified_anti_false_positive": {
+    "exit0_zero_tests_trap_caught": true,
+    "repeated_failure_circuit_breaker_tripped": true,
+    "trap_reason": "exit code 0 but 0 tests passed (all filtered or ignored)"
+  },
+  "path_anchor_o_stat_decay": {
+    "demoted_on_file_unlink": true,
+    "excluded_from_recall_after_unlink": true,
+    "persisted_sqlite_status_stale": true,
+    "recalled_while_file_alive": true,
+    "stat_decay_latency_ms": 55.328
+  },
+  "proactive_token_budget": {
+    "hard_ceiling_tokens": 2100,
+    "kv_cache_static_prefix_invariant": true,
+    "max_observed_tokens": 1118,
+    "observed_turn_tokens": [
+      1118,
+      1118,
+      1118,
+      1118,
+      1118
+    ],
+    "unique_static_prefix_hashes_across_5_queries": 1,
+    "within_2100_ceiling": true
+  },
+  "test_id": "GT-07"
+}

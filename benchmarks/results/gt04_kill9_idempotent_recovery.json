@@ -1,0 +1,62 @@
+{
+  "sigkill_9_resilience": {
+    "checkpoint_restore_under_50ms": true,
+    "cycles": 5,
+    "dirty_fs_rolled_back_runs": 5,
+    "duplicate_external_side_effects": 0,
+    "full_daemon_boot_and_crash_recovery_ms": {
+      "max": 169.58683399999998,
+      "mean": 164.252,
+      "min": 158.508125,
+      "n": 5,
+      "p50": 165.9785,
+      "p95": 169.58683399999998,
+      "samples": [
+        158.508,
+        158.979,
+        165.979,
+        168.207,
+        169.587
+      ]
+    },
+    "inflight_external_suspended_runs": 5,
+    "kernel_checkpoint_restore_ms": {
+      "max": 0.473,
+      "mean": 0.191,
+      "min": 0.05,
+      "n": 5,
+      "p50": 0.168,
+      "p95": 0.473,
+      "samples": [
+        0.05,
+        0.051,
+        0.168,
+        0.214,
+        0.473
+      ]
+    },
+    "kernel_checkpoint_restore_us": {
+      "max": 473.0,
+      "mean": 191.2,
+      "min": 50.0,
+      "n": 5,
+      "p50": 168.0,
+      "p95": 473.0,
+      "samples": [
+        50.0,
+        51.0,
+        168.0,
+        214.0,
+        473.0
+      ]
+    },
+    "pty_shim_survived_single_exec_runs": 5
+  },
+  "sigterm_graceful": {
+    "daemon_idle_rss_bytes": 9388032,
+    "daemon_idle_rss_mib": 8.95,
+    "initial_daemon_boot_ms": 33.63,
+    "sigterm_reboot_rehydrate_ms": 3.21
+  },
+  "test_id": "GT-04"
+}
