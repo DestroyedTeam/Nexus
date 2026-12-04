@@ -1,0 +1,72 @@
+{
+  "conflict_injected_at_file_number": 6,
+  "conflict_injected_zero_based_index": 5,
+  "conflict_reverse_rollback_8file_ms": {
+    "max": 89.886,
+    "mean": 73.447,
+    "min": 62.284333,
+    "n": 10,
+    "p50": 72.936584,
+    "p95": 89.886,
+    "samples": [
+      62.284,
+      66.313,
+      67.427,
+      70.007,
+      72.007,
+      72.937,
+      75.53,
+      75.853,
+      82.226,
+      89.886
+    ]
+  },
+  "dirty_workspace_rate_pct": 0.0,
+  "dirty_workspaces_count": 0,
+  "files_per_transaction": 8,
+  "happy_path_8file_2pc_ms": {
+    "max": 56.050583,
+    "mean": 45.473,
+    "min": 39.093917,
+    "n": 10,
+    "p50": 45.24475,
+    "p95": 56.050583,
+    "samples": [
+      39.094,
+      42.024,
+      42.209,
+      44.13,
+      44.19,
+      45.245,
+      46.449,
+      47.155,
+      48.184,
+      56.051
+    ]
+  },
+  "iterations": 10,
+  "reread_retry_8file_2pc_ms": {
+    "max": 52.942459,
+    "mean": 45.216,
+    "min": 38.254417,
+    "n": 10,
+    "p50": 47.073499999999996,
+    "p95": 52.942459,
+    "samples": [
+      38.254,
+      38.335,
+      43.147,
+      43.428,
+      43.991,
+      47.073,
+      47.292,
+      47.582,
+      50.118,
+      52.942
+    ]
+  },
+  "retry_after_reread_pass_rate_pct": 100.0,
+  "rollback_verified_runs": 10,
+  "sample_rollback_diagnostic": "2PC commit aborted at op #5 ('src/mod_06.rs'): optimistic BLAKE3 CAS mismatch on 'src/mod_06.rs': expected 904909264a1e4c2f5739492a7ff49f9bb39387f7ec3be48baaade6be70e56918, actual 3c81d5b3dbe547498c3ababa67781f3df9da1630a594007cb2e52aac657da078; rolled back 5 committed file(s) in reverse order (verified=true)",
+  "test_id": "GT-02"
+}

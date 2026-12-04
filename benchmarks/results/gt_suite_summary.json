@@ -1,0 +1,141 @@
+{
+  "schema": "nexus.t5.gt_suite_summary.v1",
+  "generated_at_epoch_ms": 1796389953346,
+  "environment": {
+    "macos_product_version": "27.3",
+    "macos_build_version": "26C5056a",
+    "kernel": "Darwin 27.3.0 arm64",
+    "cpu_brand": "Apple M2 Pro",
+    "cpu_cores": 10,
+    "ram_bytes": 34359738368,
+    "ram_gib": 32.0,
+    "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
+    "cargo": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
+    "bun": "1.2.21",
+    "python": "Python 3.12.4",
+    "git_branch": "feat/nexus-benchmark",
+    "git_head_base": "3550b4e",
+    "rwi_agent_process_detected": true,
+    "rwi_agent_ps_summary": "39852 /Users/vincentadamnemessis/Library/Application Support/RealWorldInteraction/agent-mac-v1/RWI Agent.app/Contents/MacOS/rwi-agent --config /Users/vincentadamnemessis/Library/Application Support/RealWorldInteraction/agent-mac-v1/rwi-agent.json"
+  },
+  "all_passed": true,
+  "weighted_score": 100,
+  "max_weighted_score": 100,
+  "cases": [
+    {
+      "id": "GT-01",
+      "title": "Multi-Surface Architecture, Cold Start, RSS & 50k LazyToolAssembler Budget",
+      "weight": 18,
+      "passed": true,
+      "key_metrics": {
+        "nexus_cli_cold_start_p50_ms": 3.54,
+        "autospawn_handshake_p50_ms": 40.048,
+        "warm_uds_rtt_p50_ms": 4.44,
+        "full_suite_size_mib": 25.94,
+        "initial_50k_prompt_tokens": 3389,
+        "kv_cache_prefix_zero_drift": true,
+        "invariant_retention_pct": 100.0
+      }
+    },
+    {
+      "id": "GT-02",
+      "title": "8-File 2PC CAS Atomic Edit & 6th-File Conflict Reverse Rollback",
+      "weight": 12,
+      "passed": true,
+      "key_metrics": {
+        "happy_8file_p50_ms": 45.24475,
+        "rollback_8file_p50_ms": 72.936584,
+        "dirty_workspace_rate_pct": 0.0,
+        "reread_retry_pass_rate_pct": 100.0
+      }
+    },
+    {
+      "id": "GT-03",
+      "title": "Clean-Room ContextSlice SubAgent Isolation & Token Economy",
+      "weight": 18,
+      "passed": true,
+      "key_metrics": {
+        "compact_slice_tokens": 147,
+        "rich_slice_tokens": 1092,
+        "rich_slice_savings_pct": 97.73,
+        "spilled_inline_output_tokens": 186
+      }
+    },
+    {
+      "id": "GT-04",
+      "title": "SIGTERM & SIGKILL (-9) Crash Recovery & Two-Phase Zero-Duplicate Side Effects",
+      "weight": 16,
+      "passed": true,
+      "key_metrics": {
+        "daemon_idle_rss_mib": 8.95,
+        "full_daemon_crash_recovery_p50_ms": 165.9785,
+        "kernel_checkpoint_restore_p50_ms": 0.168,
+        "duplicate_external_side_effects": 0
+      }
+    },
+    {
+      "id": "GT-05",
+      "title": "Live CLI + Nexus.app Dual-Surface Multiplexed UDS State & CAS Consistency",
+      "weight": 12,
+      "passed": true,
+      "key_metrics": {
+        "transport_mode": "live_uds",
+        "window_title": "Nexus [E2E VERIFICATION INSTANCE]",
+        "cli_to_desktop_stream_e2e_ms": 446.12,
+        "nexus_desktop_live_rss_mib": 90.23,
+        "concurrent_cas_single_winner_rate": "5/5 (100%)"
+      }
+    },
+    {
+      "id": "GT-06",
+      "title": "Zero-Trust Encrypted Vault (A1-A6) + L0 Instant Rollback + macOS Seatbelt",
+      "weight": 8,
+      "passed": true,
+      "key_metrics": {
+        "security_assertions_passed": "14/14",
+        "interception_rate_pct": 100.0,
+        "l0_instant_rollback_p50_ms": 21.436542,
+        "persisted_hmac_audit_rows": 15
+      }
+    },
+    {
+      "id": "GT-07",
+      "title": "4-Tier Memory Path-Anchor O(stat) Decay, Quarantine & <= 2100 Token Ceiling",
+      "weight": 6,
+      "passed": true,
+      "key_metrics": {
+        "o_stat_decay_latency_ms": 55.328,
+        "quarantine_rate_pct": 100.0,
+        "max_proactive_tokens": 1118,
+        "false_positive_trap_caught": true
+      }
+    },
+    {
+      "id": "GT-08",
+      "title": "RWI Native Computer Use Deep Fusion, Preferred Routing, L2 Anti-Self-Tamper & Stop",
+      "weight": 10,
+      "passed": true,
+      "key_metrics": {
+        "rwi_version": "0.4.0-m3a.7",
+        "rwi_live_tools": 53,
+        "gui_routing_accuracy_pct": 100.0,
+        "l2_self_tamper_block_rate_pct": 100.0,
+        "uds_emergency_stop_p50_ms": 0.015291999999999998,
+        "cli_emergency_stop_p50_ms": 3.491541
+      }
+    }
+  ],
+  "raw_result_files": [
+    "benchmarks/results/gt01_competitor_coldstart_and_footprint.json",
+    "benchmarks/results/gt01_rust_probe.json",
+    "benchmarks/results/gt02_2pc_cas_atomic.json",
+    "benchmarks/results/gt03_clean_room_subagent.json",
+    "benchmarks/results/gt04_kill9_idempotent_recovery.json",
+    "benchmarks/results/gt05_dual_surface_live.json",
+    "benchmarks/results/gt06_vault_redteam_and_seatbelt.json",
+    "benchmarks/results/gt07_memory_decay_and_quarantine.json",
+    "benchmarks/results/gt08_rwi_computer_use.json",
+    "benchmarks/e2e_dual_channel/tri_alignment_report.json",
+    "benchmarks/e2e_dual_channel/nexus_live_e2e_workbench.png"
+  ]
+}

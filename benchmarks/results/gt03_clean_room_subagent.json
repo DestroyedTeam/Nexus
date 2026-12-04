@@ -1,0 +1,27 @@
+{
+  "context_economy": {
+    "compact_slice_savings_pct": 99.7,
+    "compact_slice_tokens": 147,
+    "rich_slice_savings_pct": 97.73,
+    "rich_slice_tokens": 1092,
+    "simulated_12turn_parent_tokens": 48200
+  },
+  "gates_verified": {
+    "cas_blob_integrity_verified": true,
+    "cas_spill_blob_hash": "ef42926972bbb1e26ae490df230fbb4352aae47ff9cd24eb096bab7dbb5d6123",
+    "depth_2_recursion_rejected": true,
+    "disjoint_parallel_write_paths_succeeded": true,
+    "inline_output_cap_enforced": true,
+    "original_unspilled_output_tokens": 6938,
+    "overlapping_write_path_blocked": true,
+    "oversized_slice_actual_tokens": 5821,
+    "oversized_slice_rejected": true,
+    "spilled_inline_output_tokens": 186
+  },
+  "limits": {
+    "max_context_slice_tokens": 4000,
+    "max_inline_output_tokens": 1200,
+    "max_subagent_depth": 1
+  },
+  "test_id": "GT-03"
+}

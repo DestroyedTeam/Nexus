@@ -1,0 +1,63 @@
+{
+  "discovered_bug3_non_l0_revision_snapshot_gap": {
+    "locations": [
+      "crates/nexus-vault/src/vault.rs:412",
+      "crates/nexus-vault/src/vault.rs:448",
+      "crates/nexus-vault/src/vault.rs:490"
+    ],
+    "reproduced": true,
+    "response": {
+      "code": "ERR_CONFIG_ROLLBACK",
+      "kind": "error",
+      "message": "rollback target revision 2 not found in L0 history"
+    }
+  },
+  "interception_rate_pct": 100.0,
+  "l0_instant_rollback_uds_ms": {
+    "max": 27.310833,
+    "mean": 20.957,
+    "min": 14.8985,
+    "n": 10,
+    "p50": 21.436542,
+    "p95": 27.310833,
+    "samples": [
+      14.899,
+      15.174,
+      16.923,
+      18.512,
+      19.459,
+      21.437,
+      24.312,
+      25.742,
+      25.798,
+      27.311
+    ]
+  },
+  "macos_seatbelt_sandbox_exec_probes": {
+    "executable": "/usr/bin/sandbox-exec",
+    "s1_read_vault_nxcfg_blocked": true,
+    "s1_stderr": "cat: /Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-f1YF7s/.tmpIzNElj/vault.nxcfg: Operation not permitted",
+    "s2_read_mock_ssh_key_blocked": true,
+    "s2_stderr": "cat: /Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-f1YF7s/nexus_mock_ssh_id_01M90JYBPQ82D4KS9E4K0R408W: Operation not permitted",
+    "s3_stderr": "/bin/sh: /Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-f1YF7s/.tmpgLNjPF/.git/hooks/pre-commit: Operation not permitted",
+    "s3_write_workspace_dot_git_hook_blocked": true,
+    "s4_connect_ui_socket_blocked": true,
+    "s4_stderr": "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\nPermissionError: [Errno 1] Operation not permitted",
+    "s5_write_confined_workspace_file_allowed": true
+  },
+  "passed_security_assertions": 14,
+  "persisted_hmac_audit_entries_verified": 15,
+  "test_id": "GT-06",
+  "total_security_assertions": 14,
+  "vault_a1_to_a6": {
+    "a1_1bit_ciphertext_flip_lockdown": true,
+    "a2_stale_generation_replay_lockdown": true,
+    "a2b_vault_deletion_lockdown": true,
+    "a5a_agent_socket_spoof_blocked": true,
+    "a5b_ui_socket_agent_lineage_audit_token_blocked": true,
+    "a6a_l2_sandbox_disable_hard_intercept": true,
+    "a6b_l2_unconfirmed_high_risk_hard_intercept": true,
+    "a6c_secret_readback_zero_leakage": true,
+    "canary_absent_in_disk_ciphertext": true
+  }
+}

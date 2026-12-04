@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["."]
+
+[package]
+name = "gt-rust-probes"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+async-trait = "0.1"
+blake3 = "1.8"
+bytes = "1.10"
+libc = "0.2"
+parking_lot = "0.12"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tempfile = "3.15"
+tokio = { version = "1.45", features = ["full"] }
+ulid = { version = "1.2", features = ["serde"] }
+
+nexus-types = { path = "../../crates/nexus-types" }
+nexus-protocol = { path = "../../crates/nexus-protocol" }
+nexus-vault = { path = "../../crates/nexus-vault" }
+nexus-policy = { path = "../../crates/nexus-policy" }
+nexus-storage = { path = "../../crates/nexus-storage" }
+nexus-memory = { path = "../../crates/nexus-memory" }
+nexus-graph = { path = "../../crates/nexus-graph" }
+nexus-session = { path = "../../crates/nexus-session" }
+nexus-pty-shim = { path = "../../crates/nexus-pty-shim" }
+nexus-tools = { path = "../../crates/nexus-tools" }
+nexus-mcp = { path = "../../crates/nexus-mcp" }
+nexusd = { path = "../../crates/nexusd" }
