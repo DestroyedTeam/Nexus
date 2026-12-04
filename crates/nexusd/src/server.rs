@@ -386,7 +386,7 @@ async fn serve_connection(
     ecosystem: NexusEcosystemHub,
     e2e_token: Option<String>,
 ) -> Result<(), NexusdError> {
-    let creds = registry.authenticate_unix_peer(&stream, e2e_token.as_deref())?;
+    let creds = registry.authenticate_unix_peer(&stream, None)?;
     let effective_origin = match surface {
         SocketSurface::PrivilegedUi => creds.origin,
         // Hard capability demotion: connections on `nexusd-agent.sock` are ALWAYS `AgentSubprocess`
@@ -435,7 +435,10 @@ async fn serve_connection(
 
     let mut read_buf = BytesMut::with_capacity(8192);
     let mut attached_session_id: Option<nexus_types::SessionId> = None;
-    let mut attached_forwarders: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    let mut attached_forwarders: std::collections::HashMap<
+        nexus_types::SessionId,
+        Vec<tokio::task::JoinHandle<()>>,
+    > = std::collections::HashMap::new();
 
     loop {
         while let Some(frame) =
@@ -525,8 +528,10 @@ async fn serve_connection(
                     && let Ok(actor) = sessions.get_actor(&sid)
                 {
                     attached_session_id = Some(sid.clone());
-                    for prev in attached_forwarders.drain(..) {
-                        prev.abort();
+                    if let Some(prev_list) = attached_forwarders.remove(&sid) {
+                        for prev in prev_list {
+                            prev.abort();
+                        }
                     }
                     // Flush hot catch-up or vt100 repaint snapshot
                     if let Ok(snap) = actor.attach(cursor).await {
@@ -554,7 +559,7 @@ async fn serve_connection(
                     let tx_sem_clone = tx_sem.clone();
                     let tx_tok_clone = tx_tok.clone();
                     let tx_pty_clone = tx_pty.clone();
-                    attached_forwarders.push(tokio::spawn(async move {
+                    let fwd_sem = tokio::spawn(async move {
                         while let Ok(ev) = sem_rx.recv().await {
                             if let Ok(vec) = serde_json::to_vec(&ev)
                                 && tx_sem_clone
@@ -569,8 +574,8 @@ async fn serve_connection(
                                 break;
                             }
                         }
-                    }));
-                    attached_forwarders.push(tokio::spawn(async move {
+                    });
+                    let fwd_hot = tokio::spawn(async move {
                         while let Ok(chunk) = hot_rx.recv().await {
                             let target = match chunk.tag {
                                 FrameTag::TokenDelta => &tx_tok_clone,
@@ -580,7 +585,8 @@ async fn serve_connection(
                                 break;
                             }
                         }
-                    }));
+                    });
+                    attached_forwarders.insert(sid, vec![fwd_sem, fwd_hot]);
                 }
             }
         }
@@ -591,8 +597,10 @@ async fn serve_connection(
         }
     }
 
-    for fwd in attached_forwarders {
-        fwd.abort();
+    for (_, fwds) in attached_forwarders {
+        for fwd in fwds {
+            fwd.abort();
+        }
     }
     drop(tx_ctrl);
     drop(tx_sem);
