@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="880" viewBox="0 0 1400 880" role="img" aria-label="Nexus macOS Workbench High-Fidelity Design Reference">
+  <defs>
+    <radialGradient id="meshGlow" cx="62%" cy="8%" r="48%">
+      <stop offset="0%" stop-color="#2de1c2" stop-opacity="0.09"/>
+      <stop offset="55%" stop-color="#5e9eff" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#0b0e14" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="syncRail" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2de1c2" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#2de1c2" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#5e9eff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Main macOS Window Continuous Squircle -->
+  <rect width="1400" height="880" rx="14" fill="#0b0e14"/>
+  <rect width="1400" height="880" rx="14" fill="url(#meshGlow)"/>
+
+  <!-- Sidebar Translucent NSVisualEffectView Layer (276px) -->
+  <rect x="0" y="0" width="276" height="880" rx="14" fill="#10141e" fill-opacity="0.86"/>
+  <line x1="276" y1="0" x2="276" y2="880" stroke="#ffffff" stroke-opacity="0.09"/>
+
+  <!-- macOS Traffic Lights (x=16, y=18) -->
+  <circle cx="22" cy="24" r="6" fill="#ff5f57"/>
+  <circle cx="42" cy="24" r="6" fill="#febc2e"/>
+  <circle cx="62" cy="24" r="6" fill="#28c840"/>
+  <rect x="86" y="13" width="22" height="22" rx="6" fill="#13262e" stroke="#2de1c2" stroke-opacity="0.5"/>
+  <text x="97" y="28" text-anchor="middle" fill="#2de1c2" font-family="SF Pro Display, sans-serif" font-size="12" font-weight="700">N</text>
+  <text x="116" y="23" fill="#f3f1ea" font-family="SF Pro Display, sans-serif" font-size="13" font-weight="650">Nexus</text>
+  <text x="116" y="36" fill="#9da6bc" font-family="SF Mono, monospace" font-size="10">UDS · 9B Mux</text>
+
+  <!-- Session Tree Items -->
+  <text x="16" y="66" fill="#6e778f" font-family="SF Pro Text, sans-serif" font-size="10" font-weight="600">LONG-LIVED SESSIONS (3)</text>
+  <rect x="10" y="78" width="256" height="68" rx="8" fill="#2de1c2" fill-opacity="0.11" stroke="#2de1c2" stroke-opacity="0.38"/>
+  <circle cx="22" cy="94" r="4" fill="#2de1c2"/>
+  <text x="32" y="98" fill="#9da6bc" font-family="SF Pro Text, sans-serif" font-size="11" font-weight="600">nexus-core</text>
+  <text x="254" y="98" text-anchor="end" fill="#6e778f" font-family="SF Mono, monospace" font-size="10">rev #2</text>
+  <text x="20" y="117" fill="#f3f1ea" font-family="SF Pro Text, sans-serif" font-size="12" font-weight="600">macOS Desktop 9B UDS &amp; AX Surface</text>
+  <rect x="20" y="125" width="124" height="16" rx="4" fill="#ffffff" fill-opacity="0.06"/>
+  <text x="28" y="136" fill="#9da6bc" font-family="SF Mono, monospace" font-size="10">feat/nexus-desktop</text>
+
+  <rect x="10" y="154" width="256" height="68" rx="8" fill="#111520" stroke="#ffffff" stroke-opacity="0.06"/>
+  <circle cx="22" cy="170" r="4" fill="#ffb400"/>
+  <text x="32" y="174" fill="#9da6bc" font-family="SF Pro Text, sans-serif" font-size="11">nexus-core</text>
+  <text x="20" y="193" fill="#f3f1ea" font-family="SF Pro Text, sans-serif" font-size="12">Keychain XChaCha20 Vault &amp; L1 Gate</text>
+  <rect x="150" y="201" width="46" height="16" rx="4" fill="#ffb400" fill-opacity="0.18"/>
+  <text x="158" y="212" fill="#ffb400" font-family="SF Mono, monospace" font-size="10" font-weight="700">L1 · 1</text>
+
+  <!-- Sidebar Quota & KV Cache Capsule -->
+  <rect x="10" y="768" width="256" height="98" rx="12" fill="#080a0f" stroke="#ffffff" stroke-opacity="0.09"/>
+  <text x="22" y="790" fill="#f3f1ea" font-family="SF Pro Text, sans-serif" font-size="11" font-weight="600">Subscription Pool · Dual-Track</text>
+  <text x="22" y="814" fill="#6e778f" font-family="SF Pro Text, sans-serif" font-size="10">KV Cache Hit</text>
+  <text x="22" y="830" fill="#2de1c2" font-family="SF Mono, monospace" font-size="13" font-weight="700">92.6%</text>
+  <text x="114" y="814" fill="#6e778f" font-family="SF Pro Text, sans-serif" font-size="10">Pool Quota</text>
+  <text x="114" y="830" fill="#f3f1ea" font-family="SF Mono, monospace" font-size="13" font-weight="700">84.0%</text>
+  <rect x="22" y="842" width="232" height="4" rx="2" fill="#ffffff" fill-opacity="0.08"/>
+  <rect x="22" y="842" width="214" height="4" rx="2" fill="#2de1c2"/>
+
+  <!-- Top Header Rail + 3-Mode Appearance Switcher -->
+  <rect x="277" y="0" width="1123" height="46" fill="#111520"/>
+  <rect x="277" y="45" width="1123" height="1" fill="url(#syncRail)"/>
+  <text x="294" y="28" fill="#f3f1ea" font-family="SF Pro Display, sans-serif" font-size="14" font-weight="650">macOS Desktop 9B UDS &amp; AXUIElement Surface</text>
+  <rect x="688" y="8" width="292" height="30" rx="8" fill="#080a0f" stroke="#ffffff" stroke-opacity="0.09"/>
+  <rect x="692" y="11" width="94" height="24" rx="6" fill="#171c29"/>
+  <text x="739" y="27" text-anchor="middle" fill="#f3f1ea" font-family="SF Pro Text, sans-serif" font-size="12" font-weight="600">Workbench</text>
+  <text x="835" y="27" text-anchor="middle" fill="#9da6bc" font-family="SF Pro Text, sans-serif" font-size="12">L2 Security</text>
+  <text x="930" y="27" text-anchor="middle" fill="#9da6bc" font-family="SF Pro Text, sans-serif" font-size="12">Marketplace</text>
+
+  <!-- 3-Mode Appearance Pill -->
+  <rect x="1120" y="10" width="132" height="26" rx="6" fill="#080a0f" stroke="#ffffff" stroke-opacity="0.09"/>
+  <text x="1186" y="27" text-anchor="middle" fill="#9da6bc" font-family="SF Mono, monospace" font-size="10.5">Sys · Dark · Light</text>
+  <rect x="1262" y="10" width="122" height="26" rx="6" fill="#2de1c2" fill-opacity="0.12" stroke="#2de1c2" stroke-opacity="0.35"/>
+  <text x="1323" y="27" text-anchor="middle" fill="#2de1c2" font-family="SF Mono, monospace" font-size="11">9B Mux · rev #2</text>
+
+  <!-- Interactive StateGraph Strip -->
+  <rect x="277" y="47" width="1123" height="72" fill="#111520"/>
+  <line x1="277" y1="119" x2="1400" y2="119" stroke="#ffffff" stroke-opacity="0.08"/>
+  <rect x="292" y="58" width="144" height="24" rx="6" fill="#171c29"/>
+  <text x="364" y="74" text-anchor="middle" fill="#f3f1ea" font-family="SF Pro Text, sans-serif" font-size="11" font-weight="600">StateGraph · Fast-Loop</text>
+  <rect x="448" y="58" width="130" height="24" rx="6" fill="#080a0f" stroke="#ffffff" stroke-opacity="0.09"/>
+  <text x="513" y="74" text-anchor="middle" fill="#9da6bc" font-family="SF Mono, monospace" font-size="11">S1 Reason · 184ms</text>
+  <rect x="590" y="58" width="154" height="24" rx="6" fill="#2de1c2" fill-opacity="0.12" stroke="#2de1c2"/>
+  <text x="667" y="74" text-anchor="middle" fill="#f3f1ea" font-family="SF Mono, monospace" font-size="11">S2 Act 2PC CAS · 46ms</text>
+  <text x="294" y="106" fill="#9da6bc" font-family="SF Mono, monospace" font-size="11">EffectIntent(fs_edit_cas) · blake3: 44e09a11 → 9c71d2f8 · goal_verified = true</text>
+
+  <!-- Left Main Conversation & Clean-Room SubAgent Column -->
+  <rect x="292" y="134" width="538" height="40" rx="8" fill="#111520" stroke="#ffffff" stroke-opacity="0.08"/>
+  <text x="308" y="158" fill="#2de1c2" font-family="SF Mono, monospace" font-size="11" font-weight="600">▸ subagent_review · Read-Only ContextSlice (1,640 tok · -58%)</text>
+
+  <rect x="292" y="186" width="538" height="220" rx="12" fill="#111520" stroke="#ffffff" stroke-opacity="0.09"/>
+  <text x="310" y="212" fill="#f3f1ea" font-family="SF Pro Text, sans-serif" font-size="12" font-weight="600">Nexus Canonical IR · rev #2</text>
+  <rect x="310" y="224" width="502" height="58" rx="8" fill="#080a0f"/>
+  <text x="322" y="246" fill="#9da6bc" font-family="SF Mono, monospace" font-size="11">Reasoning Trace: Verified 0x01 ControlRpc priority lane &amp; WKWebView IME guard</text>
+  <text x="310" y="310" fill="#f3f1ea" font-family="SF Pro Text, sans-serif" font-size="13">Completed 9-byte binary multiplexed UDS integration and 2PC CAS staging.</text>
+
+  <!-- Composer Dock -->
+  <rect x="277" y="766" width="568" height="114" fill="#111520"/>
+  <rect x="292" y="778" width="538" height="54" rx="8" fill="#080a0f" stroke="#ffffff" stroke-opacity="0.16"/>
+  <text x="306" y="804" fill="#6e778f" font-family="PingFang SC, SF Pro Text, sans-serif" font-size="12">输入指令或中文提示词（内置 WKWebView Bug 165004 CJK 选词防重发）...</text>
+  <rect x="752" y="842" width="78" height="28" rx="8" fill="#2de1c2"/>
+  <text x="791" y="860" text-anchor="middle" fill="#071312" font-family="SF Pro Text, sans-serif" font-size="12" font-weight="700">Send ↵</text>
+
+  <!-- Hover-Reveal Draggable Splitter -->
+  <line x1="845" y1="120" x2="845" y2="880" stroke="#ffffff" stroke-opacity="0.1"/>
+  <rect x="843" y="476" width="4" height="48" rx="2" fill="#2de1c2" fill-opacity="0.55"/>
+
+  <!-- Right Dual Engineering Dock: Virtualized Diff + WebGL xterm.js -->
+  <rect x="846" y="120" width="554" height="400" fill="#080a0f"/>
+  <rect x="846" y="120" width="554" height="36" fill="#111520"/>
+  <text x="862" y="143" fill="#f3f1ea" font-family="SF Pro Text, sans-serif" font-size="12" font-weight="600">2PC CAS Diff Review · PR #48 Checks Green</text>
+  <rect x="846" y="192" width="554" height="26" fill="#171c29"/>
+  <text x="860" y="209" fill="#9da6bc" font-family="SF Mono, monospace" font-size="11">@@ -142,7 +142,18 @@ impl UdsMultiplexClient</text>
+  <rect x="1264" y="196" width="58" height="18" rx="4" fill="#3dd68c" fill-opacity="0.16"/>
+  <text x="1293" y="209" text-anchor="middle" fill="#3dd68c" font-family="SF Pro Text, sans-serif" font-size="10">Accept</text>
+  <rect x="1328" y="196" width="56" height="18" rx="4" fill="#ff5c39" fill-opacity="0.16"/>
+  <text x="1356" y="209" text-anchor="middle" fill="#ff5c39" font-family="SF Pro Text, sans-serif" font-size="10">Reject</text>
+  <rect x="846" y="244" width="554" height="26" fill="#3dd68c" fill-opacity="0.13"/>
+  <text x="860" y="261" fill="#f3f1ea" font-family="SF Mono, monospace" font-size="11">145#e09a   +  biased; Some(ctrl) = control_rx.recv() =&gt; Some(ctrl),</text>
+
+  <!-- Embedded PTY Terminal -->
+  <rect x="846" y="520" width="554" height="360" fill="#080a0f"/>
+  <rect x="846" y="520" width="554" height="36" fill="#111520"/>
+  <text x="862" y="543" fill="#f3f1ea" font-family="SF Pro Text, sans-serif" font-size="12" font-weight="600">Shared PTY · nexus-pty-shim (WebGL2 + AX ScreenReader)</text>
+  <text x="862" y="584" fill="#2de1c2" font-family="SF Mono, monospace" font-size="11.5">╭─ Nexus Shared PTY Shim (SCM_RIGHTS Hot-Upgrade Ready)</text>
+  <text x="862" y="606" fill="#3dd68c" font-family="SF Mono, monospace" font-size="11.5">╰─$ cargo test --workspace --quiet ✓ 42 passed in 0.38s</text>
+</svg>

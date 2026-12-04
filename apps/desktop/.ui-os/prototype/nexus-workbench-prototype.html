@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="system">
+<head>
+<meta charset="UTF-8" />
+<title>Nexus UIOS Executable Design Prototype</title>
+<style>
+  :root,
+  [data-theme="dark"] {
+    --bg-canvas: #0b0e14;
+    --bg-sidebar: rgba(15, 18, 26, 0.82);
+    --bg-panel: #111520;
+    --bg-elevated: #171c29;
+    --bg-sunken: #080a0f;
+    --fg-primary: #f3f1ea;
+    --fg-secondary: #9da6bc;
+    --fg-muted: #6e778f;
+    --accent: #2de1c2;
+    --fg-on-accent: #061412;
+    --warn: #ffb400;
+    --danger: #ff5c39;
+    --success: #3dd68c;
+    --stroke: rgba(255, 255, 255, 0.085);
+    --stroke-strong: rgba(255, 255, 255, 0.17);
+  }
+  [data-theme="light"] {
+    --bg-canvas: #f4f6fb;
+    --bg-sidebar: rgba(237, 241, 249, 0.88);
+    --bg-panel: #ffffff;
+    --bg-elevated: #edf1f8;
+    --bg-sunken: #e6ebf4;
+    --fg-primary: #0f1420;
+    --fg-secondary: #434d63;
+    --fg-muted: #646e85;
+    --accent: #0d9488;
+    --fg-on-accent: #ffffff;
+    --warn: #b45309;
+    --danger: #dc2626;
+    --success: #15803d;
+    --stroke: rgba(15, 20, 32, 0.10);
+    --stroke-strong: rgba(15, 20, 32, 0.20);
+  }
+  @media (prefers-color-scheme: light) {
+    :root[data-theme="system"] {
+      --bg-canvas: #f4f6fb;
+      --bg-sidebar: rgba(237, 241, 249, 0.88);
+      --bg-panel: #ffffff;
+      --bg-elevated: #edf1f8;
+      --bg-sunken: #e6ebf4;
+      --fg-primary: #0f1420;
+      --fg-secondary: #434d63;
+      --fg-muted: #646e85;
+      --accent: #0d9488;
+      --fg-on-accent: #ffffff;
+      --warn: #b45309;
+      --danger: #dc2626;
+      --success: #15803d;
+      --stroke: rgba(15, 20, 32, 0.10);
+      --stroke-strong: rgba(15, 20, 32, 0.20);
+    }
+  }
+  @media (prefers-contrast: more) {
+    :root, [data-theme="dark"] {
+      --stroke: rgba(255, 255, 255, 0.34);
+      --stroke-strong: rgba(255, 255, 255, 0.52);
+      --fg-secondary: #dce2f0;
+    }
+    [data-theme="light"] {
+      --stroke: rgba(15, 20, 32, 0.38);
+      --stroke-strong: rgba(15, 20, 32, 0.58);
+      --fg-secondary: #1f2937;
+    }
+  }
+  * { box-sizing: border-box; }
+  /* Ghost Rail Transient Scrollbars */
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: var(--stroke-strong);
+    border-radius: 999px;
+  }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif;
+    font-size: 13px;
+    background: var(--bg-canvas);
+    color: var(--fg-primary);
+    min-height: 760px;
+    display: grid;
+    grid-template-columns: 268px 1fr;
+    overflow: hidden;
+  }
+  aside {
+    background: var(--bg-sidebar);
+    border-right: 1px solid var(--stroke);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .traffic { display: flex; gap: 7px; align-items: center; margin-bottom: 4px; }
+  .dot { width: 11px; height: 11px; border-radius: 99px; }
+  .session-card {
+    padding: 9px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--stroke);
+    background: var(--bg-panel);
+    text-align: left;
+    color: inherit;
+    cursor: pointer;
+    transition: transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .session-card:active { transform: scale(0.975); }
+  .session-card.active {
+    border-color: var(--accent);
+    background: var(--bg-elevated);
+  }
+  .capsule {
+    margin-top: auto;
+    padding: 10px;
+    border-radius: 12px;
+    background: var(--bg-sunken);
+    border: 1px solid var(--stroke);
+    font-variant-numeric: tabular-nums;
+  }
+  .main-col { display: flex; flex-direction: column; min-height: 760px; }
+  header {
+    height: 46px;
+    padding: 0 14px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--stroke);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .seg {
+    display: inline-flex;
+    gap: 3px;
+    padding: 3px;
+    border-radius: 8px;
+    background: var(--bg-sunken);
+    border: 1px solid var(--stroke);
+  }
+  .seg button {
+    border: 0;
+    background: transparent;
+    color: var(--fg-secondary);
+    padding: 4px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 12px;
+  }
+  .seg button.active {
+    background: var(--bg-elevated);
+    color: var(--fg-primary);
+  }
+  .view { display: none; flex: 1; padding: 14px; gap: 0; overflow: auto; }
+  .view.active { display: grid; }
+  #view-workbench.active {
+    grid-template-columns: var(--split-pct, 54%) 8px minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .splitter {
+    cursor: col-resize;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .splitter::after {
+    content: "";
+    width: 3px;
+    height: 42px;
+    border-radius: 99px;
+    background: var(--stroke-strong);
+  }
+  .panel {
+    background: var(--bg-panel);
+    border: 1px solid var(--stroke);
+    border-radius: 12px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .pty-panel {
+    background: var(--bg-sunken);
+    border: 1px solid var(--stroke);
+    border-radius: 12px;
+    padding: 12px;
+  }
+  .composer-box {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--stroke);
+  }
+  .composer-box textarea {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--stroke-strong);
+    background: var(--bg-sunken);
+    color: var(--fg-primary);
+    font-family: inherit;
+    resize: none;
+  }
+  .tile-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px;
+    border-radius: 8px;
+    background: var(--bg-sunken);
+    border: 1px solid var(--stroke);
+    margin-top: 8px;
+  }
+  .monogram {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--stroke-strong);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    color: var(--accent);
+    flex-shrink: 0;
+  }
+  .pill {
+    font-family: "JetBrains Mono", "SF Mono", monospace;
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: var(--bg-sunken);
+    border: 1px solid var(--stroke);
+    font-variant-numeric: tabular-nums;
+  }
+  .cta {
+    border: 0;
+    border-radius: 8px;
+    padding: 6px 12px;
+    background: var(--accent);
+    color: var(--fg-on-accent);
+    font-weight: 700;
+    cursor: pointer;
+    transition: transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .cta:active { transform: scale(0.975); }
+  @media (prefers-reduced-motion: reduce) {
+    .session-card, .cta { transition: none; }
+    .session-card:active, .cta:active { transform: none; }
+  }
+</style>
+<script id="uios-prototype-manifest" type="application/json">
+{
+  "schema": "uios.prototype-manifest/v0.1",
+  "states": ["workbench", "security", "marketplace", "l1-modal", "system-mode", "light-mode", "dark-mode", "touchid-unlocked"],
+  "actions": ["switch-surface", "toggle-theme", "open-l1-modal", "unlock-touchid"]
+}
+</script>
+</head>
+<body data-uios-state="workbench">
+  <aside>
+    <div class="traffic">
+      <span class="dot" style="background:#ff5f57"></span>
+      <span class="dot" style="background:#febc2e"></span>
+      <span class="dot" style="background:#28c840"></span>
+      <strong style="margin-left:8px">Nexus · UDS 9B</strong>
+    </div>
+    <button class="session-card active" data-uios-action="switch-surface" onclick="setSurface('workbench')">
+      <div style="font-size:11px;color:var(--fg-secondary)">nexus-core · rev #2</div>
+      <div style="font-weight:600;margin:3px 0">macOS Desktop 9B UDS Surface</div>
+      <span class="pill">feat/nexus-desktop</span>
+    </button>
+    <button class="session-card" data-uios-action="open-l1-modal" onclick="openL1Modal()">
+      <div style="font-size:11px;color:var(--warn)">L1 Gate Pending · rev #2</div>
+      <div style="font-weight:600;margin:3px 0">Keychain XChaCha20 Vault</div>
+      <span class="pill">feat/nexus-backend</span>
+    </button>
+    <div class="capsule">
+      <div style="display:flex;justify-content:space-between;font-size:11px">
+        <strong>Subscription Pool</strong>
+        <span style="color:var(--success)">429 Ready</span>
+      </div>
+      <div style="margin-top:6px;font-family:monospace">KV Cache: <strong style="color:var(--accent)">92.6%</strong> · Quota: <strong>84%</strong></div>
+    </div>
+  </aside>
+
+  <div class="main-col">
+    <header>
+      <div><strong>StateGraph:</strong> <span class="pill">S1 Reason ✓</span> → <span class="pill" style="border-color:var(--accent)">S2 Act 2PC CAS ✓</span></div>
+      <div class="seg" role="tablist" aria-label="Primary Workbench Surfaces">
+        <button id="tab-workbench" role="tab" aria-selected="true" class="active" data-uios-action="switch-surface" onclick="setSurface('workbench')">Workbench</button>
+        <button id="tab-security" role="tab" aria-selected="false" data-uios-action="switch-surface" onclick="setSurface('security')">L2 Security</button>
+        <button id="tab-marketplace" role="tab" aria-selected="false" data-uios-action="switch-surface" onclick="setSurface('marketplace')">Marketplace</button>
+      </div>
+      <div class="seg" role="tablist" aria-label="Workspace Appearance Mode">
+        <button id="theme-system" role="tab" aria-selected="true" class="active" data-uios-action="toggle-theme" onclick="setTheme('system')">System</button>
+        <button id="theme-dark" role="tab" aria-selected="false" data-uios-action="toggle-theme" onclick="setTheme('dark')">Dark</button>
+        <button id="theme-light" role="tab" aria-selected="false" data-uios-action="toggle-theme" onclick="setTheme('light')">Light</button>
+      </div>
+    </header>
+
+    <section id="view-workbench" class="view active">
+      <div class="panel">
+        <div>
+          <span class="pill">Clean-Room SubAgent · ContextSlice 1,640 tok (-58%)</span>
+          <h3 style="margin:8px 0 6px">Canonical Streaming IR · rev #2</h3>
+          <p style="margin:0;color:var(--fg-secondary)">9-byte binary multiplexed UDS frames (`0x01..0x04`) stream directly via Tauri Raw Channel with `WKWebView` Bug 165004 CJK IME composition guard.</p>
+        </div>
+        <div class="composer-box">
+          <textarea rows="2" aria-label="Session Prompt Input" placeholder="输入指令或中文提示词（内置 WKWebView Bug 165004 CJK 选词防重发）..."></textarea>
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span class="pill">CAS expected_state_rev = #2</span>
+            <button class="cta" type="button">Send ↵</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="splitter" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize Conversation Stream and Engineering Dock"></div>
+
+      <div style="display:grid;grid-template-rows:1fr 1fr;gap:12px">
+        <div class="panel">
+          <strong>2PC CAS Virtualized Diff · PR #48 Green</strong>
+          <pre style="font-size:11px;margin:0;color:var(--success)">145#e09a + biased; Some(ctrl) = control_rx.recv() =&gt; Some(ctrl),</pre>
+        </div>
+        <div class="pty-panel">
+          <strong>Shared PTY · xterm.js WebGL2 (`screenReaderMode: true`)</strong>
+          <pre style="font-size:11px;margin:8px 0 0;color:var(--accent)">$ cargo test --workspace --quiet ✓ 42 passed in 0.38s</pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-security" class="view">
+      <div class="panel">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <h3 style="margin:0">Touch ID L2 Security Vault (`VMK_L2_Seal` · Write-Only Envelopes)</h3>
+          <button id="unlock-touchid" class="cta" data-uios-action="unlock-touchid" onclick="unlockTouchId()">Unlock with Touch ID</button>
+        </div>
+        <div class="tile-row">
+          <span class="monogram">AN</span>
+          <div style="flex:1"><strong>Anthropic Claude Direct</strong><div style="font-size:11px;color:var(--fg-secondary)">ANTHROPIC_API_KEY · Configured Gen #4 (Write-Only)</div></div>
+          <span class="pill lock-status">Locked — Authenticate Touch ID above</span>
+        </div>
+        <div class="tile-row">
+          <span class="monogram">OA</span>
+          <div style="flex:1"><strong>OpenAI Responses Direct</strong><div style="font-size:11px;color:var(--fg-secondary)">OPENAI_API_KEY · Configured Gen #4 (Write-Only)</div></div>
+          <span class="pill lock-status">Locked — Authenticate Touch ID above</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-marketplace" class="view">
+      <div class="panel">
+        <h3>MCP Registry &amp; `.claude-plugin` Marketplace (100% Symmetric Monogram Tiles)</h3>
+        <div class="tile-row">
+          <span class="monogram">PG</span>
+          <div style="flex:1"><strong>@modelcontextprotocol/server-postgres</strong><div style="font-size:11px;color:var(--fg-secondary)">Seatbelt: 127.0.0.1:5432 · deny vault.nxcfg &amp; ui.sock</div></div>
+          <button class="cta">Rollback v1.4.1</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <dialog id="l1-dialog" style="border-radius:16px;border:1px solid var(--stroke);background:var(--bg-panel);color:var(--fg-primary);padding:18px;max-width:520px">
+    <h3 style="margin-top:0">L1 Anti-Spoofing Diff Approval · CAS rev #2</h3>
+    <p style="color:var(--fg-secondary)">Before: <code>external_mcp = []</code> → After: <code>external_mcp = ["postgres_analytics"]</code></p>
+    <button class="cta" onclick="closeL1Modal()">Approve Once</button>
+  </dialog>
+
+  <script>
+    function setSurface(s) {
+      document.body.setAttribute('data-uios-state', s);
+      for (const id of ['workbench', 'security', 'marketplace']) {
+        document.getElementById('view-' + id).classList.toggle('active', id === s);
+        const tab = document.getElementById('tab-' + id);
+        tab.classList.toggle('active', id === s);
+        tab.setAttribute('aria-selected', String(id === s));
+      }
+    }
+    function setTheme(t) {
+      document.documentElement.setAttribute('data-theme', t);
+      document.body.setAttribute('data-uios-state', t + '-mode');
+      for (const mode of ['system', 'dark', 'light']) {
+        const btn = document.getElementById('theme-' + mode);
+        btn.classList.toggle('active', mode === t);
+        btn.setAttribute('aria-selected', String(mode === t));
+      }
+    }
+    function openL1Modal() {
+      document.body.setAttribute('data-uios-state', 'l1-modal');
+      document.getElementById('l1-dialog').showModal();
+    }
+    function closeL1Modal() {
+      document.body.setAttribute('data-uios-state', 'workbench');
+      document.getElementById('l1-dialog').close();
+    }
+    function unlockTouchId() {
+      document.body.setAttribute('data-uios-state', 'touchid-unlocked');
+      document.getElementById('unlock-touchid').textContent = 'Touch ID Verified ✓';
+      for (const el of document.querySelectorAll('.lock-status')) {
+        el.textContent = 'Unlocked · Ephemeral Seal Active';
+      }
+    }
+  </script>
+</body>
+</html>

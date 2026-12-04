@@ -1,0 +1,148 @@
+//! `nexus-desktop` (`apps/desktop/src-tauri`): Native macOS Tauri v2 shell.
+
+pub mod commands;
+pub mod e2e_probe;
+pub mod touch_id;
+pub mod uds_client;
+
+use bytes::Bytes;
+use commands::DesktopShellState;
+use e2e_probe::E2eProbeGate;
+use std::sync::Arc;
+use tauri::{Emitter, Manager};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, ShortcutState};
+use tokio::sync::broadcast;
+use touch_id::L2SecurityBridge;
+use uds_client::UdsMultiplexClient;
+
+fn detect_force_loopback() -> bool {
+    if std::env::var("NEXUS_DESKTOP_LOOPBACK").as_deref() == Ok("1") {
+        return true;
+    }
+    std::env::args().any(|arg| arg == "--loopback" || arg == "--dev-mock")
+}
+
+pub fn run() {
+    let force_loopback = detect_force_loopback();
+    let e2e_gate = E2eProbeGate::from_env();
+    let (shared_wire_tx, _) = broadcast::channel::<Bytes>(4096);
+
+    let uds_client = tauri::async_runtime::block_on(async {
+        UdsMultiplexClient::connect_or_loopback(force_loopback, shared_wire_tx.clone())
+            .await
+            .expect("Failed to initialize UdsMultiplexClient or LoopbackDaemon")
+    });
+
+    // Security invariant (Red-Team H4): NEVER permit Touch ID dev fallback in release builds
+    // unless an explicit E2E verification session (`NEXUS_E2E_SESSION_TOKEN` + `--loopback`) is active!
+    let dev_fallback_ok = cfg!(debug_assertions) || (force_loopback && e2e_gate.is_active());
+
+    let shell_state = Arc::new(DesktopShellState {
+        uds: tokio::sync::RwLock::new(uds_client),
+        shared_wire_tx,
+        l2_security: L2SecurityBridge::new(dev_fallback_ok),
+        e2e_gate: e2e_gate.clone(),
+        dev_controls_permitted: dev_fallback_ok,
+    });
+
+    tauri::Builder::default()
+        .manage(shell_state.clone())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                        if shortcut.matches(Modifiers::SUPER | Modifiers::SHIFT, Code::KeyA) {
+                            let _ = win.emit("nx://shortcut", "jump_approval");
+                        } else {
+                            let _ = win.emit("nx://shortcut", "focus_composer");
+                        }
+                    }
+                })
+                .build(),
+        )
+        .setup(move |app| {
+            let app_handle = app.handle().clone();
+            if let Some(main_win) = app.get_webview_window("main") {
+                let enforced_title = shell_state.e2e_gate.enforced_window_title();
+                let _ = main_win.set_title(enforced_title);
+
+                #[cfg(target_os = "macos")]
+                {
+                    use window_vibrancy::{
+                        NSVisualEffectMaterial, NSVisualEffectState, apply_vibrancy,
+                    };
+                    if let Err(err) = apply_vibrancy(
+                        &main_win,
+                        NSVisualEffectMaterial::Sidebar,
+                        Some(NSVisualEffectState::FollowsWindowActiveState),
+                        Some(12.0),
+                    ) {
+                        tracing::warn!("Failed applying NSVisualEffectView vibrancy: {err}");
+                    }
+                }
+            }
+
+            // Spawn purely async external E2E probe socket (zero `blocking_read` / `block_on`)
+            let state_for_probe = shell_state.clone();
+            shell_state.e2e_gate.spawn_optional_external_probe_socket(move || {
+                let st = state_for_probe.clone();
+                let handle = app_handle.clone();
+                Box::pin(async move {
+                    let uds = st.uds.read().await.clone();
+                    let boot_id = uds.daemon_boot_id().await;
+                    let enforced = st.e2e_gate.enforced_window_title();
+                    let live_title = handle
+                        .get_webview_window("main")
+                        .and_then(|w| {
+                            if st.e2e_gate.is_active() {
+                                let _ = w.set_title(enforced);
+                            }
+                            w.title().ok()
+                        })
+                        .unwrap_or_else(|| enforced.to_string());
+                    (
+                        uds.mode().as_str().to_string(),
+                        uds.socket_path().display().to_string(),
+                        boot_id,
+                        uds.daemon_stream_seq(),
+                        live_title,
+                    )
+                })
+            });
+
+            let gs = app.global_shortcut();
+            let _ = gs.register("CommandOrControl+Shift+Space");
+            let _ = gs.register("CommandOrControl+Shift+A");
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_shell_bootstrap,
+            commands::subscribe_wire_stream,
+            commands::reconnect_daemon_socket,
+            commands::rpc_list_sessions,
+            commands::rpc_create_session,
+            commands::rpc_attach_session,
+            commands::rpc_submit_prompt,
+            commands::rpc_resolve_approval,
+            commands::write_pty_stdin,
+            commands::dev_inject_l1_approval,
+            commands::dev_simulate_cli_approval_race,
+            commands::authenticate_l2_touch_id,
+            commands::list_l2_secret_presence,
+            commands::get_l2_policy_state,
+            commands::seal_l2_write_only_secret,
+            commands::toggle_l2_security_policy,
+            commands::send_macos_notification,
+            commands::report_ui_telemetry,
+            commands::e2e_inspect_whitebox_state,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Nexus macOS Desktop");
+}

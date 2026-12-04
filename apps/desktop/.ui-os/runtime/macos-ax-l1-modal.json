@@ -1,0 +1,564 @@
+{
+  "assurance": "native-attested",
+  "available_controls": 32,
+  "blocked": false,
+  "consistency": {
+    "after_elements": 35,
+    "attempts": 1,
+    "ax_coverage_after_ref": "/coverage",
+    "ax_coverage_before": {
+      "absence_proven": false,
+      "complete": false,
+      "controls_read": false,
+      "input_authority": false,
+      "scope": "window_context_only"
+    },
+    "before_elements": null,
+    "capture_ms": 147,
+    "control_tree_walks": 1,
+    "controls_source": "post_capture_native_metadata",
+    "input_revalidation_required": true,
+    "metadata_after_ms": 32,
+    "metadata_before_ms": 5,
+    "occluding_windows": [],
+    "pixel_semantic_atomic": false,
+    "scope": "last_observe",
+    "semantic_content_changed": null,
+    "window_context_stable": true,
+    "window_occluded": false
+  },
+  "control_projection": "preferred controls; unnamed unavailable containers may be collapsed; computer.controls keeps full original pages",
+  "coverage": {
+    "absence_proven": false,
+    "child_reads_failed": 2,
+    "complete": false,
+    "described_nodes": 35,
+    "descriptions_failed": 0,
+    "dropped_queue_nodes": 0,
+    "input_authority": false,
+    "limitations": "no continuous tree/hidden-content attestation; depth-boundary children not read",
+    "maximum_depth_seen": 8,
+    "pending_nodes": 0,
+    "reasons": [
+      "children_read_unavailable"
+    ],
+    "scope": "selected_window_AXChildren_at_read_time",
+    "unexpanded_depth_nodes": 0,
+    "visited_nodes": 35
+  },
+  "details_ref": "946f64b0c36244469ade67cc820450c1",
+  "elements": [
+    {
+      "actions": [
+        "AXPress"
+      ],
+      "id": "75f8649c206096fab9ad9a74cea1d928d94ebb6ed5c4ea3ca7c4b3a70b79c749",
+      "name": "Close window",
+      "point": [
+        223.0,
+        117.0
+      ],
+      "role": "AXButton"
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXZoomWindow",
+        "AXShowMenu"
+      ],
+      "id": "c000bb59105a4a33d5d08707f57b196b37f621703f6c07ba015b8601c05e5f7f",
+      "name": "Toggle full screen",
+      "point": [
+        269.0,
+        117.0
+      ],
+      "role": "AXButton"
+    },
+    {
+      "actions": [
+        "AXPress"
+      ],
+      "id": "5ae1bd2479a29df38e14bb95af44bed08f2c33f196c8c74b3c5f957605f383f6",
+      "name": "Minimize window",
+      "point": [
+        246.0,
+        117.0
+      ],
+      "role": "AXButton"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "14d2ca00660c0da0ebddc2444f37d8e32de848cf4b1b005b97091b4ad5e5adde",
+      "name": "",
+      "point": [
+        900.0,
+        541.0
+      ],
+      "role": "AXScrollArea",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "32b0e50d031d284bafedaf21cf9b98babc3aec88364b97f89e50a3ba1acbe6fc",
+      "name": "Nexus [E2E VERIFICATION INSTANCE]",
+      "point": [
+        900.0,
+        541.0
+      ],
+      "role": "AXWebArea",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "23525954ececad108a796b62e633eeed99dcf67b2d51907f6841565e127aab31",
+      "name": "Anti-Spoofing L1 Security Approval Dialog: Mount External Postgres Analytics MCP (@modelcontextprotocol/server-postgres)",
+      "point": [
+        900.0,
+        541.0
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "ec485f95a8b9ed8607b88900d3b0c8ce32849f9cba75c310b0fe301f97325926",
+      "name": "",
+      "point": [
+        900.0,
+        350.5
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "89bf5e32c5934c37afa71965ee22316d6c42fccf5604b7263b928f387ff3465c",
+      "name": "Mount External Postgres Analytics MCP (@modelcontextprotocol/server-postgres)",
+      "point": [
+        900.0,
+        387.0
+      ],
+      "role": "AXHeading",
+      "value": "2"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "b922536aec0528dc7dd8a0ab910e0c6583b41fd05e10cf583e69f0d6de071bf9",
+      "name": "",
+      "point": [
+        900.0,
+        419.5
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "9a5c62cffc10c98c7a5b260d48c5ab804ecb62d8bfc8b6b5b06b59987b556652",
+      "name": "Before and After Security Scope Comparison",
+      "point": [
+        900.0,
+        495.0
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "decad0048c46299031f72f9626a27320e6e6630571382c8a2f7a69ecfabfe333",
+      "name": "Unified Policy Patch Preview",
+      "point": [
+        900.0,
+        630.0
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "b57145ed81e0ca31598c31fb09ea9f51fb36db65af0e36b96f1af5e751223530",
+      "name": "",
+      "point": [
+        900.0,
+        728.0
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "341ac225cd610de402d2ceade727d24b2a9d30815722a17857feceffc5542dd8",
+      "name": "",
+      "point": [
+        696.5,
+        350.0
+      ],
+      "role": "AXStaticText",
+      "value": "L1 HUMAN CONFIRMATION GATE"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "541a197d8c6af5bc6d0c8b22185be6af639552af855a6b2bf4f735c9c8faa645",
+      "name": "",
+      "point": [
+        898.0,
+        350.0
+      ],
+      "role": "AXStaticText",
+      "value": "VerifiedHumanSurface Only"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "b0a36afd5cbe20b9c71462b5d9653e4defcd7c3a31760b8b968c2761e4387f4b",
+      "name": "",
+      "point": [
+        1074.0,
+        350.5
+      ],
+      "role": "AXStaticText",
+      "value": "CAS expected_state_rev = #"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "5cf188fa19fc945f7002344d59a5b0c6df4fe72f71428a05908cfb509ff0164b",
+      "name": "",
+      "point": [
+        1159.5,
+        350.5
+      ],
+      "role": "AXStaticText",
+      "value": "2"
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "4f6941abec8cb738f81e09a2a7ae44ddefdbf250cbf0381d1cc5c5bb6c879617",
+      "name": "Minimize L1 Approval Dialog",
+      "point": [
+        1208.0,
+        350.5
+      ],
+      "role": "AXButton",
+      "selected": false,
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "3c8552c7ddcae695cb1010c1bf0ee6d2a0bd2beea0f5ebef21bc13f35b3c7098",
+      "name": "",
+      "point": [
+        890.5,
+        387.0
+      ],
+      "role": "AXStaticText",
+      "value": "Mount External Postgres Analytics MCP (@modelcontextprotocol/ser",
+      "value_truncated": true
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "af4de16ff9a15ecdebed4530d0e9708c82e90f4e6201061e87f4b6f89cecbe21",
+      "name": "",
+      "point": [
+        889.0,
+        419.5
+      ],
+      "role": "AXStaticText",
+      "value": "Agent requests L1 permission to spawn external stdio MCP with re",
+      "value_truncated": true
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "51c6cf2191be8e5fd27d33249457fe4bd44cda41c4e964f4b85183c82e8bae8c",
+      "name": "",
+      "point": [
+        684.0,
+        459.0
+      ],
+      "role": "AXStaticText",
+      "value": "BEFORE (Current Enforced Policy)"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "900a0cbf2d31ab2880e4d2ead5fb5415bd6642ee91a4f0d63e69f028007c1bbe",
+      "name": "",
+      "point": [
+        737.0,
+        478.5
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "c41f5d7b1c6f136f354858c83f9c2ee07cd965d1281c02ccd22ae62651a03ee0",
+      "name": "",
+      "point": [
+        992.5,
+        459.0
+      ],
+      "role": "AXStaticText",
+      "value": "AFTER (Proposed Mutation)"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "64e14dfcb009ab9e0b62456808163a6849adb213c626c25f28c6ba701659eb19",
+      "name": "",
+      "point": [
+        1063.0,
+        486.5
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "9d3f151a051dfb7c71414fdcdfd665a3e567dba2539588308528297c6ef54fa9",
+      "name": "",
+      "point": [
+        1063.0,
+        522.5
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "c7005c7883ad3e8b7d5ce0c067c25bc91f9d930b11d4700c1e902f477be1c06a",
+      "name": "",
+      "point": [
+        765.5,
+        630.0
+      ],
+      "role": "AXStaticText",
+      "value": "--- a/nexus-policy/session_allowlist.toml\n+++ b/nexus-policy/ses",
+      "value_truncated": true
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "27ae5ff93186a183c4019b8815d0b22f41b774ec1e7a5eae05e0204a291e7f7d",
+      "name": "Simulate nexus-cli Resolving First (Optimistic CAS Cross-Surface Test)",
+      "point": [
+        701.0,
+        730.0
+      ],
+      "role": "AXButton",
+      "selected": false,
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "d0b8c063758fb99bd330ecb538fe5fa635121173f055038cb6f6dab57a273789",
+      "name": "Deny L1 Request Mount External Postgres Analytics MCP (@modelcontextprotocol/server-postgres)",
+      "point": [
+        875.5,
+        730.0
+      ],
+      "role": "AXButton",
+      "selected": false,
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "8ea1748f59bccaf7c1530fc8a56f226c10deb5045fab49504c494721856b686f",
+      "name": "Approve Once for Mount External Postgres Analytics MCP (@modelcontextprotocol/server-postgres)",
+      "point": [
+        983.5,
+        730.0
+      ],
+      "role": "AXButton",
+      "selected": false,
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "a7656a4616a338bea37d3a4d78b2d9d8cae342bb51bef84c36945d5dc4c4a266",
+      "name": "Approve for Current Session: Mount External Postgres Analytics MCP (@modelcontextprotocol/server-postgres)",
+      "point": [
+        1138.5,
+        730.0
+      ],
+      "role": "AXButton",
+      "selected": false,
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "65d9f5fb21cc23ce1785b94ef9df0440416a2f233b1a7d01769f3f2a6f3e76d7",
+      "name": "",
+      "point": [
+        673.0,
+        478.0
+      ],
+      "role": "AXStaticText",
+      "value": "mounted_external_mcp = []"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "32b929895bb85f510b395e5ae72d311c5f6a9272b1a2ee867553f44e5b7d121e",
+      "name": "",
+      "point": [
+        989.0,
+        486.0
+      ],
+      "role": "AXStaticText",
+      "value": "mounted_external_mcp = [\"postgres_analytics\"]"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "380386b2da1e12ba6ae8d8dd3b1fb4d1c7bf1c2b163166f88b57bd9f634a8d3f",
+      "name": "",
+      "point": [
+        999.0,
+        522.0
+      ],
+      "role": "AXStaticText",
+      "value": "vault_injected_env = [\"POSTGRES_READONLY_DSN\"]"
+    }
+  ],
+  "frame": "ec2fec03-a3cc-4d22-b325-5c18a7d88225",
+  "input_domain_fenced": false,
+  "input_reference_available": true,
+  "mapping": {
+    "crop": {
+      "height": 1760,
+      "width": 2800,
+      "x": 0,
+      "y": 0
+    },
+    "kind": "area_average_preview",
+    "normalization": "view only: 8-bit RGB, RGBA composited on white; downscale uses area-weighted RGB8 box average with half-up rounding; pixel-center affine; original PNG untouched",
+    "original_size": [
+      2800,
+      1760
+    ],
+    "original_to_desktop": [
+      0.5,
+      0.0,
+      0.0,
+      0.5,
+      200.0,
+      101.0
+    ],
+    "view_size": [
+      2048,
+      1287
+    ],
+    "view_to_original": [
+      1.3671875,
+      0.0,
+      0.0,
+      1.3675213675213675,
+      0.18359375,
+      0.18376068376068375
+    ]
+  },
+  "mutation_ready": true,
+  "native_complete": false,
+  "native_details": {
+    "pointer": "/adapter_status",
+    "result_ref": "bebb2b29a6674bcd8f000eaaf13a57c1"
+  },
+  "observation_ref": "bebb2b29a6674bcd8f000eaaf13a57c1",
+  "omitted_controls": 0,
+  "reference_max_age_ms": 120000,
+  "target": "mac-host:cd2106d2-e1c1-43fb-924b-51c4412ef294:ea1e2e75-c7f4-4dfb-98f8-e9ef5537f2fd",
+  "view_id": "919a3b2d-1717-439e-a69f-3100425a8caf",
+  "visual_available": true,
+  "visual_only": false,
+  "window": {
+    "pid": 86361,
+    "title": "Nexus [E2E VERIFICATION INSTANCE]",
+    "window": "cgwindow:3125"
+  }
+}

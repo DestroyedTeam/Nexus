@@ -1,0 +1,87 @@
+{
+  "schema": "uios.macos-local-trial.evidence-manifest.v1",
+  "capturedAtEpochMs": 1796384230510,
+  "mode": "studio_express_local_trial",
+  "releaseAuthoritative": false,
+  "windowAttestation": {
+    "pid": 86361,
+    "cgWindow": "cgwindow:3125",
+    "title": "Nexus [E2E VERIFICATION INSTANCE]",
+    "assurance": "native-attested",
+    "captureAdapter": "real_world_interaction.ScreenCaptureKit+AXUIElement",
+    "whiteboxProbeAdapter": "nexus_e2e_uds_probe_v1"
+  },
+  "roots": {
+    "directionLockSha256": "314f2766bd3bc17138926a1cdcd65d9381f699791d4d1e56b0f727d31aed7a4e",
+    "designReviewReceiptSha256": "a52c2af29d3264f85210c6e524efcd44831be6d5dbffe9135d3ae419aceaa8bc",
+    "frozenActivationRecordSha256": "79d4840321f261d08fdaf9b3171bb4b421cbf9f2210b5de900f917103ac642f1",
+    "candidateSourceTreeSha256": "3bf82a5140997c943557646eadaa2227091e53f7d960addbecf786c7161f5ad4",
+    "tauriDebugBinarySha256": "3d8801054715b71a288c6046a9b946405e62c8e58cbb2c09ed722febdc727bc7"
+  },
+  "runtimeArtifacts": {
+    "macos-ax-l1-modal.json": {
+      "sha256": "9d9b38f964beed8e90e4430b5439b6ee447d5030eee3e24c133709dcdf4c70ba",
+      "bytes": 13635
+    },
+    "macos-ax-l2-security-schema-scrolled.json": {
+      "sha256": "878a06aa1b077f4f5a7ac98a5b2c0c68ac07267453b2c0acc0c43137e6ec5dfb",
+      "bytes": 21329
+    },
+    "macos-ax-l2-security-unlocked.json": {
+      "sha256": "0ed6b1d0684f8e824bb61d99a8425d1e03d8bfe5d1fb2f0ed115b97447705081",
+      "bytes": 21525
+    },
+    "macos-ax-l2-security.json": {
+      "sha256": "540664b53f319a1a02c29adee42b2931ef58541213ab41a24abc630e624419ed",
+      "bytes": 21659
+    },
+    "macos-ax-marketplace.json": {
+      "sha256": "d37fa3b83d2b1df28f9f6bef1dc81bcca8079f05357ccd377c38b3b8b6330261",
+      "bytes": 21967
+    },
+    "macos-ax-workbench-light.json": {
+      "sha256": "f544d528d508b843c30fc3a3e559c6af7ee6389212286cafb3f90076f7d8e07d",
+      "bytes": 22229
+    },
+    "macos-ax-workbench.json": {
+      "sha256": "924fdda62870f34cc3629a7eb495dbd2729a5744eba0817f795f1c8218d0dcbc",
+      "bytes": 22229
+    },
+    "runtime-01-workbench-dark.png": {
+      "sha256": "4ee51dc22e94a2a59c59a576883afd1794211ce917f7203bbf683c346f48b2fe",
+      "bytes": 975746
+    },
+    "runtime-02-workbench-light.png": {
+      "sha256": "12da6aac5a6035d9aec1e11a3e0057e8815ab13708afc165a65a17f3bc85ef24",
+      "bytes": 902550
+    },
+    "runtime-03-l1-modal.png": {
+      "sha256": "8617f71a3e8e2c0973f75dc3629724560c1a6ced890812cce0075bd198ed990b",
+      "bytes": 719628
+    },
+    "runtime-04-l2-security.png": {
+      "sha256": "eadf326af90556ac27b7318d5afffd671369343516b7c23351c4cbb5c4025526",
+      "bytes": 891783
+    },
+    "runtime-04b-l2-security-unlocked.png": {
+      "sha256": "d4997bc4a16675525c80d9d82ebbdd753e8f77a86f592067b6079b6697b53296",
+      "bytes": 870871
+    },
+    "runtime-04c-l2-security-schema-scrolled.png": {
+      "sha256": "65a021735a99820da6daafccc20ed61338c25236066812b0b104b1e5bf0d38fb",
+      "bytes": 763048
+    },
+    "runtime-05-marketplace.png": {
+      "sha256": "f89abdac7ad942508493300ed4f15be96206a04b910d41472164794a5b9658f0",
+      "bytes": 657349
+    },
+    "whitebox-probe-post-interaction.json": {
+      "sha256": "b3712ee27c95280c357488c9667cde4d6ab43c9d6f8cc14e57f756accb001be8",
+      "bytes": 671
+    },
+    "whitebox-probe-snapshot.json": {
+      "sha256": "15793e18a981b72fc948ce0f37a08add2c1bbfabfc1833c0f78e4c5917150455",
+      "bytes": 713
+    }
+  }
+}

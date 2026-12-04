@@ -1,0 +1,24 @@
+{
+  "schema": "uios.design-review-receipt/v0.5-studio",
+  "project_id": "nexus-desktop",
+  "direction_id": "dir-neural-liquid-obsidian-v1",
+  "route": "studio_express_with_independent_review",
+  "scope": "studio_express_direction_lock",
+  "review_pass": 2,
+  "reviewer_id": "independent-agent:5e4bed7f-a923-4c5f-97e3-ae93fdc2c4de",
+  "reviewed_at": "2026-12-04T10:12:30Z",
+  "verdict": "pass",
+  "release_eligible": false,
+  "direction_lock_sha256": "314f2766bd3bc17138926a1cdcd65d9381f699791d4d1e56b0f727d31aed7a4e",
+  "verified_artifacts_sha256": {
+    "DESIGN.md": "ec6050892297de52c339c4dd331a54fced6d4c9e657564e8c9e4ff54c971bbb9",
+    "tokens.dtcg.json": "a949f94a69a6cd98e88b5a1c7a7855b7fba5ec139e44ac8ccb66d86c4ebd27e6",
+    "visual/nexus-workbench-hifi.svg": "f7666f2c8b86b89281968123b33a009ab2b20f8edc4f0a80b098e76507f84b78",
+    "prototype/nexus-workbench-prototype.html": "6da4e3ffbff0fc0480e1de3764f359f3bf0f119a07b3da5e97d9a394cb88b3dd",
+    "binding-preservation.json": "45028f4c78c75e573d9bdaad161ad95b96fadb2cb786f6b6a2a46f5f56e3e38b",
+    "visual/prototype-preview-dark.png": "f54bed0e3d2e700c79cfe0e757c05c6c316d267d1e745dd5219db186c0e8688c",
+    "visual/prototype-preview-light.png": "e77da1d3b15e0ead128aa462e90ebf8cd769a421309bec61c051b0e7f09b26a6"
+  },
+  "blocking_findings": [],
+  "truthfulness_note": "Independent read-only subagent DirectionLock review passed for Express Studio route (studio_express_with_independent_review); formal cryptographic OS capture broker release_eligible remains false."
+}

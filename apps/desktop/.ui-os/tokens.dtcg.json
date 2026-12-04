@@ -1,0 +1,228 @@
+{
+  "$schema": "https://design-tokens.github.io/community-group/format/",
+  "$description": "Nexus macOS Desktop W3C DTCG Token Set (neural-console + liquid-glass, 3-mode System/Dark/Light + High Contrast)",
+  "color": {
+    "dark": {
+      "canvas": {
+        "$value": "#0b0e14",
+        "$type": "color",
+        "$description": "Deep obsidian primary workspace canvas"
+      },
+      "sidebarGlass": {
+        "$value": "rgba(15, 18, 26, 0.76)",
+        "$type": "color",
+        "$description": ">=76% backing scrim over NSVisualEffectView"
+      },
+      "panel": {
+        "$value": "#111520",
+        "$type": "color"
+      },
+      "elevated": {
+        "$value": "#171c29",
+        "$type": "color"
+      },
+      "sunken": {
+        "$value": "#080a0f",
+        "$type": "color"
+      },
+      "fgPrimary": {
+        "$value": "#f3f1ea",
+        "$type": "color",
+        "$description": ">=14.2:1 WCAG AAA contrast on canvas"
+      },
+      "fgSecondary": {
+        "$value": "#9da6bc",
+        "$type": "color",
+        "$description": ">=6.8:1 WCAG AA+ contrast on panel"
+      },
+      "fgMuted": {
+        "$value": "#6e778f",
+        "$type": "color"
+      },
+      "accent": {
+        "$value": "#2de1c2",
+        "$type": "color",
+        "$description": "Signature 9B live sync electro-teal"
+      },
+      "focusRing": {
+        "$value": "#5e9eff",
+        "$type": "color"
+      },
+      "warn": {
+        "$value": "#ffb400",
+        "$type": "color"
+      },
+      "danger": {
+        "$value": "#ff5c39",
+        "$type": "color"
+      },
+      "success": {
+        "$value": "#3dd68c",
+        "$type": "color"
+      },
+      "stroke": {
+        "$value": "rgba(255, 255, 255, 0.085)",
+        "$type": "color"
+      },
+      "strokeStrong": {
+        "$value": "rgba(255, 255, 255, 0.17)",
+        "$type": "color"
+      }
+    },
+    "light": {
+      "canvas": {
+        "$value": "#f4f6fb",
+        "$type": "color"
+      },
+      "sidebarGlass": {
+        "$value": "rgba(237, 241, 249, 0.82)",
+        "$type": "color"
+      },
+      "panel": {
+        "$value": "#ffffff",
+        "$type": "color"
+      },
+      "elevated": {
+        "$value": "#edf1f8",
+        "$type": "color"
+      },
+      "sunken": {
+        "$value": "#e6ebf4",
+        "$type": "color"
+      },
+      "fgPrimary": {
+        "$value": "#0f1420",
+        "$type": "color"
+      },
+      "fgSecondary": {
+        "$value": "#434d63",
+        "$type": "color"
+      },
+      "fgMuted": {
+        "$value": "#646e85",
+        "$type": "color"
+      },
+      "accent": {
+        "$value": "#0d9488",
+        "$type": "color"
+      },
+      "focusRing": {
+        "$value": "#2563eb",
+        "$type": "color"
+      },
+      "warn": {
+        "$value": "#b45309",
+        "$type": "color"
+      },
+      "danger": {
+        "$value": "#dc2626",
+        "$type": "color"
+      },
+      "success": {
+        "$value": "#15803d",
+        "$type": "color"
+      },
+      "stroke": {
+        "$value": "rgba(15, 20, 32, 0.10)",
+        "$type": "color"
+      },
+      "strokeStrong": {
+        "$value": "rgba(15, 20, 32, 0.20)",
+        "$type": "color"
+      }
+    },
+    "highContrast": {
+      "darkStroke": {
+        "$value": "rgba(255, 255, 255, 0.34)",
+        "$type": "color"
+      },
+      "darkStrokeStrong": {
+        "$value": "rgba(255, 255, 255, 0.52)",
+        "$type": "color"
+      },
+      "darkFgSecondary": {
+        "$value": "#dce2f0",
+        "$type": "color"
+      },
+      "lightStroke": {
+        "$value": "rgba(15, 20, 32, 0.38)",
+        "$type": "color"
+      },
+      "lightStrokeStrong": {
+        "$value": "rgba(15, 20, 32, 0.58)",
+        "$type": "color"
+      },
+      "lightFgSecondary": {
+        "$value": "#1f2937",
+        "$type": "color"
+      }
+    }
+  },
+  "typography": {
+    "fontFamily": {
+      "sans": {
+        "$value": "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', sans-serif",
+        "$type": "fontFamily"
+      },
+      "display": {
+        "$value": "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', sans-serif",
+        "$type": "fontFamily"
+      },
+      "mono": {
+        "$value": "'JetBrains Mono', 'SF Mono', Menlo, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', monospace",
+        "$type": "fontFamily"
+      }
+    }
+  },
+  "dimension": {
+    "radius": {
+      "xs": {
+        "$value": "6px",
+        "$type": "dimension"
+      },
+      "sm": {
+        "$value": "8px",
+        "$type": "dimension"
+      },
+      "md": {
+        "$value": "12px",
+        "$type": "dimension"
+      },
+      "lg": {
+        "$value": "16px",
+        "$type": "dimension"
+      }
+    },
+    "sidebarWidth": {
+      "$value": "276px",
+      "$type": "dimension"
+    },
+    "monogramTile": {
+      "$value": "32px",
+      "$type": "dimension"
+    }
+  },
+  "motion": {
+    "easeOut": {
+      "$value": [
+        0.22,
+        1,
+        0.36,
+        1
+      ],
+      "$type": "cubicBezier"
+    },
+    "pressDuration": {
+      "$value": "100ms",
+      "$type": "duration"
+    },
+    "modalDuration": {
+      "$value": "175ms",
+      "$type": "duration"
+    },
+    "keyboardSwitchDuration": {
+      "$value": "0ms",
+      "$type": "duration"
+    }
+  }
+}

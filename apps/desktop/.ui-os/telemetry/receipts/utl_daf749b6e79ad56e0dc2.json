@@ -1,0 +1,8 @@
+{
+  "schema_version": "uios.usage-log-receipt/v0.1",
+  "event_id": "utl_daf749b6e79ad56e0dc2",
+  "recorded_at": "2026-12-04T09:55:43Z",
+  "event_type": "catalog_miss",
+  "stage": "design",
+  "severity": "medium"
+}

@@ -1,0 +1,23 @@
+{
+  "e2eModeActive": true,
+  "windowTitle": "Nexus [E2E VERIFICATION INSTANCE]",
+  "transportMode": "loopback_wire",
+  "socketPath": "/Users/vincentadamnemessis/Library/Application Support/dev.nexus.harness/run/nexusd-ui.sock",
+  "daemonBootId": "loopback_01M90CSTM169PZH804JSHQT2G4",
+  "daemonStreamSeq": 1,
+  "ui": {
+    "appliedStreamSeq": 1,
+    "appliedLedgerSeq": 2,
+    "activeSessionId": "ses_01M90CSTM3EJ1Q58JRDD0ZQ5E6",
+    "stateRev": 2,
+    "consoleErrorCount": 0,
+    "axInteractiveCount": 67,
+    "pendingApprovalIds": [
+      "apr_01M90CSTM5B9SEWE425MAEDW8A"
+    ],
+    "activeSurface": "workbench",
+    "imeComposing": false,
+    "xtermScreenReaderMode": true
+  },
+  "timestampMs": 1796383518278
+}

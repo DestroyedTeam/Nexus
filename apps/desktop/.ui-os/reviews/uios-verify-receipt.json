@@ -1,0 +1,334 @@
+{
+  "schema": "uios.independent-verify-receipt.v1",
+  "projectId": "nexus-desktop",
+  "directionId": "dir-neural-liquid-obsidian-v1",
+  "verifierId": "independent-subagent:06795f98-38ac-47cc-b2ce-5c688338a222",
+  "verifiedAt": "2026-12-04T11:51:30Z",
+  "passNumber": 2,
+  "previousPassVerifierId": "independent-subagent:4492e0a6-07cb-43b9-a046-4a4ed927f5a6",
+  "route": "studio_express_with_independent_review",
+  "mode": "studio_express_local_trial",
+  "verdict": "pass",
+  "readinessStage": "studio_express_verified",
+  "releaseEligible": false,
+  "releaseAuthoritative": false,
+  "machineParityPassed": false,
+  "truthfulnessNote": "Independent read-only Pass 2 runtime re-verification passed across all 9 UIOS lanes on native macOS ScreenCaptureKit + AXUIElement + UDS white-box evidence (pid 86361, cgwindow:3125). Per macos-local-trials.md and design-delivery.md, readinessStage is studio_express_verified while formal external trust-root releaseEligible and releaseAuthoritative remain false.",
+  "windowAttestation": {
+    "pid": 86361,
+    "cgWindow": "cgwindow:3125",
+    "title": "Nexus [E2E VERIFICATION INSTANCE]",
+    "assurance": "native-attested",
+    "captureAdapter": "real_world_interaction.ScreenCaptureKit+AXUIElement",
+    "whiteboxProbeAdapter": "nexus_e2e_uds_probe_v1",
+    "desktopBoundsPt": {
+      "x": 200.0,
+      "y": 101.0,
+      "width": 1400.0,
+      "height": 880.0,
+      "right": 1600.0,
+      "bottom": 981.0
+    },
+    "retinaBackingPx": [2800, 1760],
+    "normalizedViewPx": [2048, 1287]
+  },
+  "boundRoots": {
+    "directionLockSha256": "314f2766bd3bc17138926a1cdcd65d9381f699791d4d1e56b0f727d31aed7a4e",
+    "designReviewReceiptSha256": "a52c2af29d3264f85210c6e524efcd44831be6d5dbffe9135d3ae419aceaa8bc",
+    "frozenActivationRecordSha256": "79d4840321f261d08fdaf9b3171bb4b421cbf9f2210b5de900f917103ac642f1",
+    "runtimeEvidenceManifestSha256": "87b3a911cae6f6e88c10e7be82e4099227e37a43861a9cbb42c4bbfda995b4a2",
+    "candidateSourceTreeSha256": "3bf82a5140997c943557646eadaa2227091e53f7d960addbecf786c7161f5ad4",
+    "tauriDebugBinarySha256": "3d8801054715b71a288c6046a9b946405e62c8e58cbb2c09ed722febdc727bc7",
+    "designArtifactsSha256": {
+      "DESIGN.md": "ec6050892297de52c339c4dd331a54fced6d4c9e657564e8c9e4ff54c971bbb9",
+      "tokens.dtcg.json": "a949f94a69a6cd98e88b5a1c7a7855b7fba5ec139e44ac8ccb66d86c4ebd27e6",
+      "visual/nexus-workbench-hifi.svg": "f7666f2c8b86b89281968123b33a009ab2b20f8edc4f0a80b098e76507f84b78",
+      "prototype/nexus-workbench-prototype.html": "6da4e3ffbff0fc0480e1de3764f359f3bf0f119a07b3da5e97d9a394cb88b3dd",
+      "binding-preservation.json": "45028f4c78c75e573d9bdaad161ad95b96fadb2cb786f6b6a2a46f5f56e3e38b",
+      "visual/prototype-preview-dark.png": "f54bed0e3d2e700c79cfe0e757c05c6c316d267d1e745dd5219db186c0e8688c",
+      "visual/prototype-preview-light.png": "e77da1d3b15e0ead128aa462e90ebf8cd769a421309bec61c051b0e7f09b26a6"
+    },
+    "runtimeArtifactsSha256": {
+      "runtime-01-workbench-dark.png": "4ee51dc22e94a2a59c59a576883afd1794211ce917f7203bbf683c346f48b2fe",
+      "runtime-02-workbench-light.png": "12da6aac5a6035d9aec1e11a3e0057e8815ab13708afc165a65a17f3bc85ef24",
+      "runtime-03-l1-modal.png": "8617f71a3e8e2c0973f75dc3629724560c1a6ced890812cce0075bd198ed990b",
+      "runtime-04-l2-security.png": "eadf326af90556ac27b7318d5afffd671369343516b7c23351c4cbb5c4025526",
+      "runtime-04b-l2-security-unlocked.png": "d4997bc4a16675525c80d9d82ebbdd753e8f77a86f592067b6079b6697b53296",
+      "runtime-04c-l2-security-schema-scrolled.png": "65a021735a99820da6daafccc20ed61338c25236066812b0b104b1e5bf0d38fb",
+      "runtime-05-marketplace.png": "f89abdac7ad942508493300ed4f15be96206a04b910d41472164794a5b9658f0",
+      "macos-ax-workbench.json": "924fdda62870f34cc3629a7eb495dbd2729a5744eba0817f795f1c8218d0dcbc",
+      "macos-ax-workbench-light.json": "f544d528d508b843c30fc3a3e559c6af7ee6389212286cafb3f90076f7d8e07d",
+      "macos-ax-l1-modal.json": "9d9b38f964beed8e90e4430b5439b6ee447d5030eee3e24c133709dcdf4c70ba",
+      "macos-ax-l2-security.json": "540664b53f319a1a02c29adee42b2931ef58541213ab41a24abc630e624419ed",
+      "macos-ax-l2-security-unlocked.json": "0ed6b1d0684f8e824bb61d99a8425d1e03d8bfe5d1fb2f0ed115b97447705081",
+      "macos-ax-l2-security-schema-scrolled.json": "878a06aa1b077f4f5a7ac98a5b2c0c68ac07267453b2c0acc0c43137e6ec5dfb",
+      "macos-ax-marketplace.json": "d37fa3b83d2b1df28f9f6bef1dc81bcca8079f05357ccd377c38b3b8b6330261",
+      "whitebox-probe-snapshot.json": "15793e18a981b72fc948ce0f37a08add2c1bbfabfc1833c0f78e4c5917150455",
+      "whitebox-probe-post-interaction.json": "b3712ee27c95280c357488c9667cde4d6ab43c9d6f8cc14e57f756accb001be8"
+    }
+  },
+  "remediationVerification": {
+    "UIOS-VERIFY-NX-001": {
+      "pass1Severity": "P0",
+      "status": "resolved_verified",
+      "verifiedCodeRefs": [
+        "apps/desktop/src/styles/workbench.css:279-289",
+        "apps/desktop/src/styles/workbench.css:908-916",
+        "apps/desktop/src/styles/workbench.css:1584-1593"
+      ],
+      "measuredEvidence": "Adding grid-template-rows: minmax(0, 1fr) + min-height: 0; overflow: hidden to .nx-app-shell and .nx-workbench-split eliminated viewport blowout and cross-surface shift. Across all 6 non-modal AX snapshots (workbench dark, workbench light, L2 locked, L2 unlocked, L2 scrolled, marketplace), .nx-sidebar stays at point [338.0, 541.0] (0.0pt shift vs 502pt in Pass 1) and #nx-sidebar-region-quota stays at point [337.5, 899.5] (0.0pt shift, footer text at y=943.5pt <= 981.0pt). Independent PNG pixel reconstruction places #nx-composer-btn-submit ('Send') at desktop bounds [965.0..1056.6, 940.1..968.1] (center [1010.8, 954.1], matching RWI [1011.0, 954.5], 12.9pt above y=981.0pt). On L2 Security, #nx-security-region-schema shows header + Row 1 above the fold when locked (runtime-04), header + Rows 1-2 with midpoint [1035.0, 978.0] <= 981.0pt when unlocked (runtime-04b), and scrolls cleanly to point [1035.0, 697.0] exposing all 5 rows (runtime-04c)."
+    },
+    "UIOS-VERIFY-NX-002": {
+      "pass1Severity": "P1",
+      "status": "resolved_verified",
+      "verifiedCodeRefs": [
+        "apps/desktop/src/styles/workbench.css:648-701",
+        "apps/desktop/src/styles/workbench.css:778-799",
+        "apps/desktop/src/App.tsx:198-204",
+        "apps/desktop/src/App.tsx:937-957",
+        "apps/desktop/src/App.tsx:1095-1116"
+      ],
+      "measuredEvidence": "h1.nx-active-session-heading enforces min-width: 84px + clean ellipsis ('Keychain XChaCha...' at [647.0, 124.0] with L1 alert pill present; 'Keychain XChaCha20 Vault & ...' at [679.5, 124.0] after L1 resolution), .nx-worktree-pill renders intact 4-sided borders ('feat/ne...' / 'feat/nexus-b...') with @media (max-width: 1260px) responsive overflow guard, and .nx-global-toast moved to bottom: 14px; right: 16px with bounded 3600ms auto-dismiss (pausing on hover/focus). In runtime-05-marketplace.png and macos-ax-marketplace.json, #nx-market-tablist-formats ('All Formats | MCP Registry | .claude-plugin | SKILL.md') renders 100% unoccluded at point [1401.5, 175.0]."
+    },
+    "UIOS-VERIFY-NX-003": {
+      "pass1Severity": "P2",
+      "status": "resolved_verified",
+      "verifiedCodeRefs": [
+        "apps/desktop/src/components/EntityMonogramTile.tsx:23-57"
+      ],
+      "measuredEvidence": "resolveEntityMonogram strips .claude-plugin and skill.md suffixes and matches domain keywords before provider names. Visually verified in runtime-05-marketplace.png: card #2 (rust-unsafe-seatbelt-auditor.claude-plugin) renders amber 32x32px monogram 'RS' alongside 'PG', 'AX', and 'GH'."
+    },
+    "UIOS-VERIFY-NX-004": {
+      "pass1Severity": "P2",
+      "status": "retained_non_blocking_p2_note",
+      "verifiedCodeRefs": [
+        "apps/desktop/.ui-os/tokens.dtcg.json:105-108",
+        "apps/desktop/src/styles/workbench.css:72-73",
+        "apps/desktop/src/styles/workbench.css:106-107"
+      ],
+      "measuredEvidence": "CSS overrides light-mode --nx-accent and --nx-accent-text to #0f766e (5.47:1 WCAG 2.1 AA contrast on #ffffff) while keeping frozen tokens.dtcg.json (#0d9488, 3.74:1) byte-identical so frozen DirectionLock SHA-256 314f2766bd3bc17138926a1cdcd65d9381f699791d4d1e56b0f727d31aed7a4e remains unbroken. Retained as a documented non-blocking P2 token-sync item for the next DirectionLock revision."
+    },
+    "UIOS-VERIFY-NX-005": {
+      "pass1Severity": "P2",
+      "status": "resolved_verified",
+      "verifiedCodeRefs": [
+        "apps/desktop/.ui-os/runtime/macos-ax-l1-modal.json",
+        "apps/desktop/.ui-os/runtime/macos-ax-workbench-light.json",
+        "apps/desktop/.ui-os/runtime/macos-ax-l2-security-unlocked.json",
+        "apps/desktop/.ui-os/runtime/macos-ax-l2-security-schema-scrolled.json",
+        "apps/desktop/.ui-os/runtime/runtime-evidence-manifest.json"
+      ],
+      "measuredEvidence": "macos-ax-l1-modal.json (sha256 9d9b38f9..., 13635 bytes) is unwrapped raw native-attested JSON matching the schema of all sibling AX captures, and macos-ax-workbench-light.json, macos-ax-l2-security-unlocked.json, and macos-ax-l2-security-schema-scrolled.json are all present and SHA-256 attested in runtime-evidence-manifest.json."
+    }
+  },
+  "laneVerdicts": {
+    "visual": {
+      "verdict": "pass",
+      "metrics": {
+        "inspectedRuntimePngCount": 7,
+        "inspectedReferencePngCount": 2,
+        "appearanceModesVerified": ["system", "dark", "light", "high_contrast_css", "reduced_transparency_css"]
+      },
+      "evidence": "Obsidian dark (runtime-01, 03, 04, 04b, 04c, 05) and crisp daylight (runtime-02) surfaces match prototype-preview-dark.png and prototype-preview-light.png material hierarchy, 1px specular top rims, restrained <=8% radial mesh glow, and semantic light-mode xterm/diff palettes with zero dark-box regressions."
+    },
+    "geometry": {
+      "verdict": "pass",
+      "metrics": {
+        "windowDesktopBoundsPt": [200.0, 101.0, 1600.0, 981.0],
+        "sidebarMidpointPt": [338.0, 541.0],
+        "sidebarShiftAcrossSurfacesPt": 0.0,
+        "quotaCapsuleMidpointPt": [337.5, 899.5],
+        "quotaShiftAcrossSurfacesPt": 0.0,
+        "composerSubmitCenterPt": [1010.8, 954.1],
+        "l2SchemaScrolledMidpointPt": [1035.0, 697.0]
+      },
+      "evidence": "All primary panels, composer controls, sidebar quota telemetry, diff hunks, PTY output, L2 schema rows, and Marketplace filter tabs fit cleanly within the 1400x880pt viewport with 0.0pt cross-surface sidebar/quota drift and pointer-captured + keyboard-accessible splitters."
+    },
+    "semantic": {
+      "verdict": "pass",
+      "metrics": {
+        "nonSemanticClickHandlers": 0,
+        "whiteboxConsoleErrorCount": 0,
+        "whiteboxAxInteractiveCountPre": 67,
+        "whiteboxAxInteractiveCountPost": 72,
+        "nativeVisitedAxNodesWorkbench": 239,
+        "nativeVisitedAxNodesModalInert": 35
+      },
+      "evidence": "Zero <div onClick>; 100% interactive elements carry deterministic nx-<surface>-<widget>-<key> id + data-automation-id + explicit aria-label; strict tree > treeitem and tablist > tab hierarchy verified in both code and native macOS AXUIElement trees."
+    },
+    "tokens": {
+      "verdict": "pass",
+      "metrics": {
+        "darkPrimaryContrast": "17.09:1",
+        "darkSecondaryContrast": "7.48:1",
+        "darkOnAccentContrast": "11.34:1",
+        "lightPrimaryContrast": "17.02:1",
+        "lightSecondaryContrast": "8.47:1",
+        "lightCssAccentOnWhiteContrast": "5.47:1"
+      },
+      "evidence": "All rendered text and interactive fills meet WCAG 2.1 AA/AAA contrast across Dark and Light modes, with UIOS-VERIFY-NX-004 (#0f766e CSS override vs frozen #0d9488 DTCG token) recorded as a non-blocking P2 governance note."
+    },
+    "content_typography": {
+      "verdict": "pass",
+      "metrics": {
+        "cjkFallbackFonts": ["PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"],
+        "tabularNumsEnforced": true,
+        "silentDisabledControls": 0
+      },
+      "evidence": "Bilingual English + Chinese copy (composer placeholder, L0/L1/L2 schema explanations) renders cleanly without tofu or clipping; tabular-nums enforced on rev/latency/quota/diff gutters; every locked L2 control displays an explicit inline lock reason pill."
+    },
+    "assets_icons": {
+      "verdict": "pass",
+      "metrics": {
+        "monogramTilePx": 32,
+        "l2MonogramsVerified": ["AN", "DS", "GM", "OA"],
+        "marketplaceMonogramsVerified": ["PG", "RS", "AX", "GH"],
+        "hamburgerSettingsIcons": 0
+      },
+      "evidence": "100% symmetric 32x32px continuous-squircle monogram tiles across all L2 credential envelopes and Marketplace packages (including 'RS' on rust-unsafe-seatbelt-auditor.claude-plugin); lucide-react icons use stroke-width 1.85 and currentColor with Shield/SlidersHorizontal for security/settings."
+    },
+    "interaction_ime": {
+      "verdict": "pass",
+      "metrics": {
+        "daemonStreamSeqProgression": [1, 2],
+        "appliedLedgerSeqProgression": [2, 3],
+        "stateRevProgression": [2, 3],
+        "imePostCompositionGuardMs": 35,
+        "xtermDuplicateCjkWindowMs": 20,
+        "touchIdTicketTtlMs": 120000
+      },
+      "evidence": "White-box UDS snapshots verify real 9-byte binary frame progression, L1 approval resolution clearing pendingApprovalIds, L1-gated Marketplace installation, BLAKE3-verified Touch ID / loopback unlock + Zeroizing<String> write-only secret sealing, and WKWebView Bug 165004 CJK IME suppression across React, global shortcuts, and xterm."
+    },
+    "motion": {
+      "verdict": "pass",
+      "metrics": {
+        "keyboardSwitchDurationMs": 0,
+        "tactilePressDurationMs": 100,
+        "tactilePressScale": 0.975,
+        "modalEnterDurationMs": 175,
+        "modalEnterInitialScale": 0.96,
+        "toastAutoDismissMs": 3600
+      },
+      "evidence": "0ms instant transitions on surface/theme/file tabs and Cmd+K Command Palette, 100ms cubic-bezier(0.22, 1, 0.36, 1) tactile button press, 175ms @starting-style dialog entrance from scale(0.96), and explicit @media (prefers-reduced-motion: reduce) 0.01ms + animation: none fallback."
+    },
+    "accessibility_focus": {
+      "verdict": "pass",
+      "metrics": {
+        "modalDefaultFocusId": "nx-approval-btn-deny",
+        "modalBackgroundInertEnforced": true,
+        "xtermScreenReaderMode": true,
+        "toastHoverFocusPause": true
+      },
+      "evidence": "L1 approval modal defaults focus to Deny (#nx-approval-btn-deny, visible #5e9eff focus ring in runtime-03-l1-modal.png) and marks .nx-app-shell inert (reducing exposed AX controls from 236 to 32 in macos-ax-l1-modal.json); roving tabIndex arrow-key navigation works on all trees/tablists/splitters; xterm runs with screenReaderMode: true."
+    }
+  },
+  "inspectedRuntimeCells": [
+    {
+      "cellId": "cell-01-04-workbench-dark",
+      "runtimePng": "runtime/runtime-01-workbench-dark.png",
+      "runtimePngSha256": "4ee51dc22e94a2a59c59a576883afd1794211ce917f7203bbf683c346f48b2fe",
+      "axArtifact": "runtime/macos-ax-workbench.json",
+      "axArtifactSha256": "924fdda62870f34cc3629a7eb495dbd2729a5744eba0817f795f1c8218d0dcbc",
+      "referencePng": "visual/prototype-preview-dark.png",
+      "verdict": "pass",
+      "notes": "Sidebar at [338.0, 541.0], quota at [337.5, 899.5], composer Send button fully visible at [1010.8, 954.1] <= 981pt, StateGraph S1..S4 + SubAgent capsules + virtualized 2PC CAS diff + WebGL2 xterm PTY all legible."
+    },
+    {
+      "cellId": "cell-01-04-workbench-light",
+      "runtimePng": "runtime/runtime-02-workbench-light.png",
+      "runtimePngSha256": "12da6aac5a6035d9aec1e11a3e0057e8815ab13708afc165a65a17f3bc85ef24",
+      "axArtifact": "runtime/macos-ax-workbench-light.json",
+      "axArtifactSha256": "f544d528d508b843c30fc3a3e559c6af7ee6389212286cafb3f90076f7d8e07d",
+      "referencePng": "visual/prototype-preview-light.png",
+      "verdict": "pass",
+      "notes": "Identical 0.0pt geometry parity with dark mode; semantic light palette (#f4f6fb / #ffffff / #0f766e) and live-synced light xterm terminal (#e6ebf4 / #0f1420) render cleanly with >= 5.47:1 AA contrast."
+    },
+    {
+      "cellId": "cell-05-l1-modal",
+      "runtimePng": "runtime/runtime-03-l1-modal.png",
+      "runtimePngSha256": "8617f71a3e8e2c0973f75dc3629724560c1a6ced890812cce0075bd198ed990b",
+      "axArtifact": "runtime/macos-ax-l1-modal.json",
+      "axArtifactSha256": "9d9b38f964beed8e90e4430b5439b6ee447d5030eee3e24c133709dcdf4c70ba",
+      "verdict": "pass",
+      "notes": "Native <dialog> centered at [900.0, 541.0] with blurred inert background (32 AX controls exposed), side-by-side BEFORE/AFTER policy diff, unified patch preview, and anti-spoofing initial focus ring on Deny ([875.5, 730.0])."
+    },
+    {
+      "cellId": "cell-06-l2-vault-locked",
+      "runtimePng": "runtime/runtime-04-l2-security.png",
+      "runtimePngSha256": "eadf326af90556ac27b7318d5afffd671369343516b7c23351c4cbb5c4025526",
+      "axArtifact": "runtime/macos-ax-l2-security.json",
+      "axArtifactSha256": "540664b53f319a1a02c29adee42b2931ef58541213ab41a24abc630e624419ed",
+      "verdict": "pass",
+      "notes": "Sidebar [338.0, 541.0] and quota [337.5, 899.5] unshifted; AN/DS/GM/OA 32x32px monograms symmetric; inline lock reason pills on all 4 secret envelopes and 5 kernel switches; Explainable Configuration Schema header + Row 1 (ui.density_mode) visible above the fold."
+    },
+    {
+      "cellId": "cell-06b-l2-vault-unlocked",
+      "runtimePng": "runtime/runtime-04b-l2-security-unlocked.png",
+      "runtimePngSha256": "d4997bc4a16675525c80d9d82ebbdd753e8f77a86f592067b6079b6697b53296",
+      "axArtifact": "runtime/macos-ax-l2-security-unlocked.json",
+      "axArtifactSha256": "0ed6b1d0684f8e824bb61d99a8425d1e03d8bfe5d1fb2f0ed115b97447705081",
+      "verdict": "pass",
+      "notes": "Touch ID Verified state active; write-only inputs enabled without hydrating stored secrets; schema midpoint moves inside viewport ([1035.0, 978.0] <= 981.0pt) with Rows 1 and 2 visible above the fold."
+    },
+    {
+      "cellId": "cell-06c-l2-vault-schema-scrolled",
+      "runtimePng": "runtime/runtime-04c-l2-security-schema-scrolled.png",
+      "runtimePngSha256": "65a021735a99820da6daafccc20ed61338c25236066812b0b104b1e5bf0d38fb",
+      "axArtifact": "runtime/macos-ax-l2-security-schema-scrolled.json",
+      "axArtifactSha256": "878a06aa1b077f4f5a7ac98a5b2c0c68ac07267453b2c0acc0c43137e6ec5dfb",
+      "verdict": "pass",
+      "notes": "#nx-security-region-schema scrolled cleanly inside .nx-surface-scroll to point [1035.0, 697.0], displaying all 5 L0_SAFE / L1_SENSITIVE / L2_FORBIDDEN schema rows while sidebar [338.0, 541.0] and topbar [1038.0, 124.0] stay pinned."
+    },
+    {
+      "cellId": "cell-07-marketplace",
+      "runtimePng": "runtime/runtime-05-marketplace.png",
+      "runtimePngSha256": "f89abdac7ad942508493300ed4f15be96206a04b910d41472164794a5b9658f0",
+      "axArtifact": "runtime/macos-ax-marketplace.json",
+      "axArtifactSha256": "d37fa3b83d2b1df28f9f6bef1dc81bcca8079f05357ccd377c38b3b8b6330261",
+      "verdict": "pass",
+      "notes": "#nx-market-tablist-formats ('All Formats | MCP Registry | .claude-plugin | SKILL.md') 100% visible and unoccluded at [1401.5, 175.0]; PG, RS, AX, GH 32x32px monograms symmetric; Static Permission & Seatbelt Report legible on right."
+    }
+  ],
+  "findings": [
+    {
+      "id": "UIOS-VERIFY-NX-004",
+      "severity": "P2",
+      "blocking": false,
+      "lane": "tokens",
+      "affectedIds": ["nx-header-tab-theme-light", "nx-composer-btn-submit", "nx-stream-btn-open-approval-apr-01m90cstm5b9sewe425maedw8a"],
+      "summary": "Light-mode CSS --nx-accent / --nx-accent-text uses #0f766e (5.47:1 WCAG AA on #ffffff) vs frozen tokens.dtcg.json color.light.accent #0d9488 (3.74:1).",
+      "reproduction": "Compare apps/desktop/.ui-os/tokens.dtcg.json:105-108 with apps/desktop/src/styles/workbench.css:72-73.",
+      "mitigation": "Preserve frozen tokens.dtcg.json now to keep DirectionLock SHA-256 314f2766... intact; update color.light.accent to #0f766e during the next approved DirectionLock extension."
+    },
+    {
+      "id": "UIOS-VERIFY-NX-006",
+      "severity": "P2",
+      "blocking": false,
+      "lane": "content_typography",
+      "affectedIds": ["nx-terminal-region-main", "nx-terminal-toolbar-quick"],
+      "summary": "In the Shared PTY dock header at the default 53% split width, the .nx-mono-tag badge 'WebGL2 + AX Reader' wraps onto three lines ('WebGL2' / '+ AX' / 'Reader') without clipping or overlap.",
+      "reproduction": "Inspect the Shared PTY header bar in runtime-01-workbench-dark.png and runtime-02-workbench-light.png, and XtermTerminalPanel.tsx:234-236 + workbench.css:1479-1491.",
+      "mitigation": "Optional micro-polish in a future pass: add white-space: nowrap to header .nx-mono-tag or shorten label to 'WebGL2 · AX'."
+    }
+  ],
+  "reusableExperienceCandidates": [
+    {
+      "candidateId": "exp-css-grid-1fr-row-containment",
+      "domain": "layout_geometry",
+      "target": "macos-wkwebview",
+      "lesson": "In full-window desktop CSS Grid shells (.nx-app-shell, .nx-workbench-split), grid-template-columns alone leaves the implicit row track as auto, allowing tall scrollable descendants to blow past 100vh/window height and shift sibling sidebars across tabs. Always pair height: 100%; min-height: 0; overflow: hidden with explicit grid-template-rows: minmax(0, 1fr)."
+    },
+    {
+      "candidateId": "exp-toast-bottom-right-toolbar-clearance",
+      "domain": "chrome_wayfinding",
+      "target": "desktop-workbench",
+      "lesson": "Top-right transient notifications frequently collide with secondary surface filter toolbars (such as Marketplace format tabs) immediately below the main header. Anchor non-blocking status toasts to bottom-right with bounded auto-dismiss (3.6s) and hover/focus pause."
+    },
+    {
+      "candidateId": "exp-monogram-suffix-strip-before-brand-match",
+      "domain": "icon_symmetry",
+      "target": "ai-ecosystem-catalog",
+      "lesson": "When deriving deterministic 2-letter monograms from package identifiers containing format suffixes like '.claude-plugin' or 'SKILL.md', strip format extensions before matching brand substrings ('claude') so domain packages ('rust-unsafe-seatbelt-auditor.claude-plugin') resolve to 'RS' rather than 'AN'."
+    }
+  ]
+}

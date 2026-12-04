@@ -1,0 +1,909 @@
+{
+  "assurance": "native-attested",
+  "available_controls": 198,
+  "blocked": false,
+  "consistency": {
+    "after_elements": 202,
+    "attempts": 1,
+    "ax_coverage_after_ref": "/coverage",
+    "ax_coverage_before": {
+      "absence_proven": false,
+      "complete": false,
+      "controls_read": false,
+      "input_authority": false,
+      "scope": "window_context_only"
+    },
+    "before_elements": null,
+    "capture_ms": 161,
+    "control_tree_walks": 1,
+    "controls_source": "post_capture_native_metadata",
+    "input_revalidation_required": true,
+    "metadata_after_ms": 98,
+    "metadata_before_ms": 3,
+    "occluding_windows": [],
+    "pixel_semantic_atomic": false,
+    "scope": "last_observe",
+    "semantic_content_changed": null,
+    "window_context_stable": true,
+    "window_occluded": false
+  },
+  "control_projection": "preferred controls; unnamed unavailable containers may be collapsed; computer.controls keeps full original pages",
+  "coverage": {
+    "absence_proven": false,
+    "child_reads_failed": 2,
+    "complete": false,
+    "described_nodes": 202,
+    "descriptions_failed": 0,
+    "dropped_queue_nodes": 0,
+    "input_authority": false,
+    "limitations": "no continuous tree/hidden-content attestation; depth-boundary children not read",
+    "maximum_depth_seen": 9,
+    "pending_nodes": 0,
+    "reasons": [
+      "children_read_unavailable"
+    ],
+    "scope": "selected_window_AXChildren_at_read_time",
+    "unexpanded_depth_nodes": 0,
+    "visited_nodes": 202
+  },
+  "details_ref": "201136540214413cb4bddec6e5802134",
+  "elements": [
+    {
+      "actions": [
+        "AXPress"
+      ],
+      "id": "75f8649c206096fab9ad9a74cea1d928d94ebb6ed5c4ea3ca7c4b3a70b79c749",
+      "name": "Close window",
+      "point": [
+        223.0,
+        117.0
+      ],
+      "role": "AXButton"
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXZoomWindow",
+        "AXShowMenu"
+      ],
+      "id": "c000bb59105a4a33d5d08707f57b196b37f621703f6c07ba015b8601c05e5f7f",
+      "name": "Toggle full screen",
+      "point": [
+        269.0,
+        117.0
+      ],
+      "role": "AXButton"
+    },
+    {
+      "actions": [
+        "AXPress"
+      ],
+      "id": "5ae1bd2479a29df38e14bb95af44bed08f2c33f196c8c74b3c5f957605f383f6",
+      "name": "Minimize window",
+      "point": [
+        246.0,
+        117.0
+      ],
+      "role": "AXButton"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "14d2ca00660c0da0ebddc2444f37d8e32de848cf4b1b005b97091b4ad5e5adde",
+      "name": "",
+      "point": [
+        900.0,
+        541.0
+      ],
+      "role": "AXScrollArea",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "32b0e50d031d284bafedaf21cf9b98babc3aec88364b97f89e50a3ba1acbe6fc",
+      "name": "Nexus [E2E VERIFICATION INSTANCE]",
+      "point": [
+        900.0,
+        541.0
+      ],
+      "role": "AXWebArea",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "0c40872e2240a8ab8997d0e89ea1be219c73c74403152e09e59df7da7cfc1ead",
+      "name": "Workspace Projects and Long-Lived Sessions Sidebar",
+      "point": [
+        338.0,
+        541.0
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "d242eff2b2162e5d1d5bf26da44d9b7ebb34a408b72bdf1cef1f46ba7661880a",
+      "name": "Nexus macOS Workbench Header",
+      "point": [
+        1038.0,
+        124.0
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "7d14fc185f4ae488d4e97dd3274994db72100917ab5b6e105afda23b210cf386",
+      "name": "Touch ID L2 Security Vault",
+      "point": [
+        1038.0,
+        564.0
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "96c19cd3ea9ba86573ff769f829b426725d8a7170044127c2ed200467240f854",
+      "name": "",
+      "point": [
+        335.5,
+        119.0
+      ],
+      "role": "AXStaticText",
+      "value": "Nexus"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "708b01b2cf3ca93ae189412beb2dd1870c1677d33ee86451d2c57f3575e46e47",
+      "name": "",
+      "point": [
+        356.5,
+        132.5
+      ],
+      "role": "AXStaticText",
+      "value": "UDS · Loopback"
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "e3078724df6b2576e2018ae183fca4bc7526d8c038b7189d57f223bbfc464529",
+      "name": "Create New Long-Lived Session",
+      "point": [
+        452.0,
+        125.0
+      ],
+      "role": "AXButton",
+      "selected": false,
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "7db1b50f21d54c6b1d47b91a0ef5078c060521e94543a33015d600698039c467",
+      "name": "",
+      "point": [
+        337.5,
+        165.5
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "4fff40597d058478c88339afb76325b8027be029474498c4380d34dbc8f7d9d4",
+      "name": "Long-Lived Project Sessions",
+      "point": [
+        337.5,
+        502.5
+      ],
+      "role": "AXOutline",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "4489ec097060c396b567bab4e0030cd33ef202eb5673b0aa700f8bb11f3b5f1b",
+      "name": "Subscription Pool Quota and KV Prompt Cache Telemetry",
+      "point": [
+        337.5,
+        899.5
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "094f49fe746d66b867fc9b7ee3dcf9bfcec057a4a0f85cef94021f021dc3979c",
+      "name": "E2E Verification Instance Active",
+      "point": [
+        531.5,
+        123.5
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "103fbcf1fe8a5422707f792dea6aed2910799de0e6d3a436c8330948f4848aef",
+      "name": "Keychain XChaCha20 Vault & L1 Policy Gate",
+      "point": [
+        679.5,
+        124.0
+      ],
+      "role": "AXHeading",
+      "value": "1"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "a91d85932a0c9a8f0ff75ff45fcce49418a519d0959ad719a7e349a621bc0363",
+      "name": "",
+      "point": [
+        844.0,
+        123.5
+      ],
+      "role": "AXStaticText",
+      "value": "feat/nexus-backend"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "a65ab8a42e69e9156e0466783ac8595d1bd6fb89064fb640e70e333e931964c3",
+      "name": "Primary Workbench Surfaces",
+      "point": [
+        1063.5,
+        123.5
+      ],
+      "role": "AXTabGroup"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "557f3fb2e628cb6b74de71b2622dd1b62d78a49151cbee8a63423980979dcb4b",
+      "name": "Workspace Appearance Mode",
+      "point": [
+        1325.0,
+        123.5
+      ],
+      "role": "AXTabGroup"
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "c7271d4bede9506fa6b52098a3e07b33365a1a1f7afda5fd8aaffdf16695a611",
+      "name": "Open Quick Command Palette (Cmd+K)",
+      "point": [
+        1449.0,
+        123.5
+      ],
+      "role": "AXButton",
+      "selected": false,
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "943e51715dae44944415854c9a142e976fa2cfb8edb61fc0e6ac07e72b196f3f",
+      "name": "",
+      "point": [
+        1539.5,
+        123.5
+      ],
+      "role": "AXStaticText",
+      "value": "9B · rev #"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "515855a87524f27be221fae9ef3f9c62ff325c959759b9bfc8394f2ddba11816",
+      "name": "",
+      "point": [
+        1575.5,
+        123.5
+      ],
+      "role": "AXStaticText",
+      "value": "3"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "d9aa792c4e127be2ffc47b29f1d33f6c44229a3536a81d2a5d7f59dfed1f3efd",
+      "name": "Touch ID Hardware Seal Status",
+      "occluded": true,
+      "point": [
+        1035.0,
+        -215.5
+      ],
+      "role": "AXGroup",
+      "value": "",
+      "visible": false
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "cab3346be5854293eba09ed082657e8b025efb71ef1dfd49dd42876c40899169",
+      "name": "Write-Only API Key and Credential Envelope Vault",
+      "point": [
+        781.5,
+        129.0
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "d9e9139afacfed0d0bfa2b99d034bab987121bd90783c03068dcd9652e278a15",
+      "name": "L2 Kernel Sandbox and Lineage Switches",
+      "point": [
+        1331.0,
+        129.0
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "5037092a5b7c7af8a21b671c7e36d58dc5411b14a762cf653c6c204acbe83e73",
+      "name": "Natural-Language Explainable L0 L1 L2 Configuration Schema",
+      "point": [
+        1035.0,
+        697.0
+      ],
+      "role": "AXGroup",
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "b44c2c5202655cc0a36f04b250c79f848829b2af819cbfde07b3edaffd75a79c",
+      "name": "",
+      "point": [
+        304.5,
+        165.5
+      ],
+      "role": "AXStaticText",
+      "value": "LONG-LIVED SESSIONS ("
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "9cf56079574f052d80f28f7e476f01828223fbb4bb0f4ce3ffa1f58d15be98b8",
+      "name": "",
+      "point": [
+        379.0,
+        165.5
+      ],
+      "role": "AXStaticText",
+      "value": "3"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "e901619a2f3f9d88536d7b0fd026df6975925124c925f70d33e2d09b88b69c01",
+      "name": "",
+      "point": [
+        385.0,
+        165.5
+      ],
+      "role": "AXStaticText",
+      "value": ")"
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "8750d08b6546a222bd1a76de8fb46b33239463a7ed612c985efaa35509df75c3",
+      "name": "Session Keychain XChaCha20 Vault & L1 Policy Gate, project nexus-core, branch feat/nexus-backend, status running, pending approvals 0",
+      "point": [
+        337.5,
+        233.5
+      ],
+      "role": "AXRow",
+      "selected": true,
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "d21e3501dd0e56f708ef68b742be568e9282aabbe017f7285ef889d09180e79d",
+      "name": "Session macOS Desktop 9B UDS & AXUIElement Surface, project nexus-core, branch feat/nexus-desktop, status running, pending approvals 0",
+      "point": [
+        337.5,
+        337.0
+      ],
+      "role": "AXRow",
+      "selected": false,
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "086a3e3d7333bdac7a76e86c90a1d50edc874b25157ea9d4ada42bac45ffa8f3",
+      "name": "Session MCP Registry OAuth 2.1 PKCE & Singleflight, project nexus-ecosystem, branch feat/nexus-ecosystem, status idle, pending approvals 0",
+      "point": [
+        337.5,
+        441.0
+      ],
+      "role": "AXRow",
+      "selected": false,
+      "value": ""
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "b94dc7ad65733a96aaf0e3366b5144c19d40de00d076a67b711a7668f08e943e",
+      "name": "",
+      "point": [
+        304.5,
+        856.0
+      ],
+      "role": "AXStaticText",
+      "value": "Subscription Pool · Dual-Track"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "565857b9bed7d6a9ac5e1d635a9d93741808b7e91f975b240eb336b299c634be",
+      "name": "",
+      "point": [
+        404.5,
+        856.5
+      ],
+      "role": "AXStaticText",
+      "value": "429 Failover Armed"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "a0b79fba40a8b6746786d01b569d0001c6bc544503d8fdb9613defcb33a044cd",
+      "name": "",
+      "point": [
+        253.0,
+        886.5
+      ],
+      "role": "AXStaticText",
+      "value": "KV Cache Hit"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "1f172b9bb79b6db9408139610e7e61e97992a4baa41ff0362397157d8cc3d8b7",
+      "name": "",
+      "point": [
+        239.5,
+        902.5
+      ],
+      "role": "AXStaticText",
+      "value": "92.6%"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "7579f03117ea30a128773141445a619ed9433d128c0eda441e7f4f2c8838f8e6",
+      "name": "",
+      "point": [
+        327.0,
+        886.5
+      ],
+      "role": "AXStaticText",
+      "value": "Pool Quota"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "ca84346c62fc85b11b8e8522d9da7508947407013a303a1fa865ae7ebc632ef8",
+      "name": "",
+      "point": [
+        318.5,
+        902.5
+      ],
+      "role": "AXStaticText",
+      "value": "84.0%"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "e64e58537e1891ebb8d9bd681d441d1ec9bcf6895f2ed00c4dda4257ca0e62ed",
+      "name": "",
+      "point": [
+        402.0,
+        886.5
+      ],
+      "role": "AXStaticText",
+      "value": "Wire Seq"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "e42f6fd7b9b47ad51ad2841718db2f1dfcc5e14dc8f61d98819489a94d48c33c",
+      "name": "",
+      "point": [
+        387.5,
+        902.5
+      ],
+      "role": "AXStaticText",
+      "value": "#2"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "0934ec810e5fc9a6084dcbc9f1ee8d9bed4d74b80b714deb738e8b6e88eda124",
+      "name": "",
+      "point": [
+        297.0,
+        943.5
+      ],
+      "role": "AXStaticText",
+      "value": "Sticky Cache · <3.8k Tool Budget"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "49fdf82b6b348aa8ee22c8dfb4be07bb33a97dc487b1cbf4b390508a0698b1d3",
+      "name": "",
+      "point": [
+        419.0,
+        943.5
+      ],
+      "role": "AXStaticText",
+      "value": "<2ms Mux"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "342d223cebfb4751fdcc79a5216534516314c3ffa4160a5446b71fc8e1630837",
+      "name": "",
+      "point": [
+        531.5,
+        123.5
+      ],
+      "role": "AXStaticText",
+      "value": "E2E VERIFIED"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "9b37bc2b2777475b88e9367412667240395eb37f5e8c07460c7872eb12523f8d",
+      "name": "",
+      "point": [
+        678.0,
+        123.5
+      ],
+      "role": "AXStaticText",
+      "value": "Keychain XChaCha20 Vault & L1 Policy Gate"
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "816551d95b1fceab10f51960a3e6915b740b45a6a7336ab31ed2d4e059dacca8",
+      "name": "Workbench Session, Diff and Terminal",
+      "point": [
+        956.5,
+        123.5
+      ],
+      "role": "AXRadioButton",
+      "selected": false,
+      "value": "0"
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "72210c760aba3122c27414423778c1dbfa6dcd93017825ef7756929be13da07e",
+      "name": "Touch ID L2 Security Vault",
+      "point": [
+        1060.5,
+        123.5
+      ],
+      "role": "AXRadioButton",
+      "selected": true,
+      "value": "1"
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "868f9329c6fe5a978d612664595d40cdb3edc4639db9598db79496872dd902e6",
+      "name": "MCP and Plugin Marketplace",
+      "point": [
+        1167.5,
+        123.5
+      ],
+      "role": "AXRadioButton",
+      "selected": false,
+      "value": "0"
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "cc82330b31103b8809754df277120a64339fb7c2e6ea140dbe2ed09f8f54adff",
+      "name": "Follow macOS System Appearance",
+      "point": [
+        1263.5,
+        123.5
+      ],
+      "role": "AXRadioButton",
+      "selected": false,
+      "value": "0"
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "c0af364e64217db71a5765035704450bd5a8a811e32191af0c0ecb5cd7cc3f16",
+      "name": "Use Precision Obsidian Dark Appearance",
+      "point": [
+        1321.0,
+        123.5
+      ],
+      "role": "AXRadioButton",
+      "selected": true,
+      "value": "1"
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "286ab7206e95e4d63421c4d514484d263c76f153e0fa71a3aaad40ab42ec32bb",
+      "name": "Use Crisp Daylight Appearance",
+      "point": [
+        1382.5,
+        123.5
+      ],
+      "role": "AXRadioButton",
+      "selected": false,
+      "value": "0"
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "133db96c74d9a22e8fcccace252d0987952935d5134338f3225269dd6f7d2e30",
+      "name": "L2 Zero-Trust Security Center (`VMK_L2_Seal`)",
+      "occluded": true,
+      "point": [
+        711.5,
+        -235.0
+      ],
+      "role": "AXHeading",
+      "value": "2",
+      "visible": false
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "b640c3ef77f0c43b00b22fd22e9cbf8e4ba570f0eecf258764521c5dff52a3ab",
+      "name": "",
+      "occluded": true,
+      "point": [
+        959.5,
+        -235.5
+      ],
+      "role": "AXStaticText",
+      "value": "Vault Generation #",
+      "visible": false
+    },
+    {
+      "actions": [
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "b8db5ae2eb61cb683cf25dcd9bc44abf7cee411b2c78bbe5747910a142ac95cf",
+      "name": "",
+      "occluded": true,
+      "point": [
+        1019.5,
+        -235.5
+      ],
+      "role": "AXStaticText",
+      "value": "4",
+      "visible": false
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "a27b2712dd5747f0dcf2dfc58580ca00ce78143e5e2d0da32d7d7be53ec74767",
+      "name": "Unlock L2 Security Center with macOS Touch ID or Passcode",
+      "occluded": true,
+      "point": [
+        1300.0,
+        -216.0
+      ],
+      "role": "AXButton",
+      "selected": false,
+      "value": "",
+      "visible": false
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu",
+        "AXScrollToVisible"
+      ],
+      "id": "4864798605663a32b4b44be571870b731834558212f92a18629e2d945c763e10",
+      "name": "Unlock L2 Security Center with Loopback Dev Fallback Ticket",
+      "occluded": true,
+      "point": [
+        1478.0,
+        -216.0
+      ],
+      "role": "AXButton",
+      "selected": false,
+      "value": "",
+      "visible": false
+    }
+  ],
+  "frame": "b2ed9a80-15ad-4e28-8355-a5017752c511",
+  "input_domain_fenced": false,
+  "input_reference_available": true,
+  "mapping": {
+    "crop": {
+      "height": 1760,
+      "width": 2800,
+      "x": 0,
+      "y": 0
+    },
+    "kind": "area_average_preview",
+    "normalization": "view only: 8-bit RGB, RGBA composited on white; downscale uses area-weighted RGB8 box average with half-up rounding; pixel-center affine; original PNG untouched",
+    "original_size": [
+      2800,
+      1760
+    ],
+    "original_to_desktop": [
+      0.5,
+      0.0,
+      0.0,
+      0.5,
+      200.0,
+      101.0
+    ],
+    "view_size": [
+      2048,
+      1287
+    ],
+    "view_to_original": [
+      1.3671875,
+      0.0,
+      0.0,
+      1.3675213675213675,
+      0.18359375,
+      0.18376068376068375
+    ]
+  },
+  "mutation_ready": true,
+  "native_complete": false,
+  "native_details": {
+    "pointer": "/adapter_status",
+    "result_ref": "5ed37b408cee4d219e80fb464e02ef17"
+  },
+  "observation_ref": "5ed37b408cee4d219e80fb464e02ef17",
+  "omitted_controls": 143,
+  "reference_max_age_ms": 120000,
+  "target": "mac-host:cd2106d2-e1c1-43fb-924b-51c4412ef294:ea1e2e75-c7f4-4dfb-98f8-e9ef5537f2fd",
+  "view_id": "7cc0be4d-d1f6-4dd5-8a1e-71a3cd448961",
+  "visual_available": true,
+  "visual_only": false,
+  "window": {
+    "pid": 86361,
+    "title": "Nexus [E2E VERIFICATION INSTANCE]",
+    "window": "cgwindow:3125"
+  }
+}

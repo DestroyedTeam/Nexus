@@ -1,0 +1,8 @@
+{
+  "schema_version": "uios.usage-log-receipt/v0.1",
+  "event_id": "utl_4a860dcc0451a255470a",
+  "recorded_at": "2026-12-04T11:44:33Z",
+  "event_type": "verification_outcome",
+  "stage": "verify",
+  "severity": "info"
+}
