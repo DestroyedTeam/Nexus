@@ -387,12 +387,22 @@ async fn serve_connection(
     });
 
     let mut read_buf = BytesMut::with_capacity(8192);
+    let mut attached_session_id: Option<nexus_types::SessionId> = None;
     let mut attached_forwarders: Vec<tokio::task::JoinHandle<()>> = Vec::new();
 
     loop {
         while let Some(frame) =
             WireFrame::try_decode(&mut read_buf).map_err(|e| NexusdError::Protocol(e.to_string()))?
         {
+            if frame.tag == FrameTag::PtyStream {
+                if effective_origin != CallerOrigin::Untrusted
+                    && let Some(sid) = attached_session_id.as_ref()
+                    && let Ok(actor) = sessions.get_actor(sid)
+                {
+                    let _ = actor.emit_pty_bytes(frame.channel_id, frame.payload).await;
+                }
+                continue;
+            }
             if frame.tag == FrameTag::ControlRpc {
                 let req: ClientRequest = match serde_json::from_slice(&frame.payload) {
                     Ok(r) => r,
@@ -467,6 +477,7 @@ async fn serve_connection(
                 if let Some((sid, cursor)) = attach_target
                     && let Ok(actor) = sessions.get_actor(&sid)
                 {
+                    attached_session_id = Some(sid.clone());
                     for prev in attached_forwarders.drain(..) {
                         prev.abort();
                     }
