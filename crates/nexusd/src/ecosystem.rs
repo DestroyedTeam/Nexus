@@ -2550,15 +2550,19 @@ impl NexusEcosystemHub {
                 match engine.read(&req) {
                     Ok(resp) => (fs_read_to_content(&resp), false),
                     Err(err) => {
-                        // Also allow reading safe non-secret artifacts/screenshots stored inside
-                        // this daemon's own `data_dir` (strictly blocking vault/DB/lock/secret files).
+                        // Also allow reading STRICTLY verified image media (`png|jpg|jpeg|webp|gif`)
+                        // stored inside this daemon's own `data_dir` (fail-closed allowlist: NEVER
+                        // return text or sensitive daemon files such as `key_anchor`, `vault.nxcfg`,
+                        // or `external_mcp_servers.json`, even if renamed with `.png`).
                         if let Some(data_dir) = self.vault.vault_path().parent()
                             && let Some(rel_path) =
                                 safe_daemon_data_rel_path(data_dir, &req.path)
                         {
                             let mut scoped_req = req.clone();
                             scoped_req.path = rel_path;
-                            if let Ok(resp) = FsReadEngine::new(data_dir).read(&scoped_req) {
+                            if let Ok(resp @ FsReadResponse::VerifiedMedia { .. }) =
+                                FsReadEngine::new(data_dir).read(&scoped_req)
+                            {
                                 return (fs_read_to_content(&resp), false);
                             }
                         }
@@ -3747,9 +3751,11 @@ fn run_grep(path: &str, pattern: &str) -> Result<Vec<String>, String> {
     }
 }
 
-/// Permits reading safe non-secret media/artifact files inside this daemon's own `data_dir`
-/// while strictly denying vault configs, SQLite databases, locks, keys, and secret files.
-/// Returns the canonical relative path inside `data_dir` (handling macOS `/var` -> `/private/var`).
+/// Fail-closed allowlist permitting ONLY verified image media extensions inside this daemon's
+/// own `data_dir` (`png | jpg | jpeg | webp | gif`). Never allows `key_anchor`, `vault.nxcfg`,
+/// `external_mcp_servers.json`, `plugin_overrides.json`, SQLite DBs, or any other non-image file.
+/// Callers MUST additionally require `FsReadResponse::VerifiedMedia` so even a renamed secret
+/// file with `.png` fails `verify_media_bytes`.
 fn safe_daemon_data_rel_path(data_dir: &Path, requested_path: &str) -> Option<String> {
     let canon_root = std::fs::canonicalize(data_dir).ok()?;
     let candidate = Path::new(requested_path);
@@ -3757,25 +3763,11 @@ fn safe_daemon_data_rel_path(data_dir: &Path, requested_path: &str) -> Option<St
     if !canon_target.starts_with(&canon_root) || !canon_target.is_file() {
         return None;
     }
-    let lower_name = canon_target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if lower_name.is_empty()
-        || lower_name.contains("vault")
-        || lower_name.ends_with(".nxcfg")
-        || lower_name.ends_with(".lock")
-        || lower_name.contains(".sqlite")
-        || lower_name.ends_with(".db")
-        || lower_name.ends_with(".wal")
-        || lower_name.ends_with(".shm")
-        || lower_name.ends_with(".key")
-        || lower_name.ends_with(".pem")
-        || lower_name.starts_with(".env")
-        || lower_name.contains("secret")
-        || lower_name.contains("credential")
-    {
+    let ext = canon_target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())?;
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
         return None;
     }
     let rel = canon_target.strip_prefix(&canon_root).ok()?;
@@ -3994,5 +3986,74 @@ mod persistence_tests {
             }
             other => panic!("expected Image part, got {other:?}"),
         }
+    }
+
+    /// P0 Security Regression: `fs_read` fallback inside `data_dir` MUST use a fail-closed
+    /// verified-image-only allowlist — denying `key_anchor`, `external_mcp_servers.json`,
+    /// `plugin_overrides.json`, and renamed secret files (`fake.png`), while allowing a real PNG.
+    #[test]
+    fn fs_read_data_dir_fallback_denies_sensitive_files_and_only_allows_verified_images() {
+        let data = TempDir::new().unwrap();
+        let key_anchor = data.path().join("key_anchor");
+        let mcp_json = data.path().join("external_mcp_servers.json");
+        let plugin_json = data.path().join("plugin_overrides.json");
+        let renamed_secret = data.path().join("fake_key.png");
+        let valid_png = data.path().join("capture.png");
+
+        std::fs::write(&key_anchor, b"SUPER_SECRET_KEY_ANCHOR_BYTES").unwrap();
+        std::fs::write(&mcp_json, br#"{"headers":{"Authorization":"Bearer tok"}}"#).unwrap();
+        std::fs::write(&plugin_json, br#"{"demo":true}"#).unwrap();
+        std::fs::write(&renamed_secret, b"NOT_A_REAL_PNG_SECRET").unwrap();
+        let png: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0xDA, 0x63, 0xFC, 0xCF, 0xC0, 0x50, 0x0F, 0x00, 0x04, 0x85, 0x01, 0x80, 0x84, 0xA9,
+            0x8C, 0x21, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        std::fs::write(&valid_png, png).unwrap();
+
+        assert!(
+            safe_daemon_data_rel_path(data.path(), &key_anchor.to_string_lossy()).is_none(),
+            "key_anchor MUST be rejected by allowlist"
+        );
+        assert!(
+            safe_daemon_data_rel_path(data.path(), &mcp_json.to_string_lossy()).is_none(),
+            "external_mcp_servers.json MUST be rejected by allowlist"
+        );
+        assert!(
+            safe_daemon_data_rel_path(data.path(), &plugin_json.to_string_lossy()).is_none(),
+            "plugin_overrides.json MUST be rejected by allowlist"
+        );
+
+        // Even if a secret file is renamed `.png`, `FsReadEngine::read` rejects it via `verify_media_bytes`!
+        let fake_rel = safe_daemon_data_rel_path(data.path(), &renamed_secret.to_string_lossy())
+            .expect("extension passes first filter");
+        let fake_res = FsReadEngine::new(data.path()).read(&FsReadRequest {
+            path: fake_rel,
+            start_line: None,
+            end_line: None,
+            include_hashlines: true,
+            max_inline_bytes: Some(16_384),
+        });
+        assert!(
+            !matches!(fake_res, Ok(FsReadResponse::VerifiedMedia { .. })),
+            "renamed non-PNG secret file MUST NEVER succeed as VerifiedMedia: {fake_res:?}"
+        );
+
+        // Genuine verified PNG inside data_dir succeeds as VerifiedMedia.
+        let valid_rel = safe_daemon_data_rel_path(data.path(), &valid_png.to_string_lossy())
+            .expect("valid PNG passes allowlist");
+        let valid_res = FsReadEngine::new(data.path()).read(&FsReadRequest {
+            path: valid_rel,
+            start_line: None,
+            end_line: None,
+            include_hashlines: true,
+            max_inline_bytes: Some(16_384),
+        });
+        assert!(
+            matches!(valid_res, Ok(FsReadResponse::VerifiedMedia { .. })),
+            "genuine PNG in data_dir must succeed as VerifiedMedia: {valid_res:?}"
+        );
     }
 }
