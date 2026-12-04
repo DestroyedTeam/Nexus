@@ -66,6 +66,21 @@ struct HookScript {
     cwd: PathBuf,
 }
 
+/// The canonical lifecycle + tool hook events a plugin `hooks.json` may declare (Claude Code
+/// plugin contract: 10 events). Lifecycle events are fired by V3-A via `run_lifecycle_hook`.
+const HOOK_EVENTS: [&str; 10] = [
+    "PreToolUse",
+    "PostToolUse",
+    "UserPromptSubmit",
+    "Stop",
+    "SubagentStop",
+    "PreCompact",
+    "SessionStart",
+    "SessionEnd",
+    "Notification",
+    "PermissionRequest",
+];
+
 /// Tier-0 kernel tools always offered to the session model next to the lazy MCP catalog.
 pub(crate) fn tier0_kernel_tool_specs() -> Vec<CanonicalToolSpec> {
     vec![
@@ -580,7 +595,7 @@ impl NexusEcosystemHub {
             let Some(map) = v.get("hooks") else {
                 continue;
             };
-            for event in ["PreToolUse", "PostToolUse"] {
+            for event in HOOK_EVENTS {
                 let Some(arr) = map.get(event).and_then(Value::as_array) else {
                     continue;
                 };
@@ -684,6 +699,52 @@ impl NexusEcosystemHub {
             }
             let _ = child.wait().await;
         }
+    }
+
+    /// Runs matching lifecycle hooks for `event` (`UserPromptSubmit`, `PreCompact`, `Stop`, …).
+    /// Each hook receives the JSON payload on stdin. A non-zero exit is a deny (its stderr is
+    /// surfaced as the reason); this lets V3-A's `run_lifecycle_hook` seam gate lifecycle steps.
+    #[allow(dead_code)]
+    pub(crate) async fn run_lifecycle_hooks(
+        &self,
+        workspace_root: &Path,
+        event: &str,
+        payload: Value,
+    ) -> Result<(), String> {
+        let hooks = self.load_hook_scripts();
+        let payload_json = payload.to_string();
+        for hook in hooks.into_iter().filter(|h| h.event == event) {
+            let cwd = if workspace_root.as_os_str().is_empty() {
+                hook.cwd.clone()
+            } else {
+                workspace_root.to_path_buf()
+            };
+            let mut child = tokio::process::Command::new("sh")
+                .arg("-c")
+                .arg(&hook.command)
+                .current_dir(&cwd)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("{event} hook failed to spawn: {e}"))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                use tokio::io::AsyncWriteExt;
+                let _ = stdin.write_all(payload_json.as_bytes()).await;
+                let _ = stdin.flush().await;
+                drop(stdin);
+            }
+            let output = child.wait_with_output().await.map_err(|e| e.to_string())?;
+            if !output.status.success() {
+                let msg = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                return Err(if msg.is_empty() {
+                    format!("{event} hook '{}' exited non-zero", hook.matcher)
+                } else {
+                    msg
+                });
+            }
+        }
+        Ok(())
     }
 
     async fn execute_tool_inner(

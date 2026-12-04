@@ -294,12 +294,6 @@ impl NexusDaemon {
         self.shutdown_tx.clone()
     }
 
-    /// Releases the single-instance `flock` early so a test/hot-restart can `boot` a fresh daemon
-    /// against the same data dir before the old `NexusDaemon` value is dropped.
-    pub fn release_instance_lock(&mut self) {
-        self.lock.take();
-    }
-
     /// Exports live `nexusd-ui.sock` & `nexusd-agent.sock` listener FDs via `SCM_RIGHTS`
     /// and releases `SingleInstanceLock` so a hot-upgraded `nexusd` adopts them seamlessly!
     pub fn handoff_for_hot_upgrade(mut self, control_sock_fd: i32) -> Result<(), NexusdError> {

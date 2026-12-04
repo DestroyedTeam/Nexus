@@ -87,6 +87,25 @@ fn load_plugin_overrides(vault: &NexusVault) -> BTreeMap<String, bool> {
     }
 }
 
+/// Atomically writes `bytes` to `path` via a same-directory temp file + rename: a concurrent reader
+/// never observes a torn/partial file, and the write survives daemon restarts.
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp = dir.join(format!(".{file_name}.{}.tmp", Ulid::new()));
+    std::fs::write(&tmp, bytes)?;
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
 /// Parsed YAML-ish frontmatter + body of a `SKILL.md` file.
 struct ParsedSkillFrontmatter {
     name: String,
@@ -824,6 +843,7 @@ pub(crate) struct ActiveSkill {
     pub name: String,
     pub instructions_markdown: String,
     pub allowed_tools: Vec<String>,
+    pub arguments: Option<String>,
 }
 
 /// Unified ecosystem runtime owned by `NexusDaemon`.
@@ -982,7 +1002,7 @@ impl NexusEcosystemHub {
         };
         let overrides = self.plugin_overrides.read();
         if let Ok(s) = serde_json::to_string_pretty(&*overrides) {
-            let _ = std::fs::write(path, s);
+            let _ = atomic_write(&path, s.as_bytes());
         }
     }
 
@@ -1362,7 +1382,7 @@ impl NexusEcosystemHub {
                         message: "invoke_skill requires a verified human surface".to_string(),
                     });
                 }
-                let _ = (command_id, arguments);
+                let _ = command_id;
                 let skills = discover_skills(self.storage.as_ref());
                 let Some(skill) = skills
                     .into_iter()
@@ -1385,6 +1405,7 @@ impl NexusEcosystemHub {
                         name: skill.name.clone(),
                         instructions_markdown,
                         allowed_tools: allowed_tools.clone(),
+                        arguments: arguments.clone(),
                     },
                 );
                 Some(ServerResponse::SkillInvoked {
@@ -1687,9 +1708,9 @@ impl NexusEcosystemHub {
                     None,
                 )
                 .await;
-            if !skill.instructions_markdown.trim().is_empty() {
-                prompt.push_str("\n\n[Active Skill Instructions]\n");
-                prompt.push_str(&skill.instructions_markdown);
+            if let Some(block) = self.active_skill_prompt_for_session(&session_id) {
+                prompt.push_str("\n\n");
+                prompt.push_str(&block);
             }
         }
 
@@ -3107,6 +3128,18 @@ impl NexusEcosystemHub {
                 tools.push(spec);
             }
         }
+        // Filter to the active skill's `allowed_tools` when non-empty (same bare/qualified matching
+        // as the execute-time gate in `kernel/tools.rs`).
+        if let Some(allowed) = self
+            .active_skill_for_session(session_id)
+            .map(|s| s.allowed_tools)
+            .filter(|v| !v.is_empty())
+        {
+            tools.retain(|t| {
+                let bare = t.name.rsplit("__").next().unwrap_or(&t.name);
+                allowed.iter().any(|a| a == bare || a == &t.name)
+            });
+        }
         tools
     }
 
@@ -3123,9 +3156,23 @@ impl NexusEcosystemHub {
     }
 
     /// Seam for V3-B active Skill instructions -> V3-A turn system prompt injection.
-    #[allow(dead_code)]
-    pub(crate) fn active_skill_prompt_for_session(&self, _session_id: &SessionId) -> Option<String> {
-        None
+    pub(crate) fn active_skill_prompt_for_session(&self, session_id: &SessionId) -> Option<String> {
+        let skill = self.active_skill_for_session(session_id)?;
+        if skill.instructions_markdown.trim().is_empty() {
+            return None;
+        }
+        let mut block = String::from("[Active Skill]\n");
+        block.push_str(&format!("Name: {}\n", skill.name));
+        if let Some(args) = skill
+            .arguments
+            .as_deref()
+            .filter(|a| !a.trim().is_empty())
+        {
+            block.push_str(&format!("Arguments: {args}\n"));
+        }
+        block.push_str("Instructions:\n");
+        block.push_str(&skill.instructions_markdown);
+        Some(block)
     }
 
     /// Seam for V3-A lifecycle events (`UserPromptSubmit`, `PreCompact`, `Stop`) -> V3-B `HookEngine`.
@@ -3133,11 +3180,11 @@ impl NexusEcosystemHub {
     pub(crate) async fn run_lifecycle_hook(
         &self,
         _session_id: &SessionId,
-        _workspace_root: &Path,
-        _event: &str,
-        _payload: Value,
+        workspace_root: &Path,
+        event: &str,
+        payload: Value,
     ) -> Result<(), String> {
-        Ok(())
+        self.run_lifecycle_hooks(workspace_root, event, payload).await
     }
 
     /// Seam for V3-B multimodal tool outputs (`fs_read` PNG / `computer.capture_visual`) -> V3-A `turn.rs`.
@@ -3371,5 +3418,57 @@ fn mcp_error_to_response(err: McpError) -> ServerResponse {
             code: other.code().to_string(),
             message: other.to_string(),
         },
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+    use crate::DaemonConfig;
+    use crate::NexusDaemon;
+    use nexus_vault::InMemoryKeyProvider;
+    use tempfile::TempDir;
+
+    async fn boot_daemon(
+        data: &TempDir,
+        sock: &TempDir,
+        keys: Arc<InMemoryKeyProvider>,
+    ) -> NexusDaemon {
+        NexusDaemon::boot(
+            DaemonConfig::new(data.path(), sock.path()),
+            keys,
+            None,
+        )
+        .await
+        .expect("boot daemon")
+    }
+
+    /// Proves `plugin_overrides.json` (TogglePlugin) survives a full daemon reboot: daemon_v1 is
+    /// explicitly dropped (releasing its `SingleInstanceLock` flock) before daemon_v2 boots against
+    /// the same `data_dir` (and same vault key provider), so this exercises the real durable-write
+    /// path without relying on the shared `V3Harness::reboot()` helper (whose Rust RHS-before-drop
+    /// ordering is fixed on `main`).
+    #[tokio::test]
+    async fn plugin_overrides_survive_daemon_reboot() {
+        let data = TempDir::new().unwrap();
+        let sock = TempDir::new_in("/tmp").unwrap();
+        let keys: Arc<InMemoryKeyProvider> = Arc::new(InMemoryKeyProvider::new());
+
+        {
+            let daemon = boot_daemon(&data, &sock, keys.clone()).await;
+            let eco = daemon.ecosystem();
+            eco.plugin_overrides
+                .write()
+                .insert("claude-plugin/git-worktree-pr".to_string(), false);
+            eco.persist_plugin_overrides();
+        } // daemon_v1 fully dropped here -> flock released.
+
+        let daemon2 = boot_daemon(&data, &sock, keys.clone()).await;
+        let overrides = daemon2.ecosystem().plugin_overrides.read();
+        assert_eq!(
+            overrides.get("claude-plugin/git-worktree-pr"),
+            Some(&false),
+            "TogglePlugin disabled state must survive a daemon restart"
+        );
     }
 }
