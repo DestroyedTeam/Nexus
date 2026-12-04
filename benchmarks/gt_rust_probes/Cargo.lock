@@ -2152,6 +2152,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-rag"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "async-trait",
+ "blake3",
+ "nexus-types",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "ulid",
+ "url",
+]
+
+[[package]]
 name = "nexus-session"
 version = "0.1.0-alpha.0"
 dependencies = [
@@ -2275,6 +2294,7 @@ dependencies = [
  "nexus-protocol",
  "nexus-providers",
  "nexus-pty-shim",
+ "nexus-rag",
  "nexus-session",
  "nexus-storage",
  "nexus-tools",
@@ -2283,6 +2303,7 @@ dependencies = [
  "parking_lot",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -2639,6 +2660,7 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-native-tls",
@@ -2843,6 +2865,18 @@ version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3"
 dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "serde_urlencoded"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3491c14715ca2294c4d6a88f15e84739788c1d030eed8c110436aafdaa2f3fd"
+dependencies = [
+ "form_urlencoded",
+ "itoa",
+ "ryu",
  "serde",
 ]
 

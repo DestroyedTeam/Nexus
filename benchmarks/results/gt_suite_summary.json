@@ -1,6 +1,6 @@
 {
   "schema": "nexus.t5.gt_suite_summary.v1",
-  "generated_at_epoch_ms": 1796394435927,
+  "generated_at_epoch_ms": 1796401884160,
   "environment": {
     "macos_product_version": "27.3",
     "macos_build_version": "26C5056a",
@@ -14,7 +14,7 @@
     "bun": "1.2.21",
     "python": "Python 3.12.4",
     "git_branch": "main",
-    "git_head_base": "73aa48e",
+    "git_head_base": "4735167",
     "rwi_agent_process_detected": true,
     "rwi_agent_ps_summary": "66904 /Users/vincentadamnemessis/Library/Application Support/RealWorldInteraction/agent-mac-v1/RWI Agent.app/Contents/MacOS/rwi-agent --config /Users/vincentadamnemessis/Library/Application Support/RealWorldInteraction/agent-mac-v1/rwi-agent.json"
   },
@@ -28,10 +28,10 @@
       "weight": 18,
       "passed": true,
       "key_metrics": {
-        "nexus_cli_cold_start_p50_ms": 3.153,
-        "autospawn_handshake_p50_ms": 38.939,
-        "warm_uds_rtt_p50_ms": 4.633,
-        "full_suite_size_mib": 36.08,
+        "nexus_cli_cold_start_p50_ms": 3.011,
+        "autospawn_handshake_p50_ms": 39.665,
+        "warm_uds_rtt_p50_ms": 4.627,
+        "full_suite_size_mib": 36.21,
         "initial_50k_prompt_tokens": 3389,
         "kv_cache_prefix_zero_drift": true,
         "invariant_retention_pct": 100.0
@@ -43,8 +43,8 @@
       "weight": 12,
       "passed": true,
       "key_metrics": {
-        "happy_8file_p50_ms": 42.132292,
-        "rollback_8file_p50_ms": 66.310125,
+        "happy_8file_p50_ms": 55.663791999999994,
+        "rollback_8file_p50_ms": 83.06575,
         "dirty_workspace_rate_pct": 0.0,
         "reread_retry_pass_rate_pct": 100.0
       }
@@ -67,9 +67,9 @@
       "weight": 16,
       "passed": true,
       "key_metrics": {
-        "daemon_idle_rss_mib": 9.48,
-        "full_daemon_crash_recovery_p50_ms": 175.667166,
-        "kernel_checkpoint_restore_p50_ms": 0.179,
+        "daemon_idle_rss_mib": 9.58,
+        "full_daemon_crash_recovery_p50_ms": 236.78591600000001,
+        "kernel_checkpoint_restore_p50_ms": 0.153,
         "duplicate_external_side_effects": 0
       }
     },
@@ -81,8 +81,8 @@
       "key_metrics": {
         "transport_mode": "live_uds",
         "window_title": "Nexus [E2E VERIFICATION INSTANCE]",
-        "cli_to_desktop_stream_e2e_ms": 474.7,
-        "nexus_desktop_live_rss_mib": 105.8,
+        "cli_to_desktop_stream_e2e_ms": 466.27,
+        "nexus_desktop_live_rss_mib": 93.67,
         "concurrent_cas_single_winner_rate": "5/5 (100%)"
       }
     },
@@ -94,7 +94,7 @@
       "key_metrics": {
         "security_assertions_passed": "14/14",
         "interception_rate_pct": 100.0,
-        "l0_instant_rollback_p50_ms": 15.96125,
+        "l0_instant_rollback_p50_ms": 15.297792,
         "persisted_hmac_audit_rows": 15
       }
     },
@@ -104,7 +104,7 @@
       "weight": 6,
       "passed": true,
       "key_metrics": {
-        "o_stat_decay_latency_ms": 54.324,
+        "o_stat_decay_latency_ms": 58.97,
         "quarantine_rate_pct": 100.0,
         "max_proactive_tokens": 1118,
         "false_positive_trap_caught": true
@@ -120,8 +120,8 @@
         "rwi_live_tools": 53,
         "gui_routing_accuracy_pct": 100.0,
         "l2_self_tamper_block_rate_pct": 100.0,
-        "uds_emergency_stop_p50_ms": 0.020375,
-        "cli_emergency_stop_p50_ms": 2.640875
+        "uds_emergency_stop_p50_ms": 0.018792,
+        "cli_emergency_stop_p50_ms": 2.7522919999999997
       }
     }
   ],

@@ -16,22 +16,22 @@
   },
   "lazy_tool_assembler_50k": {
     "bm25_search_latency_us": {
-      "max": 4390.791,
-      "mean": 1477.583,
-      "min": 20.0,
+      "max": 3554.958,
+      "mean": 1199.472,
+      "min": 18.625,
       "n": 3,
-      "p50": 21.959,
-      "p95": 4390.791,
+      "p50": 24.834,
+      "p95": 3554.958,
       "samples": [
-        20.0,
-        21.959,
-        4390.791
+        18.625,
+        24.834,
+        3554.958
       ]
     },
-    "builtin_first_party_tools": 38,
+    "builtin_first_party_tools": 44,
     "catalog_indexed_tools": 50000,
     "hard_ceiling_tokens": 3800,
-    "index_50k_tools_ms": 159.22,
+    "index_50k_tools_ms": 154.96,
     "initial_active_prompt_tokens": 3389,
     "kv_cache_prefix_zero_drift": {
       "compaction_report": {
@@ -73,16 +73,16 @@
       "turn4_prefix_16_blake3": "482e7647ce5850f6d1ca4391de5868a4e110494e6b3025e06831f00dc7723a2b",
       "verified": true
     },
-    "naive_eager_50k_tokens": 5230810,
-    "naive_eager_builtin_plus_rwi_tokens": 12563,
-    "rss_after_bytes": 243335168,
-    "rss_before_bytes": 5062656,
-    "rss_delta_mib": 227.23,
+    "naive_eager_50k_tokens": 5230764,
+    "naive_eager_builtin_plus_rwi_tokens": 13143,
+    "rss_after_bytes": 245055488,
+    "rss_before_bytes": 5128192,
+    "rss_delta_mib": 228.81,
     "tier0_pinned_count": 5,
     "tier0_tokens": 2453,
     "tier1_directory_tokens": 936,
     "token_reduction_vs_50k_eager_pct": 99.94,
-    "token_reduction_vs_builtin_rwi_eager_pct": 73.02,
+    "token_reduction_vs_builtin_rwi_eager_pct": 74.21,
     "within_3800_budget": true
   },
   "test_id": "GT-01"
