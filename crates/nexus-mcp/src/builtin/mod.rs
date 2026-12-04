@@ -1,5 +1,6 @@
 //! Built-in first-party in-process MCP servers (`nexus-config`, `nexus-memory`, `nexus-session`,
-//! `nexus-git-pr`, `nexus-artifacts`, `nexus-marketplace`, `nexus-ui-auto`, `nexus-computer-use`).
+//! `nexus-git-pr`, `nexus-artifacts`, `nexus-marketplace`, `nexus-ui-auto`, `nexus-computer-use`,
+//! `nexus-web`, `nexus-rag`).
 
 pub mod artifacts;
 pub mod computer_use;
@@ -7,11 +8,13 @@ pub mod config;
 pub mod git_pr;
 pub mod marketplace;
 pub mod memory;
+pub mod rag;
 pub mod session;
 pub mod ui_auto;
+pub mod web;
 
 pub use artifacts::{
-    ArtifactKind, ArtifactRecord, ArtifactsMcpBackend, ControlledPreviewTab,
+    ArtifactKind, ArtifactRecord, ArtifactStore, ArtifactsMcpBackend, ControlledPreviewTab,
     InMemoryArtifactsBackend, NexusArtifactsServer, validate_self_contained_html_card,
 };
 pub use computer_use::{
@@ -37,6 +40,7 @@ pub use memory::{
     InMemoryMemoryBackend, MemoryMcpBackend, MemoryProposalInput, MemoryProposalResult,
     MemoryRecallResult, MemoryTier, NexusMemoryServer, TieredMemoryEntry, scan_memory_poisoning,
 };
+pub use rag::{InMemoryRagBackend, NexusRagServer, RagMcpBackend};
 pub use session::{
     InMemorySessionBackend, MAX_CONTEXT_SLICE_TOKENS, MAX_INLINE_RESULT_TOKENS,
     MAX_SUBAGENT_DEPTH, NexusSessionServer, SessionHandoffRecord, SessionMailboxMessage,
@@ -46,14 +50,18 @@ pub use ui_auto::{
     InMemoryUiAutoBackend, NexusUiAutoServer, TriAlignmentReport, UiActionCommand, UiActionReceipt,
     UiAutoMcpBackend, WorkbenchUiState,
 };
+pub use web::{
+    DEFAULT_FETCH_MAX_BYTES, HttpWebBackend, NexusWebServer, WebMcpBackend, html_to_markdown,
+    validate_fetch_url,
+};
 
 use nexus_types::BenchmarkMetrics;
 use parking_lot::Mutex;
 use std::sync::Arc;
 
 /// Pluggable backend bundle allowing `nexusd` (`T1`) to wire SQLite, Vault, Git, RWI Computer Use,
-/// and UI state into all 8 first-party in-process MCP servers at M2 while defaulting to standalone
-/// in-memory implementations for deterministic tests.
+/// web search/fetch, hybrid RAG, and UI state into all 10 first-party in-process MCP servers at M2
+/// while defaulting to standalone in-memory implementations for deterministic tests.
 #[derive(Clone)]
 pub struct BuiltinBackends {
     pub secret_vault: Arc<dyn SecretVaultSink>,
@@ -64,6 +72,8 @@ pub struct BuiltinBackends {
     pub marketplace: Arc<dyn MarketplaceMcpBackend>,
     pub ui_auto: Arc<dyn UiAutoMcpBackend>,
     pub computer_use: Arc<dyn ComputerUseMcpBackend>,
+    pub web: Arc<dyn WebMcpBackend>,
+    pub rag: Arc<dyn RagMcpBackend>,
     pub metrics: Arc<Mutex<BenchmarkMetrics>>,
 }
 
@@ -79,6 +89,8 @@ impl Default for BuiltinBackends {
             marketplace: Arc::new(InMemoryMarketplaceBackend::with_seed_catalog()),
             ui_auto: Arc::new(InMemoryUiAutoBackend::new_locked()),
             computer_use: Arc::new(InMemoryComputerUseBackend::new(metrics.clone())),
+            web: Arc::new(HttpWebBackend::new()),
+            rag: Arc::new(InMemoryRagBackend::new()),
             metrics,
         }
     }
@@ -122,6 +134,16 @@ impl BuiltinBackends {
 
     pub fn with_computer_use(mut self, computer_use: Arc<dyn ComputerUseMcpBackend>) -> Self {
         self.computer_use = computer_use;
+        self
+    }
+
+    pub fn with_web(mut self, web: Arc<dyn WebMcpBackend>) -> Self {
+        self.web = web;
+        self
+    }
+
+    pub fn with_rag(mut self, rag: Arc<dyn RagMcpBackend>) -> Self {
+        self.rag = rag;
         self
     }
 }

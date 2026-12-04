@@ -1,14 +1,14 @@
 //! Zero-IPC in-process first-party MCP router (`InProcessMcpRouter`).
 //!
-//! Dispatches tool calls across all 7 built-in `nexus-*` MCP servers directly in-process
+//! Dispatches tool calls across all 10 built-in `nexus-*` MCP servers directly in-process
 //! without socket framing or serialization round-trips on the hot path, while exposing
 //! clean backend traits for `nexusd` (`T1`) M2 SQLite/Vault/Session wiring.
 
 use crate::builtin::{
     ArtifactsMcpBackend, BuiltinBackends, GitPrMcpBackend, MarketplaceMcpBackend, MemoryMcpBackend,
     NexusArtifactsServer, NexusComputerUseServer, NexusConfigServer, NexusGitPrServer,
-    NexusMarketplaceServer, NexusMemoryServer, NexusSessionServer, NexusUiAutoServer,
-    SecretVaultSink, SessionMcpBackend, UiAutoMcpBackend,
+    NexusMarketplaceServer, NexusMemoryServer, NexusRagServer, NexusSessionServer, NexusUiAutoServer,
+    NexusWebServer, SecretVaultSink, SessionMcpBackend, UiAutoMcpBackend,
 };
 use crate::error::McpError;
 use async_trait::async_trait;
@@ -98,7 +98,7 @@ impl McpToolDescriptor {
     }
 }
 
-/// Trait implemented by all 7 first-party in-process MCP servers.
+/// Trait implemented by all 10 first-party in-process MCP servers.
 #[async_trait]
 pub trait InProcessMcpServer: Send + Sync {
     fn server_id(&self) -> &str;
@@ -112,7 +112,7 @@ pub trait InProcessMcpServer: Send + Sync {
     ) -> Result<serde_json::Value, McpError>;
 }
 
-/// Zero-IPC in-process router owning the 7 built-in MCP servers (plus any additional
+/// Zero-IPC in-process router owning the 10 built-in MCP servers (plus any additional
 /// custom in-process servers) in deterministic registration order.
 #[derive(Clone)]
 pub struct InProcessMcpRouter {
@@ -136,17 +136,17 @@ impl InProcessMcpRouter {
         }
     }
 
-    /// Constructs a router with all 7 built-in first-party MCP servers backed by working
+    /// Constructs a router with all 10 built-in first-party MCP servers backed by working
     /// standalone in-memory reference backends.
     pub fn with_default_builtins() -> Self {
         Self::with_backends(BuiltinBackends::default())
     }
 
-    /// Constructs a router with caller-supplied `nexusd` (`T1`) M2 backends (all 8 first-party pillars).
+    /// Constructs a router with caller-supplied `nexusd` (`T1`) M2 backends (all 10 first-party pillars).
     pub fn with_backends(backends: BuiltinBackends) -> Self {
         let metrics = backends.metrics.clone();
         let mut router = Self {
-            registration_order: Vec::with_capacity(8),
+            registration_order: Vec::with_capacity(10),
             servers: BTreeMap::new(),
             metrics: metrics.clone(),
         };
@@ -162,6 +162,8 @@ impl InProcessMcpRouter {
         router.register(Arc::new(NexusMarketplaceServer::new(backends.marketplace)));
         router.register(Arc::new(NexusUiAutoServer::new(backends.ui_auto)));
         router.register(Arc::new(NexusComputerUseServer::new(backends.computer_use)));
+        router.register(Arc::new(NexusWebServer::new(backends.web)));
+        router.register(Arc::new(NexusRagServer::new(backends.rag)));
         router
     }
 

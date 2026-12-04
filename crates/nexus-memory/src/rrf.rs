@@ -7,6 +7,7 @@ use crate::glob::path_matches_glob;
 use nexus_types::{MemoryId, MemoryRecord};
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Dimensionality of local signed feature-hashed embeddings.
 pub const EMBED_DIM: usize = 256;
@@ -155,6 +156,39 @@ pub fn cosine_similarity(a: &[f32; EMBED_DIM], b: &[f32; EMBED_DIM]) -> f32 {
     (dot / (norm_a.sqrt() * norm_b.sqrt())).clamp(-1.0, 1.0)
 }
 
+/// Compute cosine similarity between two arbitrary-length float slices in `[-1.0, 1.0]`.
+/// Returns `0.0` on length mismatch or near-zero norm.
+pub fn cosine_similarity_slices(a: &[f32], b: &[f32]) -> f32 {
+    if a.is_empty() || a.len() != b.len() {
+        return 0.0;
+    }
+    let mut dot = 0.0_f32;
+    let mut norm_a = 0.0_f32;
+    let mut norm_b = 0.0_f32;
+    for i in 0..a.len() {
+        dot += a[i] * b[i];
+        norm_a += a[i] * a[i];
+        norm_b += b[i] * b[i];
+    }
+    if norm_a <= 1e-12 || norm_b <= 1e-12 {
+        return 0.0;
+    }
+    (dot / (norm_a.sqrt() * norm_b.sqrt())).clamp(-1.0, 1.0)
+}
+
+/// Batch embedding closure signature: maps input texts to L2-normalized vectors, one row per input.
+pub type EmbedBatchFn = Arc<dyn Fn(&[String]) -> Vec<Vec<f32>> + Send + Sync>;
+
+/// Optional neural embedding hook so `MemoryEngine` can use real vectors supplied by `nexus-rag`.
+/// When `None`, `rank_candidates_rrf` falls back to the deterministic 256-dim local hash embedding.
+#[derive(Clone)]
+pub struct NeuralEmbeddingProvider {
+    pub provider_name: String,
+    pub dimensions: usize,
+    /// Maps a batch of input texts to L2-normalized vectors (one row per input, order preserved).
+    pub embed_batch: EmbedBatchFn,
+}
+
 /// Compute standard Reciprocal Rank Fusion score `sum(1.0 / (60.0 + rank_i))`
 /// over 1-based ranks (`rank >= 1`). Ranks of `0` are ignored.
 pub fn rrf_score(ranks: &[usize]) -> f64 {
@@ -191,12 +225,14 @@ fn memory_embedding_text(record: &MemoryRecord) -> String {
 /// Rank active candidate memories by fusing:
 /// 1. Path-glob exact hit rank (`PATH_GLOB_BOOST / (60.0 + rank)`),
 /// 2. SQLite FTS5 BM25 rank (`1.0 / (60.0 + rank)`),
-/// 3. 256-dim local hashed vector cosine similarity rank (`1.0 / (60.0 + rank)`).
-pub fn rank_candidates_rrf(
+/// 3. Vector cosine similarity rank (`1.0 / (60.0 + rank)`) — real neural vectors when a
+///    `NeuralEmbeddingProvider` is supplied, otherwise the 256-dim local hashed vector.
+pub fn rank_candidates_rrf_with_provider(
     candidates: &[MemoryRecord],
     bm25_hits: &[(MemoryId, f64)],
     query: &str,
     active_paths: &[String],
+    provider: Option<&NeuralEmbeddingProvider>,
 ) -> Vec<RankedMemory> {
     if candidates.is_empty() {
         return Vec::new();
@@ -279,7 +315,7 @@ pub fn rank_candidates_rrf(
         bm25_ranks.insert(*id, pos + 1);
     }
 
-    // 3. Local 256-dim feature-hashed vector similarity ranks
+    // 3. Vector similarity ranks (real neural vectors when supplied, else 256-dim local hash)
     let combined_query = if active_paths.is_empty() {
         query.trim().to_owned()
     } else if query.trim().is_empty() {
@@ -292,12 +328,38 @@ pub fn rank_candidates_rrf(
     let mut vec_ranks: HashMap<&MemoryId, usize> = HashMap::new();
 
     if !combined_query.is_empty() {
-        let q_vec = embed_text_256(&combined_query);
-        let mut positive_sims: Vec<(usize, f32)> = Vec::new();
+        let query_vec: Vec<f32>;
+        let doc_vecs: Vec<Vec<f32>>;
 
-        for (idx, mem) in candidates.iter().enumerate() {
-            let doc_vec = embed_text_256(&memory_embedding_text(mem));
-            let sim = cosine_similarity(&q_vec, &doc_vec);
+        if let Some(p) = provider {
+            let mut texts: Vec<String> = Vec::with_capacity(1 + candidates.len());
+            texts.push(combined_query.clone());
+            for mem in candidates.iter() {
+                texts.push(memory_embedding_text(mem));
+            }
+            let vecs = (p.embed_batch)(&texts);
+            if vecs.len() == texts.len() {
+                query_vec = vecs[0].clone();
+                doc_vecs = vecs[1..].to_vec();
+            } else {
+                // Malformed provider output: fall back to the deterministic local hash embedding.
+                query_vec = embed_text_256(&combined_query).to_vec();
+                doc_vecs = candidates
+                    .iter()
+                    .map(|m| embed_text_256(&memory_embedding_text(m)).to_vec())
+                    .collect();
+            }
+        } else {
+            query_vec = embed_text_256(&combined_query).to_vec();
+            doc_vecs = candidates
+                .iter()
+                .map(|m| embed_text_256(&memory_embedding_text(m)).to_vec())
+                .collect();
+        }
+
+        let mut positive_sims: Vec<(usize, f32)> = Vec::new();
+        for (idx, _mem) in candidates.iter().enumerate() {
+            let sim = cosine_similarity_slices(&query_vec, &doc_vecs[idx]);
             cosine_by_idx[idx] = sim;
             if sim > 0.0 {
                 positive_sims.push((idx, sim));
@@ -374,4 +436,15 @@ pub fn rank_candidates_rrf(
     });
 
     ranked
+}
+
+/// Backward-compatible wrapper using the deterministic 256-dim local hash embedding (no neural
+/// provider). New callers wanting real neural vectors should use `rank_candidates_rrf_with_provider`.
+pub fn rank_candidates_rrf(
+    candidates: &[MemoryRecord],
+    bm25_hits: &[(MemoryId, f64)],
+    query: &str,
+    active_paths: &[String],
+) -> Vec<RankedMemory> {
+    rank_candidates_rrf_with_provider(candidates, bm25_hits, query, active_paths, None)
 }

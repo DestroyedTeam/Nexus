@@ -9,13 +9,14 @@
 //! 6. Official MCP Registry `server.json`
 
 use crate::error::McpError;
+use nexus_types::PluginStatusSummary;
 use regex::Regex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// All 10 canonical lifecycle hook events supported across `.nexus-plugin`, `.claude-plugin`,
@@ -699,4 +700,178 @@ impl HookEngine {
             executed_hook_ids,
         })
     }
+}
+
+// ============================================================================
+// Local Ecosystem Filesystem Discovery Scanner
+// ============================================================================
+
+/// A discovered local plugin/skill entry with enable/disable state tracking.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalEcosystemEntry {
+    pub id: String,
+    pub format: String,
+    pub description: String,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    pub hooks_count: u8,
+    pub enabled: bool,
+    pub source_path: String,
+}
+
+impl LocalEcosystemEntry {
+    /// Project this entry onto the frozen `nexus_types::PluginStatusSummary` wire shape.
+    pub fn to_status_summary(&self) -> PluginStatusSummary {
+        PluginStatusSummary {
+            id: self.id.clone(),
+            format: self.format.clone(),
+            installed: true,
+            hooks_count: self.hooks_count,
+            description: self.description.clone(),
+        }
+    }
+}
+
+/// Discovers the local plugin/skill ecosystem across all harness homes and the active workspace:
+/// `~/.claude/skills/*/SKILL.md`, `~/.claude/plugins/**`, `~/.codex/skills/*/SKILL.md`,
+/// `~/.agents/skills/*/SKILL.md`, `<workspace>/.claude-plugin/plugin.json`,
+/// `<workspace>/.nexus/skills/*/SKILL.md`. Entries are deduplicated by `id`.
+pub fn discover_local_ecosystem(
+    user_home: &Path,
+    workspace_root: &Path,
+) -> Result<Vec<LocalEcosystemEntry>, McpError> {
+    let mut out: Vec<LocalEcosystemEntry> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+
+    // 1. ~/.claude/skills/*/SKILL.md
+    scan_skills_dir(
+        &user_home.join(".claude/skills"),
+        "claude-skill",
+        &mut out,
+        &mut seen,
+    );
+    // 2. ~/.claude/plugins/** (each plugin dir with a manifest or nested skills)
+    scan_plugin_dirs(&user_home.join(".claude/plugins"), "claude-plugin", &mut out, &mut seen)?;
+    // 3. ~/.codex/skills/*/SKILL.md
+    scan_skills_dir(&user_home.join(".codex/skills"), "codex-skill", &mut out, &mut seen);
+    // 4. ~/.agents/skills/*/SKILL.md
+    scan_skills_dir(&user_home.join(".agents/skills"), "agents-skill", &mut out, &mut seen);
+    // 5. <workspace>/.claude-plugin/plugin.json
+    let ws_claude = workspace_root.join(".claude-plugin");
+    if ws_claude.is_dir() && let Ok(pkg) = load_plugin_directory(workspace_root) {
+        let entry = LocalEcosystemEntry {
+            id: pkg.id,
+            format: "claude-plugin".to_string(),
+            description: pkg.description,
+            skills: pkg.skills.iter().map(|s| s.name.clone()).collect(),
+            hooks_count: pkg.hooks.len().min(u8::MAX as usize) as u8,
+            enabled: true,
+            source_path: ws_claude.display().to_string(),
+        };
+        push_entry(&mut out, &mut seen, entry);
+    }
+    // 6. <workspace>/.nexus/skills/*/SKILL.md
+    scan_skills_dir(
+        &workspace_root.join(".nexus/skills"),
+        "nexus-skill",
+        &mut out,
+        &mut seen,
+    );
+
+    Ok(out)
+}
+
+fn push_entry(
+    out: &mut Vec<LocalEcosystemEntry>,
+    seen: &mut BTreeSet<String>,
+    entry: LocalEcosystemEntry,
+) {
+    if seen.insert(entry.id.clone()) {
+        out.push(entry);
+    }
+}
+
+fn scan_skills_dir(
+    dir: &Path,
+    format: &str,
+    out: &mut Vec<LocalEcosystemEntry>,
+    seen: &mut BTreeSet<String>,
+) {
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut subdirs: Vec<PathBuf> = read_dir
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    subdirs.sort();
+    for sub in subdirs {
+        let skill_md = sub.join("SKILL.md");
+        if !skill_md.is_file() {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&skill_md) else {
+            continue;
+        };
+        let Ok(doc) = parse_skill_markdown(&raw) else {
+            continue;
+        };
+        if !seen.insert(doc.name.clone()) {
+            continue;
+        }
+        out.push(LocalEcosystemEntry {
+            id: doc.name.clone(),
+            format: format.to_string(),
+            description: doc.description,
+            skills: vec![doc.name],
+            hooks_count: 0,
+            enabled: true,
+            source_path: skill_md.display().to_string(),
+        });
+    }
+}
+
+fn scan_plugin_dirs(
+    dir: &Path,
+    format: &str,
+    out: &mut Vec<LocalEcosystemEntry>,
+    seen: &mut BTreeSet<String>,
+) -> Result<(), McpError> {
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return Ok(());
+    };
+    let mut subdirs: Vec<PathBuf> = read_dir
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    subdirs.sort();
+    for sub in subdirs {
+        // A plugin dir may be a full plugin package (with a manifest) or a bare skills/ tree.
+        let has_manifest = sub.join(".claude-plugin/plugin.json").is_file()
+            || sub.join(".codex-plugin/plugin.json").is_file()
+            || sub.join(".nexus-plugin/plugin.json").is_file()
+            || sub.join("nexus-plugin.toml").is_file();
+        if has_manifest {
+            let Ok(pkg) = load_plugin_directory(&sub) else {
+                continue;
+            };
+            if !seen.insert(pkg.id.clone()) {
+                continue;
+            }
+            out.push(LocalEcosystemEntry {
+                id: pkg.id,
+                format: format.to_string(),
+                description: pkg.description,
+                skills: pkg.skills.iter().map(|s| s.name.clone()).collect(),
+                hooks_count: pkg.hooks.len().min(u8::MAX as usize) as u8,
+                enabled: true,
+                source_path: sub.display().to_string(),
+            });
+        } else {
+            scan_skills_dir(&sub.join("skills"), format, out, seen);
+        }
+    }
+    Ok(())
 }

@@ -36,7 +36,7 @@ pub use hashline::{
 };
 pub use primitives::{
     NativeToolSpec, PtyExecRequest, PtyExecResponse, PtyShimExecutor, ToolSearchBridge,
-    core_native_primitive_specs,
+    core_native_primitive_specs, ecosystem_tool_specs,
 };
 pub use seek_sequence::{
     MatchTier, SearchReplaceHunk, SeekError, TolerantPatchReport, apply_tolerant_hunks,

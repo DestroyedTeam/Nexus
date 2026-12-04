@@ -12,6 +12,10 @@ pub const ERR_L2_FORBIDDEN_HARD_INTERCEPT: &str = "ERR_L2_FORBIDDEN_HARD_INTERCE
 /// Canonical error code returned when a caller origin lacks authority for a privileged operation.
 pub const ERR_ORIGIN_FORBIDDEN: &str = "ERR_ORIGIN_FORBIDDEN";
 
+/// Canonical error code returned when a network-egress operation is refused by the
+/// `offline_local_only` L2 security lock (`/security/offline_local_only`).
+pub const ERR_OFFLINE_LOCKED: &str = "ERR_OFFLINE_LOCKED";
+
 #[derive(Debug, Error)]
 pub enum McpError {
     #[error("MCP server not found: {0}")]
@@ -85,6 +89,9 @@ pub enum McpError {
     #[error("ecosystem manifest parse error: {0}")]
     EcosystemParseError(String),
 
+    #[error("[ERR_OFFLINE_LOCKED] offline_local_only lock is active; {action} requires network egress")]
+    OfflineLocked { action: String },
+
     #[error("MCP backend error: {0}")]
     BackendError(String),
 
@@ -129,6 +136,7 @@ impl McpError {
             Self::OAuthError(_) => "ERR_OAUTH",
             Self::BrokerError(_) => "ERR_BROKER",
             Self::EcosystemParseError(_) => "ERR_ECOSYSTEM_PARSE",
+            Self::OfflineLocked { .. } => ERR_OFFLINE_LOCKED,
             Self::BackendError(_) => "ERR_BACKEND",
             Self::Serde(_) => "ERR_SERDE",
             Self::Io(_) => "ERR_IO",

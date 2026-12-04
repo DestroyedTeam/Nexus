@@ -1,0 +1,24 @@
+[package]
+name = "nexus-rag"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nexus-types.workspace = true
+blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+ulid.workspace = true
+
+async-trait = "0.1"
+regex = "1.13"
+reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls", "charset"] }
+rusqlite = { version = "0.43.0", features = ["bundled", "blob"] }
+url = "2.5"
+
+[dev-dependencies]
+tempfile = "3.27"
