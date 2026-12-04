@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
@@ -387,6 +388,9 @@ struct ManagedChild {
     transport: Arc<Mutex<ChildRpcTransport>>,
     stderr_ring: Arc<parking_lot::Mutex<BoundedStderrRing>>,
     stderr_task: JoinHandle<()>,
+    /// Set whenever a server-initiated `notifications/tools/list_changed` frame is drained during
+    /// any `call_jsonrpc` roundtrip; consumed via `take_tools_list_changed` to trigger live refresh.
+    tools_list_changed: Arc<AtomicBool>,
 }
 
 /// Builds a minimal sanitized environment map for external MCP subprocesses, stripping ambient
@@ -559,6 +563,7 @@ impl ExternalMcpBroker {
                 transport,
                 stderr_ring,
                 stderr_task,
+                tools_list_changed: Arc::new(AtomicBool::new(false)),
             },
         );
         Ok(info)
@@ -578,12 +583,16 @@ impl ExternalMcpBroker {
             ));
         }
 
-        let (transport, stderr_ring) = {
+        let (transport, stderr_ring, tools_list_changed) = {
             let guard = self.active.lock().await;
             let managed = guard
                 .get(server_id)
                 .ok_or_else(|| McpError::ServerNotFound(server_id.to_string()))?;
-            (managed.transport.clone(), managed.stderr_ring.clone())
+            (
+                managed.transport.clone(),
+                managed.stderr_ring.clone(),
+                managed.tools_list_changed.clone(),
+            )
         };
 
         tokio::time::timeout(DEFAULT_JSONRPC_TIMEOUT, async move {
@@ -642,9 +651,13 @@ impl ExternalMcpBroker {
                     ))
                 })?;
 
-                // Skip server-initiated JSON-RPC notifications (messages with `method` and no `id`).
+                // Skip server-initiated JSON-RPC notifications (messages with `method` and no `id`),
+                // but record `notifications/tools/list_changed` so callers can trigger live refresh.
                 let Some(resp_id_val) = envelope.get("id") else {
-                    if envelope.get("method").is_some() {
+                    if let Some(method) = envelope.get("method").and_then(Value::as_str) {
+                        if method == "notifications/tools/list_changed" {
+                            tools_list_changed.store(true, Ordering::SeqCst);
+                        }
                         continue;
                     }
                     return Err(McpError::BrokerError(format!(
@@ -652,6 +665,11 @@ impl ExternalMcpBroker {
                     )));
                 };
                 if resp_id_val.is_null() && envelope.get("method").is_some() {
+                    if envelope.get("method").and_then(Value::as_str)
+                        == Some("notifications/tools/list_changed")
+                    {
+                        tools_list_changed.store(true, Ordering::SeqCst);
+                    }
                     continue;
                 }
                 if resp_id_val.as_u64() != Some(request_id) {
@@ -676,6 +694,19 @@ impl ExternalMcpBroker {
                 DEFAULT_JSONRPC_TIMEOUT
             ))
         })?
+    }
+
+    /// Atomically reads-and-clears the `notifications/tools/list_changed` flag for `server_id`,
+    /// returning `true` exactly once per received notification so callers can refresh tool lists.
+    pub async fn take_tools_list_changed(&self, server_id: &str) -> bool {
+        let flag = {
+            let guard = self.active.lock().await;
+            let Some(managed) = guard.get(server_id) else {
+                return false;
+            };
+            managed.tools_list_changed.clone()
+        };
+        flag.swap(false, Ordering::SeqCst)
     }
 
     /// Returns a UTF-8 lossy snapshot of the most recent `<= 64 KiB` drained from `server_id`'s `stderr`.

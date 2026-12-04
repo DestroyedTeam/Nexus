@@ -10,9 +10,9 @@ use nexus_mcp::builtin::{
 use nexus_mcp::{
     BuiltinBackends, ComputerUseIntentRouter, ComputerUseMcpBackend, GitPrMcpBackend,
     InProcessMcpRouter, LazyToolAssembler, LiveRwiBackend, McpCallContext, McpError,
-    MemoryMcpBackend, MemoryTier, RwiDiscoveryConfig, SERVER_ID_COMPUTER_USE, SUBSTRATE_RWI,
-    SecretPresenceSidecar, SecretVaultSink, classify_rwi_tool_risk, discover_local_ecosystem,
-    normalize_rwi_tool_name, probe_sandbox_exec_available,
+    McpToolDescriptor, MemoryMcpBackend, MemoryTier, RwiDiscoveryConfig, SERVER_ID_COMPUTER_USE,
+    SUBSTRATE_RWI, SecretPresenceSidecar, SecretVaultSink, classify_rwi_tool_risk,
+    discover_local_ecosystem, normalize_rwi_tool_name, probe_sandbox_exec_available,
 };
 use nexus_rag::{
     DeterministicHashEmbeddingProvider, EmbeddingProvider, LexicalProximityReranker,
@@ -1037,6 +1037,22 @@ impl NexusEcosystemHub {
             .clone()
     }
 
+    /// Registers external MCP tools into the master catalog and every per-session assembler.
+    fn register_external_tools(&self, tools: &[McpToolDescriptor]) {
+        self.lazy_tools.lock().register_tools(tools.iter().cloned());
+        for assembler in self.session_tools.lock().values() {
+            assembler.lock().register_tools(tools.iter().cloned());
+        }
+    }
+
+    /// Removes an external MCP server's tools from the master catalog and every per-session assembler.
+    fn remove_external_tools(&self, server_id: &str) {
+        self.lazy_tools.lock().remove_server_tools(server_id);
+        for assembler in self.session_tools.lock().values() {
+            assembler.lock().remove_server_tools(server_id);
+        }
+    }
+
     /// Registers a background PTY task (spawned with a non-zero `yield_time_ms`) so it can be listed,
     /// polled, written to, and killed via the background-task RPCs.
     pub(crate) fn register_background_task(
@@ -1285,7 +1301,7 @@ impl NexusEcosystemHub {
                 match self.external_mcp.upsert(config.clone()).await {
                     Ok(tools) => {
                         let tool_count = tools.len();
-                        self.lazy_tools.lock().register_tools(tools);
+                        self.register_external_tools(&tools);
                         Some(ServerResponse::ExternalMcpServerSaved {
                             config: config.clone(),
                             tool_count,
@@ -1304,6 +1320,7 @@ impl NexusEcosystemHub {
             } => {
                 let removed = self.external_mcp.remove(server_id).await;
                 if removed {
+                    self.remove_external_tools(server_id);
                     Some(ServerResponse::CommandApplied {
                         command_id: command_id.clone(),
                         new_state_rev: 1,
@@ -1329,7 +1346,7 @@ impl NexusEcosystemHub {
                         });
                     };
                     let tool_count = tools.len();
-                    self.lazy_tools.lock().register_tools(tools);
+                    self.register_external_tools(&tools);
                     Some(ServerResponse::ExternalMcpServerSaved {
                         config,
                         tool_count,
@@ -2882,7 +2899,17 @@ impl NexusEcosystemHub {
                                 .call_tool(&server_id, &tool_name, args_val)
                                 .await
                             {
-                                Ok(text) => (text, false),
+                                Ok(text) => {
+                                    // Propagate any hot-refreshed tool list (from a
+                                    // `notifications/tools/list_changed` signal) into the master
+                                    // and per-session assemblers without a restart.
+                                    if let Some(tools) =
+                                        self.external_mcp.take_refreshed_tools(&server_id)
+                                    {
+                                        self.register_external_tools(&tools);
+                                    }
+                                    (text, false)
+                                }
                                 Err(e) => (
                                     json!({ "ok": false, "code": "ERR_EXTERNAL_MCP", "error": e })
                                         .to_string(),

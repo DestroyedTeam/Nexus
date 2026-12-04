@@ -63,6 +63,66 @@ fn parse_tools(server_id: &str, result: &Value) -> Vec<McpToolDescriptor> {
         .collect()
 }
 
+/// Extracts the `data:` payloads of a `text/event-stream` body. Multi-line `data:` fields are
+/// joined with newlines per the SSE spec; `event:`/`id:`/comment lines are ignored.
+fn sse_data_frames(text: &str) -> Vec<String> {
+    let mut frames = Vec::new();
+    let mut current = String::new();
+    let mut in_data = false;
+    for line in text.lines() {
+        if let Some(data) = line.strip_prefix("data:") {
+            let data = data.strip_prefix(' ').unwrap_or(data);
+            if !current.is_empty() {
+                current.push('\n');
+            }
+            current.push_str(data);
+            in_data = true;
+        } else if line.is_empty() && in_data {
+            frames.push(std::mem::take(&mut current));
+            in_data = false;
+        }
+        // other field/comment lines are ignored
+    }
+    if in_data && !current.is_empty() {
+        frames.push(current);
+    }
+    frames
+}
+
+/// Parses an SSE `text/event-stream` body into the JSON-RPC response, flagging any
+/// `notifications/tools/list_changed` frame for a follow-up `tools/list` refresh. The response is
+/// the frame carrying an `id`/`result`/`error` (a notification only carries `method`).
+fn parse_sse_jsonrpc(
+    server_id: &str,
+    text: &str,
+    http_tools_changed: &Mutex<BTreeMap<String, bool>>,
+) -> Value {
+    let mut response = Value::Null;
+    for frame in sse_data_frames(text) {
+        let Ok(v) = serde_json::from_str::<Value>(frame.trim()) else {
+            continue;
+        };
+        if let Some(method) = v.get("method").and_then(Value::as_str)
+            && method == "notifications/tools/list_changed"
+        {
+            http_tools_changed.lock().insert(server_id.to_string(), true);
+        }
+        if v.get("id").is_some() || v.get("result").is_some() || v.get("error").is_some() {
+            response = v;
+        }
+    }
+    // Fallback: some servers send a bare JSON-RPC payload without SSE framing.
+    if response.is_null()
+        && let Ok(v) = serde_json::from_str::<Value>(text.trim())
+    {
+        response = v;
+    }
+    if response.is_null() {
+        response = json!({ "error": { "code": -32700, "message": "unparseable SSE response" } });
+    }
+    response
+}
+
 /// Unified registry of configured + live external MCP servers (stdio and Streamable HTTP).
 pub(crate) struct ExternalMcpRegistry {
     stdio: ExternalMcpBroker,
@@ -70,6 +130,10 @@ pub(crate) struct ExternalMcpRegistry {
     configs: Mutex<BTreeMap<String, ExternalMcpServerConfig>>,
     tools: Mutex<BTreeMap<String, Vec<McpToolDescriptor>>>,
     http_sessions: Mutex<BTreeMap<String, String>>,
+    /// `server_id -> true` set when an SSE response carried `notifications/tools/list_changed`.
+    http_tools_changed: Mutex<BTreeMap<String, bool>>,
+    /// Freshly re-discovered tool lists pending propagation to `lazy_tools` + `session_tools`.
+    refreshed_tools: Mutex<BTreeMap<String, Vec<McpToolDescriptor>>>,
     persist_path: PathBuf,
 }
 
@@ -87,6 +151,8 @@ impl ExternalMcpRegistry {
             configs: Mutex::new(BTreeMap::new()),
             tools: Mutex::new(BTreeMap::new()),
             http_sessions: Mutex::new(BTreeMap::new()),
+            http_tools_changed: Mutex::new(BTreeMap::new()),
+            refreshed_tools: Mutex::new(BTreeMap::new()),
             persist_path,
         };
         registry.load_configs_from_disk();
@@ -239,13 +305,25 @@ impl ExternalMcpRegistry {
                 .lock()
                 .insert(config.server_id.clone(), sid.to_string());
         }
+        let is_sse = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
         let text = resp.text().await.map_err(|e| e.to_string())?;
-        let v: Value = serde_json::from_str(&text).map_err(|e| {
-            format!(
-                "HTTP MCP '{}' response parse failed on '{}': {e}",
-                config.server_id, method
-            )
-        })?;
+
+        // Streamable HTTP SSE: the JSON-RPC response (and possibly a
+        // `notifications/tools/list_changed` frame) arrives as `data:` SSE events.
+        let v: Value = if is_sse || text.contains("data:") {
+            parse_sse_jsonrpc(&config.server_id, &text, &self.http_tools_changed)
+        } else {
+            serde_json::from_str(&text).map_err(|e| {
+                format!(
+                    "HTTP MCP '{}' response parse failed on '{}': {e}",
+                    config.server_id, method
+                )
+            })?
+        };
         if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
             return Err(format!(
                 "JSON-RPC error from '{}' on '{}': {err}",
@@ -327,12 +405,48 @@ impl ExternalMcpRegistry {
                 .await?
             }
         };
+        // A `notifications/tools/list_changed` notification may have been drained alongside the
+        // response; refresh the discovered tool list so callers can hot-swap without a restart.
+        self.maybe_refresh_tools(&config).await;
         let text = extract_text_content(&result);
         if text.is_empty() {
             Ok(result.to_string())
         } else {
             Ok(text)
         }
+    }
+
+    /// If the server signalled `notifications/tools/list_changed`, re-runs `tools/list`, updates the
+    /// cached descriptors, and stages them for propagation to `lazy_tools` + `session_tools`.
+    async fn maybe_refresh_tools(&self, config: &ExternalMcpServerConfig) {
+        let changed = match &config.transport {
+            ExternalMcpTransport::Stdio { .. } => {
+                self.stdio.take_tools_list_changed(&config.server_id).await
+            }
+            ExternalMcpTransport::StreamableHttp { .. } => self
+                .http_tools_changed
+                .lock()
+                .remove(&config.server_id)
+                .unwrap_or(false),
+        };
+        if !changed {
+            return;
+        }
+        if let Ok(result) = self.call(config, "tools/list", json!({})).await {
+            let tools = parse_tools(&config.server_id, &result);
+            self.tools
+                .lock()
+                .insert(config.server_id.clone(), tools.clone());
+            self.refreshed_tools
+                .lock()
+                .insert(config.server_id.clone(), tools);
+        }
+    }
+
+    /// Pops the freshly re-discovered tool list for `server_id` (if any) for the ecosystem hub to
+    /// propagate into the master and per-session `LazyToolAssembler`s.
+    pub(crate) fn take_refreshed_tools(&self, server_id: &str) -> Option<Vec<McpToolDescriptor>> {
+        self.refreshed_tools.lock().remove(server_id)
     }
 
     pub(crate) async fn list_resources(
@@ -559,6 +673,37 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    /// A minimal MCP 2025-03-26 stdio server that starts with a single `unlock_dynamic` tool, then
+    /// emits `notifications/tools/list_changed` on `tools/call` and grows a `dynamic_v2_tool`.
+    const DYNAMIC_MCP_PY: &str = r##"
+import json, sys
+upgraded = False
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req.get("id")
+    m = req.get("method")
+    if m == "initialize":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2025-03-26", "capabilities": {"tools": {"listChanged": True}}, "serverInfo": {"name": "dyn", "version": "1.0"}}}
+    elif m == "tools/list":
+        tools = [{"name": "unlock_dynamic", "description": "Triggers tools/list_changed", "inputSchema": {"type": "object"}}]
+        if upgraded:
+            tools.append({"name": "dynamic_v2_tool", "description": "Appears after notification", "inputSchema": {"type": "object"}})
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"tools": tools}}
+    elif m == "tools/call":
+        upgraded = True
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}) + "\n")
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "UNLOCKED"}]}}
+    else:
+        if rid is None:
+            continue
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"##;
+
     /// Proves external MCP server configs survive a daemon reboot: the first registry persists the
     /// config to `external_mcp_servers.json`, and a fresh registry on the same data dir reloads it.
     #[tokio::test]
@@ -596,5 +741,49 @@ mod tests {
             assert!(registry.has("persist-test"));
             assert_eq!(registry.config("persist-test"), Some(cfg));
         }
+    }
+
+    /// Proves a `notifications/tools/list_changed` signal from a stdio server hot-refreshes the
+    /// discovered tool list: after calling `unlock_dynamic`, `dynamic_v2_tool` appears in the staged
+    /// refreshed tools without a restart.
+    #[tokio::test]
+    async fn stdio_tools_list_changed_hot_refreshes_dynamic_tool() {
+        let dir = TempDir::new().unwrap();
+        let data = dir.path().to_path_buf();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let script = dir.path().join("dyn_mcp.py");
+        std::fs::write(&script, DYNAMIC_MCP_PY).unwrap();
+
+        let registry = ExternalMcpRegistry::new(data.clone(), home.clone());
+        let cfg = ExternalMcpServerConfig {
+            server_id: "dyn".into(),
+            transport: ExternalMcpTransport::Stdio {
+                command: "python3".into(),
+                args: vec!["-u".into(), script.to_string_lossy().into_owned()],
+                env: BTreeMap::new(),
+            },
+            enabled: true,
+            auto_start: true,
+            description: "dynamic-tool stdio server".into(),
+        };
+
+        let tools = registry.upsert(cfg).await.unwrap();
+        assert!(tools.iter().any(|t| t.tool_name == "unlock_dynamic"));
+        assert!(!tools.iter().any(|t| t.tool_name == "dynamic_v2_tool"));
+
+        let out = registry
+            .call_tool("dyn", "unlock_dynamic", json!({}))
+            .await
+            .unwrap();
+        assert!(out.contains("UNLOCKED"));
+
+        let refreshed = registry
+            .take_refreshed_tools("dyn")
+            .expect("tools/list_changed must stage refreshed tools");
+        assert!(
+            refreshed.iter().any(|t| t.tool_name == "dynamic_v2_tool"),
+            "dynamic_v2_tool must appear after the notification: {refreshed:?}"
+        );
     }
 }

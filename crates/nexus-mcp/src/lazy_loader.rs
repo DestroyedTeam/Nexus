@@ -202,6 +202,56 @@ impl LazyToolAssembler {
         }
     }
 
+    /// Removes every catalog entry and active-window tool bound to `server_id` (used when an
+    /// external MCP server is uninstalled). Tier-0 pinned primitives are never removed. Rebuilds
+    /// the inverted index and qualified-name map so later `tool_search` cannot re-mount the server.
+    pub fn remove_server_tools(&mut self, server_id: &str) -> usize {
+        // Drop from the active window (Tier-0 primitives carry `qualified_name == tool_name`).
+        let before = self.active_tools.len();
+        self.active_tools.retain(|t| {
+            t.server_id != server_id || t.qualified_name == t.tool_name
+        });
+        self.mounted_qualified
+            .retain(|q| !q.starts_with(&format!("mcp__{server_id}__")));
+        for t in &self.tier0_tools {
+            self.mounted_qualified.insert(t.qualified_name.clone());
+        }
+        self.mounted_tier2_tokens = self
+            .active_tools
+            .iter()
+            .skip(TIER0_PINNED_COUNT)
+            .map(estimate_descriptor_tokens)
+            .sum();
+
+        // Rebuild the dense catalog + inverted index + qualified-name map without the server.
+        let kept: Vec<CatalogEntry> = self
+            .catalog
+            .drain(..)
+            .filter(|e| e.descriptor.server_id != server_id)
+            .collect();
+        self.catalog = kept;
+        self.catalog_by_qualified.clear();
+        self.inverted_index.clear();
+        for (idx, entry) in self.catalog.iter().enumerate() {
+            self.catalog_by_qualified
+                .insert(entry.descriptor.qualified_name.clone(), idx as u32);
+            let mut terms = Vec::with_capacity(16);
+            tokenize_into(&entry.descriptor.server_id, &mut terms);
+            tokenize_into(&entry.descriptor.tool_name, &mut terms);
+            tokenize_into(&entry.descriptor.description, &mut terms);
+            terms.sort_unstable();
+            terms.dedup();
+            for term in terms {
+                self.inverted_index
+                    .entry(term)
+                    .or_default()
+                    .push(idx as u32);
+            }
+        }
+
+        before - self.active_tools.len()
+    }
+
     /// Parses a JSON `tool_search` invocation payload accepting both `limit` (canonical `nexus-tools`
     /// parameter) and `top_k` (backward-compatible alias), clamped to `1..=MAX_TOOL_SEARCH_LIMIT`.
     pub fn tool_search_from_value(
