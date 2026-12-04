@@ -1,0 +1,10 @@
+[package]
+name = "nexus-vault"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nexus-types.workspace = true
+nexus-protocol.workspace = true
+thiserror.workspace = true

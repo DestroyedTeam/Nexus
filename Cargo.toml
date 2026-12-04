@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/nexus-types",
+    "crates/nexus-protocol",
+    "crates/nexus-vault",
+    "crates/nexus-policy",
+    "crates/nexus-storage",
+    "crates/nexus-memory",
+    "crates/nexus-graph",
+    "crates/nexus-session",
+    "crates/nexus-pty-shim",
+    "crates/nexusd",
+    "crates/nexus-providers",
+    "crates/nexus-tools",
+    "crates/nexus-mcp",
+    "crates/nexus-cli",
+]
+
+[workspace.package]
+version = "0.1.0-alpha.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+authors = ["VincentAdamNemessis"]
+
+[workspace.dependencies]
+blake3 = "1.8"
+bytes = "1.10"
+schemars = { version = "0.8", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.45", features = ["full"] }
+tracing = "0.1"
+ulid = { version = "1.2", features = ["serde"] }
+
+nexus-types = { path = "crates/nexus-types" }
+nexus-protocol = { path = "crates/nexus-protocol" }
+nexus-vault = { path = "crates/nexus-vault" }
+nexus-policy = { path = "crates/nexus-policy" }
+nexus-storage = { path = "crates/nexus-storage" }
+nexus-memory = { path = "crates/nexus-memory" }
+nexus-graph = { path = "crates/nexus-graph" }
+nexus-session = { path = "crates/nexus-session" }
+nexus-pty-shim = { path = "crates/nexus-pty-shim" }
+nexus-providers = { path = "crates/nexus-providers" }
+nexus-tools = { path = "crates/nexus-tools" }
+nexus-mcp = { path = "crates/nexus-mcp" }

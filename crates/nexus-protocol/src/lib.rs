@@ -1,0 +1,552 @@
+//! `nexus-protocol`: 9-byte binary multiplexed UDS framing, dual-layer stream/ledger attach
+//! cursors, optimistic CAS commands (`command_id`, `expected_state_rev`), and an in-memory
+//! `LoopbackDaemon` so `nexus-cli` and `apps/desktop` can build & test in parallel from Day 1.
+
+use bytes::{Buf, BufMut, Bytes, BytesMut};
+use nexus_types::{
+    ApprovalDecision, ApprovalId, ApprovalRequest, CommandId, ConfigPatchOp, ConfigRiskLevel,
+    PROTOCOL_VERSION, ProjectId, SessionId, SessionStatus, SessionSummary,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use thiserror::Error;
+use tokio::sync::{RwLock, broadcast};
+
+pub const FRAME_HEADER_LEN: usize = 9;
+pub const MAX_FRAME_PAYLOAD_LEN: usize = 16 * 1024 * 1024; // 16 MiB hard cap
+
+/// Four multiplexed priority lanes over a single Unix Domain Socket connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum FrameTag {
+    /// Highest priority: RPC commands, Steer, approvals, heartbeats (JSON).
+    ControlRpc = 0x01,
+    /// High priority: durable ledger state transitions, diff summaries (JSON).
+    SemanticEvent = 0x02,
+    /// Medium priority: high-frequency LLM token & reasoning deltas (UTF-8/JSON).
+    TokenDelta = 0x03,
+    /// Throughput lane: raw ANSI PTY bytes with independent backpressure.
+    PtyStream = 0x04,
+}
+
+impl TryFrom<u8> for FrameTag {
+    type Error = ProtocolError;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0x01 => Ok(Self::ControlRpc),
+            0x02 => Ok(Self::SemanticEvent),
+            0x03 => Ok(Self::TokenDelta),
+            0x04 => Ok(Self::PtyStream),
+            other => Err(ProtocolError::UnknownFrameTag(other)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WireFrame {
+    pub tag: FrameTag,
+    pub channel_id: u32,
+    pub payload: Bytes,
+}
+
+impl WireFrame {
+    pub fn encode(&self) -> Result<Bytes, ProtocolError> {
+        if self.payload.len() > MAX_FRAME_PAYLOAD_LEN {
+            return Err(ProtocolError::PayloadTooLarge {
+                len: self.payload.len(),
+                max: MAX_FRAME_PAYLOAD_LEN,
+            });
+        }
+        let mut buf = BytesMut::with_capacity(FRAME_HEADER_LEN + self.payload.len());
+        buf.put_u32(self.payload.len() as u32);
+        buf.put_u8(self.tag as u8);
+        buf.put_u32(self.channel_id);
+        buf.put_slice(&self.payload);
+        Ok(buf.freeze())
+    }
+
+    pub fn try_decode(src: &mut BytesMut) -> Result<Option<Self>, ProtocolError> {
+        if src.len() < FRAME_HEADER_LEN {
+            return Ok(None);
+        }
+        let payload_len = u32::from_be_bytes([src[0], src[1], src[2], src[3]]) as usize;
+        if payload_len > MAX_FRAME_PAYLOAD_LEN {
+            return Err(ProtocolError::PayloadTooLarge {
+                len: payload_len,
+                max: MAX_FRAME_PAYLOAD_LEN,
+            });
+        }
+        let total = FRAME_HEADER_LEN + payload_len;
+        if src.len() < total {
+            return Ok(None);
+        }
+        src.advance(4);
+        let tag = FrameTag::try_from(src.get_u8())?;
+        let channel_id = src.get_u32();
+        let payload = src.split_to(payload_len).freeze();
+        Ok(Some(Self {
+            tag,
+            channel_id,
+            payload,
+        }))
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum ProtocolError {
+    #[error("unknown frame tag: 0x{0:02x}")]
+    UnknownFrameTag(u8),
+    #[error("frame payload {len} exceeds max {max} bytes")]
+    PayloadTooLarge { len: usize, max: usize },
+    #[error("serialization error: {0}")]
+    Serde(#[from] serde_json::Error),
+    #[error("session not found: {0}")]
+    SessionNotFound(SessionId),
+    #[error("optimistic CAS revision conflict: expected {expected}, actual {actual}")]
+    RevisionConflict { expected: u64, actual: u64 },
+    #[error("approval not found or already resolved: {0}")]
+    ApprovalNotFound(ApprovalId),
+}
+
+/// Dual-layer cursor sent by CLI or Desktop upon attaching or reconnecting to a session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AttachCursor {
+    pub last_ledger_seq: u64,
+    pub last_stream_seq: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "method", rename_all = "snake_case")]
+pub enum ClientRequest {
+    Hello {
+        protocol_version: u32,
+        client_kind: ClientKind,
+        client_version: String,
+    },
+    ListSessions,
+    CreateSession {
+        command_id: CommandId,
+        project_id: ProjectId,
+        title: String,
+    },
+    AttachSession {
+        session_id: SessionId,
+        cursor: AttachCursor,
+    },
+    SubmitPrompt {
+        command_id: CommandId,
+        session_id: SessionId,
+        expected_state_rev: u64,
+        prompt: String,
+    },
+    ResolveApproval {
+        command_id: CommandId,
+        session_id: SessionId,
+        approval_id: ApprovalId,
+        expected_state_rev: u64,
+        decision: ApprovalDecision,
+    },
+    ProposeConfigPatch {
+        command_id: CommandId,
+        expected_revision: u64,
+        ops: Vec<ConfigPatchOp>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientKind {
+    CliTui,
+    CliHeadless,
+    MacOsDesktop,
+    E2eHarness,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ServerResponse {
+    HelloAck {
+        protocol_version: u32,
+        daemon_boot_id: String,
+        daemon_version: String,
+    },
+    SessionList {
+        sessions: Vec<SessionSummary>,
+    },
+    SessionCreated {
+        summary: SessionSummary,
+    },
+    Attached {
+        summary: SessionSummary,
+        missed_events: Vec<SemanticEvent>,
+    },
+    CommandApplied {
+        command_id: CommandId,
+        new_state_rev: u64,
+    },
+    AlreadyResolvedIdempotent {
+        command_id: CommandId,
+        current_state_rev: u64,
+        resolved_by: String,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SemanticEvent {
+    pub session_id: SessionId,
+    pub ledger_seq: u64,
+    pub state_rev: u64,
+    pub payload: SemanticEventPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum SemanticEventPayload {
+    SessionCreated { title: String },
+    UserPromptCommitted { prompt: String },
+    ApprovalPending { request: ApprovalRequest },
+    ApprovalResolved {
+        approval_id: ApprovalId,
+        decision: ApprovalDecision,
+        resolved_by: String,
+    },
+    TurnCompleted { summary: String },
+}
+
+/// In-memory `LoopbackDaemon` implementing `nexus-protocol` semantics for Day-1 parallel
+/// development & testing of `nexus-cli` (`T3`) and `apps/desktop` (`T4`) before `nexusd` (`T1`) merges.
+#[derive(Clone)]
+pub struct LoopbackDaemon {
+    boot_id: String,
+    state: Arc<RwLock<LoopbackState>>,
+    events_tx: broadcast::Sender<SemanticEvent>,
+}
+
+struct SessionRecord {
+    summary: SessionSummary,
+    ledger: Vec<SemanticEvent>,
+    pending_approvals: BTreeMap<ApprovalId, ApprovalRequest>,
+    resolved_approvals: BTreeMap<ApprovalId, String>,
+}
+
+#[derive(Default)]
+struct LoopbackState {
+    sessions: BTreeMap<SessionId, SessionRecord>,
+}
+
+impl Default for LoopbackDaemon {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LoopbackDaemon {
+    pub fn new() -> Self {
+        let (events_tx, _) = broadcast::channel(512);
+        Self {
+            boot_id: format!("loopback_{}", ulid::Ulid::new()),
+            state: Arc::new(RwLock::new(LoopbackState::default())),
+            events_tx,
+        }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<SemanticEvent> {
+        self.events_tx.subscribe()
+    }
+
+    pub async fn handle(&self, client_label: &str, req: ClientRequest) -> Result<ServerResponse, ProtocolError> {
+        match req {
+            ClientRequest::Hello { .. } => Ok(ServerResponse::HelloAck {
+                protocol_version: PROTOCOL_VERSION,
+                daemon_boot_id: self.boot_id.clone(),
+                daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+            }),
+            ClientRequest::ListSessions => {
+                let guard = self.state.read().await;
+                let sessions = guard.sessions.values().map(|r| r.summary.clone()).collect();
+                Ok(ServerResponse::SessionList { sessions })
+            }
+            ClientRequest::CreateSession {
+                project_id, title, ..
+            } => {
+                let session_id = SessionId::new();
+                let mut summary = SessionSummary {
+                    session_id: session_id.clone(),
+                    project_id,
+                    title: title.clone(),
+                    worktree_path: None,
+                    branch: None,
+                    status: SessionStatus::Idle,
+                    state_rev: 1,
+                    last_ledger_seq: 1,
+                    last_stream_seq: 0,
+                    updated_at_ms: 0,
+                };
+                let ev = SemanticEvent {
+                    session_id: session_id.clone(),
+                    ledger_seq: 1,
+                    state_rev: 1,
+                    payload: SemanticEventPayload::SessionCreated { title },
+                };
+                summary.last_ledger_seq = ev.ledger_seq;
+                let mut guard = self.state.write().await;
+                guard.sessions.insert(
+                    session_id,
+                    SessionRecord {
+                        summary: summary.clone(),
+                        ledger: vec![ev.clone()],
+                        pending_approvals: BTreeMap::new(),
+                        resolved_approvals: BTreeMap::new(),
+                    },
+                );
+                let _ = self.events_tx.send(ev);
+                Ok(ServerResponse::SessionCreated { summary })
+            }
+            ClientRequest::AttachSession { session_id, cursor } => {
+                let guard = self.state.read().await;
+                let rec = guard
+                    .sessions
+                    .get(&session_id)
+                    .ok_or_else(|| ProtocolError::SessionNotFound(session_id.clone()))?;
+                let missed_events = rec
+                    .ledger
+                    .iter()
+                    .filter(|e| e.ledger_seq > cursor.last_ledger_seq)
+                    .cloned()
+                    .collect();
+                Ok(ServerResponse::Attached {
+                    summary: rec.summary.clone(),
+                    missed_events,
+                })
+            }
+            ClientRequest::SubmitPrompt {
+                command_id,
+                session_id,
+                expected_state_rev,
+                prompt,
+            } => {
+                let mut guard = self.state.write().await;
+                let rec = guard
+                    .sessions
+                    .get_mut(&session_id)
+                    .ok_or_else(|| ProtocolError::SessionNotFound(session_id.clone()))?;
+                if rec.summary.state_rev != expected_state_rev {
+                    return Err(ProtocolError::RevisionConflict {
+                        expected: expected_state_rev,
+                        actual: rec.summary.state_rev,
+                    });
+                }
+                rec.summary.state_rev += 1;
+                rec.summary.last_ledger_seq += 1;
+                rec.summary.status = SessionStatus::Running;
+                let ev = SemanticEvent {
+                    session_id: session_id.clone(),
+                    ledger_seq: rec.summary.last_ledger_seq,
+                    state_rev: rec.summary.state_rev,
+                    payload: SemanticEventPayload::UserPromptCommitted { prompt },
+                };
+                rec.ledger.push(ev.clone());
+                let _ = self.events_tx.send(ev);
+                Ok(ServerResponse::CommandApplied {
+                    command_id,
+                    new_state_rev: rec.summary.state_rev,
+                })
+            }
+            ClientRequest::ResolveApproval {
+                command_id,
+                session_id,
+                approval_id,
+                expected_state_rev,
+                decision,
+            } => {
+                let mut guard = self.state.write().await;
+                let rec = guard
+                    .sessions
+                    .get_mut(&session_id)
+                    .ok_or_else(|| ProtocolError::SessionNotFound(session_id.clone()))?;
+                if let Some(resolved_by) = rec.resolved_approvals.get(&approval_id) {
+                    return Ok(ServerResponse::AlreadyResolvedIdempotent {
+                        command_id,
+                        current_state_rev: rec.summary.state_rev,
+                        resolved_by: resolved_by.clone(),
+                    });
+                }
+                if !rec.pending_approvals.contains_key(&approval_id) {
+                    return Err(ProtocolError::ApprovalNotFound(approval_id));
+                }
+                if rec.summary.state_rev != expected_state_rev {
+                    return Err(ProtocolError::RevisionConflict {
+                        expected: expected_state_rev,
+                        actual: rec.summary.state_rev,
+                    });
+                }
+                rec.pending_approvals.remove(&approval_id);
+                rec.resolved_approvals
+                    .insert(approval_id.clone(), client_label.to_string());
+                rec.summary.state_rev += 1;
+                rec.summary.last_ledger_seq += 1;
+                rec.summary.status = SessionStatus::Running;
+                let ev = SemanticEvent {
+                    session_id,
+                    ledger_seq: rec.summary.last_ledger_seq,
+                    state_rev: rec.summary.state_rev,
+                    payload: SemanticEventPayload::ApprovalResolved {
+                        approval_id,
+                        decision,
+                        resolved_by: client_label.to_string(),
+                    },
+                };
+                rec.ledger.push(ev.clone());
+                let _ = self.events_tx.send(ev);
+                Ok(ServerResponse::CommandApplied {
+                    command_id,
+                    new_state_rev: rec.summary.state_rev,
+                })
+            }
+            ClientRequest::ProposeConfigPatch { .. } => Ok(ServerResponse::Error {
+                code: "NOT_IMPLEMENTED_IN_LOOPBACK".to_string(),
+                message: "Config patch evaluation runs in nexus-policy / nexusd".to_string(),
+            }),
+        }
+    }
+
+    /// Helper for UI/CLI integration tests to inject an L1 approval gate into a session.
+    pub async fn inject_pending_approval(
+        &self,
+        session_id: &SessionId,
+        title: impl Into<String>,
+        summary: impl Into<String>,
+    ) -> Result<ApprovalRequest, ProtocolError> {
+        let mut guard = self.state.write().await;
+        let rec = guard
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| ProtocolError::SessionNotFound(session_id.clone()))?;
+        rec.summary.state_rev += 1;
+        rec.summary.last_ledger_seq += 1;
+        rec.summary.status = SessionStatus::InterruptedAwaitingApproval;
+        let req = ApprovalRequest {
+            approval_id: ApprovalId::new(),
+            session_id: session_id.clone(),
+            expected_state_rev: rec.summary.state_rev,
+            risk_level: ConfigRiskLevel::L1Sensitive,
+            title: title.into(),
+            summary: summary.into(),
+            diff_preview: None,
+            created_at_ms: 0,
+            expires_at_ms: None,
+        };
+        rec.pending_approvals
+            .insert(req.approval_id.clone(), req.clone());
+        let ev = SemanticEvent {
+            session_id: session_id.clone(),
+            ledger_seq: rec.summary.last_ledger_seq,
+            state_rev: rec.summary.state_rev,
+            payload: SemanticEventPayload::ApprovalPending {
+                request: req.clone(),
+            },
+        };
+        rec.ledger.push(ev.clone());
+        let _ = self.events_tx.send(ev);
+        Ok(req)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nine_byte_wire_frame_roundtrip_and_partial_read() {
+        let frame = WireFrame {
+            tag: FrameTag::PtyStream,
+            channel_id: 42,
+            payload: Bytes::from_static(b"cargo test ok\r\n"),
+        };
+        let encoded = frame.encode().unwrap();
+        assert_eq!(encoded.len(), FRAME_HEADER_LEN + frame.payload.len());
+
+        let mut buf = BytesMut::new();
+        buf.extend_from_slice(&encoded[..5]);
+        assert!(WireFrame::try_decode(&mut buf).unwrap().is_none());
+
+        buf.extend_from_slice(&encoded[5..]);
+        let decoded = WireFrame::try_decode(&mut buf).unwrap().unwrap();
+        assert_eq!(decoded, frame);
+        assert!(buf.is_empty());
+    }
+
+    #[tokio::test]
+    async fn dual_surface_optimistic_cas_approval_is_idempotent() {
+        let daemon = LoopbackDaemon::new();
+        let mut rx = daemon.subscribe();
+
+        let created = daemon
+            .handle(
+                "nexus-cli",
+                ClientRequest::CreateSession {
+                    command_id: CommandId::new(),
+                    project_id: ProjectId::new(),
+                    title: "Auth Refactor".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let session_id = match created {
+            ServerResponse::SessionCreated { summary } => summary.session_id,
+            other => panic!("unexpected response: {other:?}"),
+        };
+
+        let approval = daemon
+            .inject_pending_approval(&session_id, "Mount SQLite MCP", "Allow read-only query")
+            .await
+            .unwrap();
+
+        // Desktop resolves first
+        let r1 = daemon
+            .handle(
+                "Nexus.app",
+                ClientRequest::ResolveApproval {
+                    command_id: CommandId::new(),
+                    session_id: session_id.clone(),
+                    approval_id: approval.approval_id.clone(),
+                    expected_state_rev: approval.expected_state_rev,
+                    decision: ApprovalDecision::ApproveOnce,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(r1, ServerResponse::CommandApplied { .. }));
+
+        // CLI racing with stale press gets idempotent resolution rather than double execution
+        let r2 = daemon
+            .handle(
+                "nexus-cli",
+                ClientRequest::ResolveApproval {
+                    command_id: CommandId::new(),
+                    session_id: session_id.clone(),
+                    approval_id: approval.approval_id.clone(),
+                    expected_state_rev: approval.expected_state_rev,
+                    decision: ApprovalDecision::ApproveOnce,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            r2,
+            ServerResponse::AlreadyResolvedIdempotent { ref resolved_by, .. } if resolved_by == "Nexus.app"
+        ));
+
+        // Verify event stream emitted SessionCreated -> ApprovalPending -> ApprovalResolved
+        assert_eq!(rx.recv().await.unwrap().ledger_seq, 1);
+        assert_eq!(rx.recv().await.unwrap().ledger_seq, 2);
+        assert_eq!(rx.recv().await.unwrap().ledger_seq, 3);
+    }
+}

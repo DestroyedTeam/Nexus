@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+*.pdb
+.DS_Store
+*.db
+*.db-wal
+*.db-shm
+vault.nxcfg
+vault.nxcfg.tmp*
+apps/desktop/node_modules
+apps/desktop/dist
+apps/desktop/src-tauri/target
