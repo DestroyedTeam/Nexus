@@ -126,6 +126,98 @@ pub(crate) fn tier0_kernel_tool_specs() -> Vec<CanonicalToolSpec> {
             }),
             cache_control: None,
         },
+        CanonicalToolSpec {
+            name: "glob".into(),
+            description: "Recursively find files under an absolute `root` directory matching a `**`-aware glob `pattern` (e.g. `**/*.rs`). Returns matching relative file paths.".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["pattern", "root"],
+                "additionalProperties": false,
+                "properties": {
+                    "pattern": { "type": "string" },
+                    "root": { "type": "string" }
+                }
+            }),
+            cache_control: None,
+        },
+        CanonicalToolSpec {
+            name: "grep".into(),
+            description: "Recursively search text files under an absolute `path` (file or directory) for lines containing `pattern`. Returns matching lines with file paths.".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["pattern", "path"],
+                "additionalProperties": false,
+                "properties": {
+                    "pattern": { "type": "string" },
+                    "path": { "type": "string" }
+                }
+            }),
+            cache_control: None,
+        },
+        CanonicalToolSpec {
+            name: "fs_write".into(),
+            description: "Write UTF-8 `content` to an absolute `path`, creating parent directories as needed.".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["path", "content"],
+                "additionalProperties": false,
+                "properties": {
+                    "path": { "type": "string" },
+                    "content": { "type": "string" }
+                }
+            }),
+            cache_control: None,
+        },
+        CanonicalToolSpec {
+            name: "pty_poll".into(),
+            description: "Poll a background PTY task by `task_id` for its latest output tail and exit status.".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["task_id"],
+                "additionalProperties": false,
+                "properties": {
+                    "task_id": { "type": "string" }
+                }
+            }),
+            cache_control: None,
+        },
+        CanonicalToolSpec {
+            name: "pty_write".into(),
+            description: "Write stdin bytes to a running background PTY task by `task_id`.".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["task_id", "input"],
+                "additionalProperties": false,
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "input": { "type": "string" }
+                }
+            }),
+            cache_control: None,
+        },
+        CanonicalToolSpec {
+            name: "pty_kill".into(),
+            description: "Kill a running background PTY task by `task_id`.".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["task_id"],
+                "additionalProperties": false,
+                "properties": {
+                    "task_id": { "type": "string" }
+                }
+            }),
+            cache_control: None,
+        },
+        CanonicalToolSpec {
+            name: "pty_list".into(),
+            description: "List active background PTY task ids for the current session.".into(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+            cache_control: None,
+        },
     ]
 }
 

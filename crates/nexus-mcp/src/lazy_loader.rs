@@ -48,6 +48,7 @@ struct CatalogEntry {
     term_count: u16,
 }
 
+#[derive(Clone)]
 pub struct LazyToolAssembler {
     tier0_tools: Vec<McpToolDescriptor>,
     tier0_tokens: usize,
@@ -344,6 +345,18 @@ impl LazyToolAssembler {
             active_tool_count: self.active_tools.len(),
             active_token_estimate: self.active_prompt_token_estimate(),
         }
+    }
+
+    /// Resets the active tool window back to just the pinned Tier-0 tools (dropping every mounted
+    /// Tier-2 schema) while leaving the dense search catalog intact. Used to guarantee strict
+    /// per-session isolation: a fresh session assembler starts exactly here.
+    pub fn reset_active_window(&mut self) {
+        self.active_tools = self.tier0_tools.clone();
+        self.mounted_qualified.clear();
+        for t in &self.tier0_tools {
+            self.mounted_qualified.insert(t.qualified_name.clone());
+        }
+        self.mounted_tier2_tokens = 0;
     }
 }
 
