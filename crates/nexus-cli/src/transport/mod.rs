@@ -168,6 +168,17 @@ impl NexusClient {
         }
     }
 
+    pub async fn send_pty_stdin(
+        &self,
+        channel_id: u32,
+        bytes: impl Into<bytes::Bytes>,
+    ) -> Result<(), TransportError> {
+        match self {
+            Self::Uds(c) => c.send_pty_stdin(channel_id, bytes).await,
+            Self::Loopback(c) => c.send_pty_stdin(channel_id, bytes).await,
+        }
+    }
+
     pub async fn shutdown(&self) {
         if let Self::Uds(c) = self {
             c.shutdown().await;

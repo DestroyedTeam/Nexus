@@ -399,17 +399,39 @@ fn mcp_plugin_doctor_and_acp_stdio_bridge_work_end_to_end() {
     assert_eq!(cu_v["preferred_substrate"], "rwi");
     assert_eq!(cu_v["server_id"], "nexus-computer-use");
 
-    // nucleo fuzzy plugin search
-    let plug = Command::new(alias_bin)
-        .args(["--loopback", "--json", "plugin", "search", "sqlite"])
+    // Honest empty PluginCatalog reporting (zero fake catalog_plugins() injection!)
+    let plug_list = Command::new(alias_bin)
+        .args(["--loopback", "--json", "plugin", "list"])
         .output()
         .unwrap();
-    assert!(plug.status.success());
-    let plug_v: serde_json::Value = serde_json::from_slice(&plug.stdout).unwrap();
-    assert_eq!(
-        plug_v["matches"][0][1]["id"],
-        "mcp-registry/sqlite-readonly"
+    assert!(plug_list.status.success());
+    let plug_list_v: serde_json::Value = serde_json::from_slice(&plug_list.stdout).unwrap();
+    assert_eq!(plug_list_v["installed_count"], 0);
+    assert_eq!(plug_list_v["plugins"].as_array().unwrap().len(), 0);
+
+    let plug_human = Command::new(alias_bin)
+        .args(["--loopback", "plugin", "list"])
+        .output()
+        .unwrap();
+    assert!(plug_human.status.success());
+    assert!(String::from_utf8_lossy(&plug_human.stdout).contains("0 installed plugins"));
+
+    // nucleo fuzzy plugin ranking unit check on catalog descriptors
+    let ranked = nexus_cli::commands::ecosystem::fuzzy_rank_plugins(
+        &nexus_cli::commands::ecosystem::catalog_plugins(),
+        "sqlite",
     );
+    assert_eq!(ranked[0].1.id, "mcp-registry/sqlite-readonly");
+
+    // Bilingual `nexus config explain` outputs both `中文说明:` and `English:`
+    let explain_human = Command::new(nexus_bin)
+        .args(["--loopback", "config", "explain", "ui.language"])
+        .output()
+        .unwrap();
+    assert!(explain_human.status.success());
+    let explain_txt = String::from_utf8_lossy(&explain_human.stdout);
+    assert!(explain_txt.contains("中文说明:"));
+    assert!(explain_txt.contains("English:"));
 
     // Doctor report
     let doc = Command::new(nexus_bin)

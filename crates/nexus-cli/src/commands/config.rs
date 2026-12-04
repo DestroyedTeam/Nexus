@@ -231,11 +231,18 @@ pub async fn execute_config_command(
                 println!("{}", serde_json::to_string(&meta).unwrap_or_default());
             } else {
                 println!("Key:         {}", meta.path.join("."));
-                println!("Title:       {}", meta.title);
+                if !meta.title_en.is_empty() && meta.title_en != meta.title {
+                    println!("Title:       {} / {}", meta.title, meta.title_en);
+                } else {
+                    println!("Title:       {}", meta.title);
+                }
                 println!("Risk Tier:   {:?}", meta.risk_level);
                 println!("Secret:      {} (write-only vault sidecar)", meta.is_secret);
                 println!("Hot Reload:  {}", meta.volatile_hot_reload);
                 println!("中文说明:     {}", meta.description_zh);
+                if !meta.description_en.is_empty() {
+                    println!("English:     {}", meta.description_en);
+                }
             }
             Ok(())
         }

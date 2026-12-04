@@ -1,12 +1,15 @@
-//! TUI regression suite combining `ratatui::backend::TestBackend` CJK/resize/keypress
-//! snapshot checks AND real macOS `portable-pty` + `vt100::Parser` pseudo-terminal E2E execution.
+//! TUI regression suite combining `ratatui::backend::TestBackend` CJK/full-width/i18n/theme/drawer
+//! checks AND real macOS `portable-pty` + `vt100::Parser` pseudo-terminal E2E execution.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nexus_cli::transport::{
     ClientStreamItem, ConnectionStatus, LoopbackUdsServer, PtyStreamEvent, SubAgentCapsule,
     TelemetrySnapshot, TokenDeltaEvent, TokenLane,
 };
-use nexus_cli::tui::{PaneFocus, TuiState, handle_key_event, render_tui};
+use nexus_cli::tui::{
+    PaneFocus, TuiAction, TuiLocale, TuiPalette, TuiState, TuiThemeMode, handle_key_event,
+    render_tui, render_tui_with_palette,
+};
 use nexus_protocol::{LoopbackDaemon, SemanticEvent, SemanticEventPayload};
 use nexus_types::{
     ApprovalDecision, BenchmarkMetrics, CommandId, GraphNodeStatus, ModelRole, ProjectId,
@@ -15,6 +18,7 @@ use nexus_types::{
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::style::Color;
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -28,7 +32,7 @@ fn render_frame_text(state: &TuiState, width: u16, height: u16) -> String {
 }
 
 #[test]
-fn test_backend_cjk_wide_chars_collapsible_reasoning_diff_pty_and_extreme_resize() {
+fn full_width_layout_bilingual_ctrl_l_auto_theme_drawers_and_slash_commands() {
     let mut state = TuiState::new();
     let sid = SessionId("ses_01JTESTCJK0001".into());
     state.connection = ConnectionStatus::Connected {
@@ -41,7 +45,7 @@ fn test_backend_cjk_wide_chars_collapsible_reasoning_diff_pty_and_extreme_resize
     state.upsert_session_summary(SessionSummary {
         session_id: sid.clone(),
         project_id: ProjectId("prj_nexus".into()),
-        title: "中文宽字符与状态图压测 🚀".into(),
+        title: "中文宽字符与全宽对话验证 🚀".into(),
         worktree_path: Some("/tmp/worktree".into()),
         branch: Some("feat/nexus-cli".into()),
         status: SessionStatus::Running,
@@ -51,15 +55,39 @@ fn test_backend_cjk_wide_chars_collapsible_reasoning_diff_pty_and_extreme_resize
         updated_at_ms: 0,
     });
 
+    // 0. Empty conversation welcome guide in default ZhCn + Auto (Color::Reset) canvas check!
+    {
+        let backend = TestBackend::new(120, 34);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| render_tui(f, &state)).unwrap();
+        let welcome_txt = nexus_cli::tui::text_width::buffer_to_text(terminal.backend().buffer());
+        assert!(welcome_txt.contains("◆ 欢迎使用 Nexus 终端工作台"));
+        assert!(welcome_txt.contains("● 已连接 · UDS"));
+        assert!(welcome_txt.contains("Auto · 中文"));
+        assert!(welcome_txt.contains("输入问题、/命令 或桌面操控指令"));
+        // Drawers MUST be closed by default (zero 5-box squeeze!)
+        assert!(!welcome_txt.contains("变更 Diff ["));
+        assert!(!welcome_txt.contains("终端 PTY ["));
+
+        // Verify Auto mode uses `Color::Reset` for primary canvas background (no opaque navy!)
+        let buf = terminal.backend().buffer();
+        assert_eq!(buf[(60, 10)].bg, Color::Reset);
+        assert_eq!(buf[(60, 0)].bg, Color::Reset);
+        assert_eq!(buf[(60, 33)].bg, Color::Reset);
+    }
+
+    // Seed a long ~86-column line that would wrap in the old 49-col 5-box layout,
+    // proving 100% full-width transcript rendering at 120x34!
+    let long_unbroken =
+        "FULLWIDTH_PROOF_START_全宽对话工作台在一百二十列终端中完整单行显示绝不被挤成四十九列_END";
     state.apply_semantic_event(SemanticEvent {
         session_id: sid.clone(),
         ledger_seq: 1,
         state_rev: 2,
         payload: SemanticEventPayload::UserPromptCommitted {
-            prompt: "请检查宽字符（中文/全角标点/Emoji）在窄窗口下的折行与截断边界！".into(),
+            prompt: "请检查宽字符（中文/全角标点/Emoji）在全宽与分栏抽屉下的渲染表现！".into(),
         },
     });
-
     state.apply_stream_item(ClientStreamItem::TokenDelta(TokenDeltaEvent {
         session_id: Some(sid.clone()),
         stream_seq: 1,
@@ -70,7 +98,7 @@ fn test_backend_cjk_wide_chars_collapsible_reasoning_diff_pty_and_extreme_resize
         session_id: Some(sid.clone()),
         stream_seq: 2,
         lane: TokenLane::Assistant,
-        delta: "所有双宽 CJK 字符均按字素簇安全折行，零越界！".into(),
+        delta: long_unbroken.into(),
     }));
     state.apply_stream_item(ClientStreamItem::PtyOutput(PtyStreamEvent {
         session_id: Some(sid.clone()),
@@ -83,7 +111,7 @@ fn test_backend_cjk_wide_chars_collapsible_reasoning_diff_pty_and_extreme_resize
     state.apply_stream_item(ClientStreamItem::Telemetry(TelemetrySnapshot {
         session_id: Some(sid.clone()),
         graph_mode: "DynamicSubgraph".into(),
-        current_node: "ParallelFanOut".into(),
+        current_node: "ReasonNode ⇄ ActNode".into(),
         node_status: GraphNodeStatus::Running,
         subagents: vec![SubAgentCapsule {
             run_id: SubAgentRunId("sub_01".into()),
@@ -105,57 +133,147 @@ fn test_backend_cjk_wide_chars_collapsible_reasoning_diff_pty_and_extreme_resize
             ipc_catchup_ms: 1,
         },
     }));
+    state.seed_demo_diff_and_branch(
+        &sid,
+        "feat/nexus-cli",
+        "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-pub fn old() {}\n+pub fn new() {} // ok\n",
+    );
 
-    // 1. Desktop-wide 120x34 snapshot verification
+    // 1. Desktop-wide 120x34 full-width snapshot + ZERO fake telemetry verification
     let wide = render_frame_text(&state, 120, 34);
     assert!(wide.contains("NEXUS"));
     assert!(wide.contains("feat/nexus-cli"));
-    assert!(wide.contains("▾ Reasoning"));
-    assert!(wide.contains("所有双宽 CJK 字符均按字素簇安全折行"));
-    assert!(wide.contains("PASS cargo test -p nexus-cli"));
-    assert!(wide.contains("DynamicSubgraph [ParallelFanOut]"));
-    assert!(wide.contains("Cache Hit: 85.0%"));
+    assert!(wide.contains("› 你"));
+    assert!(wide.contains("◆ Nexus"));
+    assert!(wide.contains("▾ 思考与工具轨迹"));
+    assert!(
+        wide.lines().any(|l| l.contains(long_unbroken)),
+        "Expected 86-col line on a single unbroken row in 120x34 full-width layout:\n{wide}"
+    );
+    // Fake telemetry MUST NOT appear anywhere on screen!
+    assert!(!wide.contains("ReasonNode"));
+    assert!(!wide.contains("Cache Hit"));
+    assert!(!wide.contains("StateGraph"));
+    assert!(!wide.contains("Pool Quota"));
 
-    // 2. Toggle collapsible reasoning block ('r' outside Input focus)
-    let _ = handle_key_event(&mut state, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(state.focus, PaneFocus::Sidebar);
-    let _ = handle_key_event(&mut state, KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+    // 2. `Ctrl+O` collapses reasoning trace from Input focus!
+    let _ = handle_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
+    );
     let collapsed = render_frame_text(&state, 120, 34);
-    assert!(collapsed.contains("▸ Reasoning (已折叠"));
+    assert!(collapsed.contains("▸ 思考与工具轨迹"));
+    assert!(collapsed.contains("Ctrl+O 展开"));
     assert!(!collapsed.contains("第一步：验证 UnicodeWidthStr"));
 
-    // 3. Verify UIOS non-color focus marker (`◆`), `?` Keymap Help overlay, and `NO_COLOR` profile
-    assert!(collapsed.contains("◆ 1·会话 Sessions"));
-    let _ = handle_key_event(&mut state, KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
-    let help_screen = render_frame_text(&state, 120, 34);
-    assert!(help_screen.contains("Nexus 键盘导航与快捷键"));
-    let _ = handle_key_event(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    // 3. `Ctrl+L` switches live to English (`en-US`) AND persists `["ui", "language"]`!
+    let lang_act = handle_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL),
+    );
+    assert_eq!(state.locale, TuiLocale::EnUs);
+    match lang_act {
+        TuiAction::PersistConfigPatch { path, value } => {
+            assert_eq!(path, vec!["ui".to_string(), "language".to_string()]);
+            assert_eq!(value, serde_json::json!("en-US"));
+        }
+        other => panic!("expected PersistConfigPatch for Ctrl+L, got {other:?}"),
+    }
+    let en_screen = render_frame_text(&state, 120, 34);
+    assert!(en_screen.contains("● Connected · UDS"));
+    assert!(en_screen.contains("› You"));
+    assert!(en_screen.contains("▸ Reasoning & tools"));
+    assert!(en_screen.contains("Ctrl+O to expand"));
+    assert!(en_screen.contains("Auto · EN"));
+    assert!(en_screen.contains("^S Sessions(1)"));
 
-    // Sidebar `/` filter + prev/next navigation must never panic on narrowed list
+    // Switch back to ZhCn via `/lang zh` slash command in composer!
+    state.insert_input_str("/lang zh");
+    let slash_lang = handle_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+    );
+    assert_eq!(state.locale, TuiLocale::ZhCn);
+    assert!(matches!(slash_lang, TuiAction::PersistConfigPatch { .. }));
+
+    // 4. `Ctrl+S` opens On-Demand Session Switcher Modal (`/` filter + `Esc` close)
+    let _ = handle_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+    );
+    assert!(state.show_session_modal);
+    let ses_modal = render_frame_text(&state, 120, 34);
+    assert!(ses_modal.contains("会话切换"));
+    assert!(ses_modal.contains("中文宽字符与全宽对话验证"));
     let _ = handle_key_event(&mut state, KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
-    let _ = handle_key_event(&mut state, KeyEvent::new(KeyCode::Char('中'), KeyModifiers::NONE));
+    let _ = handle_key_event(&mut state, KeyEvent::new(KeyCode::Char('全'), KeyModifiers::NONE));
     let _ = handle_key_event(&mut state, KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
     let _ = handle_key_event(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    state.selected_sidebar_idx = 99;
-    let _ = handle_key_event(&mut state, KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    let _ = handle_key_event(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!state.show_session_modal);
 
-    // Verify `NO_COLOR` accessible palette emits strictly `Color::Reset` across ALL cells!
+    // 5. `Ctrl+D` toggles Diff drawer (58%/42% on 120x34 AND bottom sheet on 80x24!)
+    let _ = handle_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+    );
+    assert!(state.show_diff_drawer);
+    let diff_wide = render_frame_text(&state, 120, 34);
+    assert!(diff_wide.contains("变更 Diff"));
+    assert!(diff_wide.contains("src/lib.rs"));
+    let diff_narrow_80 = render_frame_text(&state, 80, 24);
+    assert!(diff_narrow_80.contains("变更 Diff"));
+    let _ = handle_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+    );
+    assert!(!state.show_diff_drawer);
+
+    // 6. `Ctrl+P` opens interactive PTY drawer (`PaneFocus::Pty`), forwards stdin, & `Esc` returns to Input!
+    let _ = handle_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+    );
+    assert!(state.show_pty_drawer);
+    assert_eq!(state.focus, PaneFocus::Pty);
+    let pty_screen = render_frame_text(&state, 120, 34);
+    assert!(pty_screen.contains("交互终端 PTY"));
+    assert!(pty_screen.contains("PASS cargo test -p nexus-cli"));
+
+    match handle_key_event(&mut state, KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE)) {
+        TuiAction::SendPtyInput(b) => assert_eq!(b, b"l"),
+        other => panic!("expected SendPtyInput('l'), got {other:?}"),
+    }
+    match handle_key_event(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)) {
+        TuiAction::SendPtyInput(b) => assert_eq!(b, b"\r"),
+        other => panic!("expected SendPtyInput('\\r'), got {other:?}"),
+    }
+    match handle_key_event(&mut state, KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)) {
+        TuiAction::SendPtyInput(b) => assert_eq!(b, b"\x1b[A"),
+        other => panic!("expected SendPtyInput(Up ANSI), got {other:?}"),
+    }
+    match handle_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+    ) {
+        TuiAction::SendPtyInput(b) => assert_eq!(b, vec![0x03]),
+        other => panic!("expected SendPtyInput(0x03), got {other:?}"),
+    }
+    // `Esc` returns focus to `PaneFocus::Input`!
+    let _ = handle_key_event(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(state.focus, PaneFocus::Input);
+
+    // 7. `/theme dark`, `/theme light`, `/theme auto` + `NO_COLOR` strict `Color::Reset` check!
+    state.insert_input_str("/theme dark");
+    let th_act = handle_key_event(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(state.theme_mode, TuiThemeMode::Dark);
+    assert!(matches!(th_act, TuiAction::PersistConfigPatch { .. }));
+
     {
-        state.seed_demo_diff_and_branch(
-            &sid,
-            "feat/nexus-cli",
-            "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-pub fn old() {}\n+pub fn new() {} // ok\n",
-        );
         let backend = TestBackend::new(100, 28);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
-            .draw(|f| {
-                nexus_cli::tui::render_tui_with_palette(
-                    f,
-                    &state,
-                    nexus_cli::tui::TuiPalette::for_mode(true),
-                )
-            })
+            .draw(|f| render_tui_with_palette(f, &state, TuiPalette::for_mode(true)))
             .unwrap();
         let buf = terminal.backend().buffer();
         for y in 0..28 {
@@ -163,13 +281,13 @@ fn test_backend_cjk_wide_chars_collapsible_reasoning_diff_pty_and_extreme_resize
                 let cell = &buf[(x, y)];
                 assert_eq!(
                     cell.fg,
-                    ratatui::style::Color::Reset,
+                    Color::Reset,
                     "leaked fg color at ({x},{y}) in NO_COLOR mode: {:?}",
                     cell
                 );
                 assert_eq!(
                     cell.bg,
-                    ratatui::style::Color::Reset,
+                    Color::Reset,
                     "leaked bg color at ({x},{y}) in NO_COLOR mode: {:?}",
                     cell
                 );
@@ -177,22 +295,8 @@ fn test_backend_cjk_wide_chars_collapsible_reasoning_diff_pty_and_extreme_resize
         }
     }
 
-    // Verify narrow viewport (< 62 cols) swaps active pane so focus (`◆`) NEVER vanishes!
-    for (focus, expected_marker) in [
-        (PaneFocus::Sidebar, "◆ 1·会话"),
-        (PaneFocus::DiffPane, "◆ 3·"),
-        (PaneFocus::PtyPane, "◆ 4·终端"),
-    ] {
-        state.focus = focus;
-        let narrow = render_frame_text(&state, 50, 18);
-        assert!(
-            narrow.contains(expected_marker),
-            "expected visible focus `{expected_marker}` at 50x18:\n{narrow}"
-        );
-    }
-
-    // 4. Resize stress matrix across medium, narrow, and tiny viewports (must NEVER panic)
-    for (w, h) in [(94u16, 28u16), (76, 22), (50, 16), (32, 10), (14, 6), (8, 3)] {
+    // 8. Resize stress matrix across wide, medium, narrow, and tiny viewports (must NEVER panic)
+    for (w, h) in [(120u16, 34u16), (96, 28), (80, 24), (50, 16), (32, 10), (14, 6), (8, 3)] {
         state.resize_pty_grid(h.saturating_div(3).max(2), w.saturating_div(2).max(8));
         let rendered = render_frame_text(&state, w, h);
         assert!(!rendered.is_empty());
@@ -225,8 +329,8 @@ async fn real_portable_pty_and_vt100_virtual_screen_drives_compiled_nexus_tui_bi
         other => panic!("unexpected: {other:?}"),
     };
     let server = LoopbackUdsServer::bind(&sock_path, daemon.clone()).unwrap();
+    let mut pty_stdin_rx = server.subscribe_pty_stdin();
 
-    // Open real macOS pseudo-terminal via `portable-pty`!
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize {
@@ -264,7 +368,7 @@ async fn real_portable_pty_and_vt100_virtual_screen_drives_compiled_nexus_tui_bi
 
     let mut parser = vt100::Parser::new(32, 116, 0);
 
-    // 1. Wait for initial TUI frame rendered on vt100 virtual screen
+    // 1. Wait for initial full-width TUI frame rendered on vt100 virtual screen
     let start = Instant::now();
     let mut initial_ready = false;
     while start.elapsed() < Duration::from_secs(4) {
@@ -284,13 +388,48 @@ async fn real_portable_pty_and_vt100_virtual_screen_drives_compiled_nexus_tui_bi
         parser.screen().contents()
     );
 
-    // 2. Inject L1 approval over UDS and verify modal appears in real PTY screen
+    // 2. Press Ctrl+L (\x0c) in real PTY -> switches to English (`Connected · UDS`), then Ctrl+L back to 中文!
+    writer.write_all(b"\x0c").expect("send Ctrl+L");
+    writer.flush().expect("flush Ctrl+L");
+    let t_lang = Instant::now();
+    let mut en_seen = false;
+    while t_lang.elapsed() < Duration::from_secs(2) {
+        while let Ok(bytes) = chunk_rx.try_recv() {
+            parser.process(&bytes);
+        }
+        if parser.screen().contents().contains("Connected · UDS") {
+            en_seen = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        en_seen,
+        "Ctrl+L did not switch live PTY TUI to English:\n{}",
+        parser.screen().contents()
+    );
+    writer.write_all(b"\x0c").expect("send second Ctrl+L");
+    writer.flush().expect("flush second Ctrl+L");
+    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    // 3. Press Ctrl+P (\x10) -> opens interactive PTY drawer & forwards keystrokes over FrameTag::PtyStream!
+    writer.write_all(b"\x10ls\r\x1b\x10").expect("Ctrl+P -> ls\\r -> Esc -> Ctrl+P");
+    writer.flush().expect("flush PTY sequence");
+    let mut forwarded = Vec::new();
+    let t_pty = Instant::now();
+    while t_pty.elapsed() < Duration::from_secs(2) && !forwarded.ends_with(b"ls\r") {
+        if let Ok(Ok((ch, data))) =
+            tokio::time::timeout(Duration::from_millis(80), pty_stdin_rx.recv()).await
+        {
+            assert_eq!(ch, 1);
+            forwarded.extend_from_slice(&data);
+        }
+    }
+    assert_eq!(forwarded, b"ls\r");
+
+    // 4. Inject L1 approval over UDS and verify modal appears in real PTY screen
     let apr = server
-        .inject_approval(
-            &sid,
-            "修改代理网关",
-            "切换自定义网关需人类确认",
-        )
+        .inject_approval(&sid, "修改代理网关", "切换自定义网关需人类确认")
         .await
         .unwrap();
 
@@ -313,7 +452,7 @@ async fn real_portable_pty_and_vt100_virtual_screen_drives_compiled_nexus_tui_bi
         parser.screen().contents()
     );
 
-    // 3. Resolve from `Nexus.app` -> modal auto-closes & `✓ Approved on Nexus.app` renders in PTY!
+    // 5. Resolve from `Nexus.app` -> modal auto-closes & `✓ Approved on Nexus.app` renders in PTY!
     let _ = server
         .resolve_from_desktop(
             &sid,
@@ -343,7 +482,7 @@ async fn real_portable_pty_and_vt100_virtual_screen_drives_compiled_nexus_tui_bi
         parser.screen().contents()
     );
 
-    // 4. Live PTY window resize (`SIGWINCH`) + clean Ctrl+C exit
+    // 6. Live PTY window resize (`SIGWINCH`) + clean Ctrl+C exit
     pair.master
         .resize(PtySize {
             rows: 24,

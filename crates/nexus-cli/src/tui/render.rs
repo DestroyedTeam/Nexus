@@ -1,8 +1,10 @@
-//! Ratatui layout & widget rendering guided by UI Quality OS v0.15.0:
-//! - Strict `NO_COLOR` compliance (`Color::Reset` + `BOLD`/`DIM`/`REVERSED` semantic cues)
-//! - Narrow-viewport active-pane swap so focus (`BorderType::Thick` + `◆`) never vanishes
-//! - Priority width budgeting in both top header (Toast first) and bottom footer (Key hints first)
-//! - Clamped scroll bounds with truthful indicators (`[↑+N · G回底]`, `[Diff X..Y/Z · j/k滚审]`)
+//! Clean Claude-Code / Codex-style full-width Ratatui layout guided by UI Quality OS:
+//! - Row `0`: Quiet 1-line header (` NEXUS ` · connection · project/branch · optional `● RWI` · right-aligned priority toast)
+//! - Center: `100%` full-width calm conversation transcript + rounded bottom composer (`3..=6` rows),
+//!   plus optional on-demand Diff (`Ctrl+D`) / interactive PTY (`Ctrl+P`) split drawer (`58%/42%` wide or bottom sheet `<96` cols)
+//! - Row `H-1`: Calm 1-line status bar (active session + model slot + `Auto/Dark/Light · 中文/EN` + budgeted key hints)
+//! - Zero fake telemetry (`ReasonNode ⇄ ActNode`, `KV Cache Hit`, `Pool Quota` completely purged)
+//! - Strict `Auto` (`Color::Reset`), `Dark`, `Light`, and `NO_COLOR` parity
 
 use nexus_types::{ApprovalRequest, SessionStatus};
 use ratatui::Frame;
@@ -12,54 +14,49 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 
 use crate::transport::ConnectionStatus;
-use super::diff_highlight::render_compact_diff_with_palette;
-use super::state::{PaneFocus, SessionViewProjection, ToastTone, TranscriptEntry, TuiState};
+use super::diff_highlight::render_compact_diff_localized;
+use super::state::{
+    DrawerSlot, PaneFocus, SessionViewProjection, ToastTone, TranscriptEntry, TuiState,
+};
 use super::text_width::{
-    compute_input_viewport, display_width, sanitize_single_line, truncate_to_cols, wrap_lines_cjk,
+    compute_input_viewport, compute_multiline_input_viewport, display_width, sanitize_single_line,
+    truncate_to_cols, wrap_lines_cjk,
 };
 use super::theme::TuiPalette;
 
-/// Computes the exact inner `(rows, cols)` of the `PtyPane` for a given root terminal `Rect`
-/// so `vt100::Parser` dimensions match the rendered viewport without right-edge clipping.
+/// Computes the exact inner `(rows, cols)` of the `Pty` drawer for a given root terminal `Rect`
+/// when opened in its standard single-drawer layout.
 pub fn compute_pty_inner_size(root: Rect) -> (u16, u16) {
+    compute_pty_inner_size_with_drawers(root, false)
+}
+
+/// Computes the exact inner `(rows, cols)` of the `Pty` drawer accounting for whether the Diff
+/// drawer is simultaneously open alongside PTY on wide terminals.
+pub fn compute_pty_inner_size_with_drawers(root: Rect, both_drawers_open: bool) -> (u16, u16) {
     if root.width < 12 || root.height < 5 {
         return (2, 8);
     }
-    let footer_h = if root.height >= 12 { 2 } else { 1 };
-    let body = Rect::new(
-        root.x,
-        root.y + 1,
-        root.width,
-        root.height.saturating_sub(1 + footer_h),
-    );
-    let pty_rect = if body.width >= 94 && body.height >= 10 {
-        let cols = Layout::default()
+    let body = Rect::new(root.x, root.y + 1, root.width, root.height.saturating_sub(2));
+    let pty_rect = if body.width >= 96 && body.height >= 6 {
+        let right = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Length(26),
-                Constraint::Min(34),
-                Constraint::Percentage(36),
-            ])
-            .split(body);
+            .constraints([Constraint::Percentage(58), Constraint::Percentage(42)])
+            .split(body)[1];
+        if both_drawers_open && right.height >= 8 {
+            Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+                .split(right)[1]
+        } else {
+            right
+        }
+    } else if body.height >= 12 {
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
-            .split(cols[2])[1]
-    } else if body.width >= 62 && body.height >= 9 {
-        let cols = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(22), Constraint::Min(30)])
-            .split(body);
-        let right = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Percentage(62), Constraint::Percentage(38)])
-            .split(cols[1]);
-        Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(right[1])[1]
+            .split(body)[1]
     } else {
-        let input_h = if body.height >= 7 { 3 } else { 1 };
+        let input_h = if body.height >= 6 { 3 } else { 1 };
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(2), Constraint::Length(input_h)])
@@ -72,15 +69,23 @@ pub fn compute_pty_inner_size(root: Rect) -> (u16, u16) {
 }
 
 pub fn render_tui(frame: &mut Frame<'_>, state: &TuiState) {
-    let pal = TuiPalette::resolve();
+    let pal = TuiPalette::resolve_for(state.theme_mode);
     render_tui_with_palette(frame, state, pal);
 }
 
 pub fn render_tui_with_palette(frame: &mut Frame<'_>, state: &TuiState, pal: TuiPalette) {
     let root = frame.area();
+
+    // Paint explicit canvas surface ONLY for `Dark` / `Light` overrides; `Auto` and `NO_COLOR`
+    // keep `Color::Reset` so the user's native terminal profile shines through cleanly!
+    if !pal.no_color && pal.canvas_bg != Color::Reset {
+        let canvas = Block::default().style(Style::default().bg(pal.canvas_bg).fg(pal.text_primary));
+        frame.render_widget(canvas, root);
+    }
+
     if root.width < 12 || root.height < 5 {
         let tiny = Paragraph::new(truncate_to_cols(
-            "Nexus TUI (resize window)",
+            state.locale.tiny_viewport_notice(),
             root.width as usize,
             "",
         ))
@@ -89,75 +94,87 @@ pub fn render_tui_with_palette(frame: &mut Frame<'_>, state: &TuiState, pal: Tui
         return;
     }
 
-    let footer_h = if root.height >= 12 { 2 } else { 1 };
     let vertical = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
             Constraint::Min(3),
-            Constraint::Length(footer_h),
+            Constraint::Length(1),
         ])
         .split(root);
 
     render_top_bar(frame, vertical[0], state, pal);
-    render_body_panes(frame, vertical[1], state, pal);
-    render_bottom_telemetry(frame, vertical[2], state, pal);
+    render_workspace_center(frame, vertical[1], state, pal);
+    render_bottom_status_bar(frame, vertical[2], state, pal);
 
     if let Some(approval) = &state.active_approval {
         render_l1_approval_modal(frame, root, state, approval, pal);
+    } else if state.show_session_modal {
+        render_session_switcher_modal(frame, root, state, pal);
     } else if state.show_help {
-        render_keymap_help_modal(frame, root, pal);
+        render_keymap_help_modal(frame, root, state, pal);
     }
 }
 
 fn render_top_bar(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
     let max_cols = area.width as usize;
+    let loc = state.locale;
+
     let (conn_badge, conn_color) = match &state.connection {
         ConnectionStatus::Connected { mode, .. } => {
             if mode == "loopback" {
-                ("● LOOPBACK", pal.focus_border)
+                (loc.conn_loopback(), pal.focus_border)
             } else {
-                ("● UDS LIVE", pal.intent_success)
+                (loc.conn_uds(), pal.intent_success)
             }
         }
-        ConnectionStatus::Reconnecting { attempt, .. } => (
-            if *attempt <= 1 {
-                "↻ RECONNECT"
-            } else {
-                "↻ CATCHUP"
-            },
-            pal.intent_warning,
-        ),
-        ConnectionStatus::Connecting => ("◌ CONNECTING", pal.intent_warning),
-        ConnectionStatus::Disconnected { .. } => ("○ OFFLINE", pal.intent_danger),
+        ConnectionStatus::Reconnecting { .. } => (loc.conn_reconnecting(), pal.intent_warning),
+        ConnectionStatus::Connecting => (loc.conn_connecting(), pal.intent_warning),
+        ConnectionStatus::Disconnected { .. } => (loc.conn_offline(), pal.intent_danger),
     };
 
-    let prefix_cols = 8 + display_width(conn_badge);
+    let brand_txt = " NEXUS ";
+    let prefix_min_cols = display_width(brand_txt) + 1 + display_width(conn_badge);
 
-    // Reserve space for Toast FIRST so `✓ Approved on Nexus.app` is never clipped.
-    let toast_budget = max_cols.saturating_sub(prefix_cols + 3);
+    // Priority 1 on right: active Toast (ensures `✓ Approved on Nexus.app` is NEVER clipped!)
+    let right_budget = max_cols.saturating_sub(prefix_min_cols + 2);
     let rendered_toast = state.toast.as_ref().and_then(|t| {
-        if toast_budget < 6 {
+        if right_budget < 6 {
             None
         } else {
-            let txt = truncate_to_cols(&t.message, toast_budget.min(42), "…");
+            let txt = truncate_to_cols(&t.message, right_budget.min(48), "…");
             Some((txt, t.tone))
         }
     });
-    let toast_total_cols = rendered_toast
-        .as_ref()
-        .map(|(txt, _)| 3 + display_width(txt))
-        .unwrap_or(0);
 
-    // Discoverability cue `[?:帮助]` when room permits and no toast occupies the slot
-    let help_cue = if rendered_toast.is_none()
-        && max_cols >= prefix_cols + 24
-    {
-        Some("[?:帮助]")
+    let right_hints = if rendered_toast.is_none() {
+        let full = loc.header_right_hints();
+        let compact = loc.header_help_compact();
+        if right_budget >= display_width(full) + 4 {
+            Some(full)
+        } else if right_budget >= display_width(compact) + 4 {
+            Some(compact)
+        } else {
+            None
+        }
     } else {
         None
     };
-    let help_cols = help_cue.map(|h| 3 + display_width(h)).unwrap_or(0);
+
+    let right_cols = rendered_toast
+        .as_ref()
+        .map(|(txt, _)| display_width(txt) + 1)
+        .or_else(|| right_hints.map(|h| display_width(h) + 1))
+        .unwrap_or(0);
+
+    let rwi_txt = if state.rwi_active {
+        Some(loc.rwi_active_badge())
+    } else {
+        None
+    };
+    let rwi_cols = rwi_txt
+        .map(|r| 3 + display_width(r))
+        .unwrap_or(0);
 
     let branch_info = state
         .active_summary()
@@ -167,33 +184,56 @@ fn render_top_bar(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiP
         })
         .unwrap_or_else(|| "dev.nexus.harness".to_string());
 
-    let branch_budget =
-        max_cols.saturating_sub(prefix_cols + toast_total_cols + help_cols + 3);
-
+    let mut used_left = prefix_min_cols;
     let mut spans = vec![
-        Span::styled(" NEXUS ", pal.brand_pill()),
+        Span::styled(brand_txt, pal.brand_pill()),
         Span::raw(" "),
         Span::styled(
             conn_badge,
-            Style::default().fg(conn_color).add_modifier(Modifier::BOLD),
+            if pal.no_color {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(conn_color).add_modifier(Modifier::BOLD)
+            },
         ),
     ];
 
-    if branch_budget >= 6 {
-        spans.push(Span::styled(" │ ", Style::default().fg(pal.text_muted)));
+    if let Some(rwi) = rwi_txt
+        && used_left + rwi_cols + right_cols < max_cols
+    {
+        spans.push(Span::styled(" · ", pal.muted_text()));
         spans.push(Span::styled(
-            truncate_to_cols(&branch_info, branch_budget, "…"),
-            Style::default().fg(pal.text_secondary),
+            rwi,
+            if pal.no_color {
+                Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else {
+                Style::default()
+                    .fg(pal.intent_success)
+                    .add_modifier(Modifier::BOLD)
+            },
         ));
+        used_left += rwi_cols;
+    }
+
+    let branch_budget = max_cols.saturating_sub(used_left + right_cols + 4);
+    if branch_budget >= 6 {
+        let clipped_branch = truncate_to_cols(&branch_info, branch_budget, "…");
+        used_left += 3 + display_width(&clipped_branch);
+        spans.push(Span::styled(" · ", pal.muted_text()));
+        spans.push(Span::styled(clipped_branch, pal.secondary_text()));
     }
 
     if let Some((toast_txt, tone)) = rendered_toast {
-        spans.push(Span::styled(" │ ", Style::default().fg(pal.text_muted)));
+        let toast_w = display_width(&toast_txt);
+        let pad = max_cols.saturating_sub(used_left + toast_w + 1).max(1);
+        spans.push(Span::raw(" ".repeat(pad)));
         let toast_style = if pal.no_color {
             match tone {
                 ToastTone::Positive => Style::default().add_modifier(Modifier::BOLD),
                 ToastTone::Neutral => Style::default().add_modifier(Modifier::ITALIC),
-                ToastTone::Danger => Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+                ToastTone::Danger => {
+                    Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+                }
             }
         } else {
             let fg = match tone {
@@ -204,350 +244,323 @@ fn render_top_bar(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiP
             Style::default().fg(fg).add_modifier(Modifier::BOLD)
         };
         spans.push(Span::styled(toast_txt, toast_style));
-    } else if let Some(h) = help_cue {
-        spans.push(Span::styled(" │ ", Style::default().fg(pal.text_muted)));
-        spans.push(Span::styled(h, Style::default().fg(pal.text_muted)));
+    } else if let Some(hints) = right_hints {
+        let hw = display_width(hints);
+        let pad = max_cols.saturating_sub(used_left + hw + 1).max(1);
+        spans.push(Span::raw(" ".repeat(pad)));
+        spans.push(Span::styled(hints, pal.muted_text()));
     }
 
-    let bar = Paragraph::new(Line::from(spans)).style(Style::default().bg(pal.surface_header_bg));
-    frame.render_widget(bar, area);
-}
-
-fn render_body_panes(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
-    if area.width >= 94 && area.height >= 10 {
-        let cols = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Length(26),
-                Constraint::Min(34),
-                Constraint::Percentage(36),
-            ])
-            .split(area);
-
-        render_sidebar(frame, cols[0], state, pal);
-        render_center_column(frame, cols[1], state, pal);
-
-        let right_split = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
-            .split(cols[2]);
-        render_diff_pane(frame, right_split[0], state, pal);
-        render_pty_pane(frame, right_split[1], state, pal);
-    } else if area.width >= 62 && area.height >= 9 {
-        let cols = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(22), Constraint::Min(30)])
-            .split(area);
-        render_sidebar(frame, cols[0], state, pal);
-
-        let right = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Percentage(62), Constraint::Percentage(38)])
-            .split(cols[1]);
-        render_center_column(frame, right[0], state, pal);
-
-        let bottom_split = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(right[1]);
-        render_diff_pane(frame, bottom_split[0], state, pal);
-        render_pty_pane(frame, bottom_split[1], state, pal);
-    } else {
-        // Narrow single-column mode: swap upper slot to whichever non-Input pane is focused
-        // so focus (`Thick` border + `◆`) NEVER vanishes off-screen and all 5 panes remain usable!
-        let input_h = if area.height >= 7 { 3 } else { 1 };
-        let split = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(2), Constraint::Length(input_h)])
-            .split(area);
-        match state.focus {
-            PaneFocus::Sidebar => render_sidebar(frame, split[0], state, pal),
-            PaneFocus::DiffPane => render_diff_pane(frame, split[0], state, pal),
-            PaneFocus::PtyPane => render_pty_pane(frame, split[0], state, pal),
-            PaneFocus::Transcript | PaneFocus::Input => {
-                render_transcript_pane(frame, split[0], state, pal);
-            }
-        }
-        render_input_box(frame, split[1], state, pal);
+    let mut bar_style = Style::default();
+    if !pal.no_color && pal.surface_header_bg != Color::Reset {
+        bar_style = bar_style.bg(pal.surface_header_bg);
     }
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(bar_style), area);
 }
 
-fn build_pane_block(title: &str, area_w: u16, focused: bool, pal: TuiPalette) -> Block<'static> {
-    let marker = if focused { "◆ " } else { "" };
-    let decorated = format!(" {marker}{title} ");
-    let clipped = truncate_to_cols(&decorated, area_w.saturating_sub(2) as usize, "…");
-    Block::default()
-        .title(clipped)
-        .borders(Borders::ALL)
-        .border_type(if focused {
-            BorderType::Thick
-        } else {
-            BorderType::Rounded
-        })
-        .border_style(pal.pane_border(focused))
-}
-
-fn render_sidebar(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
-    let focused = state.focus == PaneFocus::Sidebar;
-    let raw_title = if state.filtering_sidebar {
-        format!("1·会话 /{}▏", sanitize_single_line(&state.sidebar_filter))
-    } else if !state.sidebar_filter.is_empty() {
-        format!(
-            "1·会话 [/{} · Esc清]",
-            sanitize_single_line(&state.sidebar_filter)
-        )
-    } else {
-        "1·会话 Sessions".to_string()
-    };
-    let block = build_pane_block(&raw_title, area.width, focused, pal);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if inner.width < 4 || inner.height == 0 {
+fn render_workspace_center(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
+    let any_drawer = state.show_diff_drawer || state.show_pty_drawer;
+    if !any_drawer {
+        // Default: 100% full-width conversation + rounded bottom composer!
+        render_conversation_and_composer(frame, area, state, pal);
         return;
     }
-    let max_w = inner.width as usize;
-    let visible = state.visible_sessions();
-    let mut lines = Vec::new();
-    let mut active_vis_pos: usize = 0;
 
-    if visible.is_empty() {
-        lines.push(Line::from(Span::styled(
-            truncate_to_cols(" (无匹配会话 · n 新建)", max_w, "…"),
-            Style::default().fg(pal.text_muted),
-        )));
-    } else {
-        for (vis_idx, (_, s)) in visible.iter().enumerate() {
-            let is_active = state.active_session_id.as_ref() == Some(&s.session_id);
-            if is_active {
-                active_vis_pos = vis_idx;
-            }
-            let unread = state.unread_approval_count(&s.session_id);
-            let (status_glyph, status_color) = match s.status {
-                SessionStatus::Running => ("●", pal.intent_success),
-                SessionStatus::InterruptedAwaitingApproval => ("◐", pal.intent_warning),
-                SessionStatus::Completed => ("✓", pal.focus_border),
-                SessionStatus::Failed => ("✗", pal.intent_danger),
-                SessionStatus::Paused => ("◌", pal.intent_accent),
-                SessionStatus::Idle => ("○", pal.text_secondary),
-            };
-            let badge = if unread > 0 {
-                format!("[!{unread}]")
-            } else {
-                String::new()
-            };
-            let prefix = if is_active { "▸" } else { " " };
-            let fixed_cols =
-                display_width(prefix) + display_width(status_glyph) + 1 + display_width(&badge);
-            let title_budget = max_w.saturating_sub(fixed_cols);
-            let clipped_title = truncate_to_cols(&s.title, title_budget, "…");
-
-            let mut row_spans = vec![
-                Span::styled(
-                    prefix,
-                    Style::default()
-                        .fg(pal.focus_border)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(status_glyph, Style::default().fg(status_color)),
-                Span::raw(" "),
-                Span::styled(
-                    clipped_title,
-                    if is_active {
-                        Style::default()
-                            .fg(pal.text_primary)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(pal.text_secondary)
-                    },
-                ),
-            ];
-            if !badge.is_empty() {
-                row_spans.push(Span::styled(
-                    badge,
-                    Style::default()
-                        .fg(pal.intent_warning)
-                        .add_modifier(Modifier::BOLD),
-                ));
-            }
-            lines.push(Line::from(row_spans));
-
-            let sub = match s.branch.as_deref() {
-                Some(b) if !b.is_empty() => format!(
-                    "  {} ⎇{b}",
-                    truncate_to_cols(s.project_id.as_str(), 8, "")
-                ),
-                _ => format!("  {}", truncate_to_cols(s.project_id.as_str(), max_w.saturating_sub(2), "…")),
-            };
-            lines.push(Line::from(Span::styled(
-                truncate_to_cols(&sub, max_w, "…"),
-                Style::default().fg(pal.text_muted),
-            )));
+    if area.width >= 96 && area.height >= 6 {
+        // Wide split: 58% Conversation/Composer on left + 42% active Drawer(s) on right
+        let split = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(58), Constraint::Percentage(42)])
+            .split(area);
+        render_conversation_and_composer(frame, split[0], state, pal);
+        if state.show_diff_drawer && state.show_pty_drawer && split[1].height >= 8 {
+            let drawers = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+                .split(split[1]);
+            render_diff_drawer(frame, drawers[0], state, pal);
+            render_pty_drawer(frame, drawers[1], state, pal);
+        } else if state.show_pty_drawer {
+            render_pty_drawer(frame, split[1], state, pal);
+        } else {
+            render_diff_drawer(frame, split[1], state, pal);
         }
-    }
-
-    // Auto-scroll Sidebar vertically so both rows of `active_vis_pos` remain inside `inner.height`!
-    let item_bottom = (active_vis_pos * 2 + 2) as u16;
-    let row_scroll = item_bottom.saturating_sub(inner.height);
-    frame.render_widget(Paragraph::new(lines).scroll((row_scroll, 0)), inner);
-}
-
-fn render_center_column(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
-    let input_h = if area.height >= 7 { 3 } else { 1 };
-    let split = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(2), Constraint::Length(input_h)])
-        .split(area);
-
-    render_transcript_pane(frame, split[0], state, pal);
-    render_input_box(frame, split[1], state, pal);
-}
-
-fn render_transcript_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
-    let collapsed = state
-        .active_view()
-        .map(|v| v.reasoning_collapsed)
-        .unwrap_or(false);
-    let inner_probe = Block::default().borders(Borders::ALL).inner(area);
-    let max_w = inner_probe.width as usize;
-    let mut lines: Vec<Line<'static>> = Vec::new();
-
-    if max_w >= 2 {
-        if let Some(view) = state.active_view() {
-            for (idx, entry) in view.messages.iter().enumerate() {
-                if idx > 0 && matches!(entry, TranscriptEntry::UserPrompt(_)) {
-                    lines.push(Line::from(""));
-                }
-                match entry {
-                    TranscriptEntry::Milestone(text) => {
-                        for wrapped in wrap_lines_cjk(&format!("◈ {text}"), max_w) {
-                            lines.push(Line::from(Span::styled(
-                                wrapped,
-                                Style::default().fg(pal.focus_border),
-                            )));
-                        }
-                    }
-                    TranscriptEntry::UserPrompt(prompt) => {
-                        let body_w = max_w.saturating_sub(2);
-                        if body_w == 0 {
-                            lines.push(Line::from("❯"));
-                        } else {
-                            for (i, wrapped) in
-                                wrap_lines_cjk(prompt, body_w).into_iter().enumerate()
-                            {
-                                let prefix = if i == 0 { "❯ " } else { "  " };
-                                lines.push(Line::from(vec![
-                                    Span::styled(
-                                        prefix,
-                                        Style::default()
-                                            .fg(pal.intent_info)
-                                            .add_modifier(Modifier::BOLD),
-                                    ),
-                                    Span::styled(
-                                        wrapped,
-                                        Style::default()
-                                            .fg(pal.text_primary)
-                                            .add_modifier(Modifier::BOLD),
-                                    ),
-                                ]));
-                            }
-                        }
-                    }
-                    TranscriptEntry::Reasoning { text, streaming } => {
-                        if view.reasoning_collapsed {
-                            let summary = format!(
-                                "▸ Reasoning (已折叠 · {} chars{})",
-                                text.chars().count(),
-                                if *streaming { " · 思考中…" } else { "" }
-                            );
-                            lines.push(Line::from(Span::styled(
-                                truncate_to_cols(&summary, max_w, "…"),
-                                Style::default()
-                                    .fg(pal.text_muted)
-                                    .add_modifier(Modifier::ITALIC),
-                            )));
-                        } else {
-                            let tag = if *streaming {
-                                "▾ Reasoning · 实时思考流▍"
-                            } else {
-                                "▾ Reasoning"
-                            };
-                            lines.push(Line::from(Span::styled(
-                                truncate_to_cols(tag, max_w, "…"),
-                                Style::default()
-                                    .fg(pal.intent_accent)
-                                    .add_modifier(Modifier::ITALIC),
-                            )));
-                            let body_w = max_w.saturating_sub(2);
-                            if body_w > 0 {
-                                for wrapped in wrap_lines_cjk(text, body_w) {
-                                    lines.push(Line::from(vec![
-                                        Span::styled(
-                                            "│ ",
-                                            Style::default().fg(pal.text_muted),
-                                        ),
-                                        Span::styled(
-                                            wrapped,
-                                            Style::default()
-                                                .fg(pal.text_secondary)
-                                                .add_modifier(Modifier::ITALIC),
-                                        ),
-                                    ]));
-                                }
-                            }
-                        }
-                    }
-                    TranscriptEntry::Assistant { text, streaming } => {
-                        let body = if *streaming {
-                            format!("{text}▍")
-                        } else {
-                            text.clone()
-                        };
-                        for wrapped in wrap_lines_cjk(&body, max_w) {
-                            lines.push(Line::from(Span::styled(
-                                wrapped,
-                                Style::default().fg(pal.text_primary),
-                            )));
-                        }
-                    }
-                    TranscriptEntry::ApprovalResolutionNotice {
-                        message,
-                        tone,
-                        ..                    } => {
-                        let notice_style = if pal.no_color {
-                            match tone {
-                                ToastTone::Positive => {
-                                    Style::default().add_modifier(Modifier::BOLD)
-                                }
-                                ToastTone::Neutral => {
-                                    Style::default().add_modifier(Modifier::ITALIC)
-                                }
-                                ToastTone::Danger => Style::default()
-                                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-                            }
-                        } else {
-                            let fg = match tone {
-                                ToastTone::Positive => pal.intent_success,
-                                ToastTone::Neutral => pal.intent_info,
-                                ToastTone::Danger => pal.intent_danger,
-                            };
-                            Style::default().fg(fg).add_modifier(Modifier::BOLD)
-                        };
-                        for wrapped in wrap_lines_cjk(message, max_w) {
-                            lines.push(Line::from(Span::styled(wrapped, notice_style)));
-                        }
-                    }
-                }
+    } else {
+        // Narrow (< 96 cols): clean bottom sheet (or swap on very short terminals) so 80x24 stays crisp!
+        let active_drawer = choose_narrow_drawer(state);
+        if area.height >= 12 {
+            let split = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
+                .split(area);
+            render_conversation_and_composer(frame, split[0], state, pal);
+            frame.render_widget(Clear, split[1]);
+            if !pal.no_color && pal.canvas_bg != Color::Reset {
+                frame.render_widget(
+                    Block::default().style(Style::default().bg(pal.canvas_bg)),
+                    split[1],
+                );
+            }
+            match active_drawer {
+                DrawerSlot::Diff => render_diff_drawer(frame, split[1], state, pal),
+                DrawerSlot::Pty => render_pty_drawer(frame, split[1], state, pal),
             }
         } else {
-            lines.push(Line::from(Span::styled(
-                truncate_to_cols("等待连接或按 n 新建会话…", max_w, "…"),
-                Style::default().fg(pal.text_muted),
-            )));
+            let input_h = if area.height >= 6 { 3 } else { 1 };
+            let split = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Min(2), Constraint::Length(input_h)])
+                .split(area);
+            match active_drawer {
+                DrawerSlot::Diff => render_diff_drawer(frame, split[0], state, pal),
+                DrawerSlot::Pty => render_pty_drawer(frame, split[0], state, pal),
+            }
+            render_composer_box(frame, split[1], state, pal);
+        }
+    }
+}
+
+fn choose_narrow_drawer(state: &TuiState) -> DrawerSlot {
+    match (state.show_diff_drawer, state.show_pty_drawer) {
+        (true, false) => DrawerSlot::Diff,
+        (false, true) => DrawerSlot::Pty,
+        _ => match state.focus {
+            PaneFocus::Pty => DrawerSlot::Pty,
+            PaneFocus::Diff => DrawerSlot::Diff,
+            _ => state.last_opened_drawer,
+        },
+    }
+}
+
+fn compute_composer_height(area_h: u16, input: &str) -> u16 {
+    if area_h < 6 {
+        return 1;
+    }
+    if area_h < 9 {
+        return 3;
+    }
+    let logical_lines = input.split('\n').count().clamp(1, 4) as u16;
+    let desired = (logical_lines + 2).clamp(3, 6);
+    desired.min(area_h.saturating_sub(4).max(3))
+}
+
+fn render_conversation_and_composer(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &TuiState,
+    pal: TuiPalette,
+) {
+    let composer_h = compute_composer_height(area.height, &state.input);
+    let split = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(2), Constraint::Length(composer_h)])
+        .split(area);
+
+    render_transcript_surface(frame, split[0], state, pal);
+    render_composer_box(frame, split[1], state, pal);
+}
+
+fn render_transcript_surface(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
+    if area.width < 2 || area.height == 0 {
+        return;
+    }
+    let loc = state.locale;
+    let focused = state.focus == PaneFocus::Transcript;
+
+    // Subtle 1-col horizontal margin on normal/wide terminals so full-width prose breathes calmly
+    let h_pad: u16 = if area.width >= 28 { 1 } else { 0 };
+    let content_area = Rect::new(
+        area.x + h_pad,
+        area.y,
+        area.width.saturating_sub(h_pad * 2),
+        area.height,
+    );
+    let max_w = content_area.width as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    let show_welcome = state
+        .active_view()
+        .map(|v| !v.has_conversation_turns())
+        .unwrap_or(true);
+
+    if show_welcome && max_w >= 4 {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            truncate_to_cols(loc.welcome_title(), max_w, "…"),
+            if pal.no_color {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(pal.focus_border)
+                    .add_modifier(Modifier::BOLD)
+            },
+        )));
+        for sub in wrap_lines_cjk(loc.welcome_subtitle(), max_w.saturating_sub(2).max(1)) {
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled(sub, pal.secondary_text()),
+            ]));
+        }
+        lines.push(Line::from(""));
+        for tip in loc.welcome_tips() {
+            for wrapped in wrap_lines_cjk(tip, max_w.saturating_sub(2).max(1)) {
+                lines.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(wrapped, pal.muted_text()),
+                ]));
+            }
         }
     }
 
-    let visible_h = inner_probe.height as usize;
+    if let Some(view) = state.active_view() {
+        for entry in &view.messages {
+            // Skip redundant "Session ready" milestone when the full welcome card is already shown
+            if show_welcome
+                && matches!(
+                    entry,
+                    TranscriptEntry::SemanticMilestone(super::state::SemanticMilestone::SessionCreated { .. })
+                )
+            {
+                continue;
+            }
+            if !lines.is_empty() {
+                lines.push(Line::from(""));
+            }
+            match entry {
+                TranscriptEntry::Milestone(text) => {
+                    for wrapped in wrap_lines_cjk(&format!("◈ {text}"), max_w) {
+                        lines.push(Line::from(Span::styled(wrapped, pal.muted_text())));
+                    }
+                }
+                TranscriptEntry::SemanticMilestone(ms) => {
+                    let text = ms.format(loc);
+                    for wrapped in wrap_lines_cjk(&format!("◈ {text}"), max_w) {
+                        lines.push(Line::from(Span::styled(wrapped, pal.muted_text())));
+                    }
+                }
+                TranscriptEntry::UserPrompt(prompt) => {
+                    let role_hdr = format!("› {}", loc.role_user());
+                    lines.push(Line::from(Span::styled(
+                        truncate_to_cols(&role_hdr, max_w, "…"),
+                        if pal.no_color {
+                            Style::default().add_modifier(Modifier::BOLD)
+                        } else {
+                            Style::default()
+                                .fg(pal.intent_info)
+                                .add_modifier(Modifier::BOLD)
+                        },
+                    )));
+                    let body_w = max_w.saturating_sub(2).max(1);
+                    for wrapped in wrap_lines_cjk(prompt, body_w) {
+                        lines.push(Line::from(vec![
+                            Span::styled(
+                                "▎ ",
+                                if pal.no_color {
+                                    Style::default().add_modifier(Modifier::DIM)
+                                } else {
+                                    Style::default().fg(pal.intent_info)
+                                },
+                            ),
+                            Span::styled(
+                                wrapped,
+                                Style::default()
+                                    .fg(pal.text_primary)
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                        ]));
+                    }
+                }
+                TranscriptEntry::Reasoning { text, streaming } => {
+                    if view.reasoning_collapsed {
+                        let summary =
+                            loc.reasoning_collapsed_label(text.chars().count(), *streaming);
+                        lines.push(Line::from(Span::styled(
+                            truncate_to_cols(&summary, max_w, "…"),
+                            pal.muted_text().add_modifier(Modifier::ITALIC),
+                        )));
+                    } else {
+                        let tag = loc.reasoning_expanded_label(*streaming);
+                        lines.push(Line::from(Span::styled(
+                            truncate_to_cols(tag, max_w, "…"),
+                            if pal.no_color {
+                                Style::default().add_modifier(Modifier::ITALIC | Modifier::DIM)
+                            } else {
+                                Style::default()
+                                    .fg(pal.intent_accent)
+                                    .add_modifier(Modifier::ITALIC)
+                            },
+                        )));
+                        let body_w = max_w.saturating_sub(2).max(1);
+                        for wrapped in wrap_lines_cjk(text, body_w) {
+                            lines.push(Line::from(vec![
+                                Span::styled("│ ", pal.muted_text()),
+                                Span::styled(
+                                    wrapped,
+                                    pal.secondary_text().add_modifier(Modifier::ITALIC),
+                                ),
+                            ]));
+                        }
+                    }
+                }
+                TranscriptEntry::Assistant { text, streaming } => {
+                    let hdr = format!("◆ {}", loc.role_assistant());
+                    lines.push(Line::from(Span::styled(
+                        truncate_to_cols(&hdr, max_w, "…"),
+                        if pal.no_color {
+                            Style::default().add_modifier(Modifier::BOLD)
+                        } else {
+                            Style::default()
+                                .fg(pal.focus_border)
+                                .add_modifier(Modifier::BOLD)
+                        },
+                    )));
+                    let body = if *streaming {
+                        format!("{text}▍")
+                    } else {
+                        text.clone()
+                    };
+                    let body_w = max_w.saturating_sub(2).max(1);
+                    for wrapped in wrap_lines_cjk(&body, body_w) {
+                        lines.push(Line::from(vec![
+                            Span::raw("  "),
+                            Span::styled(wrapped, Style::default().fg(pal.text_primary)),
+                        ]));
+                    }
+                }
+                TranscriptEntry::ApprovalResolutionNotice { message, tone, .. } => {
+                    let notice_style = if pal.no_color {
+                        match tone {
+                            ToastTone::Positive => Style::default().add_modifier(Modifier::BOLD),
+                            ToastTone::Neutral => Style::default().add_modifier(Modifier::ITALIC),
+                            ToastTone::Danger => {
+                                Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+                            }
+                        }
+                    } else {
+                        let fg = match tone {
+                            ToastTone::Positive => pal.intent_success,
+                            ToastTone::Neutral => pal.intent_info,
+                            ToastTone::Danger => pal.intent_danger,
+                        };
+                        Style::default().fg(fg).add_modifier(Modifier::BOLD)
+                    };
+                    for wrapped in wrap_lines_cjk(message, max_w) {
+                        lines.push(Line::from(Span::styled(wrapped, notice_style)));
+                    }
+                }
+            }
+        }
+    }
+
+    let reserve_banner = u16::from(focused && content_area.height >= 4);
+    let body_area = Rect::new(
+        content_area.x,
+        content_area.y + reserve_banner,
+        content_area.width,
+        content_area.height.saturating_sub(reserve_banner),
+    );
+
+    let visible_h = body_area.height as usize;
     let auto_offset = lines.len().saturating_sub(visible_h) as u16;
     let effective_scroll_back = state
         .active_view()
@@ -557,53 +570,63 @@ fn render_transcript_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState, p
         })
         .unwrap_or(0);
 
-    let scroll_hint = if effective_scroll_back > 0 {
-        format!(" · ↑+{effective_scroll_back} [G回底]")
-    } else {
-        String::new()
-    };
-    let header = format!(
-        "2·消息流 Transcript [r:{}思考]{}",
-        if collapsed { "展开" } else { "折叠" },
-        scroll_hint
-    );
-    let block = build_pane_block(
-        &header,
-        area.width,
-        state.focus == PaneFocus::Transcript,
-        pal,
-    );
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if inner.width < 2 || inner.height == 0 {
-        return;
-    }
     let scroll_top = auto_offset.saturating_sub(effective_scroll_back);
-    frame.render_widget(Paragraph::new(lines).scroll((scroll_top, 0)), inner);
+    frame.render_widget(Paragraph::new(lines).scroll((scroll_top, 0)), body_area);
+
+    if reserve_banner > 0 {
+        let banner_area = Rect::new(content_area.x, content_area.y, content_area.width, 1);
+        let focus_txt = truncate_to_cols(loc.transcript_focus_badge(), max_w, "…");
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                focus_txt,
+                pal.pane_border(true),
+            ))),
+            banner_area,
+        );
+    }
+
+    if effective_scroll_back > 0 && body_area.height >= 1 && max_w >= 10 {
+        let badge = loc.scroll_up_badge(effective_scroll_back);
+        let bw = display_width(&badge).min(max_w) as u16;
+        let badge_rect = Rect::new(
+            body_area.x + body_area.width.saturating_sub(bw),
+            body_area.y + body_area.height - 1,
+            bw,
+            1,
+        );
+        let style = if pal.no_color {
+            Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        } else {
+            Style::default()
+                .fg(pal.focus_border)
+                .add_modifier(Modifier::BOLD)
+        };
+        frame.render_widget(
+            Paragraph::new(truncate_to_cols(&badge, bw as usize, "")).style(style),
+            badge_rect,
+        );
+    }
 }
 
-fn render_input_box(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
+fn render_composer_box(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
     let input_focused = state.focus == PaneFocus::Input;
-    let cursor_active = input_focused && state.active_approval.is_none() && !state.show_help;
+    let cursor_active = input_focused
+        && state.active_approval.is_none()
+        && !state.show_session_modal
+        && !state.show_help;
+    let loc = state.locale;
 
     if area.height < 3 {
         let (prefix, pfx_cols, style) = if input_focused {
             (
-                "◆❯ ",
-                3usize,
+                "◆ › ",
+                4usize,
                 Style::default()
                     .fg(pal.text_primary)
                     .add_modifier(Modifier::BOLD),
             )
         } else {
-            (
-                " ❯ ",
-                3usize,
-                Style::default()
-                    .fg(pal.text_secondary)
-                    .add_modifier(Modifier::DIM),
-            )
+            ("  › ", 4usize, pal.secondary_text())
         };
         let body_w = (area.width as usize).saturating_sub(pfx_cols);
         let vp = compute_input_viewport(&state.input, state.input_cursor, body_w);
@@ -623,15 +646,22 @@ fn render_input_box(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: Tu
         return;
     }
 
-    let inner_w = area.width.saturating_sub(2) as usize;
-    let vp = compute_input_viewport(&state.input, state.input_cursor, inner_w);
-    let overflow_tag = match (vp.has_left_overflow, vp.has_right_overflow) {
-        (true, true) => " ‹…›",
-        (true, false) => " ‹…",
-        (false, true) => " …›",
-        (false, false) => "",
+    let inner_probe = Block::default().borders(Borders::ALL).inner(area);
+    let vp = compute_multiline_input_viewport(
+        &state.input,
+        state.input_cursor,
+        inner_probe.width as usize,
+        inner_probe.height as usize,
+    );
+
+    let line_tag = if vp.total_lines > 1 {
+        format!(" · {}L", vp.total_lines)
+    } else if vp.has_overflow {
+        " · …".to_string()
+    } else {
+        String::new()
     };
-    let title = format!("5·输入 Prompt [Enter发送 · Esc→?]{overflow_tag}");
+    let title = format!(" › {}{line_tag}", loc.role_user());
     let block = build_pane_block(&title, area.width, input_focused, pal);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -640,36 +670,60 @@ fn render_input_box(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: Tu
         return;
     }
     let max_w = inner.width as usize;
-    if state.input.is_empty() && !input_focused {
+
+    if state.input.is_empty() {
         let placeholder = Span::styled(
-            truncate_to_cols("按 i 聚焦输入框向 nexusd 提交指令…", max_w, "…"),
-            Style::default().fg(pal.text_muted),
+            truncate_to_cols(loc.composer_placeholder(), max_w, "…"),
+            pal.muted_text(),
         );
         frame.render_widget(Paragraph::new(Line::from(placeholder)), inner);
+        if cursor_active {
+            frame.set_cursor_position((inner.x, inner.y));
+        }
         return;
     }
 
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            vp.visible,
-            Style::default().fg(pal.text_primary),
-        ))),
-        inner,
-    );
+    let lines: Vec<Line<'static>> = vp
+        .visible_lines
+        .into_iter()
+        .map(|row| Line::from(Span::styled(row, Style::default().fg(pal.text_primary))))
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
 
     if cursor_active {
-        frame.set_cursor_position((inner.x + vp.cursor_col_offset, inner.y));
+        let cx = inner.x + vp.cursor_col_offset.min(inner.width.saturating_sub(1));
+        let cy = inner.y + vp.cursor_row_offset.min(inner.height.saturating_sub(1));
+        frame.set_cursor_position((cx, cy));
     }
 }
 
-fn render_diff_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
+fn build_pane_block(title: &str, area_w: u16, focused: bool, pal: TuiPalette) -> Block<'static> {
+    let marker = if focused { "◆" } else { "" };
+    let decorated = if marker.is_empty() {
+        format!(" {} ", title.trim())
+    } else {
+        format!(" {marker} {} ", title.trim())
+    };
+    let clipped = truncate_to_cols(&decorated, area_w.saturating_sub(2) as usize, "…");
+    Block::default()
+        .title(clipped)
+        .borders(Borders::ALL)
+        .border_type(if focused {
+            BorderType::Thick
+        } else {
+            BorderType::Rounded
+        })
+        .border_style(pal.pane_border(focused))
+}
+
+fn render_diff_drawer(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
     let inner_probe = Block::default().borders(Borders::ALL).inner(area);
     let diff_src = state
         .active_view()
         .map(|v| v.diff_preview.as_str())
         .unwrap_or("");
     let lines = if inner_probe.width >= 2 {
-        render_compact_diff_with_palette(diff_src, inner_probe.width as usize, pal)
+        render_compact_diff_localized(diff_src, inner_probe.width as usize, pal, state.locale)
     } else {
         Vec::new()
     };
@@ -685,48 +739,58 @@ fn render_diff_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: Tu
         })
         .unwrap_or(0);
 
-    let title = if effective_scroll > 0 {
-        format!("3·变更 Diff [+{effective_scroll}/{max_scroll} · g回顶]")
-    } else if max_scroll > 0 {
-        format!("3·紧凑变更 Diff [共{}行]", lines.len())
-    } else {
-        "3·紧凑变更 Diff".to_string()
-    };
-    let block = build_pane_block(&title, area.width, state.focus == PaneFocus::DiffPane, pal);
+    let title = state
+        .locale
+        .diff_drawer_title(effective_scroll, max_scroll, lines.len());
+    let block = build_pane_block(&title, area.width, state.focus == PaneFocus::Diff, pal);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
     if inner.width < 2 || inner.height == 0 {
         return;
     }
-    frame.render_widget(
-        Paragraph::new(lines).scroll((effective_scroll, 0)),
-        inner,
-    );
+    frame.render_widget(Paragraph::new(lines).scroll((effective_scroll, 0)), inner);
 }
 
-fn render_pty_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
-    let block = build_pane_block(
-        "4·终端 PTY (vt100)",
-        area.width,
-        state.focus == PaneFocus::PtyPane,
-        pal,
-    );
+fn render_pty_drawer(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: TuiPalette) {
+    let pty_focused = state.focus == PaneFocus::Pty;
+    let title = state.locale.pty_drawer_title(pty_focused);
+    let block = build_pane_block(title, area.width, pty_focused, pal);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
     if inner.width < 2 || inner.height == 0 {
         return;
     }
-    let lines = if let Some(view) = state.active_view() {
+    let (lines, cursor_pos) = if let Some(view) = state.active_view()
+        && view.pty_has_output
+    {
         project_vt100_screen(view, inner.height, inner.width, pal)
     } else {
-        vec![Line::from(Span::styled(
-            truncate_to_cols("$ (idle)", inner.width as usize, ""),
-            Style::default().fg(pal.text_muted),
-        ))]
+        (
+            vec![Line::from(Span::styled(
+                truncate_to_cols(
+                    state.locale.pty_idle_placeholder(),
+                    inner.width as usize,
+                    "…",
+                ),
+                pal.muted_text(),
+            ))],
+            (0, 2.min(inner.width.saturating_sub(1))),
+        )
     };
     frame.render_widget(Paragraph::new(lines), inner);
+
+    if pty_focused
+        && state.active_approval.is_none()
+        && !state.show_session_modal
+        && !state.show_help
+    {
+        frame.set_cursor_position((
+            inner.x + cursor_pos.1.min(inner.width.saturating_sub(1)),
+            inner.y + cursor_pos.0.min(inner.height.saturating_sub(1)),
+        ));
+    }
 }
 
 fn project_vt100_screen(
@@ -734,16 +798,16 @@ fn project_vt100_screen(
     max_rows: u16,
     max_cols: u16,
     pal: TuiPalette,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, (u16, u16)) {
     let screen = view.pty_parser.screen();
     let (scr_rows, scr_cols) = screen.size();
     if scr_rows == 0 || scr_cols == 0 || max_rows == 0 || max_cols == 0 {
-        return Vec::new();
+        return (Vec::new(), (0, 0));
     }
 
     let rows_to_draw = scr_rows.min(max_rows);
     let cols_to_draw = scr_cols.min(max_cols);
-    let (cursor_r, _) = screen.cursor_position();
+    let (cursor_r, cursor_c) = screen.cursor_position();
     let end_r = cursor_r.saturating_add(1).max(rows_to_draw).min(scr_rows);
     let start_r = end_r.saturating_sub(rows_to_draw);
 
@@ -760,7 +824,7 @@ fn project_vt100_screen(
             };
             let mut style = Style::default();
             if !pal.no_color {
-                style = style.fg(map_vt100_color(cell.fgcolor(), pal.text_secondary));
+                style = style.fg(map_vt100_color(cell.fgcolor(), pal.text_primary));
                 let bg = map_vt100_color(cell.bgcolor(), Color::Reset);
                 if bg != Color::Reset {
                     style = style.bg(bg);
@@ -806,7 +870,10 @@ fn project_vt100_screen(
         }
         out_lines.push(Line::from(spans));
     }
-    out_lines
+
+    let rel_r = cursor_r.saturating_sub(start_r).min(rows_to_draw.saturating_sub(1));
+    let rel_c = cursor_c.min(cols_to_draw.saturating_sub(1));
+    (out_lines, (rel_r, rel_c))
 }
 
 fn map_vt100_color(c: vt100::Color, default_color: Color) -> Color {
@@ -825,144 +892,270 @@ fn map_vt100_color(c: vt100::Color, default_color: Color) -> Color {
     }
 }
 
-fn context_key_hints(state: &TuiState) -> &'static str {
-    if state.active_approval.is_some() {
-        "[y]批准本次 [a]本会话批准 [n/Esc]拒绝 [j/k]滚审Diff"
-    } else if state.show_help {
-        "[?/Esc/q]关闭帮助浮层"
-    } else if state.filtering_sidebar {
-        "[Enter]确认过滤 [Esc]清空退出 [Backspace]删字"
-    } else {
-        match state.focus {
-            PaneFocus::Input => "[Enter]发送 [Esc]浏览/?帮助 [Tab]切窗格 [Alt+1..5]直达",
-            PaneFocus::Sidebar => "[j/k]选会话 [/]搜索 [n]新建 [i]输入 [?]帮助 [q]退出",
-            PaneFocus::Transcript => "[j/k]滚动 [g/G]顶/底 [r]思考 [i]输入 [?]帮助 [q]退出",
-            PaneFocus::DiffPane => "[j/k]滚Diff [g/G]顶/底 [r]思考 [i]输入 [?]帮助 [q]退出",
-            PaneFocus::PtyPane => "[Tab]切窗格 [r]折叠思考 [i]输入 [?]帮助 [q]退出",
-        }
-    }
-}
-
-fn render_bottom_telemetry(
+fn render_bottom_status_bar(
     frame: &mut Frame<'_>,
     area: Rect,
     state: &TuiState,
     pal: TuiPalette,
 ) {
     let max_cols = area.width as usize;
-    let summary = state.active_summary();
-    let rev = summary.map(|s| s.state_rev).unwrap_or(0);
-    let ledger = summary.map(|s| s.last_ledger_seq).unwrap_or(0);
+    let loc = state.locale;
 
-    let (graph_mode, node_name, node_status, capsules_str, tok_in, tok_out, cache_pct, ipc_ms) =
-        if let Some(view) = state.active_view() {
-            let m = &view.telemetry.metrics;
-            let pct = if m.input_tokens > 0 {
-                (m.cache_read_tokens as f64 / m.input_tokens as f64) * 100.0
-            } else {
-                0.0
-            };
-            let caps = if view.telemetry.subagents.is_empty() {
-                "SubAgents: idle".to_string()
-            } else {
-                view.telemetry
-                    .subagents
-                    .iter()
-                    .map(|c| {
-                        format!(
-                            "◖{:?}: {} {}% · {}/{}t◗",
-                            c.role, c.label, c.progress_pct, c.used_tokens, c.budget_tokens
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            };
-            (
-                view.telemetry.graph_mode.as_str(),
-                view.telemetry.current_node.as_str(),
-                format!("{:?}", view.telemetry.node_status),
-                caps,
-                m.input_tokens,
-                m.output_tokens,
-                pct,
-                m.ipc_catchup_ms,
-            )
-        } else {
-            (
-                "Fast-Loop",
-                "ReasonNode ⇄ ActNode",
-                "Idle".to_string(),
-                "SubAgents: idle".to_string(),
-                0,
-                0,
-                0.0,
-                0,
-            )
+    let (ses_glyph, ses_color, ses_title, unread) = if let Some(s) = state.active_summary() {
+        let (g, c) = match s.status {
+            SessionStatus::Running => ("●", pal.intent_success),
+            SessionStatus::InterruptedAwaitingApproval => ("◐", pal.intent_warning),
+            SessionStatus::Completed => ("✓", pal.focus_border),
+            SessionStatus::Failed => ("✗", pal.intent_danger),
+            SessionStatus::Paused => ("◌", pal.intent_accent),
+            SessionStatus::Idle => ("○", pal.text_muted),
         };
-
-    let row1_raw = format!(
-        " StateGraph: {graph_mode} [{node_name}] ({node_status}) · rev#{rev} ledger#{ledger} │ {capsules_str}"
-    );
-
-    let hints = context_key_hints(state);
-    let hints_w = display_width(hints);
-    let metrics_str = if max_cols >= hints_w + 58 {
-        format!(
-            " Tokens: {tok_in} in / {tok_out} out │ Cache Hit: {cache_pct:.1}% │ IPC: {ipc_ms}ms"
+        (
+            g,
+            c,
+            s.title.as_str(),
+            state.unread_approval_count(&s.session_id),
         )
     } else {
-        format!(" {tok_in}↓ {tok_out}↑ · Cache Hit: {cache_pct:.0}% · {ipc_ms}ms")
+        ("○", pal.text_muted, loc.no_session_label(), 0)
     };
 
-    // Reserve priority for actionable context hints on narrow/medium terminals
-    let row2_composed = if max_cols >= display_width(&metrics_str) + 3 + hints_w {
-        format!("{metrics_str} │ {hints}")
+    let unread_badge = if unread > 0 {
+        format!(" [!{unread}]")
     } else {
-        let m_budget = max_cols.saturating_sub(hints_w + 4);
-        if m_budget >= 14 {
-            format!("{} │ {hints}", truncate_to_cols(&metrics_str, m_budget, "…"))
-        } else {
-            format!(" {hints}")
+        String::new()
+    };
+    let mode_lang = format!(
+        "{} · {}",
+        state.theme_mode.status_tag(),
+        loc.short_tag()
+    );
+
+    let right_str = if state.active_approval.is_some() {
+        truncate_to_cols(loc.status_bar_approval_hints(), max_cols.saturating_sub(14), "…")
+    } else if state.focus == PaneFocus::Pty {
+        truncate_to_cols(loc.status_bar_pty_hints(), max_cols.saturating_sub(14), "…")
+    } else {
+        // Priority-budgeted shortcut hints (`^S`, `^D`, `^P`, `^L`, `?:`, `q`)
+        let segments = loc.status_bar_hints(state.sessions.len());
+        let max_hint_budget = max_cols.saturating_sub(24);
+        let mut acc = String::new();
+        for seg in segments {
+            let candidate = if acc.is_empty() {
+                seg
+            } else {
+                format!("{acc}  {seg}")
+            };
+            if display_width(&candidate) <= max_hint_budget {
+                acc = candidate;
+            } else {
+                break;
+            }
         }
+        acc
     };
 
-    if area.height >= 2 {
-        let rows = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(1), Constraint::Length(1)])
-            .split(area);
-        frame.render_widget(
-            Paragraph::new(truncate_to_cols(&row1_raw, max_cols, "…")).style(
+    let right_w = display_width(&right_str);
+    let left_budget = max_cols.saturating_sub(right_w + 3);
+
+    let meta_suffix = format!(" · {} · {mode_lang}", state.model_slot);
+    let meta_w = display_width(&meta_suffix);
+    let title_budget = left_budget
+        .saturating_sub(3 + display_width(&unread_badge) + meta_w)
+        .max(left_budget.saturating_sub(4 + display_width(&unread_badge)).min(18));
+
+    let clipped_ses = truncate_to_cols(ses_title, title_budget, "…");
+    let mut spans = vec![
+        Span::raw(" "),
+        Span::styled(
+            ses_glyph,
+            if pal.no_color {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(ses_color).add_modifier(Modifier::BOLD)
+            },
+        ),
+        Span::raw(" "),
+        Span::styled(clipped_ses.clone(), pal.secondary_text()),
+    ];
+    let mut used_left = 3 + display_width(&clipped_ses);
+
+    if !unread_badge.is_empty() && used_left + display_width(&unread_badge) <= left_budget {
+        used_left += display_width(&unread_badge);
+        spans.push(Span::styled(
+            unread_badge,
+            if pal.no_color {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
                 Style::default()
-                    .fg(pal.focus_border)
-                    .bg(pal.surface_footer_upper_bg),
-            ),
-            rows[0],
-        );
-        frame.render_widget(
-            Paragraph::new(truncate_to_cols(&row2_composed, max_cols, "…")).style(
-                Style::default()
-                    .fg(pal.text_secondary)
-                    .bg(pal.surface_footer_lower_bg),
-            ),
-            rows[1],
-        );
-    } else {
-        // On ultra-short 1-row footer, prioritize modal/filter hints when active
-        let single = if state.active_approval.is_some() || state.filtering_sidebar {
-            &row2_composed
-        } else {
-            &row1_raw
-        };
-        frame.render_widget(
-            Paragraph::new(truncate_to_cols(single, max_cols, "…")).style(
-                Style::default()
-                    .fg(pal.focus_border)
-                    .bg(pal.surface_footer_upper_bg),
-            ),
-            area,
-        );
+                    .fg(pal.intent_warning)
+                    .add_modifier(Modifier::BOLD)
+            },
+        ));
     }
+
+    if used_left + meta_w <= left_budget {
+        used_left += meta_w;
+        spans.push(Span::styled(meta_suffix, pal.muted_text()));
+    } else {
+        let short_meta = format!(" · {mode_lang}");
+        if used_left + display_width(&short_meta) <= left_budget {
+            used_left += display_width(&short_meta);
+            spans.push(Span::styled(short_meta, pal.muted_text()));
+        }
+    }
+
+    if !right_str.is_empty() && used_left + right_w < max_cols {
+        let pad = max_cols.saturating_sub(used_left + right_w + 1).max(1);
+        spans.push(Span::raw(" ".repeat(pad)));
+        spans.push(Span::styled(right_str, pal.muted_text()));
+    }
+
+    let mut bar_style = Style::default();
+    if !pal.no_color && pal.surface_footer_bg != Color::Reset {
+        bar_style = bar_style.bg(pal.surface_footer_bg);
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(bar_style), area);
+}
+
+fn render_session_switcher_modal(
+    frame: &mut Frame<'_>,
+    root: Rect,
+    state: &TuiState,
+    pal: TuiPalette,
+) {
+    let w = root.width.saturating_sub(8).clamp(28, 78).min(root.width);
+    let h = root.height.saturating_sub(6).clamp(8, 20).min(root.height);
+    let rect = Rect::new(
+        root.x + root.width.saturating_sub(w) / 2,
+        root.y + root.height.saturating_sub(h) / 2,
+        w,
+        h,
+    );
+    frame.render_widget(Clear, rect);
+
+    let filter_clean = sanitize_single_line(&state.sidebar_filter);
+    let title = state
+        .locale
+        .session_modal_title(state.filtering_sidebar, &filter_clean);
+    let mut block = build_pane_block(&title, w, true, pal).border_type(BorderType::Rounded);
+    if !pal.no_color && pal.surface_modal_bg != Color::Reset {
+        block = block.style(Style::default().bg(pal.surface_modal_bg));
+    }
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    if inner.width < 4 || inner.height == 0 {
+        return;
+    }
+    let max_w = inner.width as usize;
+    let visible = state.visible_sessions();
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let selected_idx = if visible.is_empty() {
+        0
+    } else {
+        state.session_modal_idx.min(visible.len() - 1)
+    };
+
+    if visible.is_empty() {
+        lines.push(Line::from(Span::styled(
+            truncate_to_cols(state.locale.session_modal_empty(), max_w, "…"),
+            pal.muted_text(),
+        )));
+    } else {
+        for (vis_idx, (_, s)) in visible.iter().enumerate() {
+            let is_selected = vis_idx == selected_idx;
+            let is_active = state.active_session_id.as_ref() == Some(&s.session_id);
+            let unread = state.unread_approval_count(&s.session_id);
+            let (status_glyph, status_color) = match s.status {
+                SessionStatus::Running => ("●", pal.intent_success),
+                SessionStatus::InterruptedAwaitingApproval => ("◐", pal.intent_warning),
+                SessionStatus::Completed => ("✓", pal.focus_border),
+                SessionStatus::Failed => ("✗", pal.intent_danger),
+                SessionStatus::Paused => ("◌", pal.intent_accent),
+                SessionStatus::Idle => ("○", pal.text_muted),
+            };
+            let badge = if unread > 0 {
+                format!(" [!{unread}]")
+            } else {
+                String::new()
+            };
+            let branch_tag = s
+                .branch
+                .as_deref()
+                .filter(|b| !b.is_empty())
+                .map(|b| format!(" · ⎇ {b}"))
+                .unwrap_or_default();
+            let cursor_mark = if is_selected { "▸ " } else { "  " };
+            let active_star = if is_active { " *" } else { "" };
+
+            let fixed_w = display_width(cursor_mark)
+                + display_width(status_glyph)
+                + 1
+                + display_width(active_star)
+                + display_width(&badge);
+            let remaining = max_w.saturating_sub(fixed_w);
+            let branch_clipped = if remaining > 24 && !branch_tag.is_empty() {
+                truncate_to_cols(&branch_tag, remaining / 3, "…")
+            } else {
+                String::new()
+            };
+            let title_budget = remaining.saturating_sub(display_width(&branch_clipped));
+            let clipped_title = truncate_to_cols(&s.title, title_budget, "…");
+
+            let title_style = if is_selected {
+                if pal.no_color {
+                    Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                } else {
+                    Style::default()
+                        .fg(pal.focus_border)
+                        .add_modifier(Modifier::BOLD)
+                }
+            } else if is_active {
+                Style::default()
+                    .fg(pal.text_primary)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                pal.secondary_text()
+            };
+
+            let mut row = vec![
+                Span::styled(cursor_mark, pal.pane_border(is_selected)),
+                Span::styled(
+                    status_glyph,
+                    if pal.no_color {
+                        Style::default()
+                    } else {
+                        Style::default().fg(status_color)
+                    },
+                ),
+                Span::raw(" "),
+                Span::styled(clipped_title, title_style),
+            ];
+            if !active_star.is_empty() {
+                row.push(Span::styled(active_star, pal.muted_text()));
+            }
+            if !branch_clipped.is_empty() {
+                row.push(Span::styled(branch_clipped, pal.muted_text()));
+            }
+            if !badge.is_empty() {
+                row.push(Span::styled(
+                    badge,
+                    if pal.no_color {
+                        Style::default().add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default()
+                            .fg(pal.intent_warning)
+                            .add_modifier(Modifier::BOLD)
+                    },
+                ));
+            }
+            lines.push(Line::from(row));
+        }
+    }
+
+    let scroll = (selected_idx as u16 + 1).saturating_sub(inner.height);
+    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), inner);
 }
 
 fn render_l1_approval_modal(
@@ -972,7 +1165,8 @@ fn render_l1_approval_modal(
     req: &ApprovalRequest,
     pal: TuiPalette,
 ) {
-    let modal_w = root.width.saturating_sub(6).clamp(24, 84).min(root.width);
+    let loc = state.locale;
+    let modal_w = root.width.saturating_sub(6).clamp(24, 86).min(root.width);
     let modal_h = root.height.saturating_sub(4).clamp(8, 22).min(root.height);
     let modal_x = root.x + root.width.saturating_sub(modal_w) / 2;
     let modal_y = root.y + root.height.saturating_sub(modal_h) / 2;
@@ -985,23 +1179,24 @@ fn render_l1_approval_modal(
         .session_title(&req.session_id)
         .unwrap_or_else(|| req.session_id.as_str());
     let header = truncate_to_cols(
-        &format!(
-            " ⚠ L1 敏感变更审批 (1/{queue_total} 待审 · rev#{} · {}) ",
-            req.expected_state_rev, ses_label
-        ),
+        &loc.l1_modal_header(queue_total, req.expected_state_rev, ses_label),
         modal_w.saturating_sub(2) as usize,
         "…",
     );
-    let block = Block::default()
+    let mut block = Block::default()
         .title(header)
         .borders(Borders::ALL)
         .border_type(BorderType::Double)
-        .style(Style::default().bg(pal.surface_modal_bg))
-        .border_style(
+        .border_style(if pal.no_color {
+            Style::default().add_modifier(Modifier::BOLD)
+        } else {
             Style::default()
                 .fg(pal.intent_warning)
-                .add_modifier(Modifier::BOLD),
-        );
+                .add_modifier(Modifier::BOLD)
+        });
+    if !pal.no_color && pal.surface_modal_bg != Color::Reset {
+        block = block.style(Style::default().bg(pal.surface_modal_bg));
+    }
     let inner = block.inner(modal_rect);
     frame.render_widget(block, modal_rect);
 
@@ -1015,12 +1210,33 @@ fn render_l1_approval_modal(
     let label_cols = 10usize;
     let content_budget = max_w.saturating_sub(label_cols).max(1);
 
+    if total_rows >= 8 {
+        lines.push(Line::from(vec![
+            Span::styled(
+                truncate_to_cols(loc.l1_id_label(), max_w, ""),
+                pal.muted_text(),
+            ),
+            Span::styled(
+                truncate_to_cols(
+                    &format!("{} · {:?}", req.approval_id, req.risk_level),
+                    content_budget,
+                    "…",
+                ),
+                pal.secondary_text(),
+            ),
+        ]));
+    }
+
     lines.push(Line::from(vec![
         Span::styled(
-            truncate_to_cols("变更标题: ", max_w, ""),
-            Style::default()
-                .fg(pal.intent_warning)
-                .add_modifier(Modifier::BOLD),
+            truncate_to_cols(loc.l1_title_label(), max_w, ""),
+            if pal.no_color {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(pal.intent_warning)
+                    .add_modifier(Modifier::BOLD)
+            },
         ),
         Span::styled(
             truncate_to_cols(&req.title, content_budget, "…"),
@@ -1030,7 +1246,7 @@ fn render_l1_approval_modal(
         ),
     ]));
 
-    let max_summary_rows = total_rows.saturating_sub(4).clamp(1, 4);
+    let max_summary_rows = total_rows.saturating_sub(5).clamp(1, 3);
     let summary_wrapped = wrap_lines_cjk(&req.summary, content_budget);
     let summary_clipped = summary_wrapped.len() > max_summary_rows;
     for (idx, mut wrapped) in summary_wrapped.into_iter().take(max_summary_rows).enumerate() {
@@ -1038,11 +1254,19 @@ fn render_l1_approval_modal(
             let base = truncate_to_cols(&wrapped, content_budget.saturating_sub(1), "");
             wrapped = format!("{base}…");
         }
-        let label = if idx == 0 { "风险摘要: " } else { "          " };
+        let label = if idx == 0 {
+            loc.l1_summary_label()
+        } else {
+            "          "
+        };
         lines.push(Line::from(vec![
             Span::styled(
                 truncate_to_cols(label, max_w, ""),
-                Style::default().fg(pal.intent_danger),
+                if pal.no_color {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.intent_danger)
+                },
             ),
             Span::styled(wrapped, Style::default().fg(pal.text_primary)),
         ]));
@@ -1050,8 +1274,8 @@ fn render_l1_approval_modal(
 
     let reserve_divider = usize::from(lines.len() + 2 <= total_rows);
     let diff_budget_rows = total_rows.saturating_sub(lines.len() + reserve_divider + 1);
-    let diff_str = req.diff_preview.as_deref().unwrap_or("(no diff preview)");
-    let all_diff = render_compact_diff_with_palette(diff_str, max_w, pal);
+    let diff_str = req.diff_preview.as_deref().unwrap_or("");
+    let all_diff = render_compact_diff_localized(diff_str, max_w, pal, loc);
     let max_modal_scroll = all_diff.len().saturating_sub(diff_budget_rows) as u16;
     state.max_modal_diff_scroll.set(max_modal_scroll);
     let skip = (state.modal_diff_scroll.min(max_modal_scroll)) as usize;
@@ -1060,16 +1284,13 @@ fn render_l1_approval_modal(
         let divider_txt = if all_diff.len() > diff_budget_rows && diff_budget_rows > 0 {
             let start_ln = skip + 1;
             let end_ln = (skip + diff_budget_rows).min(all_diff.len());
-            let tag = format!("── [Diff {start_ln}..{end_ln}/{} · j/k滚审] ", all_diff.len());
+            let tag = loc.l1_diff_scroll_tag(start_ln, end_ln, all_diff.len());
             let pad = max_w.saturating_sub(display_width(&tag));
             truncate_to_cols(&format!("{tag}{}", "─".repeat(pad)), max_w, "")
         } else {
             "─".repeat(max_w)
         };
-        lines.push(Line::from(Span::styled(
-            divider_txt,
-            Style::default().fg(pal.text_muted),
-        )));
+        lines.push(Line::from(Span::styled(divider_txt, pal.muted_text())));
     }
 
     if diff_budget_rows > 0 {
@@ -1083,8 +1304,6 @@ fn render_l1_approval_modal(
     }
     lines.truncate(total_rows.saturating_sub(1));
 
-    let action_bar =
-        " [y] 批准本次  [a] 本会话批准  [n/Esc] 拒绝  [j/k] 滚审Diff (与 Nexus.app 实时互消) ";
     let bar_style = if pal.no_color {
         Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
     } else {
@@ -1094,16 +1313,21 @@ fn render_l1_approval_modal(
             .add_modifier(Modifier::BOLD)
     };
     lines.push(Line::from(Span::styled(
-        truncate_to_cols(action_bar, max_w, "…"),
+        truncate_to_cols(loc.l1_action_bar(), max_w, "…"),
         bar_style,
     )));
 
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn render_keymap_help_modal(frame: &mut Frame<'_>, root: Rect, pal: TuiPalette) {
-    let w = root.width.saturating_sub(8).clamp(28, 70).min(root.width);
-    let h = root.height.saturating_sub(4).clamp(8, 17).min(root.height);
+fn render_keymap_help_modal(
+    frame: &mut Frame<'_>,
+    root: Rect,
+    state: &TuiState,
+    pal: TuiPalette,
+) {
+    let w = root.width.saturating_sub(8).clamp(28, 76).min(root.width);
+    let h = root.height.saturating_sub(4).clamp(8, 16).min(root.height);
     let rect = Rect::new(
         root.x + root.width.saturating_sub(w) / 2,
         root.y + root.height.saturating_sub(h) / 2,
@@ -1111,24 +1335,18 @@ fn render_keymap_help_modal(frame: &mut Frame<'_>, root: Rect, pal: TuiPalette) 
         h,
     );
     frame.render_widget(Clear, rect);
-    let block = build_pane_block("Nexus 键盘导航与快捷键 (?/Esc/q 关闭)", w, true, pal)
-        .style(Style::default().bg(pal.surface_modal_bg));
+    let mut block =
+        build_pane_block(state.locale.help_modal_title(), w, true, pal).border_type(BorderType::Rounded);
+    if !pal.no_color && pal.surface_modal_bg != Color::Reset {
+        block = block.style(Style::default().bg(pal.surface_modal_bg));
+    }
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
 
     let max_w = inner.width as usize;
-    let entries = [
-        "Tab / Shift+Tab   顺/逆序切换五大窗格焦点 (粗边框 ◆ 高亮)",
-        "Alt+1..5 / 1..5   直达：1会话 · 2消息 · 3Diff · 4PTY · 5输入",
-        "i / Esc           从任意窗格聚焦输入框 / 退出输入进入浏览态",
-        "n / Ctrl+N        在会话栏按 n (或任意处 Ctrl+N) 新建会话",
-        "r                 折叠或展开当前会话 Reasoning 思考过程块",
-        "j/k · g/G         上下滚动消息或 Diff / g 跳顶部 · G 跳底部",
-        "/ (会话栏)        使用 Nucleo 模糊检索 (Enter 确认 · Esc 清空)",
-        "y / a / n (审批)  L1 敏感审批：批准本次 / 本会话批准 / 拒绝",
-        "q / Ctrl+C        安全退出视图（后台 nexusd 会话零中断继续运行）",
-    ];
-    let lines: Vec<Line<'static>> = entries
+    let lines: Vec<Line<'static>> = state
+        .locale
+        .help_modal_rows()
         .iter()
         .take(inner.height as usize)
         .map(|row| {
