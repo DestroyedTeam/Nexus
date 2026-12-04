@@ -9,11 +9,11 @@ use nexus_mcp::builtin::{
 };
 use nexus_mcp::{
     ArtifactStore, ArtifactsMcpBackend, BuiltinBackends, ComputerUseIntentRouter,
-    ComputerUseMcpBackend, GitPrMcpBackend, InProcessMcpRouter, LazyToolAssembler, LiveRwiBackend,
-    McpCallContext, McpError, McpToolDescriptor, MemoryMcpBackend, MemoryTier, RwiDiscoveryConfig,
-    SERVER_ID_COMPUTER_USE, SUBSTRATE_RWI, SecretPresenceSidecar, SecretVaultSink,
-    classify_rwi_tool_risk, discover_local_ecosystem, normalize_rwi_tool_name,
-    probe_sandbox_exec_available,
+    ComputerUseMcpBackend, ERR_L2_COMPUTER_USE_SELF_TAMPER, GitPrMcpBackend, InProcessMcpRouter,
+    LazyToolAssembler, LiveRwiBackend, McpCallContext, McpError, McpToolDescriptor, MemoryMcpBackend,
+    MemoryTier, RwiDiscoveryConfig, SERVER_ID_COMPUTER_USE, SUBSTRATE_RWI, SecretPresenceSidecar,
+    SecretVaultSink, classify_rwi_tool_risk, discover_local_ecosystem, normalize_rwi_tool_name,
+    probe_sandbox_exec_available, rwi_args_hit_self_tamper,
 };
 use nexus_rag::{
     DeterministicHashEmbeddingProvider, EmbeddingProvider, LexicalProximityReranker,
@@ -35,15 +35,16 @@ use nexus_pty_shim::{
     ShimRpcResponse,
 };
 use nexus_session::{SessionActorHandle, SessionManager};
-use nexus_storage::SqliteStorage;
+use nexus_storage::{SqliteStorage, StagedDiffBatchRecord, StagedFileSnapshot};
 use nexus_tools::{
     CodeIntelEngine, EffectIntentWalSink, FsReadEngine, FsReadRequest, FsReadResponse, GitWorktreePrEngine, LexicographicalPathLockTable,
     PtyExecResponse, ToolError, resolve_confined_path,
 };
 use nexus_types::{
     ArtifactRecord, BackgroundTaskSummary, BenchmarkMetrics, CallerOrigin, ComputerUseSubstrateStatus,
-    ConfigRiskLevel, EffectIntent, McpServerStatusSummary, MemoryId, MemoryScope, MemoryStatus,
-    PluginStatusSummary, SessionId, SessionSummary, SkillSummary,
+    ConfigRiskLevel, DiffBatchId, EffectIntent, McpServerStatusSummary, MemoryId, MemoryScope,
+    MemoryStatus, PluginStatusSummary, SessionId, SessionSummary, SkillSummary, StagedDiffBatchSummary,
+    StagedFileDiff,
 };
 use nexus_vault::NexusVault;
 use parking_lot::{Mutex, RwLock};
@@ -1895,8 +1896,10 @@ impl NexusEcosystemHub {
         let mut rwi_status_opt = None;
         if route.computer_use_required {
             {
-                let mut assembler = self.lazy_tools.lock();
-                let _ = assembler.tool_search("nexus-computer-use computer_use", 6);
+                // Use the per-session assembler so RWI tool activation never leaks across sessions.
+                let assembler = self.get_or_create_session_assembler(&session_id);
+                let mut guard = assembler.lock();
+                let _ = guard.tool_search("nexus-computer-use computer_use", 6);
             }
             rwi_status_opt = self.computer_use.status().await.ok();
         }
@@ -2545,10 +2548,7 @@ impl NexusEcosystemHub {
                 };
                 let engine = FsReadEngine::new(workspace_root);
                 match engine.read(&req) {
-                    Ok(resp) => (
-                        serde_json::to_string(&resp).unwrap_or_else(|_| "{}".to_string()),
-                        false,
-                    ),
+                    Ok(resp) => (fs_read_to_content(&resp), false),
                     Err(err) => (
                         json!({ "ok": false, "error": err.to_string() }).to_string(),
                         true,
@@ -2859,8 +2859,15 @@ impl NexusEcosystemHub {
                     .get("content")
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                let before = std::fs::read(path).ok();
                 match run_fs_write(path, content) {
-                    Ok(()) => (json!({ "ok": true, "path": path }).to_string(), false),
+                    Ok(()) => {
+                        let after = std::fs::read(path).ok();
+                        // Stage a rollback snapshot so `UndoLastTurn` can restore this file.
+                        self.stage_fs_write_snapshot(actor, summary, path, before, after)
+                            .await;
+                        (json!({ "ok": true, "path": path }).to_string(), false)
+                    }
                     Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
                 }
             }
@@ -2913,17 +2920,37 @@ impl NexusEcosystemHub {
                 .with_project_id(summary.project_id.clone())
                 .with_workspace_root(workspace_root.to_path_buf());
 
-                // Check if this is an RWI `nexus-computer-use` tool requiring L1/L2 gating.
-                let is_computer_use = other.starts_with("mcp__nexus-computer-use__")
-                    || other.starts_with("computer_")
-                    || other.starts_with("browser_");
+                // Check if this is a `nexus-computer-use` wrapper tool or a bare RWI tool.
+                let is_computer_use_wrapper = other.starts_with("mcp__nexus-computer-use__");
+                let is_bare_rwi = other.starts_with("computer_") || other.starts_with("browser_");
 
-                if is_computer_use {
-                    let normalized = normalize_rwi_tool_name(
-                        other
-                            .strip_prefix("mcp__nexus-computer-use__")
-                            .unwrap_or(other),
-                    );
+                if is_computer_use_wrapper {
+                    // Route the 5 wrapper tools (`computer_use_status/route/targets/call/
+                    // emergency_stop`) through `NexusComputerUseServer`, which extracts the inner
+                    // tool and enforces the L2 anti-self-tamper gate WITHOUT mangling wrapper names.
+                    match self.mcp_router.call_qualified(&mcp_ctx, other, args_val).await {
+                        Ok(out) => (out.to_string(), false),
+                        Err(err) => (
+                            json!({ "ok": false, "code": err.code(), "error": err.to_string() })
+                                .to_string(),
+                            true,
+                        ),
+                    }
+                } else if is_bare_rwi {
+                    let normalized = normalize_rwi_tool_name(other);
+                    // L2 anti-self-tamper pre-flight (mirrors `ComputerUsePolicyGate::enforce`) so
+                    // Nexus.app / Keychain targets are hard-blocked before any backend dispatch.
+                    if rwi_args_hit_self_tamper(&args_val, std::process::id()) {
+                        return (
+                            json!({
+                                "ok": false,
+                                "code": ERR_L2_COMPUTER_USE_SELF_TAMPER,
+                                "error": format!("RWI tool '{normalized}' blocked by L2 anti-self-tamper gate"),
+                            })
+                            .to_string(),
+                            true,
+                        );
+                    }
                     match classify_rwi_tool_risk(&normalized) {
                         ConfigRiskLevel::L2Forbidden => {
                             return (
@@ -2940,11 +2967,7 @@ impl NexusEcosystemHub {
                         ConfigRiskLevel::L1Sensitive | ConfigRiskLevel::L0Safe => {}
                     }
 
-                    match self
-                        .computer_use
-                        .call_rwi_tool(&mcp_ctx, &normalized, args_val)
-                        .await
-                    {
+                    match self.computer_use.call_rwi_tool(&mcp_ctx, &normalized, args_val).await {
                         Ok((_, out)) => (out.to_string(), false),
                         Err(err) => (
                             json!({ "ok": false, "code": err.code(), "error": err.to_string() })
@@ -3018,6 +3041,54 @@ impl NexusEcosystemHub {
                     }
                 }
             }
+        }
+    }
+
+    /// Stages a rollback snapshot for a `fs_write` mutation so `UndoLastTurn` can restore the file
+    /// via the persisted `StagedDiffBatchRecord` (same pattern as `execute_fs_edit_cas_staged`).
+    async fn stage_fs_write_snapshot(
+        &self,
+        actor: &SessionActorHandle,
+        summary: &SessionSummary,
+        path: &str,
+        before: Option<Vec<u8>>,
+        after: Option<Vec<u8>>,
+    ) {
+        let Some(storage) = self.storage.as_ref() else {
+            return;
+        };
+        let batch = StagedDiffBatchSummary {
+            batch_id: DiffBatchId::new(),
+            session_id: summary.session_id.clone(),
+            label: format!("fs_write · {path}"),
+            files: vec![StagedFileDiff {
+                path: path.to_string(),
+                before_sha256: before.as_deref().map(crate::kernel::sha256_hex),
+                after_sha256: after.as_deref().map(crate::kernel::sha256_hex),
+                unified_diff: String::new(),
+                added_lines: 0,
+                removed_lines: 0,
+            }],
+            rollback_available: true,
+            created_at_ms: now_epoch_ms(),
+        };
+        let snapshots = vec![StagedFileSnapshot {
+            path: path.to_string(),
+            before_bytes: before,
+            after_sha256: after.as_deref().map(crate::kernel::sha256_hex),
+        }];
+        if storage
+            .insert_staged_diff_batch(&StagedDiffBatchRecord {
+                summary: batch.clone(),
+                snapshots,
+                rolled_back: false,
+            })
+            .await
+            .is_ok()
+        {
+            let _ = actor
+                .commit_event(SemanticEventPayload::StagedDiffBatch { batch }, None)
+                .await;
         }
     }
 
@@ -3662,6 +3733,21 @@ fn run_grep(path: &str, pattern: &str) -> Result<Vec<String>, String> {
     }
 }
 
+/// Serializes an `FsReadResponse` into the `fs_read` tool content string, injecting the
+/// `__nexus_image_parts` seam for verified image media so `extract_multimodal_tool_parts` can
+/// forward it as a real `CanonicalContentPart::Image`.
+fn fs_read_to_content(resp: &FsReadResponse) -> String {
+    let mut val = serde_json::to_value(resp).unwrap_or_else(|_| json!({}));
+    if let FsReadResponse::VerifiedMedia { mime_type, base64_data, .. } = resp {
+        val["__nexus_image_parts"] = json!([{
+            "media_type": mime_type,
+            "base64_or_url": base64_data,
+            "is_url": false,
+        }]);
+    }
+    val.to_string()
+}
+
 fn run_fs_write(path: &str, content: &str) -> Result<(), String> {
     let p = Path::new(path);
     if let Some(parent) = p.parent()
@@ -3810,5 +3896,54 @@ mod persistence_tests {
                 .any(|a| a.artifact_id == record.artifact_id && a.title == "Durable Artifact"),
             "artifact must survive a daemon restart, got {artifacts:?}"
         );
+    }
+
+    /// Proves the T8 multimodal seam: `fs_read` on a PNG emits `__nexus_image_parts`, and
+    /// `extract_multimodal_tool_parts` forwards it as a real `CanonicalContentPart::Image`
+    /// (`image/png`, inline base64) for V3-A's `turn.rs` to consume.
+    #[test]
+    fn fs_read_png_forwards_as_canonical_image_part() {
+        // 1x1 RGBA PNG verified valid by the PNG decoder (mirrors v3_tdd_common::tiny_valid_png_bytes).
+        let png: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0xDA, 0x63, 0xFC, 0xCF, 0xC0, 0x50, 0x0F, 0x00, 0x04, 0x85, 0x01, 0x80, 0x84, 0xA9,
+            0x8C, 0x21, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+
+        let data = TempDir::new().unwrap();
+        std::fs::write(data.path().join("sample.png"), png).unwrap();
+
+        let engine = FsReadEngine::new(data.path());
+        let resp = engine
+            .read(&FsReadRequest {
+                path: "sample.png".to_string(),
+                start_line: None,
+                end_line: None,
+                include_hashlines: true,
+                max_inline_bytes: Some(16_384),
+            })
+            .expect("read PNG as verified media");
+
+        let content = fs_read_to_content(&resp);
+        assert!(
+            content.contains("__nexus_image_parts"),
+            "fs_read PNG must emit __nexus_image_parts, got: {content}"
+        );
+
+        let parts = NexusEcosystemHub::extract_multimodal_tool_parts(&content);
+        assert_eq!(parts.len(), 1, "expected exactly one image part: {parts:?}");
+        match &parts[0] {
+            nexus_providers::CanonicalContentPart::Image {
+                media_type,
+                is_url,
+                ..
+            } => {
+                assert_eq!(media_type, "image/png");
+                assert!(!is_url, "fs_read image is inline base64, not a URL");
+            }
+            other => panic!("expected Image part, got {other:?}"),
+        }
     }
 }

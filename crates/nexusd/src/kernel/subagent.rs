@@ -19,7 +19,6 @@ use nexus_session::SessionManager;
 use nexus_tools::{FsReadEngine, FsReadRequest, FsReadResponse};
 use nexus_types::{
     ContextSlice, FileSpanRef, ModelRole, SubAgentRequest, SubAgentResult, SubAgentRunId,
-    SubAgentRunSummary,
 };
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -94,23 +93,6 @@ impl NexusEcosystemHub {
             .entry(parent_id.clone())
             .or_default()
             .push(run_id.clone());
-        self.kernel
-            .active_subagent_runs
-            .lock()
-            .insert(
-                run_id.clone(),
-                SubAgentRunSummary {
-                    run_id: run_id.clone(),
-                    parent_session_id: parent_id.clone(),
-                    role: req.role,
-                    objective: req.context_slice.objective.clone(),
-                    status: "running".to_string(),
-                    write_paths: req.write_paths.clone(),
-                    started_at_ms: crate::ecosystem::now_epoch_ms(),
-                    finished_at_ms: None,
-                    summary: None,
-                },
-            );
         if let Some(actor) = &parent_actor {
             let _ = actor
                 .commit_event(
@@ -140,7 +122,6 @@ impl NexusEcosystemHub {
                 }
             }
         }
-        self.kernel.active_subagent_runs.lock().remove(&run_id);
 
         if let Some(actor) = &parent_actor {
             let (succeeded, summary) = match &res {

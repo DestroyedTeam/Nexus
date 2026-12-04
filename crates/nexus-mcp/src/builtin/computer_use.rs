@@ -127,8 +127,15 @@ fn detect_rwi_agent_running() -> bool {
 
 /// Normalizes both dot-notation (`computer.targets`, `browser.snapshot`) and underscore-notation
 /// (`computer_targets`, `browser_snapshot`) into RWI's canonical MCP wire name.
+///
+/// `computer_use_*` / `browser_use_*` are Nexus **wrapper** tool names (`computer_use_status`,
+/// `computer_use_route`, `computer_use_targets`, `computer_use_call`, `computer_use_emergency_stop`),
+/// NOT RWI `computer.*` wire names — they must never be mangled into `computer.use_*`.
 pub fn normalize_rwi_tool_name(name: &str) -> String {
     let trimmed = name.trim();
+    if trimmed.starts_with("computer_use_") || trimmed.starts_with("browser_use_") {
+        return trimmed.to_string();
+    }
     if let Some(rest) = trimmed.strip_prefix("computer_") {
         format!("computer.{rest}")
     } else if let Some(rest) = trimmed.strip_prefix("browser_") {
@@ -141,7 +148,18 @@ pub fn normalize_rwi_tool_name(name: &str) -> String {
 /// Classifies an RWI MCP tool into Nexus's L0 (read-only / safe release) vs L1 (desktop mutation).
 /// Unknown tools fail-closed as `ConfigRiskLevel::L1Sensitive`.
 pub fn classify_rwi_tool_risk(tool_name: &str) -> ConfigRiskLevel {
-    let canonical = normalize_rwi_tool_name(tool_name);
+    let trimmed = tool_name.trim();
+    // Nexus wrapper tools: read-only probes are L0. `computer_use_call` risk depends on its inner
+    // action, so it fails closed to L1 here — callers must use [`classify_rwi_tool_call`] instead.
+    match trimmed {
+        "computer_use_status"
+        | "computer_use_route"
+        | "computer_use_targets"
+        | "computer_use_emergency_stop" => return ConfigRiskLevel::L0Safe,
+        "computer_use_call" => return ConfigRiskLevel::L1Sensitive,
+        _ => {}
+    }
+    let canonical = normalize_rwi_tool_name(trimmed);
     match canonical.as_str() {
         // Strictly read-only observation, discovery, verification & safe lease/op cancellation
         "computer.targets"
@@ -167,6 +185,81 @@ pub fn classify_rwi_tool_risk(tool_name: &str) -> ConfigRiskLevel {
         // All claiming, input injection, window movement, launching, JS orchestration & browser acts
         _ => ConfigRiskLevel::L1Sensitive,
     }
+}
+
+/// L2 self-tamper targets that are ALWAYS forbidden, even for E2E harnesses.
+const ALWAYS_FORBIDDEN_TARGETS: &[&str] = &[
+    "securityagent",
+    "coreservicesuiagent",
+    "keychain access",
+    "钥匙串访问",
+    "com.apple.keychainaccess",
+    "localauthentication",
+    "touch id",
+    "authdialog",
+    "authorizationhost",
+    "sudo password",
+];
+
+/// Nexus's own UI & approval surfaces are L2 forbidden unless an explicit out-of-band
+/// `VerifiedE2eHarness` with `NEXUS_E2E_SESSION_TOKEN` is executing T5 self-verification.
+const NEXUS_SELF_TARGETS: &[&str] = &[
+    "dev.nexus.harness",
+    "nexus.app",
+    "nexus-desktop",
+    "nexus workbench",
+    "l1 approval",
+    "l2 security center",
+    "nexus security center",
+    "nexus [e2e",
+];
+
+/// Scans RWI args for any self-tamper target (macOS security dialogs / Nexus's own surface / own
+/// PID). Shared by the pre-flight L2 classification and `ComputerUsePolicyGate::enforce`.
+pub fn rwi_args_hit_self_tamper(args: &Value, own_pid: u32) -> bool {
+    let mut strings = Vec::new();
+    let mut pids = Vec::new();
+    collect_inspectable_fields(args, &mut strings, &mut pids);
+    if pids.contains(&own_pid) {
+        return true;
+    }
+    for s in &strings {
+        let low = s.to_ascii_lowercase();
+        for forbidden in ALWAYS_FORBIDDEN_TARGETS {
+            if low.contains(forbidden) {
+                return true;
+            }
+        }
+        for marker in NEXUS_SELF_TARGETS {
+            if low.contains(marker) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Classifies a full RWI tool call (wrapper `mcp__nexus-computer-use__*` or bare `computer.*` /
+/// `browser.*`) into L0/L1/L2, using the concrete args to detect L2 self-tamper targets and, for
+/// `computer_use_call`, the inner `tool_name`'s read-only vs mutating risk.
+pub fn classify_rwi_tool_call(tool_name: &str, args: &Value, own_pid: u32) -> ConfigRiskLevel {
+    let bare = tool_name
+        .trim()
+        .strip_prefix("mcp__nexus-computer-use__")
+        .unwrap_or_else(|| tool_name.trim());
+    // L2 anti-self-tamper: the recursive scan catches Nexus.app / Keychain / own PID in both bare
+    // tools and the wrapper's nested inner `arguments`.
+    if rwi_args_hit_self_tamper(args, own_pid) {
+        return ConfigRiskLevel::L2Forbidden;
+    }
+    if bare == "computer_use_call" {
+        let inner_tool = args.get("tool_name").and_then(Value::as_str).unwrap_or("");
+        if inner_tool.trim().is_empty() {
+            return ConfigRiskLevel::L1Sensitive;
+        }
+        return classify_rwi_tool_risk(inner_tool);
+    }
+    classify_rwi_tool_risk(bare)
 }
 
 /// Default-preferred Computer Use intent classifier ("涉及 Computer Use 默认首选 RWI").
@@ -311,33 +404,7 @@ impl ComputerUsePolicyGate {
         }
 
         // System-level credential / biometric / security auth dialogs are ALWAYS L2 forbidden,
-        // even for E2E harnesses!
-        const ALWAYS_FORBIDDEN_TARGETS: &[&str] = &[
-            "securityagent",
-            "coreservicesuiagent",
-            "keychain access",
-            "钥匙串访问",
-            "com.apple.keychainaccess",
-            "localauthentication",
-            "touch id",
-            "authdialog",
-            "authorizationhost",
-            "sudo password",
-        ];
-
-        // Nexus's own UI & approval surfaces are L2 forbidden unless an explicit out-of-band
-        // `VerifiedE2eHarness` with `NEXUS_E2E_SESSION_TOKEN` is executing T5 self-verification.
-        const NEXUS_SELF_TARGETS: &[&str] = &[
-            "dev.nexus.harness",
-            "nexus.app",
-            "nexus-desktop",
-            "nexus workbench",
-            "l1 approval",
-            "l2 security center",
-            "nexus security center",
-            "nexus [e2e",
-        ];
-
+        // even for E2E harnesses (see `ALWAYS_FORBIDDEN_TARGETS` above).
         let mut strings = Vec::new();
         let mut pids = Vec::new();
         collect_inspectable_fields(args, &mut strings, &mut pids);

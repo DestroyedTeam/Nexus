@@ -4,7 +4,7 @@
 
 use crate::ecosystem::{NexusEcosystemHub, SqliteEffectWalSink, command_requires_l1_approval};
 use crate::kernel::{PendingQuestion, bounded_preview, sha256_hex};
-use nexus_mcp::{classify_rwi_tool_risk, normalize_rwi_tool_name};
+use nexus_mcp::classify_rwi_tool_call;
 use nexus_policy::{
     PermissionContext, PermissionVerdict, ToolMutationClass, approval_cache_key,
     classify_computer_use, classify_tool, evaluate_tool_permission, parse_permission_mode,
@@ -855,18 +855,13 @@ impl NexusEcosystemHub {
             || tool_name.starts_with("computer_")
             || tool_name.starts_with("browser_");
         let class = if is_computer_use {
-            let normalized = normalize_rwi_tool_name(
-                tool_name
-                    .strip_prefix("mcp__nexus-computer-use__")
-                    .unwrap_or(tool_name),
-            );
-            match classify_rwi_tool_risk(&normalized) {
+            match classify_rwi_tool_call(tool_name, args, std::process::id()) {
                 ConfigRiskLevel::L2Forbidden => {
                     return (
                         json!({
                             "ok": false,
                             "code": "ERR_L2_FORBIDDEN_HARD_INTERCEPT",
-                            "error": format!("RWI tool '{normalized}' blocked by L2 policy gate"),
+                            "error": format!("RWI tool '{tool_name}' blocked by L2 anti-self-tamper gate"),
                         })
                         .to_string(),
                         ToolCallStatus::Denied,

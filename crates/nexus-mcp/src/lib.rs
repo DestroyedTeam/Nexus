@@ -29,8 +29,9 @@ pub use builtin::{
     NexusGitPrServer, NexusMarketplaceServer, NexusMemoryServer, NexusRagServer, NexusSessionServer,
     NexusUiAutoServer, NexusWebServer, RagMcpBackend, RwiDiscoveryConfig, SERVER_ID_COMPUTER_USE,
     SUBSTRATE_RWI, SecretPresenceSidecar, SecretVaultSink, SessionMcpBackend, SupplyChainAuditReport,
-    SupplyChainVerdict, UiAutoMcpBackend, WebMcpBackend, classify_rwi_tool_risk,
-    html_to_markdown, normalize_rwi_tool_name, validate_fetch_url,
+    SupplyChainVerdict, UiAutoMcpBackend, WebMcpBackend, classify_rwi_tool_call,
+    classify_rwi_tool_risk, html_to_markdown, normalize_rwi_tool_name, rwi_args_hit_self_tamper,
+    validate_fetch_url,
 };
 pub use ecosystem_loader::{
     DeclarativeHookSpec, EcosystemFormat, HookDecision, HookEngine, HookExecutionResult,
