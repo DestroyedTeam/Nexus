@@ -221,11 +221,23 @@ fn build_tools_stream(calls: Vec<(String, Value)>) -> ProviderStream {
     Box::pin(stream::iter(chunks))
 }
 
+/// Holds the active `NexusDaemon` inside an `Option` while dereferencing transparently to
+/// `&NexusDaemon`, so `V3Harness::reboot()` can drop the previous daemon (releasing its
+/// `SingleInstanceLock` `flock`) BEFORE booting the fresh replacement instance.
+pub struct DaemonSlot(Option<NexusDaemon>);
+
+impl std::ops::Deref for DaemonSlot {
+    type Target = NexusDaemon;
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("V3Harness daemon booted")
+    }
+}
+
 pub struct V3Harness {
     pub sock: TempDir,
     pub data: TempDir,
     pub keys: Arc<InMemoryKeyProvider>,
-    pub daemon: NexusDaemon,
+    pub daemon: DaemonSlot,
 }
 
 pub async fn boot_v3() -> V3Harness {
@@ -244,20 +256,26 @@ pub async fn boot_v3() -> V3Harness {
         sock,
         data,
         keys,
-        daemon,
+        daemon: DaemonSlot(Some(daemon)),
     }
 }
 
 impl V3Harness {
     pub async fn reboot(&mut self) {
-        self.daemon = NexusDaemon::boot(
+        // Drop the existing daemon BEFORE booting the new instance so `SingleInstanceLock`
+        // (`flock`) is released cleanly — matching a real OS daemon restart without weakening
+        // `SingleInstanceLock`!
+        drop(self.daemon.0.take());
+        tokio::task::yield_now().await;
+        let fresh = NexusDaemon::boot(
             DaemonConfig::new(self.data.path(), self.sock.path()),
             self.keys.clone(),
             None,
         )
         .await
         .unwrap();
-        self.daemon.ecosystem().set_env_secret_fallback(false);
+        fresh.ecosystem().set_env_secret_fallback(false);
+        self.daemon = DaemonSlot(Some(fresh));
     }
 
     pub fn install_primary(&self, provider: Arc<dyn ModelProvider>) {
