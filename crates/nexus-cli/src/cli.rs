@@ -1,0 +1,189 @@
+//! Clap CLI definition for `nexus` (Thin TUI + Headless JSON CLI over `nexusd`).
+
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Parser)]
+#[command(
+    name = "nexus",
+    version,
+    about = "Nexus AI Harness — Thin terminal TUI & headless CLI sharing nexusd with Nexus.app"
+)]
+pub struct Cli {
+    /// Connect to in-memory `nexus_protocol::LoopbackDaemon` (standalone mode before `nexusd` merges).
+    #[arg(long, global = true)]
+    pub loopback: bool,
+
+    /// Custom Unix Domain Socket path (default: ~/Library/Application Support/dev.nexus.harness/run/nexusd-ui.sock).
+    #[arg(long, global = true, env = "NEXUS_UI_SOCKET")]
+    pub socket: Option<PathBuf>,
+
+    /// Disable on-demand `nexusd` auto-spawn (`flock` + `kqueue`).
+    #[arg(long, global = true)]
+    pub no_auto_spawn: bool,
+
+    /// Emit single-line machine-readable JSON / NDJSON output.
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    #[command(subcommand)]
+    pub command: Option<Commands>,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum Commands {
+    /// Attach interactive Ratatui TUI directly to an existing session.
+    Attach {
+        /// Target session ID (`ses_...`).
+        session_id: String,
+        /// Print catch-up state headlessly instead of entering full-screen TUI.
+        #[arg(long)]
+        headless: bool,
+        /// Resume from known durable ledger sequence.
+        #[arg(long, default_value_t = 0)]
+        last_ledger_seq: u64,
+        /// Resume from known hot stream sequence.
+        #[arg(long, default_value_t = 0)]
+        last_stream_seq: u64,
+    },
+
+    /// Execute a prompt against `nexusd` and stream semantic/token events.
+    Run {
+        /// Prompt text to submit.
+        prompt: String,
+        /// Project workspace path associated with this run.
+        #[arg(long, short = 'p')]
+        project: Option<PathBuf>,
+        /// Existing session ID (`ses_...`) to append to; creates a new session if omitted.
+        #[arg(long, short = 's')]
+        session: Option<String>,
+        /// Wait for external L1 approval resolution (e.g., from Nexus.app) when interrupted.
+        #[arg(long)]
+        wait_approval: bool,
+        /// Idle stream settle timeout in milliseconds for headless streaming.
+        #[arg(long, env = "NEXUS_RUN_IDLE_TIMEOUT_MS", default_value_t = 15_000)]
+        idle_timeout_ms: u64,
+    },
+
+    /// Manage long-lived Nexus sessions (`list | create | attach | fork | delegate`).
+    Session {
+        #[command(subcommand)]
+        action: SessionCommand,
+    },
+
+    /// Inspect explainable configuration schema, redacted values, revision history, & CAS rollback.
+    /// Strictly forbids any plaintext secret export.
+    Config {
+        #[command(subcommand)]
+        action: ConfigCommand,
+    },
+
+    /// Inspect built-in in-process and external MCP servers.
+    Mcp {
+        #[command(subcommand)]
+        action: McpCommand,
+    },
+
+    /// Search and list `.claude-plugin`, `SKILL.md`, and MCP Registry plugins.
+    Plugin {
+        #[command(subcommand)]
+        action: PluginCommand,
+    },
+
+    /// Run thin-client environment, APFS storage, and `nexusd-ui.sock` health checks.
+    Doctor,
+
+    /// Start Agent Client Protocol (ACP) JSON-RPC 2.0 stdio bridge backed by `nexusd`.
+    Acp {
+        /// Speak ACP over stdin/stdout (default).
+        #[arg(long, default_value_t = true)]
+        stdio: bool,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum SessionCommand {
+    /// List active and persisted sessions from `nexusd`.
+    List,
+    /// Create a new long-lived session.
+    Create {
+        #[arg(long, short = 't', default_value = "New Session")]
+        title: String,
+        #[arg(long, short = 'p')]
+        project: Option<PathBuf>,
+    },
+    /// Attach to a session (`AttachCursor` zero-loss catch-up).
+    Attach {
+        session_id: String,
+        #[arg(long)]
+        headless: bool,
+        #[arg(long, default_value_t = 0)]
+        last_ledger_seq: u64,
+        #[arg(long, default_value_t = 0)]
+        last_stream_seq: u64,
+    },
+    /// Time-travel fork a session from its latest or specified `ledger_seq`.
+    Fork {
+        session_id: String,
+        #[arg(long)]
+        at_ledger_seq: Option<u64>,
+        #[arg(long, short = 't')]
+        title: Option<String>,
+    },
+    /// Dispatch a clean-room `ContextSlice` delegation (`<= 4,000` input tokens).
+    Delegate {
+        session_id: String,
+        #[arg(long)]
+        objective: String,
+        #[arg(long, default_value = "subagent_explore")]
+        role: String,
+        #[arg(long = "fact")]
+        facts: Vec<String>,
+        #[arg(long = "file")]
+        files: Vec<String>,
+        #[arg(long, default_value_t = 4_000)]
+        max_tokens: u32,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum ConfigCommand {
+    /// Show Chinese schema explanation and L0/L1/L2 risk tier for `<key>`.
+    Explain { key: String },
+    /// Read configuration value (secrets are strictly masked as write-only sidecars).
+    Get { key: String },
+    /// Propose an optimistic CAS configuration update (`L0` direct, `L1` approval, `L2` hard-blocked).
+    Set {
+        key: String,
+        value: String,
+        #[arg(long, default_value_t = 1)]
+        expected_rev: u64,
+    },
+    /// Show ordered configuration patch revision history.
+    History {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Roll back configuration state to a prior revision `<rev>`.
+    Rollback {
+        rev: u64,
+        #[arg(long, default_value_t = 1)]
+        expected_rev: u64,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum McpCommand {
+    /// List all 7 built-in first-party MCP servers and external MCP brokers.
+    List,
+    /// Inspect runtime health and lazy-loading tier of MCP servers.
+    Status { name: Option<String> },
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum PluginCommand {
+    /// Fuzzy-search compatible `.claude-plugin`, `SKILL.md`, and MCP Registry entries.
+    Search { query: String },
+    /// List installed plugins, skills, and lifecycle hooks.
+    List,
+}
