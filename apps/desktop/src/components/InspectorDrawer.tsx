@@ -1,30 +1,67 @@
-import React from "react";
+import React, { useState } from "react";
 import {
+  Activity,
   FileDiff,
+  Globe,
+  Layers,
   MonitorSmartphone,
   OctagonX,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   TerminalSquare,
   X,
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
-import type { ComputerUseSubstrateStatus, StagedFileDiff } from "../lib/wireProtocol";
+import type {
+  ArtifactKind,
+  ArtifactRecord,
+  ComputerUseSubstrateStatus,
+  ProviderHealthEntry,
+  StagedDiffBatchSummary,
+  StagedFileDiff,
+} from "../lib/wireProtocol";
 import type { InspectorTab } from "./TopHeaderBar";
+import { ArtifactsPanel } from "./ArtifactsPanel";
+import { BuiltinPreviewPanel } from "./BuiltinPreviewPanel";
+import {
+  type GraphTransitionRecord,
+  type SubAgentRunRecord,
+  TraceHealthPanel,
+} from "./TraceHealthPanel";
 import { VirtualizedDiffPanel } from "./VirtualizedDiffPanel";
 import { type XtermHandle, XtermTerminalPanel } from "./XtermTerminalPanel";
 
 export interface InspectorDrawerProps {
   open: boolean;
+  widthPx: number;
   activeTab: InspectorTab;
   dict: Dictionary;
   resolvedTheme: "dark" | "light";
+  artifacts: ArtifactRecord[];
+  selectedArtifactId: string | null;
+  previewArtifact: ArtifactRecord | null;
+  stagedBatches: StagedDiffBatchSummary[];
   diffs: StagedFileDiff[];
   rwiStatus: ComputerUseSubstrateStatus | null;
+  graphTransitions: GraphTransitionRecord[];
+  subAgentRuns: SubAgentRunRecord[];
+  providerHealth: ProviderHealthEntry[];
+  totalCostUsd: number;
   terminalRef: React.Ref<XtermHandle>;
   onSelectTab: (tab: InspectorTab) => void;
   onClose: () => void;
+  onSelectArtifact: (artifactId: string) => void;
+  onCreateArtifact: (
+    title: string,
+    kind: ArtifactKind,
+    language: string | null,
+    content: string
+  ) => Promise<void>;
+  onOpenHtmlInPreview: (artifact: ArtifactRecord) => void;
+  onClearPreviewArtifact: () => void;
+  onRollbackDiffBatch: (batchId: string) => Promise<void>;
   onHunkDecision: (
     fileKey: string,
     hunkId: string,
@@ -33,30 +70,88 @@ export interface InspectorDrawerProps {
   onPtyStdin: (data: string) => void;
   onRefreshRwi: () => void;
   onEmergencyStopRwi: () => void;
+  onRefreshHealth: () => void;
 }
 
 export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   open,
+  widthPx,
   activeTab,
   dict,
   resolvedTheme,
+  artifacts,
+  selectedArtifactId,
+  previewArtifact,
+  stagedBatches,
   diffs,
   rwiStatus,
+  graphTransitions,
+  subAgentRuns,
+  providerHealth,
+  totalCostUsd,
   terminalRef,
   onSelectTab,
   onClose,
+  onSelectArtifact,
+  onCreateArtifact,
+  onOpenHtmlInPreview,
+  onClearPreviewArtifact,
+  onRollbackDiffBatch,
   onHunkDecision,
   onPtyStdin,
   onRefreshRwi,
   onEmergencyStopRwi,
+  onRefreshHealth,
 }) => {
+  const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
+  const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
+
   if (!open) {
     return null;
   }
 
+  const activeBatch =
+    stagedBatches.find((b) => b.batch_id === selectedBatchId) ?? stagedBatches[0] ?? null;
+  const activeBatchFile =
+    activeBatch?.files.find((f) => f.path === selectedFilePath) ?? activeBatch?.files[0] ?? null;
+
+  const tabs: ReadonlyArray<{ id: InspectorTab; label: string; icon: React.ReactNode }> = [
+    {
+      id: "artifacts",
+      label: dict.inspector.tabArtifacts,
+      icon: <Layers size={12} strokeWidth={1.75} aria-hidden="true" />,
+    },
+    {
+      id: "preview",
+      label: dict.inspector.tabPreview,
+      icon: <Globe size={12} strokeWidth={1.75} aria-hidden="true" />,
+    },
+    {
+      id: "diff",
+      label: dict.inspector.tabDiff,
+      icon: <FileDiff size={12} strokeWidth={1.75} aria-hidden="true" />,
+    },
+    {
+      id: "terminal",
+      label: dict.inspector.tabTerminal,
+      icon: <TerminalSquare size={12} strokeWidth={1.75} aria-hidden="true" />,
+    },
+    {
+      id: "rwi",
+      label: dict.inspector.tabRwi,
+      icon: <MonitorSmartphone size={12} strokeWidth={1.75} aria-hidden="true" />,
+    },
+    {
+      id: "trace",
+      label: dict.inspector.tabTrace,
+      icon: <Activity size={12} strokeWidth={1.75} aria-hidden="true" />,
+    },
+  ];
+
   return (
     <aside
       className="nx-inspector-drawer"
+      style={{ width: `${widthPx}px`, minWidth: `${widthPx}px` }}
       {...axProps("nx-inspector-region-drawer", dict.inspector.regionAria)}
     >
       <header className="nx-inspector-header">
@@ -65,41 +160,23 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
           className="nx-inspector-tabs"
           {...axProps("nx-inspector-tablist-main", dict.inspector.tablistAria)}
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "diff"}
-            className={`nx-inspector-tab ${activeTab === "diff" ? "is-selected" : ""}`}
-            onClick={() => onSelectTab("diff")}
-            {...axProps("nx-inspector-tab-diff", dict.inspector.tabDiff)}
-          >
-            <FileDiff size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-            <span>{dict.inspector.tabDiff}</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "terminal"}
-            className={`nx-inspector-tab ${activeTab === "terminal" ? "is-selected" : ""}`}
-            onClick={() => onSelectTab("terminal")}
-            {...axProps("nx-inspector-tab-terminal", dict.inspector.tabTerminal)}
-          >
-            <TerminalSquare size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-            <span>{dict.inspector.tabTerminal}</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "rwi"}
-            className={`nx-inspector-tab ${activeTab === "rwi" ? "is-selected" : ""}`}
-            onClick={() => onSelectTab("rwi")}
-            {...axProps("nx-inspector-tab-rwi", dict.inspector.tabRwi)}
-          >
-            <MonitorSmartphone size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-            <span>{dict.inspector.tabRwi}</span>
-          </button>
+          {tabs.map((tab) => {
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                className={`nx-inspector-tab ${selected ? "is-selected" : ""}`}
+                onClick={() => onSelectTab(tab.id)}
+                {...axProps(`nx-inspector-tab-${tab.id}`, tab.label)}
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
 
         <button
@@ -108,17 +185,136 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
           onClick={onClose}
           {...axProps("nx-inspector-btn-close", dict.inspector.closeAria)}
         >
-          <X size={15} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+          <X size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
         </button>
       </header>
 
       <div className="nx-inspector-body">
-        {activeTab === "diff" && (
-          <VirtualizedDiffPanel
+        {activeTab === "artifacts" && (
+          <ArtifactsPanel
             dict={dict}
-            files={diffs}
-            onHunkDecision={onHunkDecision}
+            artifacts={artifacts}
+            selectedArtifactId={selectedArtifactId}
+            onSelectArtifact={onSelectArtifact}
+            onCreateArtifact={onCreateArtifact}
+            onOpenHtmlInPreview={onOpenHtmlInPreview}
           />
+        )}
+
+        {activeTab === "preview" && (
+          <BuiltinPreviewPanel
+            dict={dict}
+            previewArtifact={previewArtifact}
+            onClearPreviewArtifact={onClearPreviewArtifact}
+          />
+        )}
+
+        {activeTab === "diff" && (
+          <div className="nx-diff-2pc-panel" {...axProps("nx-inspector-diff-pane", dict.inspector.tabDiff)}>
+            {stagedBatches.length > 0 && activeBatch ? (
+              <>
+                <div className="nx-batch-selector-bar">
+                  <div className="nx-batch-chips">
+                    {stagedBatches.map((b) => (
+                      <button
+                        key={b.batch_id}
+                        type="button"
+                        className={`nx-artifact-chip ${
+                          b.batch_id === activeBatch.batch_id ? "is-selected" : ""
+                        }`}
+                        onClick={() => {
+                          setSelectedBatchId(b.batch_id);
+                          setSelectedFilePath(b.files[0]?.path ?? null);
+                        }}
+                      >
+                        <span>{b.label}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  {activeBatch.rollback_available ? (
+                    <button
+                      type="button"
+                      className="nx-rollback-2pc-btn"
+                      onClick={() => void onRollbackDiffBatch(activeBatch.batch_id)}
+                      {...axProps(
+                        "nx-diff-btn-2pc-rollback",
+                        dict.inspector.diffRollbackBatchAria
+                      )}
+                    >
+                      <RotateCcw size={12} strokeWidth={1.8} aria-hidden="true" />
+                      <span>{dict.inspector.diffRollbackBatchBtn}</span>
+                    </button>
+                  ) : (
+                    <span className="nx-rwi-pill is-muted">
+                      {dict.inspector.diffRolledBackBadge}
+                    </span>
+                  )}
+                </div>
+
+                {/* File Tree Strip */}
+                {activeBatch.files.length > 0 && (
+                  <div className="nx-batch-file-tree">
+                    {activeBatch.files.map((f) => {
+                      const active = activeBatchFile?.path === f.path;
+                      return (
+                        <button
+                          key={f.path}
+                          type="button"
+                          className={`nx-batch-file-row ${active ? "is-selected" : ""}`}
+                          onClick={() => setSelectedFilePath(f.path)}
+                        >
+                          <span className="nx-mono-path">{f.path}</span>
+                          <span className="nx-batch-file-stats">
+                            <span className="nx-diff-stat-add">+{f.added_lines}</span>
+                            <span className="nx-diff-stat-del">-{f.removed_lines}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Color-Coded Unified Diff Viewer (+ emerald / - rose) */}
+                {activeBatchFile && (
+                  <div className="nx-batch-diff-viewer">
+                    <div className="nx-batch-diff-file-head">
+                      <code className="nx-mono-path">{activeBatchFile.path}</code>
+                      <span className="nx-rwi-mono">
+                        {activeBatchFile.before_sha256
+                          ? `${activeBatchFile.before_sha256.slice(0, 8)} → `
+                          : ""}
+                        {activeBatchFile.after_sha256?.slice(0, 8) ?? "deleted"}
+                      </span>
+                    </div>
+                    <pre className="nx-unified-diff-pre">
+                      {activeBatchFile.unified_diff.split("\n").map((line, i) => {
+                        const cls =
+                          line.startsWith("+") && !line.startsWith("+++")
+                            ? "is-add"
+                            : line.startsWith("-") && !line.startsWith("---")
+                              ? "is-del"
+                              : line.startsWith("@@")
+                                ? "is-hunk"
+                                : "is-ctx";
+                        return (
+                          <div key={i} className={`nx-udiff-line ${cls}`}>
+                            {line || " "}
+                          </div>
+                        );
+                      })}
+                    </pre>
+                  </div>
+                )}
+              </>
+            ) : (
+              <VirtualizedDiffPanel
+                dict={dict}
+                files={diffs}
+                onHunkDecision={onHunkDecision}
+              />
+            )}
+          </div>
         )}
 
         {activeTab === "terminal" && (
@@ -227,6 +423,17 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
               <span>{dict.inspector.rwiEmergencyStopBtn}</span>
             </button>
           </div>
+        )}
+
+        {activeTab === "trace" && (
+          <TraceHealthPanel
+            dict={dict}
+            graphTransitions={graphTransitions}
+            subAgentRuns={subAgentRuns}
+            providerHealth={providerHealth}
+            totalCostUsd={totalCostUsd}
+            onRefreshHealth={onRefreshHealth}
+          />
         )}
       </div>
     </aside>

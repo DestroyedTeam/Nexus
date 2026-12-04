@@ -3,6 +3,7 @@ import { createImeGuardController } from "./lib/imeGuard";
 import {
   DICTIONARIES,
   LOCALE_STORAGE_KEY,
+  MODEL_ROLE_SLOTS,
   type Locale,
   normalizeLocale,
   readInitialLocale,
@@ -12,19 +13,34 @@ import { useAppearance } from "./lib/useAppearance";
 import {
   type ApprovalDecision,
   type ApprovalRequest,
+  type ArtifactKind,
+  type ArtifactRecord,
   type ComputerUseSubstrateStatus,
   type ConfigRevisionSummary,
   type DecodedWireFrame,
   FrameTag,
   type L2SecurityPolicyState,
   type McpServerStatusSummary,
+  type ModelRole,
+  type PermissionMode,
   type PluginStatusSummary,
+  type ProjectRecord,
+  type ProviderHealthEntry,
+  type RagHitSummary,
+  type RagIndexStats,
   type SecretSidecarSummary,
+  type SectionRecord,
   type SemanticEvent,
+  type SessionOrganizationMeta,
   type SessionSummary,
   type ShellBootstrapInfo,
+  type StagedDiffBatchSummary,
   type StagedFileDiff,
+  type ToolCallTrace,
+  type ToolPermissionRule,
   type TouchIdUnlockReceipt,
+  type UserQuestionAnswer,
+  type UserQuestionRequest,
   decodeUtf8Payload,
   parseFlexibleTokenDelta,
 } from "./lib/wireProtocol";
@@ -35,15 +51,39 @@ import {
   ConversationCanvas,
 } from "./components/ConversationCanvas";
 import { InspectorDrawer } from "./components/InspectorDrawer";
+import type {
+  GraphTransitionRecord,
+  SubAgentRunRecord,
+} from "./components/TraceHealthPanel";
 import { SettingsModal } from "./components/SettingsModal";
+import { MarketplaceView } from "./components/MarketplaceView";
+import { RagView } from "./components/RagView";
 import { L1ApprovalModal } from "./components/L1ApprovalModal";
 import { CommandPalette } from "./components/CommandPalette";
 import type { XtermHandle } from "./components/XtermTerminalPanel";
 
 const DEFAULT_PROJECT_ID = "prj_01JNXS0000COREHARNESS00001";
+const MIN_SIDEBAR_W = 210;
+const MAX_SIDEBAR_W = 340;
+const MIN_INSPECTOR_W = 340;
+const MAX_INSPECTOR_W = 720;
 
 export const App: React.FC = () => {
-  const { themePreference, resolvedTheme, setThemePreference } = useAppearance();
+  const {
+    themePreference,
+    resolvedTheme,
+    themePreset,
+    uiFontFamily,
+    monoFontFamily,
+    fontSizePx,
+    density,
+    setThemePreference,
+    setThemePreset,
+    setUiFontFamily,
+    setMonoFontFamily,
+    setFontSizePx,
+    setDensity,
+  } = useAppearance();
 
   const [locale, setLocaleState] = useState<Locale>(readInitialLocale);
   const dict = DICTIONARIES[locale];
@@ -87,13 +127,26 @@ export const App: React.FC = () => {
     },
   });
 
+  // Resizable multi-zone workbench layout state
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(252);
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("diff");
+  const [inspectorWidth, setInspectorWidth] = useState(440);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("artifacts");
+
+  // Modals & dedicated views
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [marketplaceOpen, setMarketplaceOpen] = useState(false);
+  const [ragOpen, setRagOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
+  // V2 Hierarchical Organization State
+  const [projects, setProjects] = useState<ProjectRecord[]>([]);
+  const [sections, setSections] = useState<SectionRecord[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [sessionMetaById, setSessionMetaById] = useState<
+    Record<string, SessionOrganizationMeta>
+  >({});
   const [activeSessionId, setActiveSessionId] = useState<string>("");
   const activeSessionRef = useRef<{ id: string; stateRev: number }>({ id: "", stateRev: 1 });
   useEffect(() => {
@@ -104,16 +157,57 @@ export const App: React.FC = () => {
     };
   }, [activeSessionId, sessions]);
 
+  // Per-Session Conversation, Tool Chains, 2PC Diffs, Questions, Artifacts & Trace
   const [messagesBySession, setMessagesBySession] = useState<
     Record<string, ConversationMessage[]>
   >({});
+  const [toolTracesBySession, setToolTracesBySession] = useState<
+    Record<string, ToolCallTrace[]>
+  >({});
+  const [stagedBatchesBySession, setStagedBatchesBySession] = useState<
+    Record<string, StagedDiffBatchSummary[]>
+  >({});
+  const [questionsBySession, setQuestionsBySession] = useState<
+    Record<string, UserQuestionRequest[]>
+  >({});
+  const [answeredQuestionIds, setAnsweredQuestionIds] = useState<string[]>([]);
+  const [artifactsBySession, setArtifactsBySession] = useState<
+    Record<string, ArtifactRecord[]>
+  >({});
+  const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
+  const [previewArtifact, setPreviewArtifact] = useState<ArtifactRecord | null>(null);
+  const [graphTransitionsBySession, setGraphTransitionsBySession] = useState<
+    Record<string, GraphTransitionRecord[]>
+  >({});
+  const [subAgentRunsBySession, setSubAgentRunsBySession] = useState<
+    Record<string, SubAgentRunRecord[]>
+  >({});
+
   const [stagedDiffs, setStagedDiffs] = useState<StagedFileDiff[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
   const [openApprovalId, setOpenApprovalId] = useState<string | null>(null);
 
-  const [selectedModel, setSelectedModel] = useState<string>("auto/deepseek-v4-pro");
-  const [fontSizePx, setFontSizePx] = useState<number>(14);
-  const [rwiModeEnabled, setRwiModeEnabled] = useState<boolean>(false);
+  // Models, Resilience, Permissions, Health, RAG & Vault
+  const [modelRoles, setModelRoles] = useState<Record<ModelRole, string>>({
+    session_primary: "auto/deepseek-v4-pro",
+    subagent_explore: "auto/deepseek-v4.1-flash",
+    subagent_implement: "codex/gpt-6-luna",
+    subagent_review: "group/kimi-k3.1-pro",
+    background_utility: "auto/deepseek-v4.1-flash",
+  });
+  const [magpieBaseUrl, setMagpieBaseUrl] = useState("http://127.0.0.1:8787/v1");
+  const [fallbackChain, setFallbackChain] = useState(
+    "auto/deepseek-v4-pro, group/glm-5.4, group/kimi-k3.1-pro, ollama/qwen3-coder"
+  );
+  const [maxRetries, setMaxRetries] = useState(3);
+  const [circuitBreakerThreshold, setCircuitBreakerThreshold] = useState(4);
+  const [defaultPermissionMode, setDefaultPermissionMode] = useState<PermissionMode>("ask");
+  const [permissionRules, setPermissionRules] = useState<ToolPermissionRule[]>([]);
+  const [providerHealth, setProviderHealth] = useState<ProviderHealthEntry[]>([]);
+  const [totalCostUsd, setTotalCostUsd] = useState(0);
+  const [ragStats, setRagStats] = useState<RagIndexStats | null>(null);
+
+  const [rwiModeEnabled, setRwiModeEnabled] = useState(false);
   const [rwiStatus, setRwiStatus] = useState<ComputerUseSubstrateStatus | null>(null);
 
   const [sidecars, setSidecars] = useState<SecretSidecarSummary[]>([]);
@@ -137,9 +231,11 @@ export const App: React.FC = () => {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [imeComposing, setImeComposing] = useState(false);
 
+  const seenSemanticKeysRef = useRef<Set<string>>(new Set());
   const consoleErrorCountRef = useRef(0);
   const terminalRef = useRef<XtermHandle | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const sidebarSearchInputRef = useRef<HTMLInputElement | null>(null);
   const shellRootRef = useRef<HTMLDivElement | null>(null);
   const globalImeRef = useRef(createImeGuardController());
   const dictRef = useRef(dict);
@@ -173,7 +269,7 @@ export const App: React.FC = () => {
     if (inspectorOpen && inspectorTab === "terminal") {
       requestAnimationFrame(() => terminalRef.current?.fit());
     }
-  }, [inspectorOpen, inspectorTab]);
+  }, [inspectorOpen, inspectorTab, inspectorWidth]);
 
   useEffect(() => {
     const origError = console.error;
@@ -186,35 +282,55 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const refreshVaultAndEcosystem = useCallback(async () => {
-    const [histResp, sidecarResp, rwiResp, mcpResp, pluginResp, polState] = await Promise.all([
-      nexusBridge.configHistory(20).catch(() => null),
-      nexusBridge.listSecretSidecars().catch(() => null),
-      nexusBridge.rwiStatus().catch(() => null),
-      nexusBridge.listMcpServers().catch(() => null),
-      nexusBridge.listPlugins().catch(() => null),
-      nexusBridge.getL2PolicyState().catch(() => null),
-    ]);
+  // Drag-resize handlers with Pointer Events capture (1:1 Apple direct manipulation)
+  const startSidebarResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const target = e.currentTarget;
+    target.setPointerCapture?.(e.pointerId);
+    const startX = e.clientX;
+    const startW = sidebarWidth;
 
-    if (histResp && histResp.kind === "config_history_list") {
-      setCurrentConfigRev(histResp.current_revision);
-      setConfigHistory(histResp.entries);
-    }
-    if (sidecarResp && sidecarResp.kind === "secret_sidecar_list") {
-      setSidecars(sidecarResp.sidecars);
-    }
-    if (rwiResp && rwiResp.kind === "computer_use_status_report") {
-      setRwiStatus(rwiResp.status);
-    }
-    if (mcpResp && mcpResp.kind === "mcp_server_list") {
-      setMcpServers(mcpResp.servers);
-    }
-    if (pluginResp && pluginResp.kind === "plugin_catalog") {
-      setPlugins(pluginResp.plugins);
-    }
-    if (polState) {
-      setPolicyState(polState);
-    }
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.min(MAX_SIDEBAR_W, Math.max(MIN_SIDEBAR_W, startW + (ev.clientX - startX)));
+      setSidebarWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const startInspectorResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const target = e.currentTarget;
+    target.setPointerCapture?.(e.pointerId);
+    const startX = e.clientX;
+    const startW = inspectorWidth;
+
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.min(
+        MAX_INSPECTOR_W,
+        Math.max(MIN_INSPECTOR_W, startW - (ev.clientX - startX))
+      );
+      setInspectorWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const refreshHealthStatus = useCallback(() => {
+    void nexusBridge.providerHealthStatus().then((resp) => {
+      if (resp.kind === "provider_health_report") {
+        setProviderHealth(resp.entries);
+        setTotalCostUsd(resp.total_cost_usd);
+      }
+    });
   }, []);
 
   const refreshRwiStatus = useCallback(() => {
@@ -225,8 +341,72 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const refreshVaultAndEcosystem = useCallback(async () => {
+    const [
+      histResp,
+      sidecarResp,
+      rwiResp,
+      mcpResp,
+      pluginResp,
+      polState,
+      rulesResp,
+      healthResp,
+      ragResp,
+    ] = await Promise.all([
+      nexusBridge.configHistory(20).catch(() => null),
+      nexusBridge.listSecretSidecars().catch(() => null),
+      nexusBridge.rwiStatus().catch(() => null),
+      nexusBridge.listMcpServers().catch(() => null),
+      nexusBridge.listPlugins().catch(() => null),
+      nexusBridge.getL2PolicyState().catch(() => null),
+      nexusBridge.listPermissionRules().catch(() => null),
+      nexusBridge.providerHealthStatus().catch(() => null),
+      nexusBridge.ragStatus().catch(() => null),
+    ]);
+
+    if (histResp?.kind === "config_history_list") {
+      setCurrentConfigRev(histResp.current_revision);
+      setConfigHistory(histResp.entries);
+    }
+    if (sidecarResp?.kind === "secret_sidecar_list") {
+      setSidecars(sidecarResp.sidecars);
+    }
+    if (rwiResp?.kind === "computer_use_status_report") {
+      setRwiStatus(rwiResp.status);
+    }
+    if (mcpResp?.kind === "mcp_server_list") {
+      setMcpServers(mcpResp.servers);
+    }
+    if (pluginResp?.kind === "plugin_catalog") {
+      setPlugins(pluginResp.plugins);
+    }
+    if (polState) {
+      setPolicyState(polState);
+    }
+    if (rulesResp?.kind === "permission_rule_list") {
+      setPermissionRules(rulesResp.rules);
+    }
+    if (healthResp?.kind === "provider_health_report") {
+      setProviderHealth(healthResp.entries);
+      setTotalCostUsd(healthResp.total_cost_usd);
+    }
+    if (ragResp?.kind === "rag_index_report") {
+      setRagStats(ragResp.stats);
+    }
+  }, []);
+
   const applySemanticEvent = useCallback(
     (ev: SemanticEvent) => {
+      const dedupeKey = `${ev.session_id}:${ev.ledger_seq}:${ev.payload.event}`;
+      if (
+        ev.payload.event !== "tool_call_observed" &&
+        ev.payload.event !== "graph_node_transition" &&
+        seenSemanticKeysRef.current.has(dedupeKey)
+      ) {
+        return;
+      }
+      seenSemanticKeysRef.current.add(dedupeKey);
+
       setAppliedLedgerSeq((prev) => Math.max(prev, ev.ledger_seq));
       setSessions((prev) =>
         prev.map((s) =>
@@ -239,7 +419,8 @@ export const App: React.FC = () => {
                   ev.payload.event === "approval_pending"
                     ? "interrupted_awaiting_approval"
                     : ev.payload.event === "approval_resolved" ||
-                        ev.payload.event === "user_prompt_committed"
+                        ev.payload.event === "user_prompt_committed" ||
+                        ev.payload.event === "user_question_answered"
                       ? "running"
                       : ev.payload.event === "turn_completed"
                         ? "idle"
@@ -249,50 +430,199 @@ export const App: React.FC = () => {
         )
       );
 
-      if (ev.payload.event === "approval_pending") {
-        const req = ev.payload.request;
-        setPendingApprovals((prev) => [
-          req,
-          ...prev.filter((a) => a.approval_id !== req.approval_id),
-        ]);
-      } else if (ev.payload.event === "approval_resolved") {
-        const { approval_id, decision } = ev.payload;
-        setPendingApprovals((prev) => prev.filter((a) => a.approval_id !== approval_id));
-        setOpenApprovalId((curr) => (curr === approval_id ? null : curr));
-        showToast(dictRef.current.toasts.approvalResolved(decision, ev.state_rev));
-      } else if (ev.payload.event === "user_prompt_committed") {
-        const promptText = ev.payload.prompt;
-        setMessagesBySession((prev) => {
-          const list = prev[ev.session_id] ?? [];
-          if (
-            list.some(
-              (m) => m.role === "user" && m.content === promptText && m.stateRev === ev.state_rev
-            )
-          ) {
-            return prev;
-          }
-          return {
-            ...prev,
-            [ev.session_id]: [
-              ...list,
-              {
-                id: `msg-u-${ev.ledger_seq}-${ev.state_rev}`,
-                role: "user",
-                content: promptText,
-                stateRev: ev.state_rev,
+      switch (ev.payload.event) {
+        case "approval_pending": {
+          const req = ev.payload.request;
+          setPendingApprovals((prev) => [
+            req,
+            ...prev.filter((a) => a.approval_id !== req.approval_id),
+          ]);
+          break;
+        }
+        case "approval_resolved": {
+          const { approval_id, decision } = ev.payload;
+          setPendingApprovals((prev) => prev.filter((a) => a.approval_id !== approval_id));
+          setOpenApprovalId((curr) => (curr === approval_id ? null : curr));
+          showToast(dictRef.current.toasts.approvalResolved(decision, ev.state_rev));
+          break;
+        }
+        case "user_prompt_committed": {
+          const promptText = ev.payload.prompt;
+          setMessagesBySession((prev) => {
+            const list = prev[ev.session_id] ?? [];
+            if (
+              list.some(
+                (m) => m.role === "user" && m.content === promptText && m.stateRev === ev.state_rev
+              )
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              [ev.session_id]: [
+                ...list,
+                {
+                  id: `msg-u-${ev.ledger_seq}-${ev.state_rev}`,
+                  role: "user",
+                  content: promptText,
+                  stateRev: ev.state_rev,
+                  ledgerSeq: ev.ledger_seq,
+                },
+              ],
+            };
+          });
+          break;
+        }
+        case "turn_completed": {
+          setMessagesBySession((prev) => {
+            const list = prev[ev.session_id];
+            if (!list) return prev;
+            return {
+              ...prev,
+              [ev.session_id]: list.map((m) => (m.streaming ? { ...m, streaming: false } : m)),
+            };
+          });
+          break;
+        }
+        case "tool_call_observed": {
+          const trace = ev.payload.trace;
+          setToolTracesBySession((prev) => {
+            const existing = prev[ev.session_id] ?? [];
+            const idx = existing.findIndex((t) => t.call_id === trace.call_id);
+            const next =
+              idx >= 0
+                ? existing.map((t, i) => (i === idx ? trace : t))
+                : [...existing, trace];
+            return { ...prev, [ev.session_id]: next };
+          });
+          break;
+        }
+        case "user_question_pending": {
+          const request = ev.payload.request;
+          setQuestionsBySession((prev) => {
+            const existing = prev[ev.session_id] ?? [];
+            if (existing.some((q) => q.question_id === request.question_id)) return prev;
+            return { ...prev, [ev.session_id]: [...existing, request] };
+          });
+          break;
+        }
+        case "user_question_answered": {
+          const qid = ev.payload.question_id;
+          setAnsweredQuestionIds((prev) => (prev.includes(qid) ? prev : [...prev, qid]));
+          break;
+        }
+        case "graph_node_transition": {
+          const { node, status, attempt, detail } = ev.payload;
+          setGraphTransitionsBySession((prev) => {
+            const list = prev[ev.session_id] ?? [];
+            return {
+              ...prev,
+              [ev.session_id]: [
+                ...list,
+                {
+                  id: `gt-${ev.ledger_seq}-${node}-${attempt}-${list.length}`,
+                  node,
+                  status,
+                  attempt,
+                  detail,
+                  ledgerSeq: ev.ledger_seq,
+                },
+              ],
+            };
+          });
+          break;
+        }
+        case "sub_agent_spawned": {
+          const { run_id, role, objective } = ev.payload;
+          setSubAgentRunsBySession((prev) => {
+            const list = prev[ev.session_id] ?? [];
+            if (list.some((r) => r.run_id === run_id)) return prev;
+            return {
+              ...prev,
+              [ev.session_id]: [
+                ...list,
+                { run_id, role, objective, status: "running" },
+              ],
+            };
+          });
+          setSessionMetaById((prev) => {
+            const cur = prev[ev.session_id] ?? {
+              session_id: ev.session_id,
+              section_id: null,
+              parent_session_id: null,
+              forked_from_ledger_seq: null,
+              permission_mode: "ask" as PermissionMode,
+              pinned: false,
+              active_subagents: [],
+            };
+            const subs = cur.active_subagents.includes(run_id)
+              ? cur.active_subagents
+              : [...cur.active_subagents, run_id];
+            return { ...prev, [ev.session_id]: { ...cur, active_subagents: subs } };
+          });
+          break;
+        }
+        case "sub_agent_completed": {
+          const { run_id, succeeded, summary, duration_ms } = ev.payload;
+          setSubAgentRunsBySession((prev) => {
+            const list = prev[ev.session_id] ?? [];
+            return {
+              ...prev,
+              [ev.session_id]: list.map((r) =>
+                r.run_id === run_id
+                  ? { ...r, status: succeeded ? "succeeded" : "failed", summary, duration_ms }
+                  : r
+              ),
+            };
+          });
+          setSessionMetaById((prev) => {
+            const cur = prev[ev.session_id];
+            if (!cur) return prev;
+            return {
+              ...prev,
+              [ev.session_id]: {
+                ...cur,
+                active_subagents: cur.active_subagents.filter((id) => id !== run_id),
               },
-            ],
-          };
-        });
-      } else if (ev.payload.event === "turn_completed") {
-        setMessagesBySession((prev) => {
-          const list = prev[ev.session_id];
-          if (!list) return prev;
-          return {
-            ...prev,
-            [ev.session_id]: list.map((m) => (m.streaming ? { ...m, streaming: false } : m)),
-          };
-        });
+            };
+          });
+          break;
+        }
+        case "staged_diff_batch": {
+          const batch = ev.payload.batch;
+          setStagedBatchesBySession((prev) => {
+            const list = prev[ev.session_id] ?? [];
+            const filtered = list.filter((b) => b.batch_id !== batch.batch_id);
+            return { ...prev, [ev.session_id]: [batch, ...filtered] };
+          });
+          break;
+        }
+        case "artifact_published": {
+          const artifact = ev.payload.artifact;
+          setArtifactsBySession((prev) => {
+            const list = prev[ev.session_id] ?? [];
+            const filtered = list.filter((a) => a.artifact_id !== artifact.artifact_id);
+            return { ...prev, [ev.session_id]: [artifact, ...filtered] };
+          });
+          setSelectedArtifactId(artifact.artifact_id);
+          break;
+        }
+        case "permission_mode_changed": {
+          const mode = ev.payload.mode;
+          setSessionMetaById((prev) => {
+            const cur = prev[ev.session_id] ?? {
+              session_id: ev.session_id,
+              section_id: null,
+              parent_session_id: null,
+              forked_from_ledger_seq: null,
+              permission_mode: mode,
+              pinned: false,
+              active_subagents: [],
+            };
+            return { ...prev, [ev.session_id]: { ...cur, permission_mode: mode } };
+          });
+          break;
+        }
       }
     },
     [showToast]
@@ -355,9 +685,10 @@ export const App: React.FC = () => {
     [applySemanticEvent]
   );
 
-  // Bootstrap daemon connection, wire channel, config sync, and sessions
+  // Bootstrap daemon connection, wire channel, semantic event bus, V2 organization & configs
   useEffect(() => {
     let unsubWire = () => {};
+    let unsubSemanticBus = () => {};
     let unsubShortcuts = () => {};
     let cancelled = false;
 
@@ -370,27 +701,96 @@ export const App: React.FC = () => {
       }
 
       unsubWire = await nexusBridge.subscribeWireFrames(handleIncomingWireFrame);
+      unsubSemanticBus = await nexusBridge.listenSemanticEvents(applySemanticEvent);
 
-      const [listResp, langResp, modelResp, fontResp] = await Promise.all([
-        nexusBridge.listSessions(),
+      const [
+        projResp,
+        secResp,
+        listResp,
+        metaResp,
+        artResp,
+        langResp,
+        permDefaultResp,
+        magpieUrlResp,
+        fallbackResp,
+        retriesResp,
+        breakerResp,
+        ...roleResps
+      ] = await Promise.all([
+        nexusBridge.listProjects().catch(() => null),
+        nexusBridge.listSections().catch(() => null),
+        nexusBridge.listSessions().catch(() => null),
+        nexusBridge.listSessionMeta().catch(() => null),
+        nexusBridge.listArtifacts().catch(() => null),
         nexusBridge.getConfig("ui.language").catch(() => null),
-        nexusBridge.getConfig("routing.session_primary").catch(() => null),
-        nexusBridge.getConfig("ui.font_size").catch(() => null),
+        nexusBridge.getConfig("permissions.default_mode").catch(() => null),
+        nexusBridge.getConfig("providers.magpie.base_url").catch(() => null),
+        nexusBridge.getConfig("routing.fallback_chain").catch(() => null),
+        nexusBridge.getConfig("routing.max_retries").catch(() => null),
+        nexusBridge.getConfig("routing.circuit_breaker_threshold").catch(() => null),
+        ...MODEL_ROLE_SLOTS.map((slot) =>
+          nexusBridge.getConfig(slot.configKey).catch(() => null)
+        ),
       ]);
       if (cancelled) return;
 
-      if (langResp && langResp.kind === "config_value") {
+      if (projResp?.kind === "project_list") setProjects(projResp.projects);
+      if (secResp?.kind === "section_list") setSections(secResp.sections);
+      if (metaResp?.kind === "session_meta_list") {
+        const map: Record<string, SessionOrganizationMeta> = {};
+        for (const item of metaResp.items) {
+          map[item.session_id] = item;
+        }
+        setSessionMetaById(map);
+      }
+      if (artResp?.kind === "artifact_list") {
+        const grouped: Record<string, ArtifactRecord[]> = {};
+        for (const a of artResp.artifacts) {
+          if (!grouped[a.session_id]) grouped[a.session_id] = [];
+          grouped[a.session_id].push(a);
+        }
+        setArtifactsBySession(grouped);
+      }
+      if (langResp?.kind === "config_value") {
         const syncedLocale = normalizeLocale(langResp.value);
         if (syncedLocale) setLocaleState(syncedLocale);
       }
-      if (modelResp && modelResp.kind === "config_value" && typeof modelResp.value === "string") {
-        setSelectedModel(modelResp.value);
+      if (
+        permDefaultResp?.kind === "config_value" &&
+        typeof permDefaultResp.value === "string" &&
+        ["plan", "ask", "auto_edit", "full_access"].includes(permDefaultResp.value)
+      ) {
+        setDefaultPermissionMode(permDefaultResp.value as PermissionMode);
       }
-      if (fontResp && fontResp.kind === "config_value" && typeof fontResp.value === "number") {
-        setFontSizePx(Math.min(20, Math.max(12, fontResp.value)));
+      if (magpieUrlResp?.kind === "config_value" && typeof magpieUrlResp.value === "string") {
+        setMagpieBaseUrl(magpieUrlResp.value);
+      }
+      if (fallbackResp?.kind === "config_value") {
+        if (Array.isArray(fallbackResp.value)) {
+          setFallbackChain(fallbackResp.value.join(", "));
+        } else if (typeof fallbackResp.value === "string") {
+          setFallbackChain(fallbackResp.value);
+        }
+      }
+      if (retriesResp?.kind === "config_value" && typeof retriesResp.value === "number") {
+        setMaxRetries(retriesResp.value);
+      }
+      if (breakerResp?.kind === "config_value" && typeof breakerResp.value === "number") {
+        setCircuitBreakerThreshold(breakerResp.value);
       }
 
-      if (listResp.kind === "session_list" && listResp.sessions.length > 0) {
+      setModelRoles((prev) => {
+        const next = { ...prev };
+        MODEL_ROLE_SLOTS.forEach((slot, idx) => {
+          const r = roleResps[idx];
+          if (r?.kind === "config_value" && typeof r.value === "string" && r.value.trim()) {
+            next[slot.role] = r.value;
+          }
+        });
+        return next;
+      });
+
+      if (listResp?.kind === "session_list" && listResp.sessions.length > 0) {
         setSessions(listResp.sessions);
         setActiveSessionId(listResp.sessions[0].session_id);
         for (const ses of [...listResp.sessions].reverse()) {
@@ -408,6 +808,8 @@ export const App: React.FC = () => {
       unsubShortcuts = await nexusBridge.listenGlobalShortcuts((action) => {
         if (action === "focus_composer") {
           setSettingsOpen(false);
+          setMarketplaceOpen(false);
+          setRagOpen(false);
           setPaletteOpen(false);
           composerInputRef.current?.focus();
         } else if (action === "jump_approval") {
@@ -423,16 +825,16 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
       unsubWire();
+      unsubSemanticBus();
       unsubShortcuts();
     };
   }, [applySemanticEvent, handleIncomingWireFrame, refreshVaultAndEcosystem]);
 
-  // Refresh settings data whenever Settings modal opens
   useEffect(() => {
-    if (settingsOpen) {
+    if (settingsOpen || marketplaceOpen || ragOpen) {
       void refreshVaultAndEcosystem();
     }
-  }, [settingsOpen, refreshVaultAndEcosystem]);
+  }, [settingsOpen, marketplaceOpen, ragOpen, refreshVaultAndEcosystem]);
 
   // Global keyboard shortcuts with full CJK IME guard
   useEffect(() => {
@@ -442,9 +844,7 @@ export const App: React.FC = () => {
       globalIme.onCompositionStart();
       setImeComposing(true);
     };
-    const onCompUpdate = () => {
-      globalIme.onCompositionUpdate();
-    };
+    const onCompUpdate = () => globalIme.onCompositionUpdate();
     const onCompEnd = () => {
       globalIme.onCompositionEnd(performance.now());
       setImeComposing(false);
@@ -455,11 +855,21 @@ export const App: React.FC = () => {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (globalIme.shouldSuppressKeyAction(e, performance.now())) {
-        return;
-      }
+      if (globalIme.shouldSuppressKeyAction(e, performance.now())) return;
+      const key = e.key.toLowerCase();
 
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if ((e.metaKey || e.ctrlKey) && key === "k") {
+        e.preventDefault();
+        if (!openApprovalId) {
+          if (e.shiftKey) {
+            setSettingsOpen(false);
+            setPaletteOpen((v) => !v);
+          } else {
+            setSidebarCollapsed(false);
+            requestAnimationFrame(() => sidebarSearchInputRef.current?.focus());
+          }
+        }
+      } else if ((e.metaKey || e.ctrlKey) && key === "p") {
         e.preventDefault();
         if (!openApprovalId) {
           setSettingsOpen(false);
@@ -469,11 +879,16 @@ export const App: React.FC = () => {
         e.preventDefault();
         if (!openApprovalId) {
           setPaletteOpen(false);
+          setMarketplaceOpen(false);
+          setRagOpen(false);
           setSettingsOpen((v) => !v);
         }
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+      } else if ((e.metaKey || e.ctrlKey) && key === "b") {
         e.preventDefault();
         setSidebarCollapsed((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && key === "j") {
+        e.preventDefault();
+        setInspectorOpen((v) => !v);
       } else if (e.key === "Escape") {
         if (paletteOpen) {
           e.preventDefault();
@@ -481,6 +896,12 @@ export const App: React.FC = () => {
         } else if (settingsOpen) {
           e.preventDefault();
           setSettingsOpen(false);
+        } else if (marketplaceOpen) {
+          e.preventDefault();
+          setMarketplaceOpen(false);
+        } else if (ragOpen) {
+          e.preventDefault();
+          setRagOpen(false);
         } else if (openApprovalId) {
           e.preventDefault();
           setOpenApprovalId(null);
@@ -500,19 +921,34 @@ export const App: React.FC = () => {
       window.removeEventListener("blur", onWindowBlur);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [openApprovalId, paletteOpen, settingsOpen]);
+  }, [openApprovalId, paletteOpen, settingsOpen, marketplaceOpen, ragOpen]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.session_id === activeSessionId) ?? sessions[0] ?? null,
     [sessions, activeSessionId]
   );
 
+  const activeProject = useMemo(() => {
+    if (activeSession) {
+      return (
+        projects.find((p) => p.project_id === activeSession.project_id) ?? projects[0] ?? null
+      );
+    }
+    return projects[0] ?? null;
+  }, [projects, activeSession]);
+
+  const activePermissionMode: PermissionMode = activeSession
+    ? (sessionMetaById[activeSession.session_id]?.permission_mode ?? defaultPermissionMode)
+    : defaultPermissionMode;
+
   const activeModalRequest = useMemo(
     () => pendingApprovals.find((a) => a.approval_id === openApprovalId) ?? null,
     [pendingApprovals, openApprovalId]
   );
 
-  const isAnyModalOpen = Boolean(activeModalRequest || paletteOpen || settingsOpen);
+  const isAnyModalOpen = Boolean(
+    activeModalRequest || paletteOpen || settingsOpen || marketplaceOpen || ragOpen
+  );
   useEffect(() => {
     const el = shellRootRef.current;
     if (!el) return;
@@ -535,7 +971,13 @@ export const App: React.FC = () => {
       consoleErrorCount: consoleErrorCountRef.current,
       axInteractiveCount: axCount,
       pendingApprovalIds: pendingApprovals.map((a) => a.approval_id),
-      activeSurface: settingsOpen ? "settings" : "workbench",
+      activeSurface: settingsOpen
+        ? "settings"
+        : marketplaceOpen
+          ? "marketplace"
+          : ragOpen
+            ? "rag"
+            : "workbench",
       imeComposing,
       xtermScreenReaderMode: true,
     });
@@ -545,30 +987,80 @@ export const App: React.FC = () => {
     activeSession,
     pendingApprovals,
     settingsOpen,
+    marketplaceOpen,
+    ragOpen,
     imeComposing,
     inspectorOpen,
     themePreference,
+    themePreset,
     locale,
   ]);
 
-  const handleCreateSession = useCallback(async () => {
-    const title = `${dictRef.current.app.newThreadTitlePrefix} #${sessions.length + 1}`;
-    const resp = await nexusBridge.createSession(DEFAULT_PROJECT_ID, title);
-    if (resp.kind === "session_created") {
-      setSessions((prev) => [resp.summary, ...prev]);
-      setActiveSessionId(resp.summary.session_id);
-      showToast(dictRef.current.toasts.threadCreated(title));
-      requestAnimationFrame(() => composerInputRef.current?.focus());
-    }
-  }, [sessions.length, showToast]);
+  const ensureActiveSession = useCallback(
+    async (fallbackTitle?: string): Promise<SessionSummary | null> => {
+      if (activeSession) return activeSession;
+      const projectId = activeProject?.project_id ?? DEFAULT_PROJECT_ID;
+      const title = fallbackTitle?.trim().slice(0, 32) || dictRef.current.app.newThreadTitlePrefix;
+      const created = await nexusBridge.createSession(projectId, title);
+      if (created.kind !== "session_created") return null;
+      setSessions((prev) => [created.summary, ...prev]);
+      setActiveSessionId(created.summary.session_id);
+      setSessionMetaById((prev) => ({
+        ...prev,
+        [created.summary.session_id]: {
+          session_id: created.summary.session_id,
+          section_id: null,
+          parent_session_id: null,
+          forked_from_ledger_seq: null,
+          permission_mode: defaultPermissionMode,
+          pinned: false,
+          active_subagents: [],
+        },
+      }));
+      activeSessionRef.current = {
+        id: created.summary.session_id,
+        stateRev: created.summary.state_rev,
+      };
+      return created.summary;
+    },
+    [activeSession, activeProject, defaultPermissionMode]
+  );
+
+  const handleCreateSession = useCallback(
+    async (projectId?: string) => {
+      const targetProject = projectId ?? activeProject?.project_id ?? DEFAULT_PROJECT_ID;
+      const title = `${dictRef.current.app.newThreadTitlePrefix} #${sessions.length + 1}`;
+      const resp = await nexusBridge.createSession(targetProject, title);
+      if (resp.kind === "session_created") {
+        setSessions((prev) => [resp.summary, ...prev]);
+        setActiveSessionId(resp.summary.session_id);
+        setSessionMetaById((prev) => ({
+          ...prev,
+          [resp.summary.session_id]: {
+            session_id: resp.summary.session_id,
+            section_id: null,
+            parent_session_id: null,
+            forked_from_ledger_seq: null,
+            permission_mode: defaultPermissionMode,
+            pinned: false,
+            active_subagents: [],
+          },
+        }));
+        showToast(dictRef.current.toasts.threadCreated(title));
+        requestAnimationFrame(() => composerInputRef.current?.focus());
+      }
+    },
+    [activeProject, sessions.length, defaultPermissionMode, showToast]
+  );
 
   const handleForkSession = useCallback(
-    async (source: SessionSummary) => {
+    async (source: SessionSummary, atLedgerSeq?: number) => {
       const title = `${source.title} (Fork)`;
-      const resp = await nexusBridge.createSession(source.project_id, title);
-      if (resp.kind === "session_created") {
+      const resp = await nexusBridge.forkSession(source.session_id, atLedgerSeq ?? null, title);
+      if (resp.kind === "session_forked") {
         const sourceMsgs = messagesBySession[source.session_id] ?? [];
         setSessions((prev) => [resp.summary, ...prev]);
+        setSessionMetaById((prev) => ({ ...prev, [resp.summary.session_id]: resp.meta }));
         setActiveSessionId(resp.summary.session_id);
         if (sourceMsgs.length > 0) {
           setMessagesBySession((prev) => ({
@@ -579,36 +1071,109 @@ export const App: React.FC = () => {
             })),
           }));
         }
-        showToast(dictRef.current.toasts.threadForked(title));
+        showToast(dictRef.current.toasts.threadForked(resp.summary.title));
       }
     },
     [messagesBySession, showToast]
   );
 
-  const handleSubmitPrompt = async (
-    prompt: string,
-    opts?: { enableRwi?: boolean }
-  ) => {
+  const handleTogglePinSession = useCallback(
+    (sessionId: string, pinned: boolean) => {
+      const curSec = sessionMetaById[sessionId]?.section_id ?? null;
+      void nexusBridge.moveSessionToSection(sessionId, curSec, pinned).then(() => {
+        setSessionMetaById((prev) => {
+          const cur = prev[sessionId] ?? {
+            session_id: sessionId,
+            section_id: curSec,
+            parent_session_id: null,
+            forked_from_ledger_seq: null,
+            permission_mode: defaultPermissionMode,
+            pinned,
+            active_subagents: [],
+          };
+          return { ...prev, [sessionId]: { ...cur, pinned } };
+        });
+      });
+    },
+    [sessionMetaById, defaultPermissionMode]
+  );
+
+  const handleMoveSessionToSection = useCallback(
+    (sessionId: string, sectionId: string | null) => {
+      const curPinned = sessionMetaById[sessionId]?.pinned ?? false;
+      void nexusBridge.moveSessionToSection(sessionId, sectionId, curPinned).then(() => {
+        setSessionMetaById((prev) => {
+          const cur = prev[sessionId] ?? {
+            session_id: sessionId,
+            section_id: sectionId,
+            parent_session_id: null,
+            forked_from_ledger_seq: null,
+            permission_mode: defaultPermissionMode,
+            pinned: curPinned,
+            active_subagents: [],
+          };
+          return { ...prev, [sessionId]: { ...cur, section_id: sectionId } };
+        });
+      });
+    },
+    [sessionMetaById, defaultPermissionMode]
+  );
+
+  const handleCreateSection = useCallback(
+    async (projectId: string, name: string) => {
+      const resp = await nexusBridge.upsertSection(null, projectId, name, sections.length, false);
+      if (resp.kind === "section_upserted") {
+        setSections((prev) => [...prev, resp.section]);
+        showToast(dictRef.current.toasts.sectionCreated(resp.section.name));
+      }
+    },
+    [sections.length, showToast]
+  );
+
+  const handleToggleSectionCollapse = useCallback((section: SectionRecord) => {
+    const nextCollapsed = !section.collapsed;
+    setSections((prev) =>
+      prev.map((s) => (s.section_id === section.section_id ? { ...s, collapsed: nextCollapsed } : s))
+    );
+    void nexusBridge.upsertSection(
+      section.section_id,
+      section.project_id,
+      section.name,
+      section.sort_order,
+      nextCollapsed
+    );
+  }, []);
+
+  const handleSelectPermissionMode = useCallback(
+    async (mode: PermissionMode) => {
+      const target = await ensureActiveSession();
+      if (!target) return;
+      const resp = await nexusBridge.setSessionPermissionMode(target.session_id, mode);
+      if (resp.kind === "command_applied") {
+        setSessionMetaById((prev) => {
+          const cur = prev[target.session_id] ?? {
+            session_id: target.session_id,
+            section_id: null,
+            parent_session_id: null,
+            forked_from_ledger_seq: null,
+            permission_mode: mode,
+            pinned: false,
+            active_subagents: [],
+          };
+          return { ...prev, [target.session_id]: { ...cur, permission_mode: mode } };
+        });
+        showToast(dictRef.current.toasts.permissionModeUpdated(dictRef.current.permissions[mode].short));
+      }
+    },
+    [ensureActiveSession, showToast]
+  );
+
+  const handleSubmitPrompt = async (prompt: string, opts?: { enableRwi?: boolean }) => {
     if (opts?.enableRwi) {
       setRwiModeEnabled(true);
     }
-
-    let target = activeSession;
-    if (!target) {
-      const snippet = prompt.trim().slice(0, 32);
-      const created = await nexusBridge.createSession(
-        DEFAULT_PROJECT_ID,
-        snippet || dict.app.newThreadTitlePrefix
-      );
-      if (created.kind !== "session_created") return;
-      target = created.summary;
-      setSessions((prev) => [created.summary, ...prev]);
-      setActiveSessionId(created.summary.session_id);
-      activeSessionRef.current = {
-        id: created.summary.session_id,
-        stateRev: created.summary.state_rev,
-      };
-    }
+    const target = await ensureActiveSession(prompt);
+    if (!target) return;
 
     if (rwiModeEnabled || opts?.enableRwi) {
       void nexusBridge.rwiRoute(prompt).catch(() => {});
@@ -618,7 +1183,7 @@ export const App: React.FC = () => {
     if (resp.kind === "command_applied") {
       setSessions((prev) =>
         prev.map((s) =>
-          s.session_id === target!.session_id
+          s.session_id === target.session_id
             ? { ...s, state_rev: resp.new_state_rev, status: "running" }
             : s
         )
@@ -628,20 +1193,160 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSelectModel = useCallback(
-    (modelId: string) => {
-      setSelectedModel(modelId);
-      void nexusBridge.setConfig("routing.session_primary", modelId).then(() => {
-        showToast(dictRef.current.toasts.modelUpdated(modelId));
+  const handleAnswerUserQuestion = async (
+    sessionId: string,
+    questionId: string,
+    answers: UserQuestionAnswer[]
+  ) => {
+    const resp = await nexusBridge.answerUserQuestion(sessionId, questionId, answers);
+    if (resp.kind === "command_applied") {
+      setAnsweredQuestionIds((prev) => (prev.includes(questionId) ? prev : [...prev, questionId]));
+      showToast(dictRef.current.toasts.questionSubmitted);
+    } else if (resp.kind === "error") {
+      showToast(`${resp.code}: ${resp.message}`);
+    }
+  };
+
+  const handleCreateArtifact = async (
+    title: string,
+    kind: ArtifactKind,
+    language: string | null,
+    content: string
+  ) => {
+    const target = await ensureActiveSession(title);
+    if (!target) return;
+    const resp = await nexusBridge.createArtifact(target.session_id, title, kind, language, content);
+    if (resp.kind === "artifact_created") {
+      setArtifactsBySession((prev) => {
+        const list = prev[target.session_id] ?? [];
+        const filtered = list.filter((a) => a.artifact_id !== resp.artifact.artifact_id);
+        return { ...prev, [target.session_id]: [resp.artifact, ...filtered] };
+      });
+      setSelectedArtifactId(resp.artifact.artifact_id);
+      showToast(dictRef.current.toasts.artifactSaved(resp.artifact.title));
+    }
+  };
+
+  const handleSaveMessageAsArtifact = (content: string) => {
+    const isHtml = /<html|<body|<div|<style/i.test(content);
+    const isMermaid = /```mermaid/i.test(content);
+    const kind: ArtifactKind = isHtml ? "html" : isMermaid ? "mermaid" : "markdown";
+    const title = `Artifact · ${new Date().toLocaleTimeString()}`;
+    void handleCreateArtifact(title, kind, kind, content).then(() => {
+      setInspectorTab("artifacts");
+      setInspectorOpen(true);
+    });
+  };
+
+  const handleRollbackDiffBatch = async (batchId: string) => {
+    if (!activeSession) return;
+    const resp = await nexusBridge.rollbackDiffBatch(activeSession.session_id, batchId);
+    if (resp.kind === "diff_batch_rolled_back") {
+      setStagedBatchesBySession((prev) => {
+        const list = prev[activeSession.session_id] ?? [];
+        return {
+          ...prev,
+          [activeSession.session_id]: list.map((b) =>
+            b.batch_id === batchId ? { ...b, rollback_available: false } : b
+          ),
+        };
+      });
+      showToast(dictRef.current.toasts.diffRolledBack(resp.restored_files.length));
+    } else if (resp.kind === "error") {
+      showToast(`${resp.code}: ${resp.message}`);
+    }
+  };
+
+  const handleSelectRoleModel = useCallback(
+    (role: ModelRole, modelId: string) => {
+      setModelRoles((prev) => ({ ...prev, [role]: modelId }));
+      const slot = MODEL_ROLE_SLOTS.find((s) => s.role === role);
+      if (slot) {
+        void nexusBridge.setConfig(slot.configKey, modelId).then(() => {
+          if (role === "session_primary") {
+            showToast(dictRef.current.toasts.modelUpdated(modelId));
+          } else {
+            showToast(dictRef.current.toasts.configSaved(slot.configKey));
+          }
+        });
+      }
+    },
+    [showToast]
+  );
+
+  const handleSaveMagpieBaseUrl = async (url: string) => {
+    setMagpieBaseUrl(url);
+    await nexusBridge.setConfig("providers.magpie.base_url", url);
+    showToast(dictRef.current.toasts.configSaved("providers.magpie.base_url"));
+  };
+
+  const handleSaveResilience = async (fallback: string, retries: number, threshold: number) => {
+    const chain = fallback
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    setFallbackChain(chain.join(", "));
+    setMaxRetries(retries);
+    setCircuitBreakerThreshold(threshold);
+    await Promise.all([
+      nexusBridge.setConfig("routing.fallback_chain", chain),
+      nexusBridge.setConfig("routing.max_retries", retries),
+      nexusBridge.setConfig("routing.circuit_breaker_threshold", threshold),
+    ]);
+    showToast(dictRef.current.toasts.configSaved("routing.*"));
+  };
+
+  const handleSelectDefaultPermissionMode = useCallback(
+    (mode: PermissionMode) => {
+      setDefaultPermissionMode(mode);
+      void nexusBridge.setConfig("permissions.default_mode", mode).then(() => {
+        showToast(dictRef.current.toasts.configSaved("permissions.default_mode"));
       });
     },
     [showToast]
   );
 
-  const handleChangeFontSize = useCallback((size: number) => {
-    setFontSizePx(size);
-    void nexusBridge.setConfig("ui.font_size", size).catch(() => {});
-  }, []);
+  const handleUpsertPermissionRule = async (rule: ToolPermissionRule) => {
+    const resp = await nexusBridge.upsertPermissionRule(rule);
+    if (resp.kind === "command_applied") {
+      setPermissionRules((prev) => [rule, ...prev.filter((r) => r.rule_id !== rule.rule_id)]);
+    }
+  };
+
+  const handleDeletePermissionRule = async (ruleId: string) => {
+    const resp = await nexusBridge.deletePermissionRule(ruleId);
+    if (resp.kind === "command_applied") {
+      setPermissionRules((prev) => prev.filter((r) => r.rule_id !== ruleId));
+    }
+  };
+
+  const handleTogglePlugin = async (pluginId: string, enabled: boolean) => {
+    const resp = await nexusBridge.togglePlugin(pluginId, enabled);
+    if (resp.kind === "command_applied") {
+      setPlugins((prev) =>
+        prev.map((p) => (p.id === pluginId ? { ...p, installed: enabled } : p))
+      );
+      showToast(dictRef.current.toasts.pluginToggled(pluginId, enabled));
+    }
+  };
+
+  const handleIndexRagPaths = async (paths: string[]) => {
+    const resp = await nexusBridge.ragIndexPaths(paths);
+    if (resp.kind === "rag_index_report") {
+      setRagStats(resp.stats);
+      showToast(
+        dictRef.current.toasts.ragIndexed(resp.stats.total_documents, resp.stats.total_chunks)
+      );
+    }
+  };
+
+  const handleQueryRag = async (query: string): Promise<RagHitSummary[]> => {
+    const resp = await nexusBridge.ragQuery(query, 8, activeProject?.project_id);
+    if (resp.kind === "rag_query_results") {
+      return resp.hits;
+    }
+    return [];
+  };
 
   const handleToggleInspectorTab = useCallback(
     (tab: InspectorTab) => {
@@ -650,23 +1355,21 @@ export const App: React.FC = () => {
       } else {
         setInspectorTab(tab);
         setInspectorOpen(true);
-        if (tab === "rwi") {
-          refreshRwiStatus();
-        }
+        if (tab === "rwi") refreshRwiStatus();
+        if (tab === "trace") refreshHealthStatus();
       }
     },
-    [inspectorOpen, inspectorTab, refreshRwiStatus]
+    [inspectorOpen, inspectorTab, refreshRwiStatus, refreshHealthStatus]
   );
 
   const handleOpenInspectorTab = useCallback(
     (tab: InspectorTab) => {
       setInspectorTab(tab);
       setInspectorOpen(true);
-      if (tab === "rwi") {
-        refreshRwiStatus();
-      }
+      if (tab === "rwi") refreshRwiStatus();
+      if (tab === "trace") refreshHealthStatus();
     },
-    [refreshRwiStatus]
+    [refreshRwiStatus, refreshHealthStatus]
   );
 
   const handleEmergencyStopRwi = useCallback(() => {
@@ -727,12 +1430,12 @@ export const App: React.FC = () => {
         nexusBridge.getConfig("ui.theme").catch(() => null),
         nexusBridge.getConfig("ui.language").catch(() => null),
       ]);
-      if (themeResp && themeResp.kind === "config_value" && typeof themeResp.value === "string") {
+      if (themeResp?.kind === "config_value" && typeof themeResp.value === "string") {
         if (themeResp.value === "auto" || themeResp.value === "dark" || themeResp.value === "light") {
           setThemePreference(themeResp.value);
         }
       }
-      if (langResp && langResp.kind === "config_value") {
+      if (langResp?.kind === "config_value") {
         const nextLoc = normalizeLocale(langResp.value);
         if (nextLoc) setLocaleState(nextLoc);
       }
@@ -784,42 +1487,72 @@ export const App: React.FC = () => {
     }
   };
 
-  const activeMessages = activeSession ? (messagesBySession[activeSession.session_id] ?? []) : [];
-  const branchLabel = activeSession?.branch ? `nexus · ${activeSession.branch}` : "nexus · main";
+  const sid = activeSession?.session_id ?? "";
+  const activeMessages = sid ? (messagesBySession[sid] ?? []) : [];
+  const activeToolTraces = sid ? (toolTracesBySession[sid] ?? []) : [];
+  const activeStagedBatches = sid ? (stagedBatchesBySession[sid] ?? []) : [];
+  const activeQuestions = sid ? (questionsBySession[sid] ?? []) : [];
+  const activeArtifacts = sid ? (artifactsBySession[sid] ?? []) : [];
+  const activeGraphTransitions = sid ? (graphTransitionsBySession[sid] ?? []) : [];
+  const activeSubAgentRuns = sid ? (subAgentRunsBySession[sid] ?? []) : [];
+  const branchLabel = activeSession?.branch ?? activeProject?.git_branch ?? "main";
 
   return (
     <div className="nx-root">
       <div ref={shellRootRef} className="nx-app-shell">
         <SidebarNav
           collapsed={sidebarCollapsed}
+          widthPx={sidebarWidth}
           dict={dict}
           locale={locale}
           themePreference={themePreference}
           transportMode={bootstrap.transportMode}
+          projects={projects}
+          sections={sections}
           sessions={sessions}
-          activeSessionId={activeSession?.session_id ?? ""}
-          onSelectSession={(sid) => setActiveSessionId(sid)}
-          onCreateSession={() => void handleCreateSession()}
-          onForkSession={(ses) => void handleForkSession(ses)}
-          onOpenPalette={() => setPaletteOpen(true)}
+          sessionMetaById={sessionMetaById}
+          activeSessionId={sid}
+          searchInputRef={sidebarSearchInputRef}
+          onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
+          onSelectSession={(id) => setActiveSessionId(id)}
+          onCreateSession={(prjId) => void handleCreateSession(prjId)}
+          onForkSession={(s) => void handleForkSession(s)}
+          onTogglePinSession={handleTogglePinSession}
+          onMoveSessionToSection={handleMoveSessionToSection}
+          onCreateSection={handleCreateSection}
+          onToggleSectionCollapse={handleToggleSectionCollapse}
+          onOpenMarketplace={() => setMarketplaceOpen(true)}
+          onOpenRag={() => setRagOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
           onToggleLocale={toggleLocale}
           onSelectTheme={setThemePreference}
         />
 
+        {!sidebarCollapsed && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize sidebar"
+            className="nx-resizer"
+            onPointerDown={startSidebarResize}
+          />
+        )}
+
         <div className="nx-main-column">
           <TopHeaderBar
             dict={dict}
             sidebarCollapsed={sidebarCollapsed}
-            sessionTitle={activeSession?.title ?? dict.topbar.untitledThread}
+            sessionTitle={activeSession?.title ?? ""}
             branchLabel={branchLabel}
             rwiModeEnabled={rwiModeEnabled}
             rwiStatus={rwiStatus}
             pendingApprovalCount={pendingApprovals.length}
             inspectorOpen={inspectorOpen}
             inspectorTab={inspectorTab}
-            diffCount={stagedDiffs.length}
+            diffCount={activeStagedBatches.length + stagedDiffs.length}
+            artifactCount={activeArtifacts.length}
             onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
+            onToggleInspector={() => setInspectorOpen((v) => !v)}
             onEmergencyStopRwi={handleEmergencyStopRwi}
             onOpenPendingApproval={() => {
               if (pendingApprovals.length > 0) {
@@ -832,13 +1565,24 @@ export const App: React.FC = () => {
           <div className="nx-workspace-body">
             <ConversationCanvas
               dict={dict}
+              sessionId={sid}
+              projectName={activeProject?.name ?? "nexus"}
+              projectRootPath={activeProject?.root_path ?? null}
+              branchLabel={branchLabel}
               messages={activeMessages}
-              selectedModel={selectedModel}
+              toolTraces={activeToolTraces}
+              stagedBatches={activeStagedBatches}
+              pendingQuestions={activeQuestions}
+              answeredQuestionIds={answeredQuestionIds}
+              plugins={plugins}
+              selectedModel={modelRoles.session_primary}
+              permissionMode={activePermissionMode}
               fontSizePx={fontSizePx}
               rwiModeEnabled={rwiModeEnabled}
               rwiStatus={rwiStatus}
               composerInputRef={composerInputRef}
-              onSelectModel={handleSelectModel}
+              onSelectModel={(m) => handleSelectRoleModel("session_primary", m)}
+              onSelectPermissionMode={(m) => void handleSelectPermissionMode(m)}
               onToggleRwiMode={() => {
                 setRwiModeEnabled((prev) => {
                   const next = !prev;
@@ -847,63 +1591,135 @@ export const App: React.FC = () => {
                 });
               }}
               onSubmitPrompt={handleSubmitPrompt}
+              onForkAtMessage={(seq) => {
+                if (activeSession) void handleForkSession(activeSession, seq);
+              }}
+              onSaveMessageAsArtifact={handleSaveMessageAsArtifact}
+              onCopyCliRelay={() => {
+                const cmd = `nexus attach ${sid}`;
+                if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+                  void navigator.clipboard.writeText(cmd).catch(() => {});
+                }
+                showToast(dict.toasts.cliRelayCopied);
+              }}
+              onInspectDiffBatch={() => handleOpenInspectorTab("diff")}
+              onRollbackDiffBatch={handleRollbackDiffBatch}
+              onAnswerUserQuestion={handleAnswerUserQuestion}
             />
+
+            {inspectorOpen && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize inspector"
+                className="nx-resizer"
+                onPointerDown={startInspectorResize}
+              />
+            )}
 
             <InspectorDrawer
               open={inspectorOpen}
+              widthPx={inspectorWidth}
               activeTab={inspectorTab}
               dict={dict}
               resolvedTheme={resolvedTheme}
+              artifacts={activeArtifacts}
+              selectedArtifactId={selectedArtifactId}
+              previewArtifact={previewArtifact}
+              stagedBatches={activeStagedBatches}
               diffs={stagedDiffs}
               rwiStatus={rwiStatus}
+              graphTransitions={activeGraphTransitions}
+              subAgentRuns={activeSubAgentRuns}
+              providerHealth={providerHealth}
+              totalCostUsd={totalCostUsd}
               terminalRef={terminalRef}
               onSelectTab={(tab) => {
                 setInspectorTab(tab);
                 if (tab === "rwi") refreshRwiStatus();
+                if (tab === "trace") refreshHealthStatus();
               }}
               onClose={() => setInspectorOpen(false)}
+              onSelectArtifact={(id) => setSelectedArtifactId(id)}
+              onCreateArtifact={handleCreateArtifact}
+              onOpenHtmlInPreview={(art) => {
+                setPreviewArtifact(art);
+                setInspectorTab("preview");
+                setInspectorOpen(true);
+              }}
+              onClearPreviewArtifact={() => setPreviewArtifact(null)}
+              onRollbackDiffBatch={handleRollbackDiffBatch}
               onHunkDecision={handleHunkDecision}
               onPtyStdin={(data) => void nexusBridge.writePtyStdin(1, data)}
               onRefreshRwi={refreshRwiStatus}
               onEmergencyStopRwi={handleEmergencyStopRwi}
+              onRefreshHealth={refreshHealthStatus}
             />
           </div>
         </div>
       </div>
 
-      {toastMessage && (
-        <div role="status" aria-live="polite" className="nx-toast">
-          {toastMessage}
-        </div>
-      )}
-
+      {/* Dedicated Modals & Views */}
       <SettingsModal
         open={settingsOpen}
         dict={dict}
         locale={locale}
         themePreference={themePreference}
+        themePreset={themePreset}
+        uiFontFamily={uiFontFamily}
+        monoFontFamily={monoFontFamily}
         fontSizePx={fontSizePx}
-        selectedModel={selectedModel}
-        rwiStatus={rwiStatus}
+        density={density}
+        modelRoles={modelRoles}
+        magpieBaseUrl={magpieBaseUrl}
+        fallbackChain={fallbackChain}
+        maxRetries={maxRetries}
+        circuitBreakerThreshold={circuitBreakerThreshold}
+        defaultPermissionMode={defaultPermissionMode}
+        permissionRules={permissionRules}
+        providerHealth={providerHealth}
         biometrics={bootstrap.biometrics}
         unlockReceipt={unlockReceipt}
         policyState={policyState}
         sidecars={sidecars}
         configHistory={configHistory}
         currentConfigRev={currentConfigRev}
-        mcpServers={mcpServers}
-        plugins={plugins}
         onClose={() => setSettingsOpen(false)}
         onSelectTheme={setThemePreference}
+        onSelectThemePreset={setThemePreset}
+        onSelectUiFont={setUiFontFamily}
+        onSelectMonoFont={setMonoFontFamily}
         onSelectLocale={setLocale}
-        onChangeFontSize={handleChangeFontSize}
-        onSelectModel={handleSelectModel}
+        onChangeFontSize={setFontSizePx}
+        onSelectDensity={setDensity}
+        onSelectRoleModel={handleSelectRoleModel}
+        onSaveMagpieBaseUrl={handleSaveMagpieBaseUrl}
+        onSaveResilience={handleSaveResilience}
+        onSelectDefaultPermissionMode={handleSelectDefaultPermissionMode}
+        onUpsertPermissionRule={handleUpsertPermissionRule}
+        onDeletePermissionRule={handleDeletePermissionRule}
         onRollbackConfig={handleRollbackConfig}
         onSealSecret={handleSealSecret}
-        onRefreshRwi={refreshRwiStatus}
-        onEmergencyStopRwi={handleEmergencyStopRwi}
         onAuthenticateTouchId={handleAuthenticateTouchId}
         onToggleL2Policy={handleToggleL2Policy}
+      />
+
+      <MarketplaceView
+        open={marketplaceOpen}
+        dict={dict}
+        plugins={plugins}
+        mcpServers={mcpServers}
+        onClose={() => setMarketplaceOpen(false)}
+        onTogglePlugin={handleTogglePlugin}
+      />
+
+      <RagView
+        open={ragOpen}
+        dict={dict}
+        stats={ragStats}
+        onClose={() => setRagOpen(false)}
+        onIndexPaths={handleIndexRagPaths}
+        onQueryRag={handleQueryRag}
       />
 
       <L1ApprovalModal
@@ -919,12 +1735,20 @@ export const App: React.FC = () => {
         sessions={sessions}
         onClose={() => setPaletteOpen(false)}
         onCreateSession={() => void handleCreateSession()}
-        onSelectSession={(sid) => setActiveSessionId(sid)}
+        onSelectSession={(id) => setActiveSessionId(id)}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenMarketplace={() => setMarketplaceOpen(true)}
+        onOpenRag={() => setRagOpen(true)}
         onOpenInspector={handleOpenInspectorTab}
         onToggleLocale={toggleLocale}
         onSelectTheme={setThemePreference}
       />
+
+      {toastMessage && (
+        <div role="status" aria-live="polite" className="nx-toast">
+          {toastMessage}
+        </div>
+      )}
     </div>
   );
 };

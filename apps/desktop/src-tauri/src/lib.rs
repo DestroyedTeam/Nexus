@@ -88,6 +88,14 @@ pub fn run() {
                 }
             }
 
+            let app_for_events = app.handle().clone();
+            uds_client::spawn_semantic_event_forwarder(
+                shell_state.shared_wire_tx.subscribe(),
+                move |event| {
+                    let _ = app_for_events.emit("nexus://semantic-event", &event);
+                },
+            );
+
             // Spawn purely async external E2E probe socket (zero `blocking_read` / `block_on`)
             let state_for_probe = shell_state.clone();
             shell_state.e2e_gate.spawn_optional_external_probe_socket(move || {
@@ -145,6 +153,30 @@ pub fn run() {
             commands::rpc_rwi_emergency_stop,
             commands::rpc_list_mcp_servers,
             commands::rpc_list_plugins,
+            commands::list_projects,
+            commands::register_project,
+            commands::list_sections,
+            commands::upsert_section,
+            commands::list_session_meta,
+            commands::move_session_to_section,
+            commands::fork_session,
+            commands::set_session_permission_mode,
+            commands::list_permission_rules,
+            commands::upsert_permission_rule,
+            commands::delete_permission_rule,
+            commands::answer_user_question,
+            commands::list_artifacts,
+            commands::create_artifact,
+            commands::rollback_diff_batch,
+            commands::provider_health_status,
+            commands::rag_index_paths,
+            commands::rag_query,
+            commands::rag_status,
+            commands::web_search,
+            commands::web_fetch,
+            commands::toggle_plugin,
+            commands::dispatch_subagent,
+            commands::list_workspace_files,
             commands::write_pty_stdin,
             commands::dev_inject_l1_approval,
             commands::dev_simulate_cli_approval_race,

@@ -3,22 +3,39 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   type ApprovalDecision,
   type ApprovalRequest,
+  type ArtifactKind,
+  type ArtifactRecord,
   type ComputerUseSubstrateStatus,
   type ConfigFieldMeta,
   type ConfigRevisionSummary,
   type DecodedWireFrame,
   FrameTag,
+  type GraphNodeStatus,
   type L2SecurityPolicyState,
   type McpServerStatusSummary,
+  type ModelRole,
+  type PermissionMode,
   type PluginStatusSummary,
+  type ProjectRecord,
+  type ProviderHealthEntry,
+  type RagHitSummary,
+  type RagIndexStats,
   type SecretPresenceRecord,
   type SecretSidecarSummary,
+  type SectionRecord,
   type SemanticEvent,
   type ServerResponse,
+  type SessionOrganizationMeta,
   type SessionSummary,
   type ShellBootstrapInfo,
+  type StagedDiffBatchSummary,
+  type SubAgentRequest,
   type TokenDeltaPacket,
+  type ToolCallTrace,
+  type ToolPermissionRule,
   type TouchIdUnlockReceipt,
+  type UserQuestionAnswer,
+  type UserQuestionRequest,
   WireFrameStreamDecoder,
   encodeWireFrame,
 } from "./wireProtocol";
@@ -70,6 +87,16 @@ const PREVIEW_CONFIG_CATALOG: ConfigFieldMeta[] = [
     volatile_hot_reload: true,
   },
   {
+    path: ["ui", "theme_preset"],
+    title: "视觉主题预设",
+    title_en: "Visual Theme Preset",
+    description_zh: "选择共享视觉预设（tahoe-glass / linear-carbon / tokyo-night / paper-light / solarized）。",
+    description_en: "Select visual theme preset (`tahoe-glass`, `linear-carbon`, `tokyo-night`, `paper-light`, `solarized`).",
+    risk_level: "l0_safe",
+    is_secret: false,
+    volatile_hot_reload: true,
+  },
+  {
     path: ["ui", "language"],
     title: "界面显示语言",
     title_en: "Display Language",
@@ -83,8 +110,28 @@ const PREVIEW_CONFIG_CATALOG: ConfigFieldMeta[] = [
     path: ["ui", "font_size"],
     title: "正文字号",
     title_en: "Editor & Chat Font Size",
-    description_zh: "调整对话流与代码差异视图正文字号（10–28）。",
-    description_en: "Adjust font size for conversation stream and diff views (10–28).",
+    description_zh: "调整对话流与代码差异视图正文字号（12–20）。",
+    description_en: "Adjust font size for conversation stream and diff views (12–20).",
+    risk_level: "l0_safe",
+    is_secret: false,
+    volatile_hot_reload: true,
+  },
+  {
+    path: ["ui", "density"],
+    title: "界面排版密度",
+    title_en: "Interface Density",
+    description_zh: "在舒适阅读模式（comfortable）与高密度工程模式（compact）间切换。",
+    description_en: "Switch between `comfortable` and `compact` workspace density.",
+    risk_level: "l0_safe",
+    is_secret: false,
+    volatile_hot_reload: true,
+  },
+  {
+    path: ["permissions", "default_mode"],
+    title: "默认权限策略模式",
+    title_en: "Default Permission Mode",
+    description_zh: "设置新会话默认运行权限模式（plan / ask / auto_edit / full_access）。",
+    description_en: "Default per-session runtime permission mode (`plan`, `ask`, `auto_edit`, `full_access`).",
     risk_level: "l0_safe",
     is_secret: false,
     volatile_hot_reload: true,
@@ -96,6 +143,16 @@ const PREVIEW_CONFIG_CATALOG: ConfigFieldMeta[] = [
     description_zh: "在已授信 Provider 池中切换长程主会话默认模型。",
     description_en: "Select the default model slot for long-lived primary sessions.",
     risk_level: "l0_safe",
+    is_secret: false,
+    volatile_hot_reload: true,
+  },
+  {
+    path: ["providers", "magpie", "base_url"],
+    title: "Magpie 模型网关地址",
+    title_en: "Magpie Gateway Base URL",
+    description_zh: "配置本地或私有 Magpie OpenAI 兼容网关端点（L1 敏感变更）。",
+    description_en: "Configure local or private Magpie OpenAI-compatible gateway URL (L1 sensitive).",
+    risk_level: "l1_sensitive",
     is_secret: false,
     volatile_hot_reload: true,
   },
@@ -131,6 +188,22 @@ const PREVIEW_MCP_SERVERS: McpServerStatusSummary[] = [
     summary: "RWI Native Computer Use substrate for desktop, window, and browser control.",
   },
   {
+    name: "nexus-rag",
+    transport: "in-process-zero-copy",
+    lazy_tier: "core-resident",
+    status: "healthy",
+    tool_count: 4,
+    summary: "Hybrid BM25 + Vector + Rerank local workspace knowledge base engine.",
+  },
+  {
+    name: "nexus-web",
+    transport: "in-process-zero-copy",
+    lazy_tier: "tier1-lazy",
+    status: "healthy",
+    tool_count: 3,
+    summary: "Policy-checked web search (Brave/Tavily/SearXNG/DuckDuckGo) and safe Markdown fetch.",
+  },
+  {
     name: "nexus-config",
     transport: "in-process-zero-copy",
     lazy_tier: "core-resident",
@@ -162,34 +235,101 @@ const PREVIEW_MCP_SERVERS: McpServerStatusSummary[] = [
     tool_count: 5,
     summary: "Four-tier FTS5 session & project memory with bounded summary card injection.",
   },
-  {
-    name: "nexus-git",
-    transport: "in-process-zero-copy",
-    lazy_tier: "tier1-lazy",
-    status: "healthy",
-    tool_count: 6,
-    summary: "Isolated worktree lifecycle, status, and safe diff staging tools.",
-  },
-  {
-    name: "nexus-lsp",
-    transport: "in-process-zero-copy",
-    lazy_tier: "tier1-lazy",
-    status: "healthy",
-    tool_count: 4,
-    summary: "Fast symbol lookup, diagnostics, and reference inspection for code edits.",
-  },
-  {
-    name: "nexus-web",
-    transport: "in-process-zero-copy",
-    lazy_tier: "tier1-lazy",
-    status: "healthy",
-    tool_count: 3,
-    summary: "Policy-checked documentation search and safe HTTP content fetch.",
-  },
+];
+
+const PREVIEW_WORKSPACE_FILES: string[] = [
+  "README.md",
+  "Cargo.toml",
+  "apps/desktop/package.json",
+  "apps/desktop/src/App.tsx",
+  "apps/desktop/src/styles/workbench.css",
+  "apps/desktop/src/lib/tauriBridge.ts",
+  "apps/desktop/src/lib/wireProtocol.ts",
+  "apps/desktop/src/lib/useAppearance.ts",
+  "apps/desktop/src/lib/i18n.ts",
+  "apps/desktop/src-tauri/src/commands.rs",
+  "apps/desktop/src-tauri/src/uds_client.rs",
+  "crates/nexus-protocol/src/lib.rs",
+  "crates/nexus-types/src/lib.rs",
+  "crates/nexus-vault/src/schema.rs",
 ];
 
 class BrowserPreviewFallbackDaemon {
+  private projects: ProjectRecord[] = [
+    {
+      project_id: "prj_01JNXS0000COREHARNESS00001",
+      name: "nexus",
+      root_path: "/workspace/nexus",
+      git_branch: "feat/v2-c2-desktop-workbench",
+      updated_at_ms: Date.now(),
+    },
+  ];
+  private sections: SectionRecord[] = [
+    {
+      section_id: "sec_01JNXS0000WORKBENCH000001",
+      project_id: "prj_01JNXS0000COREHARNESS00001",
+      name: "工作台重构",
+      sort_order: 0,
+      collapsed: false,
+      updated_at_ms: Date.now(),
+    },
+  ];
   private sessions: SessionSummary[] = [];
+  private sessionMeta = new Map<string, SessionOrganizationMeta>();
+  private permissionRules: ToolPermissionRule[] = [
+    {
+      rule_id: "prm_01JNXS0000CARGOTEST000001",
+      tool_pattern: "pty_exec",
+      argument_pattern: "cargo test*",
+      decision: "allow",
+      scope: "global",
+      note: "Allow read-only Rust test runs without prompting",
+      created_at_ms: Date.now(),
+    },
+    {
+      rule_id: "prm_01JNXS0000RMRFDENY0000002",
+      tool_pattern: "pty_exec",
+      argument_pattern: "rm -rf /*",
+      decision: "deny",
+      scope: "global",
+      note: "Hard deny destructive recursive root deletion",
+      created_at_ms: Date.now(),
+    },
+  ];
+  private artifacts: ArtifactRecord[] = [];
+  private stagedBatches = new Map<string, StagedDiffBatchSummary>();
+  private plugins: PluginStatusSummary[] = [
+    {
+      id: "uios-studio",
+      format: "SKILL.md",
+      installed: true,
+      hooks_count: 2,
+      description: "UI Quality OS Creative Studio & macOS Tahoe craft standards (~/.agents/skills)",
+    },
+    {
+      id: "apple-design",
+      format: "SKILL.md",
+      installed: true,
+      hooks_count: 1,
+      description: "Apple fluid motion, spring physics, materials, and typography guidelines",
+    },
+    {
+      id: "nexus-memory-system",
+      format: ".claude-plugin",
+      installed: false,
+      hooks_count: 3,
+      description: "Cross-harness transactional CAS file-batch & FTS5 session search",
+    },
+  ];
+  private ragStats: RagIndexStats = {
+    total_documents: 0,
+    total_chunks: 0,
+    embedding_provider: "local_hash",
+    embedding_dimensions: 256,
+    last_indexed_at_ms: 0,
+  };
+  private indexedPaths: string[] = [];
+
   private approvals = new Map<string, ApprovalRequest>();
   private resolvedBy = new Map<string, string>();
   private listeners = new Set<(raw: Uint8Array) => void>();
@@ -197,13 +337,31 @@ class BrowserPreviewFallbackDaemon {
 
   private configState: Record<string, unknown> = {
     "ui.theme": "auto",
+    "ui.theme_preset": "tahoe-glass",
     "ui.language": "zh-CN",
+    "ui.font_family": "system",
+    "ui.mono_font_family": "sf-mono",
     "ui.font_size": 14,
+    "ui.density": "comfortable",
+    "permissions.default_mode": "ask",
+    "providers.magpie.base_url": "http://127.0.0.1:8787/v1",
     "routing.session_primary": "auto/deepseek-v4-pro",
+    "routing.subagent_explore": "auto/deepseek-v4.1-flash",
+    "routing.subagent_implement": "codex/gpt-6-luna",
+    "routing.subagent_review": "group/kimi-k3.1-pro",
+    "routing.background_utility": "auto/deepseek-v4.1-flash",
+    "routing.fallback_chain": [
+      "auto/deepseek-v4-pro",
+      "group/glm-5.4",
+      "group/kimi-k3.1-pro",
+      "ollama/qwen3-coder",
+    ],
+    "routing.max_retries": 3,
+    "routing.circuit_breaker_threshold": 4,
   };
   private configRevision = 1;
   private configSnapshots = new Map<number, Record<string, unknown>>([
-    [1, { "ui.theme": "auto", "ui.language": "zh-CN", "ui.font_size": 14, "routing.session_primary": "auto/deepseek-v4-pro" }],
+    [1, { ...this.configState }],
   ]);
   private configHistoryEntries: ConfigRevisionSummary[] = [
     {
@@ -211,7 +369,7 @@ class BrowserPreviewFallbackDaemon {
       generation: 1,
       risk_level: "l0_safe",
       author_surface: "nexusd",
-      summary: "Initial vault baseline (ui.theme=auto, ui.language=zh-CN)",
+      summary: "Initial vault baseline (ui.theme=auto, ui.theme_preset=tahoe-glass)",
     },
   ];
 
@@ -246,11 +404,15 @@ class BrowserPreviewFallbackDaemon {
     this.listeners.add(cb);
     const banner =
       "\x1b[36mnexus\x1b[0m · shared PTY ready\r\n" +
-      "\x1b[32mnexus@macos\x1b[0m:\x1b[34mmain\x1b[0m$ ";
+      "\x1b[32mnexus@macos\x1b[0m:\x1b[34mfeat/v2-c2-desktop-workbench\x1b[0m$ ";
     queueMicrotask(() => {
       cb(encodeWireFrame(FrameTag.PtyStream, 1, utf8Encoder.encode(banner)));
     });
     return () => this.listeners.delete(cb);
+  }
+
+  broadcastSemanticEvent(ev: SemanticEvent) {
+    this.broadcast(FrameTag.SemanticEvent, 0, utf8Encoder.encode(JSON.stringify(ev)));
   }
 
   private broadcast(tag: FrameTag, channelId: number, payload: Uint8Array) {
@@ -258,6 +420,392 @@ class BrowserPreviewFallbackDaemon {
     for (const fn of this.listeners) {
       fn(raw);
     }
+  }
+
+  listProjects(): ServerResponse {
+    return { kind: "project_list", projects: structuredClone(this.projects) };
+  }
+
+  registerProject(name: string, rootPath: string): ServerResponse {
+    const project: ProjectRecord = {
+      project_id: `prj_${Math.random().toString(36).slice(2, 10).toUpperCase()}`,
+      name,
+      root_path: rootPath,
+      git_branch: "main",
+      updated_at_ms: Date.now(),
+    };
+    this.projects = [...this.projects, project];
+    return { kind: "project_registered", project };
+  }
+
+  listSections(projectId?: string): ServerResponse {
+    const filtered = projectId
+      ? this.sections.filter((s) => s.project_id === projectId)
+      : this.sections;
+    return { kind: "section_list", sections: structuredClone(filtered) };
+  }
+
+  upsertSection(
+    sectionId: string | null,
+    projectId: string,
+    name: string,
+    sortOrder: number,
+    collapsed: boolean
+  ): ServerResponse {
+    const id = sectionId || `sec_${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
+    const record: SectionRecord = {
+      section_id: id,
+      project_id: projectId,
+      name,
+      sort_order: sortOrder,
+      collapsed,
+      updated_at_ms: Date.now(),
+    };
+    const exists = this.sections.some((s) => s.section_id === id);
+    this.sections = exists
+      ? this.sections.map((s) => (s.section_id === id ? record : s))
+      : [...this.sections, record];
+    return { kind: "section_upserted", section: structuredClone(record) };
+  }
+
+  listSessionMeta(projectId?: string): ServerResponse {
+    const targetSessions = projectId
+      ? this.sessions.filter((s) => s.project_id === projectId)
+      : this.sessions;
+    const items: SessionOrganizationMeta[] = targetSessions.map(
+      (s) =>
+        this.sessionMeta.get(s.session_id) ?? {
+          session_id: s.session_id,
+          section_id: null,
+          parent_session_id: null,
+          forked_from_ledger_seq: null,
+          permission_mode: (this.configState["permissions.default_mode"] as PermissionMode) || "ask",
+          pinned: false,
+          active_subagents: [],
+        }
+    );
+    return { kind: "session_meta_list", items: structuredClone(items) };
+  }
+
+  moveSessionToSection(
+    sessionId: string,
+    sectionId: string | null,
+    pinned?: boolean | null
+  ): ServerResponse {
+    const cur = this.sessionMeta.get(sessionId) ?? {
+      session_id: sessionId,
+      section_id: null,
+      parent_session_id: null,
+      forked_from_ledger_seq: null,
+      permission_mode: "ask" as PermissionMode,
+      pinned: false,
+      active_subagents: [],
+    };
+    const next: SessionOrganizationMeta = {
+      ...cur,
+      section_id: sectionId,
+      pinned: pinned !== undefined && pinned !== null ? pinned : cur.pinned,
+    };
+    this.sessionMeta.set(sessionId, next);
+    const ses = this.sessions.find((s) => s.session_id === sessionId);
+    return { kind: "command_applied", command_id: "cmd_move", new_state_rev: ses?.state_rev ?? 1 };
+  }
+
+  forkSession(
+    parentSessionId: string,
+    atLedgerSeq?: number | null,
+    title?: string | null
+  ): ServerResponse {
+    const parent = this.sessions.find((s) => s.session_id === parentSessionId);
+    if (!parent) {
+      return { kind: "error", code: "NOT_FOUND", message: "Parent session not found" };
+    }
+    const sid = `ses_01JNXS${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
+    const summary: SessionSummary = {
+      session_id: sid,
+      project_id: parent.project_id,
+      title: title || `${parent.title} (Fork)`,
+      worktree_path: parent.worktree_path,
+      branch: parent.branch,
+      status: "idle",
+      state_rev: parent.state_rev,
+      last_ledger_seq: atLedgerSeq ?? parent.last_ledger_seq,
+      last_stream_seq: 0,
+      updated_at_ms: Date.now(),
+    };
+    const parentMeta = this.sessionMeta.get(parentSessionId);
+    const meta: SessionOrganizationMeta = {
+      session_id: sid,
+      section_id: parentMeta?.section_id ?? null,
+      parent_session_id: parentSessionId,
+      forked_from_ledger_seq: atLedgerSeq ?? parent.last_ledger_seq,
+      permission_mode: parentMeta?.permission_mode ?? "ask",
+      pinned: false,
+      active_subagents: [],
+    };
+    this.sessions = [summary, ...this.sessions];
+    this.sessionMeta.set(sid, meta);
+    return {
+      kind: "session_forked",
+      summary: structuredClone(summary),
+      meta: structuredClone(meta),
+    };
+  }
+
+  setSessionPermissionMode(sessionId: string, mode: PermissionMode): ServerResponse {
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    if (!s) {
+      return { kind: "error", code: "NOT_FOUND", message: "Session not found" };
+    }
+    s.state_rev += 1;
+    s.last_ledger_seq += 1;
+    const cur = this.sessionMeta.get(sessionId) ?? {
+      session_id: sessionId,
+      section_id: null,
+      parent_session_id: null,
+      forked_from_ledger_seq: null,
+      permission_mode: mode,
+      pinned: false,
+      active_subagents: [],
+    };
+    this.sessionMeta.set(sessionId, { ...cur, permission_mode: mode });
+    this.broadcastSemanticEvent({
+      session_id: sessionId,
+      ledger_seq: s.last_ledger_seq,
+      state_rev: s.state_rev,
+      payload: { event: "permission_mode_changed", mode, changed_by: "Nexus.app" },
+    });
+    return { kind: "command_applied", command_id: "cmd_perm", new_state_rev: s.state_rev };
+  }
+
+  listPermissionRules(): ServerResponse {
+    return { kind: "permission_rule_list", rules: structuredClone(this.permissionRules) };
+  }
+
+  upsertPermissionRule(rule: ToolPermissionRule): ServerResponse {
+    const exists = this.permissionRules.some((r) => r.rule_id === rule.rule_id);
+    this.permissionRules = exists
+      ? this.permissionRules.map((r) => (r.rule_id === rule.rule_id ? rule : r))
+      : [rule, ...this.permissionRules];
+    return { kind: "command_applied", command_id: "cmd_rule_upsert", new_state_rev: 1 };
+  }
+
+  deletePermissionRule(ruleId: string): ServerResponse {
+    this.permissionRules = this.permissionRules.filter((r) => r.rule_id !== ruleId);
+    return { kind: "command_applied", command_id: "cmd_rule_del", new_state_rev: 1 };
+  }
+
+  answerUserQuestion(
+    sessionId: string,
+    questionId: string,
+    answers: UserQuestionAnswer[]
+  ): ServerResponse {
+    const s = this.sessions.find((x) => x.session_id === sessionId) ?? this.sessions[0];
+    if (!s) {
+      return { kind: "error", code: "NOT_FOUND", message: "Session not found" };
+    }
+    s.state_rev += 1;
+    s.last_ledger_seq += 1;
+    s.status = "running";
+    this.broadcastSemanticEvent({
+      session_id: s.session_id,
+      ledger_seq: s.last_ledger_seq,
+      state_rev: s.state_rev,
+      payload: {
+        event: "user_question_answered",
+        question_id: questionId,
+        answers,
+        answered_by: "Nexus.app",
+      },
+    });
+    return { kind: "command_applied", command_id: "cmd_answer", new_state_rev: s.state_rev };
+  }
+
+  listArtifacts(sessionId?: string): ServerResponse {
+    const list = sessionId
+      ? this.artifacts.filter((a) => a.session_id === sessionId)
+      : this.artifacts;
+    return { kind: "artifact_list", artifacts: structuredClone(list) };
+  }
+
+  createArtifact(
+    sessionId: string,
+    title: string,
+    kind: ArtifactKind,
+    language: string | null,
+    content: string
+  ): ServerResponse {
+    const now = Date.now();
+    const artifact: ArtifactRecord = {
+      artifact_id: `art_${Math.random().toString(36).slice(2, 10).toUpperCase()}`,
+      session_id: sessionId,
+      title,
+      kind,
+      language,
+      content,
+      created_at_ms: now,
+      updated_at_ms: now,
+    };
+    this.artifacts = [artifact, ...this.artifacts];
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    if (s) {
+      s.state_rev += 1;
+      s.last_ledger_seq += 1;
+      this.broadcastSemanticEvent({
+        session_id: sessionId,
+        ledger_seq: s.last_ledger_seq,
+        state_rev: s.state_rev,
+        payload: { event: "artifact_published", artifact: structuredClone(artifact) },
+      });
+    }
+    return { kind: "artifact_created", artifact: structuredClone(artifact) };
+  }
+
+  rollbackDiffBatch(sessionId: string, batchId: string): ServerResponse {
+    const batch = this.stagedBatches.get(batchId);
+    const restored = batch ? batch.files.map((f) => f.path) : ["apps/desktop/src/App.tsx"];
+    if (batch) {
+      this.stagedBatches.set(batchId, { ...batch, rollback_available: false });
+    }
+    const s = this.sessions.find((x) => x.session_id === sessionId);
+    if (s) {
+      s.state_rev += 1;
+    }
+    return {
+      kind: "diff_batch_rolled_back",
+      batch_id: batchId,
+      restored_files: restored,
+    };
+  }
+
+  providerHealthStatus(): ServerResponse {
+    const entries: ProviderHealthEntry[] = [
+      {
+        provider_id: "magpie",
+        model_id: String(this.configState["routing.session_primary"] ?? "auto/deepseek-v4-pro"),
+        role: "session_primary",
+        healthy: true,
+        in_cooldown: false,
+        cooldown_remaining_ms: 0,
+        consecutive_failures: 0,
+        total_requests: 12,
+        total_input_tokens: 18420,
+        total_output_tokens: 4920,
+        last_error: null,
+      },
+      {
+        provider_id: "magpie",
+        model_id: String(this.configState["routing.subagent_explore"] ?? "auto/deepseek-v4.1-flash"),
+        role: "subagent_explore",
+        healthy: true,
+        in_cooldown: false,
+        cooldown_remaining_ms: 0,
+        consecutive_failures: 0,
+        total_requests: 8,
+        total_input_tokens: 9100,
+        total_output_tokens: 1840,
+        last_error: null,
+      },
+      {
+        provider_id: "magpie",
+        model_id: String(this.configState["routing.subagent_implement"] ?? "codex/gpt-6-luna"),
+        role: "subagent_implement",
+        healthy: true,
+        in_cooldown: false,
+        cooldown_remaining_ms: 0,
+        consecutive_failures: 0,
+        total_requests: 5,
+        total_input_tokens: 12400,
+        total_output_tokens: 3420,
+        last_error: null,
+      },
+    ];
+    return { kind: "provider_health_report", entries, total_cost_usd: 0.042 };
+  }
+
+  ragStatus(): ServerResponse {
+    return { kind: "rag_index_report", stats: structuredClone(this.ragStats) };
+  }
+
+  ragIndexPaths(paths: string[]): ServerResponse {
+    const cleaned = paths.map((p) => p.trim()).filter(Boolean);
+    for (const p of cleaned) {
+      if (!this.indexedPaths.includes(p)) {
+        this.indexedPaths.push(p);
+      }
+    }
+    this.ragStats = {
+      total_documents: Math.max(this.ragStats.total_documents, this.indexedPaths.length * 6),
+      total_chunks: Math.max(this.ragStats.total_chunks, this.indexedPaths.length * 42),
+      embedding_provider: "local_hash",
+      embedding_dimensions: 256,
+      last_indexed_at_ms: Date.now(),
+    };
+    return { kind: "rag_index_report", stats: structuredClone(this.ragStats) };
+  }
+
+  ragQuery(query: string, topK: number): ServerResponse {
+    const q = query.trim();
+    if (!q) {
+      return { kind: "rag_query_results", hits: [], provider: this.ragStats.embedding_provider };
+    }
+    const basePaths =
+      this.indexedPaths.length > 0
+        ? this.indexedPaths
+        : ["crates/nexus-protocol/src/lib.rs", "apps/desktop/src/App.tsx"];
+    const hits: RagHitSummary[] = basePaths.slice(0, topK).map((src, idx) => ({
+      chunk_id: `chk_${idx + 1}`,
+      source_path: src,
+      heading: idx === 0 ? "Protocol & StateGraph" : "Desktop Workbench",
+      snippet: `Matched "${q}" in ${src} via Hybrid BM25 + Vector RRF + Reranker.`,
+      score: Number((0.92 - idx * 0.08).toFixed(3)),
+      bm25_rank: idx + 1,
+      vector_rank: idx + 1,
+      rerank_score: Number((0.95 - idx * 0.06).toFixed(3)),
+    }));
+    return { kind: "rag_query_results", hits, provider: this.ragStats.embedding_provider };
+  }
+
+  webSearch(query: string, limit: number): ServerResponse {
+    return {
+      kind: "web_search_results",
+      provider: "duckduckgo",
+      results: [
+        {
+          title: `Search result for ${query}`,
+          url: `https://example.org/search?q=${encodeURIComponent(query)}`,
+          snippet: `Preview search summary for "${query}" (limit ${limit}).`,
+          source: "duckduckgo",
+        },
+      ],
+    };
+  }
+
+  webFetch(url: string): ServerResponse {
+    return {
+      kind: "web_fetch_result",
+      url,
+      title: url,
+      markdown: `# Fetched ${url}\n\nPreview content returned by loopback web_fetch.`,
+      truncated: false,
+    };
+  }
+
+  togglePlugin(pluginId: string, enabled: boolean): ServerResponse {
+    this.plugins = this.plugins.map((p) =>
+      p.id === pluginId ? { ...p, installed: enabled } : p
+    );
+    return { kind: "command_applied", command_id: "cmd_toggle_plugin", new_state_rev: 1 };
+  }
+
+  dispatchSubagent(request: SubAgentRequest): ServerResponse {
+    return { kind: "sub_agent_dispatched", run_id: request.run_id, status: "queued" };
+  }
+
+  listWorkspaceFiles(query?: string): string[] {
+    const q = (query ?? "").trim().toLowerCase();
+    if (!q) return [...PREVIEW_WORKSPACE_FILES];
+    return PREVIEW_WORKSPACE_FILES.filter((p) => p.toLowerCase().includes(q));
   }
 
   listSessions(): ServerResponse {
@@ -270,8 +818,8 @@ class BrowserPreviewFallbackDaemon {
       session_id: sid,
       project_id: projectId,
       title,
-      worktree_path: null,
-      branch: "main",
+      worktree_path: "/workspace/nexus",
+      branch: "feat/v2-c2-desktop-workbench",
       status: "idle",
       state_rev: 1,
       last_ledger_seq: 1,
@@ -279,13 +827,22 @@ class BrowserPreviewFallbackDaemon {
       updated_at_ms: Date.now(),
     };
     this.sessions = [summary, ...this.sessions];
+    this.sessionMeta.set(sid, {
+      session_id: sid,
+      section_id: null,
+      parent_session_id: null,
+      forked_from_ledger_seq: null,
+      permission_mode: (this.configState["permissions.default_mode"] as PermissionMode) || "ask",
+      pinned: false,
+      active_subagents: [],
+    });
     const ev: SemanticEvent = {
       session_id: sid,
       ledger_seq: 1,
       state_rev: 1,
       payload: { event: "session_created", title },
     };
-    this.broadcast(FrameTag.SemanticEvent, 0, utf8Encoder.encode(JSON.stringify(ev)));
+    this.broadcastSemanticEvent(ev);
     return { kind: "session_created", summary };
   }
 
@@ -326,13 +883,12 @@ class BrowserPreviewFallbackDaemon {
     s.updated_at_ms = Date.now();
     const turnRev = s.state_rev;
 
-    const ev: SemanticEvent = {
+    this.broadcastSemanticEvent({
       session_id: sessionId,
       ledger_seq: s.last_ledger_seq,
       state_rev: turnRev,
       payload: { event: "user_prompt_committed", prompt },
-    };
-    this.broadcast(FrameTag.SemanticEvent, 0, utf8Encoder.encode(JSON.stringify(ev)));
+    });
 
     setTimeout(() => {
       const thinkPkt: TokenDeltaPacket = {
@@ -353,14 +909,13 @@ class BrowserPreviewFallbackDaemon {
       };
       this.broadcast(FrameTag.TokenDelta, 0, utf8Encoder.encode(JSON.stringify(textPkt)));
 
-      const doneEv: SemanticEvent = {
+      s.status = "idle";
+      this.broadcastSemanticEvent({
         session_id: sessionId,
         ledger_seq: s.last_ledger_seq,
         state_rev: turnRev,
         payload: { event: "turn_completed", summary: `Turn #${turnRev} completed` },
-      };
-      s.status = "idle";
-      this.broadcast(FrameTag.SemanticEvent, 0, utf8Encoder.encode(JSON.stringify(doneEv)));
+      });
     }, 15);
 
     return { kind: "command_applied", command_id: "cmd_preview", new_state_rev: turnRev };
@@ -401,7 +956,7 @@ class BrowserPreviewFallbackDaemon {
     s.state_rev += 1;
     s.last_ledger_seq += 1;
     s.status = "running";
-    const ev: SemanticEvent = {
+    this.broadcastSemanticEvent({
       session_id: sessionId,
       ledger_seq: s.last_ledger_seq,
       state_rev: s.state_rev,
@@ -411,8 +966,7 @@ class BrowserPreviewFallbackDaemon {
         decision,
         resolved_by: actor,
       },
-    };
-    this.broadcast(FrameTag.SemanticEvent, 0, utf8Encoder.encode(JSON.stringify(ev)));
+    });
     return { kind: "command_applied", command_id: "cmd_resolve", new_state_rev: s.state_rev };
   }
 
@@ -424,7 +978,7 @@ class BrowserPreviewFallbackDaemon {
   ): ApprovalRequest {
     let s = this.sessions.find((x) => x.session_id === sessionId) ?? this.sessions[0];
     if (!s) {
-      const created = this.createSession("prj_default", "Approval Session");
+      const created = this.createSession("prj_01JNXS0000COREHARNESS00001", "Approval Session");
       if (created.kind === "session_created") {
         s = this.sessions[0];
       }
@@ -444,14 +998,101 @@ class BrowserPreviewFallbackDaemon {
       expires_at_ms: null,
     };
     this.approvals.set(req.approval_id, req);
-    const ev: SemanticEvent = {
+    this.broadcastSemanticEvent({
       session_id: s.session_id,
       ledger_seq: s.last_ledger_seq,
       state_rev: s.state_rev,
       payload: { event: "approval_pending", request: structuredClone(req) },
-    };
-    this.broadcast(FrameTag.SemanticEvent, 0, utf8Encoder.encode(JSON.stringify(ev)));
+    });
     return req;
+  }
+
+  injectUserQuestion(request: UserQuestionRequest): void {
+    let s = this.sessions.find((x) => x.session_id === request.session_id) ?? this.sessions[0];
+    if (!s) {
+      const created = this.createSession("prj_01JNXS0000COREHARNESS00001", "Question Session");
+      if (created.kind === "session_created") {
+        s = this.sessions[0];
+      }
+    }
+    s.state_rev += 1;
+    s.last_ledger_seq += 1;
+    this.broadcastSemanticEvent({
+      session_id: s.session_id,
+      ledger_seq: s.last_ledger_seq,
+      state_rev: s.state_rev,
+      payload: {
+        event: "user_question_pending",
+        request: { ...request, session_id: s.session_id },
+      },
+    });
+  }
+
+  injectStagedDiffBatch(batch: StagedDiffBatchSummary): void {
+    let s = this.sessions.find((x) => x.session_id === batch.session_id) ?? this.sessions[0];
+    if (!s) {
+      const created = this.createSession("prj_01JNXS0000COREHARNESS00001", "Diff Session");
+      if (created.kind === "session_created") {
+        s = this.sessions[0];
+      }
+    }
+    const normalized = { ...batch, session_id: s.session_id };
+    this.stagedBatches.set(normalized.batch_id, normalized);
+    s.state_rev += 1;
+    s.last_ledger_seq += 1;
+    this.broadcastSemanticEvent({
+      session_id: s.session_id,
+      ledger_seq: s.last_ledger_seq,
+      state_rev: s.state_rev,
+      payload: { event: "staged_diff_batch", batch: normalized },
+    });
+  }
+
+  injectToolCall(sessionId: string, trace: ToolCallTrace): void {
+    const s = this.sessions.find((x) => x.session_id === sessionId) ?? this.sessions[0];
+    if (!s) return;
+    s.last_ledger_seq += 1;
+    this.broadcastSemanticEvent({
+      session_id: s.session_id,
+      ledger_seq: s.last_ledger_seq,
+      state_rev: s.state_rev,
+      payload: { event: "tool_call_observed", trace },
+    });
+  }
+
+  injectGraphTransition(
+    sessionId: string,
+    node: string,
+    status: GraphNodeStatus,
+    attempt: number,
+    detail: string | null
+  ): void {
+    const s = this.sessions.find((x) => x.session_id === sessionId) ?? this.sessions[0];
+    if (!s) return;
+    s.last_ledger_seq += 1;
+    this.broadcastSemanticEvent({
+      session_id: s.session_id,
+      ledger_seq: s.last_ledger_seq,
+      state_rev: s.state_rev,
+      payload: { event: "graph_node_transition", node, status, attempt, detail },
+    });
+  }
+
+  injectSubAgentSpawned(
+    sessionId: string,
+    runId: string,
+    role: ModelRole,
+    objective: string
+  ): void {
+    const s = this.sessions.find((x) => x.session_id === sessionId) ?? this.sessions[0];
+    if (!s) return;
+    s.last_ledger_seq += 1;
+    this.broadcastSemanticEvent({
+      session_id: s.session_id,
+      ledger_seq: s.last_ledger_seq,
+      state_rev: s.state_rev,
+      payload: { event: "sub_agent_spawned", run_id: runId, role, objective },
+    });
   }
 
   getConfig(key: string): ServerResponse {
@@ -604,7 +1245,9 @@ class BrowserPreviewFallbackDaemon {
         preferred_substrate: "rwi",
         server_id: "nexus-computer-use",
         matched_signals: required ? ["desktop_intent"] : [],
-        recommended_tools: required ? ["computer.targets", "computer.observe", "computer.act_checked"] : [],
+        recommended_tools: required
+          ? ["computer.targets", "computer.observe", "computer.act_checked"]
+          : [],
         deprioritized_fallbacks: ["osascript", "cliclick", "screencapture"],
         policy_summary: "RWI is default primary Computer Use substrate; L2 self-tamper lock active.",
       },
@@ -626,15 +1269,20 @@ class BrowserPreviewFallbackDaemon {
     return { kind: "mcp_server_list", servers: structuredClone(PREVIEW_MCP_SERVERS) };
   }
 
-  listPlugins(): ServerResponse {
-    const empty: PluginStatusSummary[] = [];
-    return { kind: "plugin_catalog", plugins: empty };
+  listPlugins(query?: string): ServerResponse {
+    const q = (query ?? "").trim().toLowerCase();
+    const list = q
+      ? this.plugins.filter(
+          (p) => p.id.toLowerCase().includes(q) || p.description.toLowerCase().includes(q)
+        )
+      : this.plugins;
+    return { kind: "plugin_catalog", plugins: structuredClone(list) };
   }
 
   writePty(data: string) {
     const suffix =
       data === "\r" || data === "\n"
-        ? "\r\n\x1b[32m✓ ok\x1b[0m\r\n\x1b[32mnexus@macos\x1b[0m:\x1b[34mmain\x1b[0m$ "
+        ? "\r\n\x1b[32m✓ ok\x1b[0m\r\n\x1b[32mnexus@macos\x1b[0m:\x1b[34mfeat/v2-c2-desktop-workbench\x1b[0m$ "
         : data;
     this.broadcast(FrameTag.PtyStream, 1, utf8Encoder.encode(suffix));
   }
@@ -749,6 +1397,23 @@ export const nexusBridge = {
     });
   },
 
+  async listenSemanticEvents(onEvent: (ev: SemanticEvent) => void): Promise<() => void> {
+    if (isTauriRuntime()) {
+      try {
+        const unlisten = await getCurrentWindow().listen<SemanticEvent>(
+          "nexus://semantic-event",
+          (ev) => {
+            onEvent(ev.payload);
+          }
+        );
+        return unlisten;
+      } catch {
+        return () => {};
+      }
+    }
+    return () => {};
+  },
+
   async listenGlobalShortcuts(onAction: (action: string) => void): Promise<() => void> {
     if (isTauriRuntime()) {
       const unlisten = await getCurrentWindow().listen<string>("nx://shortcut", (ev) => {
@@ -759,17 +1424,85 @@ export const nexusBridge = {
     return () => {};
   },
 
-  async listSessions(): Promise<ServerResponse> {
+  // --- Projects / Sections / Sessions / Forks ---
+  async listProjects(): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("list_projects");
+    return previewFallback.listProjects();
+  },
+
+  async registerProject(name: string, rootPath: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("register_project", { name, rootPath });
+    return previewFallback.registerProject(name, rootPath);
+  },
+
+  async listSections(projectId?: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("list_sections", { projectId: projectId ?? null });
+    return previewFallback.listSections(projectId);
+  },
+
+  async upsertSection(
+    sectionId: string | null,
+    projectId: string,
+    name: string,
+    sortOrder: number,
+    collapsed: boolean
+  ): Promise<ServerResponse> {
     if (isTauriRuntime()) {
-      return invoke<ServerResponse>("rpc_list_sessions");
+      return invoke<ServerResponse>("upsert_section", {
+        sectionId,
+        projectId,
+        name,
+        sortOrder,
+        collapsed,
+      });
     }
+    return previewFallback.upsertSection(sectionId, projectId, name, sortOrder, collapsed);
+  },
+
+  async listSessionMeta(projectId?: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("list_session_meta", { projectId: projectId ?? null });
+    }
+    return previewFallback.listSessionMeta(projectId);
+  },
+
+  async moveSessionToSection(
+    sessionId: string,
+    sectionId: string | null,
+    pinned?: boolean | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("move_session_to_section", {
+        sessionId,
+        sectionId,
+        pinned: pinned ?? null,
+      });
+    }
+    return previewFallback.moveSessionToSection(sessionId, sectionId, pinned);
+  },
+
+  async forkSession(
+    parentSessionId: string,
+    atLedgerSeq?: number | null,
+    title?: string | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("fork_session", {
+        parentSessionId,
+        atLedgerSeq: atLedgerSeq ?? null,
+        title: title ?? null,
+      });
+    }
+    return previewFallback.forkSession(parentSessionId, atLedgerSeq, title);
+  },
+
+  async listSessions(): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("rpc_list_sessions");
     return previewFallback.listSessions();
   },
 
   async createSession(projectId: string, title: string): Promise<ServerResponse> {
-    if (isTauriRuntime()) {
-      return invoke<ServerResponse>("rpc_create_session", { projectId, title });
-    }
+    if (isTauriRuntime()) return invoke<ServerResponse>("rpc_create_session", { projectId, title });
     return previewFallback.createSession(projectId, title);
   },
 
@@ -803,6 +1536,134 @@ export const nexusBridge = {
     return previewFallback.submitPrompt(sessionId, expectedStateRev, prompt);
   },
 
+  // --- Permissions & Interactive User Questions ---
+  async setSessionPermissionMode(sessionId: string, mode: PermissionMode): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("set_session_permission_mode", { sessionId, mode });
+    }
+    return previewFallback.setSessionPermissionMode(sessionId, mode);
+  },
+
+  async listPermissionRules(): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("list_permission_rules");
+    return previewFallback.listPermissionRules();
+  },
+
+  async upsertPermissionRule(rule: ToolPermissionRule): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("upsert_permission_rule", { rule });
+    return previewFallback.upsertPermissionRule(rule);
+  },
+
+  async deletePermissionRule(ruleId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("delete_permission_rule", { ruleId });
+    return previewFallback.deletePermissionRule(ruleId);
+  },
+
+  async answerUserQuestion(
+    sessionId: string,
+    questionId: string,
+    answers: UserQuestionAnswer[]
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("answer_user_question", { sessionId, questionId, answers });
+    }
+    return previewFallback.answerUserQuestion(sessionId, questionId, answers);
+  },
+
+  // --- Artifacts & 2PC Diff Rollback ---
+  async listArtifacts(sessionId?: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("list_artifacts", { sessionId: sessionId ?? null });
+    }
+    return previewFallback.listArtifacts(sessionId);
+  },
+
+  async createArtifact(
+    sessionId: string,
+    title: string,
+    kind: ArtifactKind,
+    language: string | null,
+    content: string
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("create_artifact", {
+        sessionId,
+        title,
+        kind,
+        language,
+        content,
+      });
+    }
+    return previewFallback.createArtifact(sessionId, title, kind, language, content);
+  },
+
+  async rollbackDiffBatch(sessionId: string, batchId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rollback_diff_batch", { sessionId, batchId });
+    }
+    return previewFallback.rollbackDiffBatch(sessionId, batchId);
+  },
+
+  // --- Provider Health / RAG / Web / Plugins / SubAgent / Workspace Files ---
+  async providerHealthStatus(): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("provider_health_status");
+    return previewFallback.providerHealthStatus();
+  },
+
+  async ragIndexPaths(paths: string[]): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("rag_index_paths", { paths });
+    return previewFallback.ragIndexPaths(paths);
+  },
+
+  async ragQuery(query: string, topK = 8, projectId?: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rag_query", {
+        query,
+        topK,
+        projectId: projectId ?? null,
+      });
+    }
+    return previewFallback.ragQuery(query, topK);
+  },
+
+  async ragStatus(): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("rag_status");
+    return previewFallback.ragStatus();
+  },
+
+  async webSearch(query: string, limit = 5): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("web_search", { query, limit });
+    return previewFallback.webSearch(query, limit);
+  },
+
+  async webFetch(url: string, maxBytes?: number): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("web_fetch", { url, maxBytes: maxBytes ?? null });
+    }
+    return previewFallback.webFetch(url);
+  },
+
+  async togglePlugin(pluginId: string, enabled: boolean): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("toggle_plugin", { pluginId, enabled });
+    return previewFallback.togglePlugin(pluginId, enabled);
+  },
+
+  async dispatchSubagent(request: SubAgentRequest): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("dispatch_subagent", { request });
+    return previewFallback.dispatchSubagent(request);
+  },
+
+  async listWorkspaceFiles(rootPath?: string | null, query?: string | null): Promise<string[]> {
+    if (isTauriRuntime()) {
+      return invoke<string[]>("list_workspace_files", {
+        rootPath: rootPath ?? null,
+        query: query ?? null,
+      });
+    }
+    return previewFallback.listWorkspaceFiles(query ?? undefined);
+  },
+
+  // --- Approvals / Vault / Config / RWI / PTY / L2 Security ---
   async resolveApproval(
     sessionId: string,
     approvalId: string,
@@ -818,127 +1679,6 @@ export const nexusBridge = {
       });
     }
     return previewFallback.resolveApproval(sessionId, approvalId, expectedStateRev, decision);
-  },
-
-  async getConfig(key: string): Promise<ServerResponse> {
-    if (isTauriRuntime()) {
-      return invoke<ServerResponse>("rpc_get_config", { key });
-    }
-    return previewFallback.getConfig(key);
-  },
-
-  async setConfig(
-    key: string,
-    value: unknown,
-    expectedRevision?: number
-  ): Promise<ServerResponse> {
-    if (isTauriRuntime()) {
-      return invoke<ServerResponse>("rpc_set_config", {
-        key,
-        value,
-        expectedRevision: expectedRevision ?? 0,
-      });
-    }
-    return previewFallback.setConfig(key, value);
-  },
-
-  async explainConfig(key: string): Promise<ServerResponse> {
-    if (isTauriRuntime()) {
-      return invoke<ServerResponse>("rpc_explain_config", { key });
-    }
-    return previewFallback.explainConfig(key);
-  },
-
-  async configHistory(limit = 20): Promise<ServerResponse> {
-    if (isTauriRuntime()) {
-      return invoke<ServerResponse>("rpc_config_history", { limit });
-    }
-    return previewFallback.configHistory(limit);
-  },
-
-  async rollbackConfig(
-    targetRevision: number,
-    expectedRevision?: number
-  ): Promise<ServerResponse> {
-    if (isTauriRuntime()) {
-      return invoke<ServerResponse>("rpc_rollback_config", {
-        targetRevision,
-        expectedRevision: expectedRevision ?? 0,
-      });
-    }
-    return previewFallback.rollbackConfig(targetRevision);
-  },
-
-  async sealSecret(
-    credId: string,
-    providerScope: string,
-    secretValue: string
-  ): Promise<ServerResponse> {
-    if (isTauriRuntime()) {
-      return invoke<ServerResponse>("rpc_seal_secret", {
-        credId,
-        providerScope,
-        secretValue,
-      });
-    }
-    return previewFallback.sealSecretRpc(credId, providerScope, secretValue);
-  },
-
-  async listSecretSidecars(): Promise<ServerResponse> {
-    if (isTauriRuntime()) {
-      return invoke<ServerResponse>("rpc_list_secret_sidecars");
-    }
-    return previewFallback.listSecretSidecars();
-  },
-
-  async rwiStatus(): Promise<ServerResponse> {
-    if (isTauriRuntime()) {
-      return invoke<ServerResponse>("rpc_rwi_status");
-    }
-    return previewFallback.rwiStatus();
-  },
-
-  async rwiTargets(deviceId?: string | null): Promise<ServerResponse> {
-    if (isTauriRuntime()) {
-      return invoke<ServerResponse>("rpc_rwi_targets", { deviceId: deviceId ?? null });
-    }
-    return previewFallback.rwiTargets();
-  },
-
-  async rwiRoute(prompt: string): Promise<ServerResponse> {
-    if (isTauriRuntime()) {
-      return invoke<ServerResponse>("rpc_rwi_route", { prompt });
-    }
-    return previewFallback.rwiRoute(prompt);
-  },
-
-  async rwiEmergencyStop(reason: string): Promise<ServerResponse> {
-    if (isTauriRuntime()) {
-      return invoke<ServerResponse>("rpc_rwi_emergency_stop", { reason });
-    }
-    return previewFallback.rwiEmergencyStop(reason);
-  },
-
-  async listMcpServers(): Promise<ServerResponse> {
-    if (isTauriRuntime()) {
-      return invoke<ServerResponse>("rpc_list_mcp_servers");
-    }
-    return previewFallback.listMcpServers();
-  },
-
-  async listPlugins(query?: string | null): Promise<ServerResponse> {
-    if (isTauriRuntime()) {
-      return invoke<ServerResponse>("rpc_list_plugins", { query: query ?? null });
-    }
-    return previewFallback.listPlugins();
-  },
-
-  async writePtyStdin(paneChannelId: number, data: string): Promise<void> {
-    if (isTauriRuntime()) {
-      await invoke("write_pty_stdin", { paneChannelId, data });
-      return;
-    }
-    previewFallback.writePty(data);
   },
 
   async injectL1Approval(
@@ -958,9 +1698,141 @@ export const nexusBridge = {
     return previewFallback.injectApproval(sessionId, title, summary, diffPreview);
   },
 
+  injectPreviewUserQuestion(request: UserQuestionRequest): void {
+    previewFallback.injectUserQuestion(request);
+  },
+
+  injectPreviewStagedDiffBatch(batch: StagedDiffBatchSummary): void {
+    previewFallback.injectStagedDiffBatch(batch);
+  },
+
+  injectPreviewToolCall(sessionId: string, trace: ToolCallTrace): void {
+    previewFallback.injectToolCall(sessionId, trace);
+  },
+
+  injectPreviewGraphTransition(
+    sessionId: string,
+    node: string,
+    status: GraphNodeStatus,
+    attempt: number,
+    detail: string | null
+  ): void {
+    previewFallback.injectGraphTransition(sessionId, node, status, attempt, detail);
+  },
+
+  injectPreviewSubAgentSpawned(
+    sessionId: string,
+    runId: string,
+    role: ModelRole,
+    objective: string
+  ): void {
+    previewFallback.injectSubAgentSpawned(sessionId, runId, role, objective);
+  },
+
+  async getConfig(key: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("rpc_get_config", { key });
+    return previewFallback.getConfig(key);
+  },
+
+  async setConfig(
+    key: string,
+    value: unknown,
+    expectedRevision?: number
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_set_config", {
+        key,
+        value,
+        expectedRevision: expectedRevision ?? null,
+      });
+    }
+    return previewFallback.setConfig(key, value);
+  },
+
+  async explainConfig(key: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("rpc_explain_config", { key });
+    return previewFallback.explainConfig(key);
+  },
+
+  async configHistory(limit = 20): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("rpc_config_history", { limit });
+    return previewFallback.configHistory(limit);
+  },
+
+  async rollbackConfig(
+    targetRevision: number,
+    expectedRevision?: number
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_rollback_config", {
+        targetRevision,
+        expectedRevision: expectedRevision ?? null,
+      });
+    }
+    return previewFallback.rollbackConfig(targetRevision);
+  },
+
+  async sealSecret(
+    credId: string,
+    providerScope: string,
+    secretValue: string
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_seal_secret", { credId, providerScope, secretValue });
+    }
+    return previewFallback.sealSecretRpc(credId, providerScope, secretValue);
+  },
+
+  async listSecretSidecars(): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("rpc_list_secret_sidecars");
+    return previewFallback.listSecretSidecars();
+  },
+
+  async rwiStatus(): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("rpc_rwi_status");
+    return previewFallback.rwiStatus();
+  },
+
+  async rwiTargets(deviceId?: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_rwi_targets", { deviceId: deviceId ?? null });
+    }
+    return previewFallback.rwiTargets();
+  },
+
+  async rwiRoute(prompt: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("rpc_rwi_route", { prompt });
+    return previewFallback.rwiRoute(prompt);
+  },
+
+  async rwiEmergencyStop(reason: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("rpc_rwi_emergency_stop", { reason });
+    return previewFallback.rwiEmergencyStop(reason);
+  },
+
+  async listMcpServers(): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke<ServerResponse>("rpc_list_mcp_servers");
+    return previewFallback.listMcpServers();
+  },
+
+  async listPlugins(query?: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_list_plugins", { query: query ?? null });
+    }
+    return previewFallback.listPlugins(query);
+  },
+
+  async writePtyStdin(paneChannelId: number, data: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke("write_pty_stdin", { paneChannelId, data });
+      return;
+    }
+    previewFallback.writePty(data);
+  },
+
   async authenticateTouchId(
     reason: string,
-    preferDevFallback: boolean
+    preferDevFallback = false
   ): Promise<TouchIdUnlockReceipt> {
     if (isTauriRuntime()) {
       return invoke<TouchIdUnlockReceipt>("authenticate_l2_touch_id", {
@@ -971,30 +1843,24 @@ export const nexusBridge = {
     return previewFallback.unlockTouchId(reason);
   },
 
-  async listSecretPresence(): Promise<SecretPresenceRecord[]> {
-    if (isTauriRuntime()) {
-      return invoke<SecretPresenceRecord[]>("list_l2_secret_presence");
-    }
-    const resp = previewFallback.listSecretSidecars();
-    if (resp.kind === "secret_sidecar_list") {
-      return resp.sidecars.map((sc) => ({
-        credId: sc.cred_id,
-        providerLabel: sc.provider_scope,
-        envKey: sc.cred_id.toUpperCase().replace(/\./g, "_"),
-        configured: true,
-        vaultGeneration: 1,
-        lastRotatedMs: sc.updated_at_ms,
-        fingerprintPrefix: sc.fingerprint_prefix,
-      }));
-    }
-    return [];
+  async getL2PolicyState(): Promise<L2SecurityPolicyState> {
+    if (isTauriRuntime()) return invoke<L2SecurityPolicyState>("get_l2_policy_state");
+    return previewFallback.getPolicy();
   },
 
-  async getL2PolicyState(): Promise<L2SecurityPolicyState> {
-    if (isTauriRuntime()) {
-      return invoke<L2SecurityPolicyState>("get_l2_policy_state");
-    }
-    return previewFallback.getPolicy();
+  async listL2SecretPresence(): Promise<SecretPresenceRecord[]> {
+    if (isTauriRuntime()) return invoke<SecretPresenceRecord[]>("list_l2_secret_presence");
+    const list = previewFallback.listSecretSidecars();
+    if (list.kind !== "secret_sidecar_list") return [];
+    return list.sidecars.map((sc) => ({
+      credId: sc.cred_id,
+      providerLabel: sc.provider_scope,
+      envKey: sc.cred_id.toUpperCase().replace(/\./g, "_"),
+      configured: true,
+      vaultGeneration: 1,
+      lastRotatedMs: sc.updated_at_ms,
+      fingerprintPrefix: sc.fingerprint_prefix,
+    }));
   },
 
   async toggleL2Policy(

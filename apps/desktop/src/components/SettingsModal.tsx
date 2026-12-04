@@ -1,125 +1,200 @@
 import React, { useEffect, useState } from "react";
 import {
-  Blocks,
+  Cpu,
   Fingerprint,
   History,
-  KeyRound,
   Lock,
   Monitor,
-  MonitorSmartphone,
   Moon,
-  OctagonX,
-  RefreshCw,
+  Palette,
+  Plus,
   RotateCcw,
   Shield,
   ShieldCheck,
-  SlidersHorizontal,
   Sun,
+  Trash2,
   X,
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import {
   MODEL_OPTIONS,
+  MODEL_ROLE_SLOTS,
   VAULT_CREDENTIAL_SLOTS,
   type Dictionary,
   type Locale,
 } from "../lib/i18n";
-import type { ThemePreference } from "../lib/useAppearance";
+import {
+  THEME_PRESETS,
+  type MonoFontFamily,
+  type ThemePreference,
+  type ThemePreset,
+  type UiDensity,
+  type UiFontFamily,
+} from "../lib/useAppearance";
 import { nexusBridge } from "../lib/tauriBridge";
 import type {
   BiometricCapabilityInfo,
-  ComputerUseSubstrateStatus,
   ConfigFieldMeta,
   ConfigRevisionSummary,
   L2SecurityPolicyState,
-  McpServerStatusSummary,
-  PluginStatusSummary,
+  ModelRole,
+  PermissionDecision,
+  PermissionMode,
+  ProviderHealthEntry,
   SecretSidecarSummary,
+  ToolPermissionRule,
   TouchIdUnlockReceipt,
 } from "../lib/wireProtocol";
 import { EntityMonogramTile, resolveEntityMonogram } from "./EntityMonogramTile";
 
-export type SettingsTab = "general" | "models" | "rwi" | "security" | "mcp";
+export type SettingsTab = "appearance" | "models" | "permissions" | "history";
 
 export interface SettingsModalProps {
   open: boolean;
   dict: Dictionary;
   locale: Locale;
   themePreference: ThemePreference;
+  themePreset: ThemePreset;
+  uiFontFamily: UiFontFamily;
+  monoFontFamily: MonoFontFamily;
   fontSizePx: number;
-  selectedModel: string;
-  rwiStatus: ComputerUseSubstrateStatus | null;
+  density: UiDensity;
+  modelRoles: Record<ModelRole, string>;
+  magpieBaseUrl: string;
+  fallbackChain: string;
+  maxRetries: number;
+  circuitBreakerThreshold: number;
+  defaultPermissionMode: PermissionMode;
+  permissionRules: ToolPermissionRule[];
+  providerHealth: ProviderHealthEntry[];
   biometrics: BiometricCapabilityInfo;
   unlockReceipt: TouchIdUnlockReceipt | null;
   policyState: L2SecurityPolicyState;
   sidecars: SecretSidecarSummary[];
   configHistory: ConfigRevisionSummary[];
   currentConfigRev: number;
-  mcpServers: McpServerStatusSummary[];
-  plugins: PluginStatusSummary[];
   onClose: () => void;
   onSelectTheme: (mode: ThemePreference) => void;
+  onSelectThemePreset: (preset: ThemePreset) => void;
+  onSelectUiFont: (font: UiFontFamily) => void;
+  onSelectMonoFont: (font: MonoFontFamily) => void;
   onSelectLocale: (locale: Locale) => void;
   onChangeFontSize: (size: number) => void;
-  onSelectModel: (modelId: string) => void;
+  onSelectDensity: (density: UiDensity) => void;
+  onSelectRoleModel: (role: ModelRole, modelId: string) => void;
+  onSaveMagpieBaseUrl: (url: string) => Promise<void>;
+  onSaveResilience: (fallback: string, retries: number, threshold: number) => Promise<void>;
+  onSelectDefaultPermissionMode: (mode: PermissionMode) => void;
+  onUpsertPermissionRule: (rule: ToolPermissionRule) => Promise<void>;
+  onDeletePermissionRule: (ruleId: string) => Promise<void>;
   onRollbackConfig: (targetRev: number) => Promise<void>;
   onSealSecret: (credId: string, providerScope: string, secretValue: string) => Promise<void>;
-  onRefreshRwi: () => void;
-  onEmergencyStopRwi: () => void;
   onAuthenticateTouchId: (preferDevFallback: boolean) => Promise<void>;
   onToggleL2Policy: (field: string, enabled: boolean) => Promise<void>;
 }
 
-const FONT_SIZES = [13, 14, 15, 16, 18];
+const FONT_SIZES = [12, 13, 14, 15, 16, 18, 20];
+const UI_FONTS: ReadonlyArray<{ id: UiFontFamily; label: string }> = [
+  { id: "system", label: "System SF Pro" },
+  { id: "inter", label: "Inter" },
+  { id: "geist", label: "Geist" },
+  { id: "pingfang", label: "PingFang SC" },
+];
+const MONO_FONTS: ReadonlyArray<{ id: MonoFontFamily; label: string }> = [
+  { id: "sf-mono", label: "SF Mono" },
+  { id: "jetbrains-mono", label: "JetBrains Mono" },
+  { id: "fira-code", label: "Fira Code" },
+  { id: "menlo", label: "Menlo" },
+];
+const PERMISSION_MODES: ReadonlyArray<PermissionMode> = [
+  "plan",
+  "ask",
+  "auto_edit",
+  "full_access",
+];
+const DECISIONS: ReadonlyArray<PermissionDecision> = ["allow", "ask", "deny"];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   dict,
   locale,
   themePreference,
+  themePreset,
+  uiFontFamily,
+  monoFontFamily,
   fontSizePx,
-  selectedModel,
-  rwiStatus,
+  density,
+  modelRoles,
+  magpieBaseUrl,
+  fallbackChain,
+  maxRetries,
+  circuitBreakerThreshold,
+  defaultPermissionMode,
+  permissionRules,
+  providerHealth,
   biometrics,
   unlockReceipt,
   policyState,
   sidecars,
   configHistory,
   currentConfigRev,
-  mcpServers,
-  plugins,
   onClose,
   onSelectTheme,
+  onSelectThemePreset,
+  onSelectUiFont,
+  onSelectMonoFont,
   onSelectLocale,
   onChangeFontSize,
-  onSelectModel,
+  onSelectDensity,
+  onSelectRoleModel,
+  onSaveMagpieBaseUrl,
+  onSaveResilience,
+  onSelectDefaultPermissionMode,
+  onUpsertPermissionRule,
+  onDeletePermissionRule,
   onRollbackConfig,
   onSealSecret,
-  onRefreshRwi,
-  onEmergencyStopRwi,
   onAuthenticateTouchId,
   onToggleL2Policy,
 }) => {
-  const [activeTab, setActiveTab] = useState<SettingsTab>("general");
+  const [activeTab, setActiveTab] = useState<SettingsTab>("appearance");
   const [secretDrafts, setSecretDrafts] = useState<Record<string, string>>({});
   const [sealingCred, setSealingCred] = useState<string | null>(null);
   const [vaultNotice, setVaultNotice] = useState<string | null>(null);
 
-  const [explainKey, setExplainKey] = useState("ui.theme");
+  const [magpieUrlDraft, setMagpieUrlDraft] = useState(magpieBaseUrl);
+  const [fallbackDraft, setFallbackDraft] = useState(fallbackChain);
+  const [retriesDraft, setRetriesDraft] = useState(maxRetries);
+  const [breakerDraft, setBreakerDraft] = useState(circuitBreakerThreshold);
+
+  const [newRuleTool, setNewRuleTool] = useState("");
+  const [newRuleArg, setNewRuleArg] = useState("");
+  const [newRuleDecision, setNewRuleDecision] = useState<PermissionDecision>("allow");
+  const [newRuleNote, setNewRuleNote] = useState("");
+
+  const [explainKey, setExplainKey] = useState("ui.theme_preset");
   const [explainedMeta, setExplainedMeta] = useState<ConfigFieldMeta | null>(null);
 
   useEffect(() => {
+    setMagpieUrlDraft(magpieBaseUrl);
+  }, [magpieBaseUrl]);
+
+  useEffect(() => {
+    setFallbackDraft(fallbackChain);
+    setRetriesDraft(maxRetries);
+    setBreakerDraft(circuitBreakerThreshold);
+  }, [fallbackChain, maxRetries, circuitBreakerThreshold]);
+
+  useEffect(() => {
     if (!open) return;
-    void nexusBridge.explainConfig("ui.theme").then((resp) => {
+    void nexusBridge.explainConfig("ui.theme_preset").then((resp) => {
       if (resp.kind === "config_explained") {
         setExplainedMeta(resp.meta);
       }
     });
   }, [open]);
 
-  if (!open) {
-    return null;
-  }
+  if (!open) return null;
 
   const handleSeal = async (credId: string, providerLabel: string) => {
     const raw = (secretDrafts[credId] ?? "").trim();
@@ -140,6 +215,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const handleAddRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const tool = newRuleTool.trim();
+    if (!tool) return;
+    const rule: ToolPermissionRule = {
+      rule_id: `prm_${Math.random().toString(36).slice(2, 10).toUpperCase()}`,
+      tool_pattern: tool,
+      argument_pattern: newRuleArg.trim() || null,
+      decision: newRuleDecision,
+      scope: "global",
+      note: newRuleNote.trim(),
+      created_at_ms: Date.now(),
+    };
+    await onUpsertPermissionRule(rule);
+    setNewRuleTool("");
+    setNewRuleArg("");
+    setNewRuleNote("");
+  };
+
   const handleExplainSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = explainKey.trim();
@@ -150,35 +244,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const navItems: ReadonlyArray<{
-    id: SettingsTab;
-    label: string;
-    icon: React.ReactNode;
-  }> = [
+  const navItems: ReadonlyArray<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     {
-      id: "general",
-      label: dict.settings.tabGeneral,
-      icon: <SlidersHorizontal size={15} strokeWidth={1.75} aria-hidden="true" focusable="false" />,
+      id: "appearance",
+      label: dict.settings.tabAppearance,
+      icon: <Palette size={15} strokeWidth={1.75} aria-hidden="true" />,
     },
     {
       id: "models",
       label: dict.settings.tabModels,
-      icon: <KeyRound size={15} strokeWidth={1.75} aria-hidden="true" focusable="false" />,
+      icon: <Cpu size={15} strokeWidth={1.75} aria-hidden="true" />,
     },
     {
-      id: "rwi",
-      label: dict.settings.tabRwi,
-      icon: <MonitorSmartphone size={15} strokeWidth={1.75} aria-hidden="true" focusable="false" />,
+      id: "permissions",
+      label: dict.settings.tabPermissions,
+      icon: <Shield size={15} strokeWidth={1.75} aria-hidden="true" />,
     },
     {
-      id: "security",
-      label: dict.settings.tabSecurity,
-      icon: <Shield size={15} strokeWidth={1.75} aria-hidden="true" focusable="false" />,
-    },
-    {
-      id: "mcp",
-      label: dict.settings.tabMcp,
-      icon: <Blocks size={15} strokeWidth={1.75} aria-hidden="true" focusable="false" />,
+      id: "history",
+      label: dict.settings.tabHistory,
+      icon: <History size={15} strokeWidth={1.75} aria-hidden="true" />,
     },
   ];
 
@@ -248,26 +333,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onClick={onClose}
               {...axProps("nx-settings-btn-close", dict.settings.closeAria)}
             >
-              <X size={16} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+              <X size={16} strokeWidth={1.75} aria-hidden="true" />
             </button>
           </header>
 
           <div className="nx-settings-scroll">
-            {/* TAB 1: General & Appearance */}
-            {activeTab === "general" && (
+            {/* TAB 1: Appearance & Fonts */}
+            {activeTab === "appearance" && (
               <div className="nx-settings-stack">
                 <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.generalAppearanceHeading}</h3>
-                  <p className="nx-settings-sub">{dict.settings.generalAppearanceSub}</p>
+                  <h3 className="nx-settings-h3">{dict.settings.appearancePresetHeading}</h3>
+                  <p className="nx-settings-sub">{dict.settings.appearancePresetSub}</p>
+                  <div className="nx-preset-grid">
+                    {THEME_PRESETS.map((preset) => {
+                      const active = themePreset === preset.id;
+                      const label = locale === "en-US" ? preset.nameEn : preset.nameZh;
+                      const desc = locale === "en-US" ? preset.descEn : preset.descZh;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          aria-pressed={active}
+                          className={`nx-preset-card ${active ? "is-selected" : ""}`}
+                          onClick={() => onSelectThemePreset(preset.id)}
+                          {...axProps(`nx-settings-btn-preset-${preset.id}`, label)}
+                        >
+                          <div className="nx-preset-swatches" aria-hidden="true">
+                            {preset.swatches.map((hex, i) => (
+                              <span
+                                key={i}
+                                className="nx-preset-swatch"
+                                style={{ backgroundColor: hex }}
+                              />
+                            ))}
+                          </div>
+                          <span className="nx-preset-title">{label}</span>
+                          <span className="nx-preset-desc">{desc}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="nx-settings-group">
+                  <h3 className="nx-settings-h3">{dict.settings.appearanceModeHeading}</h3>
+                  <p className="nx-settings-sub">{dict.settings.appearanceModeSub}</p>
                   <div className="nx-appearance-cards">
                     {(["auto", "dark", "light"] as const).map((mode) => {
                       const active = themePreference === mode;
-                      const label =
-                        mode === "auto"
-                          ? dict.appearance.auto
-                          : mode === "dark"
-                            ? dict.appearance.dark
-                            : dict.appearance.light;
+                      const label = dict.appearance[mode];
                       const desc =
                         mode === "auto"
                           ? dict.appearance.autoDesc
@@ -290,15 +404,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           {...axProps(`nx-settings-btn-theme-${mode}`, aria)}
                         >
                           <span className="nx-appearance-card-icon" aria-hidden="true">
-                            {mode === "auto" && (
-                              <Monitor size={18} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-                            )}
-                            {mode === "dark" && (
-                              <Moon size={18} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-                            )}
-                            {mode === "light" && (
-                              <Sun size={18} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-                            )}
+                            {mode === "auto" && <Monitor size={16} strokeWidth={1.75} />}
+                            {mode === "dark" && <Moon size={16} strokeWidth={1.75} />}
+                            {mode === "light" && <Sun size={16} strokeWidth={1.75} />}
                           </span>
                           <span className="nx-appearance-card-title">{label}</span>
                           <span className="nx-appearance-card-desc">{desc}</span>
@@ -308,31 +416,92 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
+                <div className="nx-settings-two-col">
+                  <div className="nx-settings-group">
+                    <h3 className="nx-settings-h3">{dict.settings.appearanceLanguageHeading}</h3>
+                    <div className="nx-segment-row">
+                      {(["zh-CN", "en-US"] as const).map((loc) => (
+                        <button
+                          key={loc}
+                          type="button"
+                          aria-pressed={locale === loc}
+                          className={`nx-segment-choice ${locale === loc ? "is-selected" : ""}`}
+                          onClick={() => onSelectLocale(loc)}
+                          {...axProps(
+                            `nx-settings-btn-locale-${loc.toLowerCase()}`,
+                            loc === "zh-CN" ? dict.language.zhCN : dict.language.enUS
+                          )}
+                        >
+                          {loc === "zh-CN" ? dict.language.zhCN : dict.language.enUS}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="nx-settings-group">
+                    <h3 className="nx-settings-h3">{dict.settings.appearanceDensityHeading}</h3>
+                    <div className="nx-segment-row">
+                      {(["comfortable", "compact"] as const).map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          aria-pressed={density === d}
+                          className={`nx-segment-choice ${density === d ? "is-selected" : ""}`}
+                          onClick={() => onSelectDensity(d)}
+                          {...axProps(
+                            `nx-settings-btn-density-${d}`,
+                            d === "comfortable"
+                              ? dict.settings.densityComfortable
+                              : dict.settings.densityCompact
+                          )}
+                        >
+                          {d === "comfortable"
+                            ? dict.settings.densityComfortable
+                            : dict.settings.densityCompact}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
                 <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.generalLanguageHeading}</h3>
-                  <p className="nx-settings-sub">{dict.settings.generalLanguageSub}</p>
+                  <h3 className="nx-settings-h3">{dict.settings.appearanceUiFontHeading}</h3>
                   <div className="nx-segment-row">
-                    {(["zh-CN", "en-US"] as const).map((loc) => (
+                    {UI_FONTS.map((f) => (
                       <button
-                        key={loc}
+                        key={f.id}
                         type="button"
-                        aria-pressed={locale === loc}
-                        className={`nx-segment-choice ${locale === loc ? "is-selected" : ""}`}
-                        onClick={() => onSelectLocale(loc)}
-                        {...axProps(
-                          `nx-settings-btn-locale-${loc.toLowerCase()}`,
-                          loc === "zh-CN" ? dict.language.zhCN : dict.language.enUS
-                        )}
+                        aria-pressed={uiFontFamily === f.id}
+                        className={`nx-segment-choice ${uiFontFamily === f.id ? "is-selected" : ""}`}
+                        onClick={() => onSelectUiFont(f.id)}
+                        {...axProps(`nx-settings-btn-uifont-${f.id}`, f.label)}
                       >
-                        {loc === "zh-CN" ? dict.language.zhCN : dict.language.enUS}
+                        {f.label}
                       </button>
                     ))}
                   </div>
                 </div>
 
                 <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.generalFontHeading}</h3>
-                  <p className="nx-settings-sub">{dict.settings.generalFontSub}</p>
+                  <h3 className="nx-settings-h3">{dict.settings.appearanceMonoFontHeading}</h3>
+                  <div className="nx-segment-row">
+                    {MONO_FONTS.map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        aria-pressed={monoFontFamily === f.id}
+                        className={`nx-segment-choice ${monoFontFamily === f.id ? "is-selected" : ""}`}
+                        onClick={() => onSelectMonoFont(f.id)}
+                        {...axProps(`nx-settings-btn-monofont-${f.id}`, f.label)}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="nx-settings-group">
+                  <h3 className="nx-settings-h3">{dict.settings.appearanceFontSizeHeading}</h3>
                   <div className="nx-segment-row">
                     {FONT_SIZES.map((sz) => (
                       <button
@@ -348,92 +517,159 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ))}
                   </div>
                 </div>
-
-                <div className="nx-settings-group">
-                  <div className="nx-settings-row-head">
-                    <div>
-                      <h3 className="nx-settings-h3">{dict.settings.generalHistoryHeading}</h3>
-                      <p className="nx-settings-sub">{dict.settings.generalHistorySub}</p>
-                    </div>
-                    <span className="nx-rwi-mono">
-                      {dict.settings.generalCurrentRev(currentConfigRev)}
-                    </span>
-                  </div>
-
-                  {configHistory.length === 0 ? (
-                    <p className="nx-rwi-muted">{dict.settings.generalHistoryEmpty}</p>
-                  ) : (
-                    <div className="nx-history-list">
-                      {configHistory.map((entry) => (
-                        <div key={entry.revision} className="nx-history-row">
-                          <div className="nx-history-meta">
-                            <History
-                              size={13}
-                              strokeWidth={1.75}
-                              aria-hidden="true"
-                              focusable="false"
-                            />
-                            <span className="nx-rwi-mono">#{entry.revision}</span>
-                            <span className="nx-history-summary">{entry.summary}</span>
-                          </div>
-                          {entry.revision !== currentConfigRev && (
-                            <button
-                              type="button"
-                              className="nx-mini-btn"
-                              onClick={() => void onRollbackConfig(entry.revision)}
-                              {...axProps(
-                                `nx-settings-btn-rollback-${entry.revision}`,
-                                dict.settings.generalRollbackAria(entry.revision)
-                              )}
-                            >
-                              <RotateCcw
-                                size={11}
-                                strokeWidth={1.75}
-                                aria-hidden="true"
-                                focusable="false"
-                              />
-                              <span>{dict.settings.generalRollback}</span>
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
               </div>
             )}
 
-            {/* TAB 2: Models & Credentials */}
+            {/* TAB 2: Models & Resilience */}
             {activeTab === "models" && (
               <div className="nx-settings-stack">
                 <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.modelsPrimaryHeading}</h3>
-                  <p className="nx-settings-sub">{dict.settings.modelsPrimarySub}</p>
-                  <div className="nx-model-grid">
-                    {MODEL_OPTIONS.map((opt) => {
-                      const active = selectedModel === opt.id;
-                      const slug = opt.id.toLowerCase().replace(/[^a-z0-9-]/g, "-");
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          aria-pressed={active}
-                          className={`nx-model-card ${active ? "is-selected" : ""}`}
-                          onClick={() => onSelectModel(opt.id)}
-                          {...axProps(`nx-settings-btn-model-${slug}`, opt.label)}
+                  <h3 className="nx-settings-h3">{dict.settings.modelsMagpieUrlHeading}</h3>
+                  <p className="nx-settings-sub">{dict.settings.modelsMagpieUrlSub}</p>
+                  <form
+                    className="nx-schema-form"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void onSaveMagpieBaseUrl(magpieUrlDraft.trim());
+                    }}
+                  >
+                    <input
+                      type="url"
+                      value={magpieUrlDraft}
+                      placeholder="http://127.0.0.1:8787/v1"
+                      className="nx-text-input"
+                      onChange={(e) => setMagpieUrlDraft(e.target.value)}
+                      {...axProps("nx-settings-input-magpie-url", dict.settings.modelsMagpieUrlHeading)}
+                    />
+                    <button type="submit" className="nx-secondary-btn">
+                      {dict.settings.modelsSaveUrlBtn}
+                    </button>
+                  </form>
+                </div>
+
+                <div className="nx-settings-group">
+                  <h3 className="nx-settings-h3">{dict.settings.modelsRolesHeading}</h3>
+                  <p className="nx-settings-sub">{dict.settings.modelsRolesSub}</p>
+                  <div className="nx-role-pool-list">
+                    {MODEL_ROLE_SLOTS.map((slot) => (
+                      <div key={slot.role} className="nx-role-pool-row">
+                        <label htmlFor={`nx-role-${slot.role}`} className="nx-role-pool-label">
+                          <span>{locale === "en-US" ? slot.labelEn : slot.labelZh}</span>
+                          <code className="nx-vault-card-key">{slot.configKey}</code>
+                        </label>
+                        <select
+                          id={`nx-role-${slot.role}`}
+                          value={modelRoles[slot.role]}
+                          onChange={(e) => onSelectRoleModel(slot.role, e.target.value)}
+                          className="nx-compact-select"
                         >
-                          <span className="nx-model-card-name">{opt.label}</span>
-                          <span className="nx-model-card-provider">{opt.provider}</span>
-                        </button>
-                      );
-                    })}
+                          {MODEL_OPTIONS.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
                   </div>
                 </div>
+
+                <div className="nx-settings-group">
+                  <h3 className="nx-settings-h3">{dict.settings.modelsResilienceHeading}</h3>
+                  <p className="nx-settings-sub">{dict.settings.modelsResilienceSub}</p>
+                  <div className="nx-resilience-grid">
+                    <label className="nx-field-stack">
+                      <span className="nx-field-label">{dict.settings.modelsFallbackLabel}</span>
+                      <input
+                        type="text"
+                        value={fallbackDraft}
+                        className="nx-text-input"
+                        onChange={(e) => setFallbackDraft(e.target.value)}
+                      />
+                    </label>
+                    <div className="nx-settings-two-col">
+                      <label className="nx-field-stack">
+                        <span className="nx-field-label">{dict.settings.modelsRetriesLabel}</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={8}
+                          value={retriesDraft}
+                          className="nx-text-input"
+                          onChange={(e) => setRetriesDraft(Number(e.target.value))}
+                        />
+                      </label>
+                      <label className="nx-field-stack">
+                        <span className="nx-field-label">{dict.settings.modelsBreakerLabel}</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={10}
+                          value={breakerDraft}
+                          className="nx-text-input"
+                          onChange={(e) => setBreakerDraft(Number(e.target.value))}
+                        />
+                      </label>
+                    </div>
+                    <div>
+                      <button
+                        type="button"
+                        className="nx-secondary-btn"
+                        onClick={() =>
+                          void onSaveResilience(fallbackDraft, retriesDraft, breakerDraft)
+                        }
+                      >
+                        {dict.settings.modelsSaveUrlBtn}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {providerHealth.length > 0 && (
+                  <div className="nx-settings-group">
+                    <h3 className="nx-settings-h3">{dict.settings.modelsHealthHeading}</h3>
+                    <div className="nx-health-table-wrap">
+                      <table className="nx-health-table">
+                        <thead>
+                          <tr>
+                            <th>{dict.inspector.traceColModel}</th>
+                            <th>{dict.inspector.traceColStatus}</th>
+                            <th>{dict.inspector.traceColTokens}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {providerHealth.map((h) => (
+                            <tr key={`${h.provider_id}-${h.role}`}>
+                              <td>
+                                <span className="nx-rwi-mono">{h.model_id}</span>
+                              </td>
+                              <td>
+                                <span
+                                  className={`nx-rwi-pill ${
+                                    h.in_cooldown ? "is-warn" : h.healthy ? "is-ok" : "is-danger"
+                                  }`}
+                                >
+                                  {h.in_cooldown
+                                    ? dict.inspector.traceCooldown
+                                    : h.healthy
+                                      ? dict.inspector.traceHealthy
+                                      : dict.inspector.traceDegraded}
+                                </span>
+                              </td>
+                              <td className="nx-rwi-mono">
+                                {h.total_input_tokens}/{h.total_output_tokens}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
 
                 <div className="nx-settings-group">
                   <h3 className="nx-settings-h3">{dict.settings.modelsVaultHeading}</h3>
                   <p className="nx-settings-sub">{dict.settings.modelsVaultSub}</p>
-
                   {vaultNotice && <div className="nx-inline-notice">{vaultNotice}</div>}
 
                   <div className="nx-vault-list">
@@ -453,9 +689,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 <div className="nx-vault-card-key">{slot.credId}</div>
                               </div>
                             </div>
-                            <span
-                              className={`nx-rwi-pill ${sidecar ? "is-ok" : "is-muted"}`}
-                            >
+                            <span className={`nx-rwi-pill ${sidecar ? "is-ok" : "is-muted"}`}>
                               {sidecar
                                 ? `${dict.settings.modelsConfigured}${
                                     sidecar.fingerprint_prefix
@@ -507,101 +741,125 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             )}
 
-            {/* TAB 3: Computer Use (RWI) */}
-            {activeTab === "rwi" && (
+            {/* TAB 3: Permissions & Security */}
+            {activeTab === "permissions" && (
               <div className="nx-settings-stack">
                 <div className="nx-settings-group">
-                  <div className="nx-settings-row-head">
-                    <div>
-                      <h3 className="nx-settings-h3">{dict.settings.rwiHeading}</h3>
-                      <p className="nx-settings-sub">{dict.settings.rwiSub}</p>
-                    </div>
-                    <button
-                      type="button"
-                      className="nx-mini-btn"
-                      onClick={onRefreshRwi}
-                      {...axProps("nx-settings-btn-rwi-refresh", dict.inspector.rwiRefreshAria)}
-                    >
-                      <RefreshCw size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-                      <span>{dict.inspector.rwiRefresh}</span>
-                    </button>
-                  </div>
-
-                  <div className="nx-info-card">
-                    <div className="nx-info-card-title">{dict.settings.rwiRoutingCardTitle}</div>
-                    <p className="nx-info-card-body">{dict.settings.rwiRoutingCardBody}</p>
-                  </div>
-
-                  <div className="nx-rwi-kv-card">
-                    <div className="nx-rwi-kv-row">
-                      <span className="nx-rwi-kv-label">{dict.inspector.rwiStatusBinary}</span>
-                      <span
-                        className={`nx-rwi-pill ${rwiStatus?.rwi_binary_found ? "is-ok" : "is-muted"}`}
+                  <h3 className="nx-settings-h3">{dict.settings.permissionsDefaultHeading}</h3>
+                  <p className="nx-settings-sub">{dict.settings.permissionsDefaultSub}</p>
+                  <div className="nx-segment-row">
+                    {PERMISSION_MODES.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        aria-pressed={defaultPermissionMode === m}
+                        className={`nx-segment-choice ${
+                          defaultPermissionMode === m ? "is-selected" : ""
+                        }`}
+                        onClick={() => onSelectDefaultPermissionMode(m)}
+                        {...axProps(`nx-settings-btn-default-perm-${m}`, dict.permissions[m].label)}
                       >
-                        {rwiStatus?.rwi_binary_found
-                          ? dict.inspector.rwiFound
-                          : dict.inspector.rwiMissing}
-                      </span>
-                    </div>
-                    <div className="nx-rwi-kv-row">
-                      <span className="nx-rwi-kv-label">{dict.inspector.rwiStatusAgent}</span>
-                      <span
-                        className={`nx-rwi-pill ${rwiStatus?.rwi_agent_running ? "is-ok" : "is-muted"}`}
-                      >
-                        {rwiStatus?.rwi_agent_running
-                          ? dict.inspector.rwiRunning
-                          : dict.inspector.rwiStopped}
-                      </span>
-                    </div>
-                    <div className="nx-rwi-kv-row">
-                      <span className="nx-rwi-kv-label">{dict.inspector.rwiStatusTools}</span>
-                      <span className="nx-rwi-mono">{rwiStatus?.tool_count ?? 0}</span>
-                    </div>
-                    <div className="nx-rwi-kv-row">
-                      <span className="nx-rwi-kv-label">{dict.inspector.rwiPairedDevices}</span>
-                      <span className="nx-rwi-mono">
-                        {rwiStatus && rwiStatus.paired_devices.length > 0
-                          ? rwiStatus.paired_devices.join(", ")
-                          : "—"}
-                      </span>
-                    </div>
+                        {dict.permissions[m].short}
+                      </button>
+                    ))}
                   </div>
-
-                  <button
-                    type="button"
-                    className="nx-emergency-stop-btn"
-                    onClick={onEmergencyStopRwi}
-                    {...axProps(
-                      "nx-settings-btn-rwi-stop",
-                      dict.inspector.rwiEmergencyStopAria
-                    )}
-                  >
-                    <OctagonX size={15} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-                    <span>{dict.inspector.rwiEmergencyStopBtn}</span>
-                  </button>
                 </div>
-              </div>
-            )}
 
-            {/* TAB 4: Security & Touch ID */}
-            {activeTab === "security" && (
-              <div className="nx-settings-stack">
+                {/* Granular ToolPermissionRule CRUD Table */}
+                <div className="nx-settings-group">
+                  <h3 className="nx-settings-h3">{dict.settings.permissionsRulesHeading}</h3>
+                  <p className="nx-settings-sub">{dict.settings.permissionsRulesSub}</p>
+
+                  <form className="nx-perm-rule-form" onSubmit={(e) => void handleAddRule(e)}>
+                    <input
+                      type="text"
+                      value={newRuleTool}
+                      placeholder={dict.settings.permissionsToolPlaceholder}
+                      className="nx-text-input"
+                      onChange={(e) => setNewRuleTool(e.target.value)}
+                      {...axProps("nx-perm-input-tool", dict.settings.permissionsToolPlaceholder)}
+                    />
+                    <input
+                      type="text"
+                      value={newRuleArg}
+                      placeholder={dict.settings.permissionsArgPlaceholder}
+                      className="nx-text-input"
+                      onChange={(e) => setNewRuleArg(e.target.value)}
+                      {...axProps("nx-perm-input-arg", dict.settings.permissionsArgPlaceholder)}
+                    />
+                    <select
+                      value={newRuleDecision}
+                      onChange={(e) => setNewRuleDecision(e.target.value as PermissionDecision)}
+                      className="nx-compact-select"
+                      {...axProps("nx-perm-select-decision", dict.settings.permissionsRulesHeading)}
+                    >
+                      {DECISIONS.map((d) => (
+                        <option key={d} value={d}>
+                          {dict.permissionDecisions[d]}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="submit"
+                      className="nx-primary-btn"
+                      {...axProps("nx-perm-btn-add-rule", dict.settings.permissionsAddRuleBtn)}
+                    >
+                      <Plus size={13} strokeWidth={1.8} aria-hidden="true" />
+                      <span>{dict.settings.permissionsAddRuleBtn}</span>
+                    </button>
+                  </form>
+
+                  {permissionRules.length === 0 ? (
+                    <p className="nx-rwi-muted">{dict.settings.permissionsEmptyRules}</p>
+                  ) : (
+                    <div className="nx-perm-rules-list">
+                      {permissionRules.map((rule) => (
+                        <div key={rule.rule_id} className="nx-perm-rule-row">
+                          <div className="nx-perm-rule-main">
+                            <code className="nx-tool-name">{rule.tool_pattern}</code>
+                            {rule.argument_pattern && (
+                              <code className="nx-rwi-mono">{rule.argument_pattern}</code>
+                            )}
+                            <span
+                              className={`nx-rwi-pill ${
+                                rule.decision === "allow"
+                                  ? "is-ok"
+                                  : rule.decision === "deny"
+                                    ? "is-danger"
+                                    : "is-warn"
+                              }`}
+                            >
+                              {dict.permissionDecisions[rule.decision]}
+                            </span>
+                            {rule.note && <span className="nx-policy-desc">{rule.note}</span>}
+                          </div>
+                          <button
+                            type="button"
+                            className="nx-icon-btn"
+                            onClick={() => void onDeletePermissionRule(rule.rule_id)}
+                            {...axProps(
+                              `nx-perm-btn-del-${rule.rule_id.toLowerCase().replace(/[^a-z0-9-]/g, "-")}`,
+                              `${dict.settings.permissionsDeleteRuleAria} ${rule.tool_pattern}`
+                            )}
+                          >
+                            <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Touch ID + L2 Immutable Baselines */}
                 <div className="nx-settings-group">
                   <h3 className="nx-settings-h3">{dict.settings.securityTouchIdHeading}</h3>
                   <p className="nx-settings-sub">{dict.settings.securityTouchIdSub}</p>
-
                   <div className="nx-touchid-card">
                     <div className="nx-touchid-status">
                       {isUnlocked ? (
-                        <ShieldCheck
-                          size={18}
-                          strokeWidth={1.75}
-                          className="nx-status-ok-icon"
-                          aria-hidden="true"
-                          focusable="false"
-                        />
+                        <ShieldCheck size={18} strokeWidth={1.75} className="nx-status-ok-icon" />
                       ) : (
-                        <Lock size={18} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+                        <Lock size={18} strokeWidth={1.75} />
                       )}
                       <div>
                         <div className="nx-touchid-state-text">
@@ -612,35 +870,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <div className="nx-touchid-detail">{biometrics.detail}</div>
                       </div>
                     </div>
-
                     <div className="nx-touchid-actions">
                       <button
                         type="button"
                         className="nx-primary-btn"
                         onClick={() => void onAuthenticateTouchId(false)}
-                        {...axProps(
-                          "nx-security-btn-touchid-unlock",
-                          dict.settings.securityUnlockBtn
-                        )}
+                        {...axProps("nx-security-btn-touchid-unlock", dict.settings.securityUnlockBtn)}
                       >
-                        <Fingerprint
-                          size={14}
-                          strokeWidth={1.75}
-                          aria-hidden="true"
-                          focusable="false"
-                        />
+                        <Fingerprint size={14} strokeWidth={1.75} aria-hidden="true" />
                         <span>{dict.settings.securityUnlockBtn}</span>
                       </button>
-
                       {biometrics.devFallbackPermitted && (
                         <button
                           type="button"
                           className="nx-secondary-btn"
                           onClick={() => void onAuthenticateTouchId(true)}
-                          {...axProps(
-                            "nx-security-btn-dev-unlock",
-                            dict.settings.securityDevUnlockBtn
-                          )}
+                          {...axProps("nx-security-btn-dev-unlock", dict.settings.securityDevUnlockBtn)}
                         >
                           <span>{dict.settings.securityDevUnlockBtn}</span>
                         </button>
@@ -655,7 +900,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {!isUnlocked && (
                     <div className="nx-inline-notice">{dict.settings.securityLockedHint}</div>
                   )}
-
                   <div className="nx-policy-list">
                     {policyRows.map((row) => {
                       const text = dict.settings.securityPolicyLabels[row.key];
@@ -696,18 +940,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       placeholder={dict.settings.securitySchemaPlaceholder}
                       className="nx-text-input"
                       onChange={(e) => setExplainKey(e.target.value)}
-                      {...axProps(
-                        "nx-security-input-explain-key",
-                        dict.settings.securitySchemaHeading
-                      )}
+                      {...axProps("nx-security-input-explain-key", dict.settings.securitySchemaHeading)}
                     />
                     <button
                       type="submit"
                       className="nx-secondary-btn"
-                      {...axProps(
-                        "nx-security-btn-explain",
-                        dict.settings.securitySchemaExplainBtn
-                      )}
+                      {...axProps("nx-security-btn-explain", dict.settings.securitySchemaExplainBtn)}
                     >
                       {dict.settings.securitySchemaExplainBtn}
                     </button>
@@ -735,60 +973,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             )}
 
-            {/* TAB 5: MCP & Plugins */}
-            {activeTab === "mcp" && (
+            {/* TAB 4: Config History & Rollback */}
+            {activeTab === "history" && (
               <div className="nx-settings-stack">
                 <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.mcpServersHeading}</h3>
-                  <p className="nx-settings-sub">{dict.settings.mcpServersSub}</p>
-                  <div className="nx-mcp-list">
-                    {mcpServers.map((srv) => {
-                      const monogram = resolveEntityMonogram(srv.name);
-                      return (
-                        <div key={srv.name} className="nx-mcp-row">
-                          <div className="nx-vault-card-ident">
-                            <EntityMonogramTile code={monogram.code} tone={monogram.tone} />
-                            <div>
-                              <div className="nx-vault-card-title">{srv.name}</div>
-                              <div className="nx-policy-desc">{srv.summary}</div>
-                            </div>
-                          </div>
-                          <div className="nx-mcp-badges">
-                            <span className="nx-rwi-mono">
-                              {dict.settings.mcpToolsSuffix(srv.tool_count)}
-                            </span>
-                            <span className="nx-rwi-pill is-ok">{srv.status}</span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.mcpPluginsHeading}</h3>
-                  <p className="nx-settings-sub">{dict.settings.mcpPluginsSub}</p>
-                  {plugins.length === 0 ? (
-                    <div className="nx-info-card">
-                      <p className="nx-info-card-body">{dict.settings.mcpPluginsEmpty}</p>
+                  <div className="nx-settings-row-head">
+                    <div>
+                      <h3 className="nx-settings-h3">{dict.settings.historyHeading}</h3>
+                      <p className="nx-settings-sub">{dict.settings.historySub}</p>
                     </div>
+                    <span className="nx-rwi-mono">
+                      {dict.settings.historyCurrentRev(currentConfigRev)}
+                    </span>
+                  </div>
+
+                  {configHistory.length === 0 ? (
+                    <p className="nx-rwi-muted">{dict.settings.historyEmpty}</p>
                   ) : (
-                    <div className="nx-mcp-list">
-                      {plugins.map((plg) => {
-                        const monogram = resolveEntityMonogram(plg.id);
-                        return (
-                          <div key={plg.id} className="nx-mcp-row">
-                            <div className="nx-vault-card-ident">
-                              <EntityMonogramTile code={monogram.code} tone={monogram.tone} />
-                              <div>
-                                <div className="nx-vault-card-title">{plg.id}</div>
-                                <div className="nx-policy-desc">{plg.description}</div>
-                              </div>
-                            </div>
-                            <span className="nx-rwi-pill is-muted">{plg.format}</span>
+                    <div className="nx-history-list">
+                      {configHistory.map((entry) => (
+                        <div key={entry.revision} className="nx-history-row">
+                          <div className="nx-history-meta">
+                            <History size={13} strokeWidth={1.75} aria-hidden="true" />
+                            <span className="nx-rwi-mono">#{entry.revision}</span>
+                            <span className="nx-history-summary">{entry.summary}</span>
                           </div>
-                        );
-                      })}
+                          {entry.revision !== currentConfigRev && (
+                            <button
+                              type="button"
+                              className="nx-mini-btn"
+                              onClick={() => void onRollbackConfig(entry.revision)}
+                              {...axProps(
+                                `nx-settings-btn-rollback-${entry.revision}`,
+                                dict.settings.historyRollbackAria(entry.revision)
+                              )}
+                            >
+                              <RotateCcw size={11} strokeWidth={1.75} aria-hidden="true" />
+                              <span>{dict.settings.historyRollback}</span>
+                            </button>
+                          )}
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>

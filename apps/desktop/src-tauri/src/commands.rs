@@ -10,10 +10,13 @@ use crate::uds_client::{TransportMode, UdsMultiplexClient};
 use bytes::Bytes;
 use nexus_protocol::{AttachCursor, ClientRequest, ServerResponse};
 use nexus_types::{
-    ApprovalDecision, ApprovalId, ApprovalRequest, CommandId, ConfigPatchOp, PROTOCOL_VERSION,
-    ProjectId, SessionId,
+    ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactKind, CommandId, ConfigPatchOp,
+    DiffBatchId, PROTOCOL_VERSION, PermissionMode, PermissionRuleId, ProjectId, QuestionId,
+    SectionId, SessionId, SubAgentRequest, ToolPermissionRule, UserQuestionAnswer,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager, State, Theme, WebviewWindow};
@@ -520,6 +523,403 @@ pub async fn rpc_list_plugins(
     uds.send_rpc(ClientRequest::ListPlugins { query }).await
 }
 
+// ============================================================================
+// V2 Protocol RPC Commands (Direct pass-through via UdsMultiplexClient)
+// ============================================================================
+
+#[tauri::command]
+pub async fn list_projects(
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListProjects).await
+}
+
+#[tauri::command]
+pub async fn register_project(
+    name: String,
+    root_path: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::RegisterProject {
+        command_id: CommandId::new(),
+        name,
+        root_path,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_sections(
+    project_id: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListSections {
+        project_id: project_id.map(ProjectId),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn upsert_section(
+    section_id: Option<String>,
+    project_id: String,
+    name: String,
+    sort_order: i32,
+    collapsed: bool,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::UpsertSection {
+        command_id: CommandId::new(),
+        section_id: section_id.map(SectionId),
+        project_id: ProjectId(project_id),
+        name,
+        sort_order,
+        collapsed,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_session_meta(
+    project_id: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListSessionMeta {
+        project_id: project_id.map(ProjectId),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn move_session_to_section(
+    session_id: String,
+    section_id: Option<String>,
+    pinned: Option<bool>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::MoveSessionToSection {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        section_id: section_id.map(SectionId),
+        pinned,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn fork_session(
+    parent_session_id: String,
+    at_ledger_seq: Option<u64>,
+    title: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ForkSession {
+        command_id: CommandId::new(),
+        parent_session_id: SessionId(parent_session_id),
+        at_ledger_seq,
+        title,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_session_permission_mode(
+    session_id: String,
+    mode: PermissionMode,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::SetSessionPermissionMode {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        mode,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_permission_rules(
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListPermissionRules).await
+}
+
+#[tauri::command]
+pub async fn upsert_permission_rule(
+    rule: ToolPermissionRule,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::UpsertPermissionRule {
+        command_id: CommandId::new(),
+        rule,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_permission_rule(
+    rule_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::DeletePermissionRule {
+        command_id: CommandId::new(),
+        rule_id: PermissionRuleId(rule_id),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn answer_user_question(
+    session_id: String,
+    question_id: String,
+    answers: Vec<UserQuestionAnswer>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::AnswerUserQuestion {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        question_id: QuestionId(question_id),
+        answers,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_artifacts(
+    session_id: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListArtifacts {
+        session_id: session_id.map(SessionId),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn create_artifact(
+    session_id: String,
+    title: String,
+    kind: ArtifactKind,
+    language: Option<String>,
+    content: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::CreateArtifact {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        title,
+        kind,
+        language,
+        content,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rollback_diff_batch(
+    session_id: String,
+    batch_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::RollbackDiffBatch {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        batch_id: DiffBatchId(batch_id),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn provider_health_status(
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ProviderHealthStatus).await
+}
+
+#[tauri::command]
+pub async fn rag_index_paths(
+    paths: Vec<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::RagIndexPaths {
+        command_id: CommandId::new(),
+        paths,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rag_query(
+    query: String,
+    top_k: Option<usize>,
+    project_id: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::RagQuery {
+        query,
+        top_k: top_k.unwrap_or(8).clamp(1, 32),
+        project_id: project_id.map(ProjectId),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rag_status(
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::RagStatus).await
+}
+
+#[tauri::command]
+pub async fn web_search(
+    query: String,
+    limit: Option<usize>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::WebSearch {
+        query,
+        limit: limit.unwrap_or(5).clamp(1, 20),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn web_fetch(
+    url: String,
+    max_bytes: Option<usize>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::WebFetch { url, max_bytes }).await
+}
+
+#[tauri::command]
+pub async fn toggle_plugin(
+    plugin_id: String,
+    enabled: bool,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::TogglePlugin {
+        command_id: CommandId::new(),
+        plugin_id,
+        enabled,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn dispatch_subagent(
+    request: SubAgentRequest,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::DispatchSubAgent {
+        command_id: CommandId::new(),
+        request,
+    })
+    .await
+}
+
+const IGNORED_WORKSPACE_DIRS: &[&str] = &[".git", "target", "node_modules", "dist"];
+const MAX_WORKSPACE_FILE_MATCHES: usize = 200;
+
+/// Walks `root` breadth-first skipping `.git`, `target`, `node_modules`, `dist`
+/// and returns up to 200 relative file paths matching `query` (case-insensitive).
+pub fn scan_workspace_files(root: &Path, query: Option<&str>) -> Result<Vec<String>, String> {
+    if !root.exists() {
+        return Err(format!("Workspace path does not exist: {}", root.display()));
+    }
+    let needle = query
+        .map(|q| q.trim().to_ascii_lowercase())
+        .filter(|q| !q.is_empty());
+
+    let mut matches: Vec<String> = Vec::new();
+    let mut queue: VecDeque<PathBuf> = VecDeque::new();
+    queue.push_back(root.to_path_buf());
+
+    while let Some(dir) = queue.pop_front() {
+        if matches.len() >= MAX_WORKSPACE_FILE_MATCHES {
+            break;
+        }
+        let Ok(read_dir) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<_> = read_dir.filter_map(Result::ok).collect();
+        entries.sort_by_key(|e| e.file_name());
+
+        for entry in entries {
+            if matches.len() >= MAX_WORKSPACE_FILE_MATCHES {
+                break;
+            }
+            let file_name = entry.file_name();
+            let name_str = file_name.to_string_lossy();
+            let path = entry.path();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                if IGNORED_WORKSPACE_DIRS.contains(&name_str.as_ref()) {
+                    continue;
+                }
+                queue.push_back(path);
+            } else if ft.is_file() {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let matched = match &needle {
+                    Some(q) => rel.to_ascii_lowercase().contains(q),
+                    None => true,
+                };
+                if matched {
+                    matches.push(rel);
+                }
+            }
+        }
+    }
+
+    matches.sort();
+    Ok(matches)
+}
+
+#[tauri::command]
+pub async fn list_workspace_files(
+    root_path: Option<String>,
+    query: Option<String>,
+) -> Result<Vec<String>, String> {
+    let root = match root_path.filter(|p| !p.trim().is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => std::env::current_dir().map_err(|e| e.to_string())?,
+    };
+    tokio::task::spawn_blocking(move || scan_workspace_files(&root, query.as_deref()))
+        .await
+        .map_err(|e| format!("workspace scan join error: {e}"))?
+}
+
 #[tauri::command]
 pub async fn list_l2_secret_presence(
     state: State<'_, Arc<DesktopShellState>>,
@@ -659,4 +1059,34 @@ pub async fn e2e_inspect_whitebox_state(
             live_title,
         )
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_workspace_files_skips_ignored_dirs_and_filters_query() {
+        let tmp = std::env::temp_dir().join(format!("nexus_scan_test_{}", ulid::Ulid::new()));
+        std::fs::create_dir_all(tmp.join("src")).unwrap();
+        std::fs::create_dir_all(tmp.join(".git")).unwrap();
+        std::fs::create_dir_all(tmp.join("target")).unwrap();
+        std::fs::create_dir_all(tmp.join("node_modules/pkg")).unwrap();
+        std::fs::create_dir_all(tmp.join("dist")).unwrap();
+
+        std::fs::write(tmp.join("src/App.tsx"), "// app").unwrap();
+        std::fs::write(tmp.join("README.md"), "# readme").unwrap();
+        std::fs::write(tmp.join(".git/HEAD"), "ref").unwrap();
+        std::fs::write(tmp.join("target/out.bin"), "bin").unwrap();
+        std::fs::write(tmp.join("node_modules/pkg/index.js"), "js").unwrap();
+        std::fs::write(tmp.join("dist/bundle.js"), "js").unwrap();
+
+        let all = scan_workspace_files(&tmp, None).unwrap();
+        assert_eq!(all, vec!["README.md".to_string(), "src/App.tsx".to_string()]);
+
+        let filtered = scan_workspace_files(&tmp, Some("app")).unwrap();
+        assert_eq!(filtered, vec!["src/App.tsx".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

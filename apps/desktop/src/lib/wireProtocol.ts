@@ -1,5 +1,5 @@
 /**
- * Mirror of `crates/nexus-types` & `crates/nexus-protocol`:
+ * Mirror of `crates/nexus-types` & `crates/nexus-protocol` (V1 + V2 frozen contracts):
  * 9-byte binary multiplexed framing `[payload_len: u32 BE (4B)][frame_tag: u8 (1B)][channel_id: u32 BE (4B)]`
  */
 
@@ -31,6 +31,29 @@ export type ConfigRiskLevel = "l0_safe" | "l1_sensitive" | "l2_forbidden";
 
 export type ApprovalDecision = "approve_once" | "approve_for_session" | "deny";
 
+export type ModelRole =
+  | "session_primary"
+  | "subagent_explore"
+  | "subagent_implement"
+  | "subagent_review"
+  | "background_utility";
+
+export type PermissionMode = "plan" | "ask" | "auto_edit" | "full_access";
+
+export type PermissionDecision = "allow" | "ask" | "deny";
+
+export type ToolCallStatus = "pending" | "running" | "succeeded" | "failed" | "denied";
+
+export type GraphNodeStatus =
+  | "pending"
+  | "running"
+  | "interrupted"
+  | "completed"
+  | "failed"
+  | "skipped";
+
+export type ArtifactKind = "markdown" | "html" | "mermaid" | "code" | "image" | "diff";
+
 export interface SessionSummary {
   session_id: string;
   project_id: string;
@@ -42,6 +65,175 @@ export interface SessionSummary {
   last_ledger_seq: number;
   last_stream_seq: number;
   updated_at_ms: number;
+}
+
+export interface ProjectRecord {
+  project_id: string;
+  name: string;
+  root_path: string;
+  git_branch: string | null;
+  updated_at_ms: number;
+}
+
+export interface SectionRecord {
+  section_id: string;
+  project_id: string;
+  name: string;
+  sort_order: number;
+  collapsed: boolean;
+  updated_at_ms: number;
+}
+
+export interface SessionOrganizationMeta {
+  session_id: string;
+  section_id: string | null;
+  parent_session_id: string | null;
+  forked_from_ledger_seq: number | null;
+  permission_mode: PermissionMode;
+  pinned: boolean;
+  active_subagents: string[];
+}
+
+export interface ToolPermissionRule {
+  rule_id: string;
+  tool_pattern: string;
+  argument_pattern: string | null;
+  decision: PermissionDecision;
+  scope: string;
+  note: string;
+  created_at_ms: number;
+}
+
+export interface UserQuestionOption {
+  label: string;
+  description: string;
+}
+
+export interface UserQuestionItem {
+  id: string;
+  header: string;
+  question: string;
+  options: UserQuestionOption[];
+  multi_select: boolean;
+}
+
+export interface UserQuestionRequest {
+  question_id: string;
+  session_id: string;
+  title: string;
+  questions: UserQuestionItem[];
+  created_at_ms: number;
+}
+
+export interface UserQuestionAnswer {
+  question_item_id: string;
+  selected_labels: string[];
+  freeform_text: string | null;
+}
+
+export interface ToolCallTrace {
+  call_id: string;
+  tool_name: string;
+  summary: string;
+  arguments_preview: string | null;
+  output_preview: string | null;
+  status: ToolCallStatus;
+  duration_ms: number | null;
+}
+
+export interface ProtocolStagedFileDiff {
+  path: string;
+  before_sha256: string | null;
+  after_sha256: string | null;
+  unified_diff: string;
+  added_lines: number;
+  removed_lines: number;
+}
+
+export interface StagedDiffBatchSummary {
+  batch_id: string;
+  session_id: string;
+  label: string;
+  files: ProtocolStagedFileDiff[];
+  rollback_available: boolean;
+  created_at_ms: number;
+}
+
+export interface ArtifactRecord {
+  artifact_id: string;
+  session_id: string;
+  title: string;
+  kind: ArtifactKind;
+  language: string | null;
+  content: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface ProviderHealthEntry {
+  provider_id: string;
+  model_id: string;
+  role: ModelRole;
+  healthy: boolean;
+  in_cooldown: boolean;
+  cooldown_remaining_ms: number;
+  consecutive_failures: number;
+  total_requests: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  last_error: string | null;
+}
+
+export interface RagHitSummary {
+  chunk_id: string;
+  source_path: string;
+  heading: string | null;
+  snippet: string;
+  score: number;
+  bm25_rank: number | null;
+  vector_rank: number | null;
+  rerank_score: number | null;
+}
+
+export interface RagIndexStats {
+  total_documents: number;
+  total_chunks: number;
+  embedding_provider: string;
+  embedding_dimensions: number;
+  last_indexed_at_ms: number;
+}
+
+export interface WebSearchResultItem {
+  title: string;
+  url: string;
+  snippet: string;
+  source: string;
+}
+
+export interface FileSpanRef {
+  path: string;
+  start_line: number | null;
+  end_line: number | null;
+}
+
+export interface ContextSlice {
+  objective: string;
+  explicit_facts: string[];
+  file_refs: FileSpanRef[];
+  memory_snippets: string[];
+  max_input_tokens: number;
+}
+
+export interface SubAgentRequest {
+  run_id: string;
+  parent_session_id: string;
+  role: ModelRole;
+  context_slice: ContextSlice;
+  allowed_tools: string[];
+  write_paths: string[];
+  token_budget: number;
+  timeout_ms: number;
+  output_schema: unknown | null;
 }
 
 export interface ApprovalRequest {
@@ -66,7 +258,42 @@ export type SemanticEventPayload =
       decision: ApprovalDecision;
       resolved_by: string;
     }
-  | { event: "turn_completed"; summary: string };
+  | { event: "turn_completed"; summary: string }
+  | { event: "tool_call_observed"; trace: ToolCallTrace }
+  | { event: "user_question_pending"; request: UserQuestionRequest }
+  | {
+      event: "user_question_answered";
+      question_id: string;
+      answers: UserQuestionAnswer[];
+      answered_by: string;
+    }
+  | {
+      event: "graph_node_transition";
+      node: string;
+      status: GraphNodeStatus;
+      attempt: number;
+      detail: string | null;
+    }
+  | {
+      event: "sub_agent_spawned";
+      run_id: string;
+      role: ModelRole;
+      objective: string;
+    }
+  | {
+      event: "sub_agent_completed";
+      run_id: string;
+      succeeded: boolean;
+      summary: string;
+      duration_ms: number;
+    }
+  | { event: "staged_diff_batch"; batch: StagedDiffBatchSummary }
+  | { event: "artifact_published"; artifact: ArtifactRecord }
+  | {
+      event: "permission_mode_changed";
+      mode: PermissionMode;
+      changed_by: string;
+    };
 
 export interface SemanticEvent {
   session_id: string;
@@ -96,11 +323,6 @@ interface FlexibleTokenDeltaWire {
   text?: string;
 }
 
-/**
- * Decodes both camelCase Desktop loopback packets and snake_case live `nexusd`
- * (`session_id`, `lane: "reasoning" | "assistant"`, optional `superstep`) or raw UTF-8
- * `FrameTag::TokenDelta` payloads so live tokens never fall into `messagesBySession["undefined"]`.
- */
 export function parseFlexibleTokenDelta(
   payload: Uint8Array,
   fallbackSessionId: string,
@@ -260,6 +482,22 @@ export type ServerResponse =
       canceled_ops: number;
       note: string;
     }
+  | { kind: "project_list"; projects: ProjectRecord[] }
+  | { kind: "project_registered"; project: ProjectRecord }
+  | { kind: "section_list"; sections: SectionRecord[] }
+  | { kind: "section_upserted"; section: SectionRecord }
+  | { kind: "session_meta_list"; items: SessionOrganizationMeta[] }
+  | { kind: "session_forked"; summary: SessionSummary; meta: SessionOrganizationMeta }
+  | { kind: "permission_rule_list"; rules: ToolPermissionRule[] }
+  | { kind: "artifact_list"; artifacts: ArtifactRecord[] }
+  | { kind: "artifact_created"; artifact: ArtifactRecord }
+  | { kind: "diff_batch_rolled_back"; batch_id: string; restored_files: string[] }
+  | { kind: "provider_health_report"; entries: ProviderHealthEntry[]; total_cost_usd: number }
+  | { kind: "rag_index_report"; stats: RagIndexStats }
+  | { kind: "rag_query_results"; hits: RagHitSummary[]; provider: string }
+  | { kind: "web_search_results"; results: WebSearchResultItem[]; provider: string }
+  | { kind: "web_fetch_result"; url: string; title: string; markdown: string; truncated: boolean }
+  | { kind: "sub_agent_dispatched"; run_id: string; status: string }
   | { kind: "error"; code: string; message: string };
 
 export interface BiometricCapabilityInfo {
