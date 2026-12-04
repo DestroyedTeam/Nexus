@@ -199,11 +199,11 @@ class BrowserPreviewFallbackDaemon {
     "ui.theme": "auto",
     "ui.language": "zh-CN",
     "ui.font_size": 14,
-    "routing.session_primary": "gemini-4-carbon",
+    "routing.session_primary": "auto/deepseek-v4-pro",
   };
   private configRevision = 1;
   private configSnapshots = new Map<number, Record<string, unknown>>([
-    [1, { "ui.theme": "auto", "ui.language": "zh-CN", "ui.font_size": 14, "routing.session_primary": "gemini-4-carbon" }],
+    [1, { "ui.theme": "auto", "ui.language": "zh-CN", "ui.font_size": 14, "routing.session_primary": "auto/deepseek-v4-pro" }],
   ]);
   private configHistoryEntries: ConfigRevisionSummary[] = [
     {

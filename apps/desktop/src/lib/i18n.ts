@@ -823,10 +823,12 @@ export interface ModelOption {
 }
 
 export const MODEL_OPTIONS: ReadonlyArray<ModelOption> = [
-  { id: "gemini-4-carbon", label: "Gemini 4 Carbon", provider: "Google" },
-  { id: "gemini-4-neon", label: "Gemini 4 Neon", provider: "Google" },
-  { id: "claude-sonnet-4-5", label: "Claude Sonnet 4.5", provider: "Anthropic" },
-  { id: "gpt-6-luna", label: "GPT-6 Luna", provider: "OpenAI" },
+  { id: "auto/deepseek-v4-pro", label: "DeepSeek V4 Pro · Magpie", provider: "Magpie" },
+  { id: "auto/deepseek-v4.1-flash", label: "DeepSeek V4.1 Flash · Magpie", provider: "Magpie" },
+  { id: "group/glm-5.4", label: "GLM-5.4 · Magpie", provider: "Magpie" },
+  { id: "group/kimi-k3.1-pro", label: "Kimi K3.1 Pro · Magpie", provider: "Magpie" },
+  { id: "codex/gpt-6-luna", label: "GPT-6 Luna · Magpie/OpenAI", provider: "OpenAI" },
+  { id: "claude-sonnet-4-5", label: "Claude Sonnet 4.5 · Anthropic", provider: "Anthropic" },
   { id: "ollama/qwen3-coder", label: "Local Ollama", provider: "Local" },
 ];
 
@@ -837,8 +839,8 @@ export interface VaultCredentialSlot {
 }
 
 export const VAULT_CREDENTIAL_SLOTS: ReadonlyArray<VaultCredentialSlot> = [
+  { credId: "magpie.api_key", providerLabel: "Magpie Gateway", envKey: "MAGPIE_API_KEY" },
   { credId: "openai.api_key", providerLabel: "OpenAI", envKey: "OPENAI_API_KEY" },
   { credId: "anthropic.api_key", providerLabel: "Anthropic", envKey: "ANTHROPIC_API_KEY" },
-  { credId: "gemini.api_key", providerLabel: "Google Gemini", envKey: "GEMINI_API_KEY" },
   { credId: "deepseek.api_key", providerLabel: "DeepSeek", envKey: "DEEPSEEK_API_KEY" },
 ];

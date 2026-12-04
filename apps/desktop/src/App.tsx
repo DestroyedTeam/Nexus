@@ -111,7 +111,7 @@ export const App: React.FC = () => {
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
   const [openApprovalId, setOpenApprovalId] = useState<string | null>(null);
 
-  const [selectedModel, setSelectedModel] = useState<string>("gemini-4-carbon");
+  const [selectedModel, setSelectedModel] = useState<string>("auto/deepseek-v4-pro");
   const [fontSizePx, setFontSizePx] = useState<number>(14);
   const [rwiModeEnabled, setRwiModeEnabled] = useState<boolean>(false);
   const [rwiStatus, setRwiStatus] = useState<ComputerUseSubstrateStatus | null>(null);

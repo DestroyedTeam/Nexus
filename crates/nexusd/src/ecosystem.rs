@@ -922,7 +922,7 @@ impl NexusEcosystemHub {
         let session_primary = cfg_view
             .pointer("/routing/session_primary")
             .and_then(Value::as_str)
-            .unwrap_or("gemini-4-carbon")
+            .unwrap_or("auto/deepseek-v4-pro")
             .to_string();
         let offline_local_only = cfg_view
             .pointer("/security/offline_local_only")

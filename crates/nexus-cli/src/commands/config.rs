@@ -59,7 +59,7 @@ pub fn canonical_config_catalog() -> Vec<(ConfigFieldMeta, serde_json::Value)> {
                 is_secret: false,
                 volatile_hot_reload: true,
             },
-            serde_json::json!("gemini-4-carbon"),
+            serde_json::json!("auto/deepseek-v4-pro"),
         ),
         (
             ConfigFieldMeta {
@@ -360,7 +360,7 @@ pub async fn execute_config_command(
                             revision: 2,
                             author_surface: "nexus-cli (VerifiedHumanSurface)",
                             risk_level: ConfigRiskLevel::L0Safe,
-                            summary: "Set routing.role.session_primary = gemini-4-carbon",
+                            summary: "Set routing.session_primary = auto/deepseek-v4-pro",
                             timestamp_iso: "2026-12-04T09:00:00Z",
                         },
                         ConfigRevisionEntry {

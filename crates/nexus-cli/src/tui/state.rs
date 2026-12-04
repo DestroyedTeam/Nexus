@@ -185,7 +185,7 @@ impl Default for TuiState {
             locale: TuiLocale::ZhCn,
             theme_mode: TuiThemeMode::Auto,
             config_revision: 1,
-            model_slot: "gemini-4-carbon".to_string(),
+            model_slot: "auto/deepseek-v4-pro".to_string(),
             rwi_active: false,
             sessions: Vec::new(),
             views: BTreeMap::new(),

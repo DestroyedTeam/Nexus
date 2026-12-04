@@ -283,7 +283,7 @@ impl NexusVault {
                     .routing
                     .pointer("/routing/session_primary")
                     .and_then(Value::as_str)
-                    .unwrap_or("gemini-4-carbon");
+                    .unwrap_or("auto/deepseek-v4-pro");
                 nexus_types::ConfigRevisionSummary {
                     revision: snap.revision,
                     generation: current_gen,
@@ -655,11 +655,11 @@ impl NexusVault {
         });
         let routing = json!({
             "routing": {
-                "session_primary": "gemini-4-carbon",
-                "subagent_explore": "gemini-4-carbon",
-                "subagent_implement": "gemini-4-carbon",
-                "subagent_review": "claude-opus-5-5",
-                "background_utility": "gemini-4-hydrogen"
+                "session_primary": "auto/deepseek-v4-pro",
+                "subagent_explore": "auto/deepseek-v4.1-flash",
+                "subagent_implement": "auto/deepseek-v4-pro",
+                "subagent_review": "group/kimi-k3.1-pro",
+                "background_utility": "auto/deepseek-v4.1-flash"
             }
         });
         let extensions_l1 = json!({
