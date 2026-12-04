@@ -433,6 +433,16 @@ fn mcp_plugin_doctor_and_acp_stdio_bridge_work_end_to_end() {
     assert!(explain_txt.contains("中文说明:"));
     assert!(explain_txt.contains("English:"));
 
+    // Status subcommand (`nexus status --json`)
+    let st_out = Command::new(nexus_bin)
+        .args(["--loopback", "--json", "status"])
+        .output()
+        .unwrap();
+    assert!(st_out.status.success());
+    let st_v: serde_json::Value = serde_json::from_slice(&st_out.stdout).unwrap();
+    assert_eq!(st_v["ok"], true);
+    assert_eq!(st_v["tui_default_surface"], "primary_screen_inline");
+
     // Doctor report
     let doc = Command::new(nexus_bin)
         .args(["--loopback", "--json", "doctor"])

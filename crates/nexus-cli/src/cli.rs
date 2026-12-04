@@ -1,4 +1,4 @@
-//! Clap CLI definition for `nexus` (Thin TUI + Headless JSON CLI over `nexusd`).
+//! Clap CLI definition for `nexus` (Primary-Screen Inline TUI + Headless JSON CLI over `nexusd`).
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -7,7 +7,7 @@ use std::path::PathBuf;
 #[command(
     name = "nexus",
     version,
-    about = "Nexus AI Harness — Thin terminal TUI & headless CLI sharing nexusd with Nexus.app"
+    about = "Nexus AI Harness — Pure-Rust inline terminal harness & headless CLI sharing nexusd with Nexus.app"
 )]
 pub struct Cli {
     /// Connect to in-memory `nexus_protocol::LoopbackDaemon` (standalone mode before `nexusd` merges).
@@ -26,17 +26,21 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub json: bool,
 
+    /// Opt-in alternate-screen (`EnterAlternateScreen`) mode; default interactive `nexus` renders inline on the primary terminal screen.
+    #[arg(long, global = true)]
+    pub fullscreen: bool,
+
     #[command(subcommand)]
     pub command: Option<Commands>,
 }
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum Commands {
-    /// Attach interactive Ratatui TUI directly to an existing session.
+    /// Attach interactive TUI directly to an existing session.
     Attach {
         /// Target session ID (`ses_...`).
         session_id: String,
-        /// Print catch-up state headlessly instead of entering full-screen TUI.
+        /// Print catch-up state headlessly instead of entering interactive TUI.
         #[arg(long)]
         headless: bool,
         /// Resume from known durable ledger sequence.
@@ -95,6 +99,9 @@ pub enum Commands {
         #[command(subcommand)]
         action: PluginCommand,
     },
+
+    /// Show live `nexusd` connection, active sessions, RWI substrate, and provider health summary.
+    Status,
 
     /// Run thin-client environment, APFS storage, and `nexusd-ui.sock` health checks.
     Doctor,
