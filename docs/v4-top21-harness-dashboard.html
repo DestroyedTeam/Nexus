@@ -1,0 +1,585 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Nexus vs Top 21 AI Harness 全景对标与 V4 蓝图</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif);
+    color: var(--foreground, #e5e7eb);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  code {
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+    font-size: 11px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: var(--code-background, rgba(128,128,128,0.14));
+  }
+  .wrap { width: 100%; display: flex; flex-direction: column; gap: 12px; }
+
+  /* Tabs: clean single row on 728px */
+  .tabs {
+    display: flex; flex-wrap: wrap; gap: 6px;
+    border-bottom: 1px solid var(--border, rgba(255,255,255,0.1));
+    padding-bottom: 10px;
+  }
+  .tab-btn {
+    appearance: none; border: 1px solid var(--border, rgba(255,255,255,0.12));
+    background: var(--card, rgba(255,255,255,0.03));
+    color: var(--muted-foreground, #9ca3af);
+    padding: 6px 11px; border-radius: var(--radius, 8px);
+    font-size: 12px; font-weight: 600; cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .tab-btn:hover { color: var(--foreground, #fff); border-color: var(--ring, #60a5fa); }
+  .tab-btn.active {
+    background: var(--primary, #3b82f6); color: var(--primary-foreground, #fff);
+    border-color: var(--primary, #3b82f6);
+  }
+  .panel { display: none; flex-direction: column; gap: 12px; }
+  .panel.active { display: flex; }
+
+  /* Cards & grids */
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  @media (max-width: 560px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .kpi {
+    background: var(--card, rgba(255,255,255,0.04));
+    border: 1px solid var(--border, rgba(255,255,255,0.1));
+    border-radius: var(--radius, 10px); padding: 12px 14px;
+  }
+  .kpi-label { font-size: 11px; color: var(--muted-foreground, #9ca3af); margin-bottom: 3px; }
+  .kpi-val { font-size: 20px; font-weight: 700; font-family: var(--font-mono, ui-monospace, monospace); }
+  .kpi-sub { font-size: 10.8px; color: var(--muted-foreground, #9ca3af); margin-top: 3px; line-height: 1.35; }
+
+  .card {
+    background: var(--card, rgba(255,255,255,0.03));
+    border: 1px solid var(--border, rgba(255,255,255,0.1));
+    border-radius: var(--radius, 10px); padding: 16px;
+  }
+  .card-title {
+    font-size: 13px; font-weight: 700; margin-bottom: 10px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+  @media (max-width: 620px) { .two-col { grid-template-columns: 1fr; } }
+
+  /* Badges */
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 10.5px; font-weight: 600; padding: 2px 7px;
+    border-radius: 999px; white-space: nowrap;
+  }
+  .b-ok { background: color-mix(in srgb, var(--success, #22c55e) 18%, transparent); color: var(--success, #22c55e); }
+  .b-warn { background: var(--warning-surface, rgba(245,158,11,0.16)); color: var(--warning, #f59e0b); }
+  .b-bad { background: var(--destructive-surface, rgba(239,68,68,0.16)); color: var(--destructive, #ef4444); }
+  .b-info { background: var(--accent-surface, rgba(59,130,246,0.16)); color: var(--info, #60a5fa); }
+
+  /* Bars */
+  .bar-row { display: flex; flex-direction: column; gap: 3px; margin-bottom: 10px; }
+  .bar-row:last-child { margin-bottom: 0; }
+  .bar-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 11.5px; }
+  .bar-note { font-size: 10.5px; color: var(--muted-foreground, #9ca3af); }
+  .bar-track {
+    height: 7px; border-radius: 99px;
+    background: var(--secondary, rgba(128,128,128,0.16));
+    overflow: hidden; position: relative;
+  }
+  .bar-fill { height: 100%; border-radius: 99px; }
+  .bar-target {
+    position: absolute; top: 0; bottom: 0; width: 2px;
+    background: var(--foreground, #fff); opacity: 0.75;
+  }
+
+  /* Legend */
+  .legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; font-size: 11px; color: var(--muted-foreground, #9ca3af); margin-top: 6px; }
+  .leg-dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+
+  /* Filters & Table */
+  .filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .f-btn {
+    border: 1px solid var(--border, rgba(255,255,255,0.12));
+    background: transparent; color: var(--muted-foreground, #9ca3af);
+    padding: 4px 9px; border-radius: 999px; font-size: 11px; cursor: pointer;
+  }
+  .f-btn.active {
+    background: var(--accent-surface, rgba(59,130,246,0.18));
+    color: var(--foreground, #fff); border-color: var(--info, #60a5fa);
+  }
+  .tbl-wrap { width: 100%; overflow-x: auto; max-height: 600px; overflow-y: auto; border: 1px solid var(--border, rgba(255,255,255,0.08)); border-radius: var(--radius, 8px); }
+  table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  th, td { text-align: left; padding: 8px 9px; border-bottom: 1px solid var(--border, rgba(255,255,255,0.08)); vertical-align: top; }
+  th {
+    position: sticky; top: 0; z-index: 2;
+    background: var(--secondary, #1f2430); color: var(--muted-foreground, #9ca3af);
+    font-size: 11px; font-weight: 600;
+  }
+  tr:last-child td { border-bottom: none; }
+  .mono { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; white-space: nowrap; }
+
+  /* Mechanism cards */
+  .mech-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 600px) { .mech-grid { grid-template-columns: 1fr; } }
+  .mech-list { list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 11.8px; }
+  .mech-list li { padding-left: 12px; position: relative; }
+  .mech-list li::before {
+    content: "•"; position: absolute; left: 0; color: var(--chart-1, #60a5fa); font-weight: 700;
+  }
+
+  /* Flow diagram */
+  .flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+  @media (max-width: 600px) { .flow { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .flow-step {
+    background: var(--secondary, rgba(128,128,128,0.08));
+    border: 1px solid var(--border, rgba(255,255,255,0.1));
+    border-radius: var(--radius, 8px); padding: 10px;
+  }
+  .flow-num { font-size: 10px; font-weight: 700; color: var(--info, #60a5fa); text-transform: uppercase; }
+  .flow-head { font-size: 12px; font-weight: 700; margin: 2px 0 4px; }
+  .flow-desc { font-size: 11px; color: var(--muted-foreground, #9ca3af); line-height: 1.4; }
+
+  /* 3-col test matrix */
+  .tri-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 620px) { .tri-grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="tabs" role="tablist">
+    <button class="tab-btn active" data-tab="overview">① 全景雷达与核心差距</button>
+    <button class="tab-btn" data-tab="top21">② Top 21 手册矩阵</button>
+    <button class="tab-btn" data-tab="mechanisms">③ 防OOM · 双模 · 旋钮 · 显隐</button>
+    <button class="tab-btn" data-tab="testing">④ 测试盲区与三维压测</button>
+  </div>
+
+  <!-- TAB 1: OVERVIEW -->
+  <section id="tab-overview" class="panel active">
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-label">官方手册深度调研</div>
+        <div class="kpi-val" style="color:var(--chart-1,#60a5fa)">21 家</div>
+        <div class="kpi-sub">CLI 6 · IDE/桌面 7 · 开源/云端 8</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Nexus 独有护城河</div>
+        <div class="kpi-val" style="color:var(--success,#22c55e)">5 项</div>
+        <div class="kpi-sub">Rust 11MiB · RWI 53工具 · 2PC · Vault</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">对比 Top 21 短板</div>
+        <div class="kpi-val" style="color:var(--destructive,#ef4444)">11 项</div>
+        <div class="kpi-sub">防OOM · 控制面MCP · 市场 · LSP · 缓存</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">V4 三维验收指标</div>
+        <div class="kpi-val" style="color:var(--warning,#f59e0b)">24 组</div>
+        <div class="kpi-sub">功能 12 · 性能/OOM 6 · 真模型PK 6</div>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <!-- SVG Radar Chart (center 200, 132, r=72, generous horizontal margins for labels) -->
+      <div class="card">
+        <div class="card-title">
+          <span>六维能力雷达（V3 现状 vs Top 21 vs V4）</span>
+        </div>
+        <svg viewBox="0 0 400 264" width="100%" height="264" aria-label="6-axis radar chart">
+          <!-- Concentric hexagons r=72, 54, 36, 18 around (200,132) -->
+          <g fill="none" stroke="var(--border, rgba(128,128,128,0.25))" stroke-width="1">
+            <polygon points="200,60 262.4,96 262.4,168 200,204 137.6,168 137.6,96" />
+            <polygon points="200,78 246.8,105 246.8,159 200,186 153.2,159 153.2,105" />
+            <polygon points="200,96 231.2,114 231.2,150 200,168 168.8,150 168.8,114" />
+            <polygon points="200,114 215.6,123 215.6,141 200,150 184.4,141 184.4,123" />
+            <line x1="200" y1="132" x2="200" y2="60" />
+            <line x1="200" y1="132" x2="262.4" y2="96" />
+            <line x1="200" y1="132" x2="262.4" y2="168" />
+            <line x1="200" y1="132" x2="200" y2="204" />
+            <line x1="200" y1="132" x2="137.6" y2="168" />
+            <line x1="200" y1="132" x2="137.6" y2="96" />
+          </g>
+          <!-- Top 21 Envelope (92, 90, 88, 86, 92, 85) -->
+          <polygon
+            points="200,65.8 256.1,99.6 254.9,163.7 200,193.9 142.6,165.1 147.0,101.4"
+            fill="color-mix(in srgb, var(--chart-3, #a855f7) 14%, transparent)"
+            stroke="var(--chart-3, #a855f7)" stroke-width="1.5" stroke-dasharray="4 3"
+          />
+          <!-- Nexus V4 Target (96, 95, 94, 96, 94, 95) -->
+          <polygon
+            points="200,62.9 259.2,97.8 258.6,165.8 200,201.1 141.4,165.8 140.8,97.8"
+            fill="color-mix(in srgb, var(--success, #22c55e) 11%, transparent)"
+            stroke="var(--success, #22c55e)" stroke-width="1.6"
+          />
+          <!-- Nexus V3 Current (78, 52, 42, 74, 48, 55) -->
+          <polygon
+            points="200,75.8 232.4,113.3 226.2,147.1 200,185.3 170.1,149.3 165.7,112.2"
+            fill="color-mix(in srgb, var(--chart-1, #3b82f6) 28%, transparent)"
+            stroke="var(--chart-1, #3b82f6)" stroke-width="2.2"
+          />
+          <!-- Labels with zero clipping -->
+          <g fill="var(--foreground, #e5e7eb)" font-size="11.5" font-weight="600">
+            <text x="200" y="34" text-anchor="middle">内核与上下文</text>
+            <text x="200" y="49" text-anchor="middle" fill="var(--chart-1,#3b82f6)" font-size="10.5">V3: 78 / 100</text>
+
+            <text x="272" y="92" text-anchor="start">LSP · 沙箱 · 防OOM</text>
+            <text x="272" y="107" text-anchor="start" fill="var(--destructive,#ef4444)" font-size="10.5">V3: 52 / 100</text>
+
+            <text x="272" y="166" text-anchor="start">控制面MCP · 市场</text>
+            <text x="272" y="181" text-anchor="start" fill="var(--destructive,#ef4444)" font-size="10.5">V3: 42 / 100</text>
+
+            <text x="200" y="224" text-anchor="middle">多模态 · RWI · 富预览</text>
+            <text x="200" y="239" text-anchor="middle" fill="var(--chart-1,#3b82f6)" font-size="10.5">V3: 74 / 100</text>
+
+            <text x="128" y="166" text-anchor="end">模型旋钮 · 显隐UX</text>
+            <text x="128" y="181" text-anchor="end" fill="var(--destructive,#ef4444)" font-size="10.5">V3: 48 / 100</text>
+
+            <text x="128" y="92" text-anchor="end">性能压测 · 实战对照</text>
+            <text x="128" y="107" text-anchor="end" fill="var(--warning,#f59e0b)" font-size="10.5">V3: 55 / 100</text>
+          </g>
+        </svg>
+        <div class="legend">
+          <span><i class="leg-dot" style="background:var(--chart-1,#3b82f6)"></i>Nexus V3 现状</span>
+          <span><i class="leg-dot" style="background:var(--chart-3,#a855f7)"></i>Top 21 标杆线</span>
+          <span><i class="leg-dot" style="background:var(--success,#22c55e)"></i>Nexus V4 目标</span>
+        </div>
+        <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border,rgba(128,128,128,0.18))">
+          <span class="badge b-ok" style="margin-bottom:6px">Nexus 已具备的领先护城河</span>
+          <ul class="mech-list">
+            <li><strong>纯 Rust 极致轻快</strong>：CLI <code>3.29ms</code> 冷启、<code>nexusd</code> 常驻 <code>11.34 MiB</code>。</li>
+            <li><strong>原生 macOS RWI</strong>：53 实时工具 + L2 反自篡改 + <code>0.015ms</code> 急停。</li>
+            <li><strong>2PC 原子 CAS + Vault</strong>：8 文件冲突零脏盘回滚 + HMAC 审计链。</li>
+            <li><strong>V3 运行时闭环</strong>：中断不重调 LLM、Steer/Queue、<code>/btw</code>、7 桶上下文、MCP 2025 客户端均 30/30 全绿。</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Severity Gap Bars -->
+      <div class="card">
+        <div class="card-title">
+          <span>相对 Top 21 的核心差距排序</span>
+          <span class="badge b-bad">竖线 = 行业顶尖</span>
+        </div>
+        <div id="gap-bars"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>为什么感觉“应用性仍差口气”？最痛的 5 刀（逐项定位到源码）</span>
+      </div>
+      <div class="mech-grid">
+        <ul class="mech-list">
+          <li><strong>① 缺进程树防 OOM 熔断 & 双模 Observer</strong>：<code>nexus-pty-shim</code> 仅限 1 MiB 文本输出，无进程树 RSS 线性监控与 <code>killpg</code> 硬顶，失控命令仍有拖垮 32GB 宿主机风险。</li>
+          <li><strong>② 缺控制面 MCP Server & 公开市场搜索引擎</strong>：外部编排器（如 T3 Code）还不能原生调 Nexus；市场仍挂 3 条写死假桩且有 <code>package_id</code> 字段 Bug。</li>
+          <li><strong>③ 缺模型个性化旋钮 & 输出显隐细节</strong>：不能配 <code>service_tier</code> 速度 / <code>verbosity</code> 详略 / 思考预算；无 <code>Ctrl+O</code> 3 档折叠披露与自定义工具/MCP 图标。</li>
+        </ul>
+        <ul class="mech-list">
+          <li><strong>④ 几处内核真线未通</strong>：Prompt Caching 线缆全硬编码 <code>None</code>；LSP 无真实语言服务进程；缺 <code>apply_patch</code>、PDF 读取、调度台、<code>html_render</code> 与流式打标。</li>
+          <li><strong>⑤ 测试偏单测与脚本 Mock</strong>：缺少 <code>P1..P6</code> 高并发 / FD 泄露 / 模拟 OOM 熔断压测，以及 <code>H1..H6</code> 真 Magpie 模型 × RPA × GUI × <code>claude/codex/opencode</code> 同题对照。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: TOP 21 MATRIX -->
+  <section id="tab-top21" class="panel">
+    <div class="card">
+      <div class="card-title">
+        <span>Top 21 主流 AI Harness 官方手册全景对标</span>
+        <div class="filters">
+          <button class="f-btn active" data-filter="all">全部 (21)</button>
+          <button class="f-btn" data-filter="cli">CLI 终端 (6)</button>
+          <button class="f-btn" data-filter="ide">IDE & 桌面 (7)</button>
+          <button class="f-btn" data-filter="oss">开源 & 云端 (8)</button>
+          <button class="f-btn" data-filter="gap">仅看缺失/偏弱</button>
+        </div>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:16%">Harness</th>
+              <th style="width:31%">官方手册核心王牌（必学）</th>
+              <th style="width:19%">典型缺陷（必弃）</th>
+              <th style="width:11%">Nexus V3</th>
+              <th style="width:23%">Nexus V4 吸收落地</th>
+            </tr>
+          </thead>
+          <tbody id="top21-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: DEEP MECHANISMS -->
+  <section id="tab-mechanisms" class="panel">
+    <div class="card">
+      <div class="card-title">
+        <span>机制 1：防 32GB→160GB 整机 OOM 死机 —— 进程树看门狗 × 双模 Observer 架构</span>
+        <span class="badge b-bad">OS 硬保护 + AI 监督</span>
+      </div>
+      <div style="font-size:11.5px;color:var(--muted-foreground,#9ca3af);margin-bottom:4px">
+        借鉴 Antigravity <strong>Execute + Observer 双模解耦</strong> 与 OpenHands <strong>StuckDetector</strong>，叠加 <strong>250ms OS 级进程树看门狗</strong>（聚合 <code>pgid</code> 整棵子孙树 <code>phys_footprint</code> + Swap + FD + 子进程数），物理杜绝整机死机：
+      </div>
+      <div class="flow">
+        <div class="flow-step">
+          <div class="flow-num">Stage 0 · 隔离</div>
+          <div class="flow-head">独立 PGID + rlimit</div>
+          <div class="flow-desc"><code>setsid</code> 独立进程组 + <code>RLIMIT_NOFILE</code> + <code>RLIMIT_NPROC</code> 防 Fork 炸弹 + Seatbelt。</div>
+        </div>
+        <div class="flow-step">
+          <div class="flow-num">Stage 1 · 60%</div>
+          <div class="flow-head">ΔRSS/Δt 斜率预警</div>
+          <div class="flow-desc">250ms 采样整棵进程树；检测线性暴涨立即发事件唤醒轻量 Observer 模型评估。</div>
+        </div>
+        <div class="flow-step">
+          <div class="flow-num">Stage 2 · 80%</div>
+          <div class="flow-head">SIGSTOP 冻结接管</div>
+          <div class="flow-desc">先冻结进程树止住 Swap 雪崩，UI 弹出实时 RSS 曲线与 L1 人工放行/终止选择。</div>
+        </div>
+        <div class="flow-step">
+          <div class="flow-num">Stage 3 · 95%</div>
+          <div class="flow-head">SIGKILL(-pgid) 硬斩</div>
+          <div class="flow-desc">宿主机 40% RAM 硬顶（如 32GB 默认 10GB）秒清整棵树并回传 OOM 诊断给模型改方案。</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="mech-grid">
+      <div class="card">
+        <div class="card-title">
+          <span>机制 2：模型级动态能力与个性化旋钮</span>
+          <span class="badge b-info">ModelOptionSchema</span>
+        </div>
+        <ul class="mech-list">
+          <li><strong>推理强度</strong>：<code>reasoning_effort</code>（<code>none/minimal/low/medium/high/xhigh/max</code>）真实透传。</li>
+          <li><strong>输出速度档</strong>：如 ChatGPT 订阅同时支持 <code>reasoningEffort</code> + <code>serviceTier:"priority"</code>（1.5×），Claude 支持 <code>speed:"fast"</code>。</li>
+          <li><strong>输出详略度</strong>：<code>text.verbosity</code>（<code>low/medium/high</code>）控制回答精炼程度。</li>
+          <li><strong>思考预算与多模态标签</strong>：按所选模型动态显示 <code>thinking_budget_tokens</code>、<code>200k/1M</code> 与缓存支持。</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>机制 3：输出显隐渐进披露 & 工具自定义图标</span>
+          <span class="badge b-warn">UX 质感核心</span>
+        </div>
+        <ul class="mech-list">
+          <li><strong>三档输出显隐（对标 T3 Code / Claude <code>Ctrl+O</code>）</strong>：<strong>Compact</strong>（连续只读合并为 <code>已读 4 文件</code> 胶囊）、<strong>Balanced</strong>（关键 Diff 预览）、<strong>Verbose</strong>（全量思考链 + 原始 JSON + Hook 回执）。</li>
+          <li><strong>思考过程独立开关</strong>：隐藏 / 仅耗时摘要 / 可折叠流 / 全展开。</li>
+          <li><strong>工具与 MCP 自定义图标</strong>：内置工具语义分色图标 + 支持用户为外部 MCP、Skill、Agent、Project 自定义 Lucide / Emoji / SVG 图标。</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>机制 4：控制面 MCP Server + 公开市场搜索</span>
+          <span class="badge b-info">面向 T3 Code 聚合</span>
+        </div>
+        <ul class="mech-list">
+          <li><strong><code>nexus mcp-server</code> + 流式 <code>nexus acp</code></strong>：配置/主题/语言/权限、Skills/MCP、Projects/Sections、带 Model+Options+Skills+Worktree 的 Session 全编排。</li>
+          <li><strong>公开市场搜索引擎</strong>：聚合官方 MCP Registry（<code>registry.modelcontextprotocol.io/v0.1/servers</code>）+ Smithery + GitHub/<code>skills.sh</code> + 供应链静态审计 + 真安装/更新/卸载。</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>机制 5：富汇报预览 · 调度台 · 提示词 X-Ray</span>
+          <span class="badge b-ok">应用性闭环</span>
+        </div>
+        <ul class="mech-list">
+          <li><strong><code>html_preview</code> / <code>html_render</code></strong>：长任务后无头自检并在对话流内渲染交互式 HTML 报告 + RPA 截图画廊 + 文件/Split Diff 预览。</li>
+          <li><strong>调度台 & 流式打标 & Prompt X-Ray</strong>：Cron/一次性/文件触发；流式生成中途直接加权打标；白盒查看每层注入提示词原文。</li>
+          <li><strong>4 层记忆蒸馏 + <code>nms</code> 直连</strong>：自动提炼记忆 + 管理 UI + 跨 Harness 同步。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: TESTING GAPS & 3D MATRIX -->
+  <section id="tab-testing" class="panel">
+    <div class="card">
+      <div class="card-title">
+        <span>现有测试盲区 vs V4 三维全景测试体系</span>
+        <span class="badge b-bad">告别单测/Mock 自嗨</span>
+      </div>
+      <div class="bar-row">
+        <div class="bar-head"><span>V3 现有功能单测与脚本集成覆盖（227 用例 + GT 探针）</span><span class="mono" style="color:var(--chart-1,#3b82f6)">78%</span></div>
+        <div class="bar-track"><div class="bar-fill" style="width:78%;background:var(--chart-1,#3b82f6)"></div></div>
+        <div class="bar-note">功能接线扎实，但主要基于 ScriptedProvider 与低负载确定性探针</div>
+      </div>
+      <div class="bar-row">
+        <div class="bar-head"><span>高并发 / FD 句柄泄露 / 进程树防 OOM 压测现状</span><span class="mono" style="color:var(--destructive,#ef4444)">0% → V4 补齐 P1..P6</span></div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width:3%;background:var(--destructive,#ef4444)"></div>
+          <div class="bar-target" style="left:98%"></div>
+        </div>
+        <div class="bar-note">缺失千级并发锁争用、FD 泄露检测、Fork 炸弹与线性内存暴涨 OOM 实测</div>
+      </div>
+      <div class="bar-row">
+        <div class="bar-head"><span>实机真模型 × RPA × GUI × 竞品同题对照现状</span><span class="mono" style="color:var(--warning,#f59e0b)">15% → V4 补齐 H1..H6</span></div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width:15%;background:var(--warning,#f59e0b)"></div>
+          <div class="bar-target" style="left:98%"></div>
+        </div>
+        <div class="bar-note">现有双端 E2E 命中离线兜底；缺真 Magpie 模型 × RWI × claude/codex/opencode 实战 PK</div>
+      </div>
+    </div>
+
+    <div class="tri-grid">
+      <div class="card">
+        <div class="card-title">
+          <span>① 功能深度红灯</span>
+          <span class="badge b-info">T13..T24</span>
+        </div>
+        <ul class="mech-list">
+          <li><code>T13</code> 控制面 MCP + 流式 ACP</li>
+          <li><code>T14</code> 公开市场搜索 + 审计真安装</li>
+          <li><code>T15</code> Scheduled Tasks 调度台</li>
+          <li><code>T16</code> 流式中途打标 + Prompt X-Ray</li>
+          <li><code>T17</code> <code>html_render</code> + 截图画廊 + 预览</li>
+          <li><code>T18</code> 模型动态选项 (速度/推理/详略)</li>
+          <li><code>T19</code> 3 档输出披露 + 自定义图标</li>
+          <li><code>T20</code> 双模 Observer + 5 类 StuckDetector</li>
+          <li><code>T21</code> Prompt Caching 真线缆断点</li>
+          <li><code>T22</code> 真 LSP + <code>apply_patch</code> + PDF</li>
+          <li><code>T23</code> Worktree + PR + 逐块 Diff 落盘</li>
+          <li><code>T24</code> 4 层记忆蒸馏 + <code>nms</code> + Ollama/MLX</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>② 性能·并发·防 OOM</span>
+          <span class="badge b-bad">P1..P6 硬压测</span>
+        </div>
+        <ul class="mech-list">
+          <li><strong><code>P1</code> 线性吃内存防 OOM</strong>：子进程 50MB/100ms 暴涨，验证 250ms 预警 + <code>SIGKILL -pgid</code> 零死机。</li>
+          <li><strong><code>P2</code> 千级并发锁争用</strong>：1,000 并发只读 + 100 并发写锁，0 死锁 / 0 Panic / 0 脏盘。</li>
+          <li><strong><code>P3</code> FD 句柄零泄露</strong>：500 轮工具 + 50 次 MCP/PTY 重启后 FD 回落基线 ±2。</li>
+          <li><strong><code>P4</code> Fork 炸弹清零</strong>：递归子进程与 <code>nohup</code> 脱离进程 100% 回收。</li>
+          <li><strong><code>P5</code> 1,000 轮 RSS 浸泡</strong>：50,000 流帧长跑 Daemon 内存平稳无泄露。</li>
+          <li><strong><code>P6</code> 8 端并发背压</strong>：4 级车道优先级无饥饿、WAL 延迟稳定。</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>③ 实机真模型对照</span>
+          <span class="badge b-ok">H1..H6 PK</span>
+        </div>
+        <ul class="mech-list">
+          <li><strong><code>H1</code> 多文件工程 PK</strong>：Nexus vs 本机 <code>claude</code>/<code>codex</code>/<code>opencode</code> 同题同仓胜率与成本。</li>
+          <li><strong><code>H2</code> 真模型 + RPA 实机</strong>：真模型驱动 RWI 完成 macOS App 全流程 + 视觉校验 + 急停。</li>
+          <li><strong><code>H3</code> 真模型 + Skill/MCP</strong>：运行态搜装、Hook 拦截、热刷 <code>list_changed</code>。</li>
+          <li><strong><code>H4</code> 30 轮长上下文压测</strong>：自动压缩后检验红线约束与 4 层记忆召回率。</li>
+          <li><strong><code>H5</code> 真 GUI 全旅程</strong>：端到端点击、HTML 汇报、双端同步 0 报错。</li>
+          <li><strong><code>H6</code> 编排器控制面压测</strong>：模拟 T3 Code 全链路驱动 <code>nexus mcp-server</code>。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+const GAP_DATA = [
+  { name: "进程树防 OOM 看门狗 & 双模 Observer", cur: 12, top: 88, sev: "bad", note: "仅 1 MiB 输出截断，无 RSS 线性预警与 killpg 熔断" },
+  { name: "公开 Skill/MCP 搜索引擎与真安装", cur: 20, top: 92, sev: "bad", note: "现仅 3 条内存假桩 + package_id 字段 Bug" },
+  { name: "控制面 MCP Server & 流式 ACP", cur: 22, top: 90, sev: "bad", note: "ACP 标 streaming:false，无 mcp-server 对外编排" },
+  { name: "Prompt Caching 线缆断点 & 真 LSP", cur: 25, top: 94, sev: "bad", note: "cache_control 全 None，无真实语言服务进程" },
+  { name: "模型个性化旋钮（速度/详略/思考预算）", cur: 30, top: 92, sev: "bad", note: "缺 service_tier / verbosity / 思考预算透传" },
+  { name: "输出显隐披露 (Ctrl+O) & 自定义图标", cur: 32, top: 90, sev: "warn", note: "缺 3 档只读折叠胶囊与 MCP/工具自定义图标" },
+  { name: "Scheduled Tasks 调度台 & html_render", cur: 35, top: 94, sev: "warn", note: "缺 Cron 调度台与流内 HTML 汇报/截图画廊" },
+  { name: "性能并发 / FD 泄露 / 真模型竞品对照", cur: 40, top: 88, sev: "warn", note: "缺 P1..P6 硬压测与 H1..H6 真模型跨竞品 PK" },
+  { name: "会话 Worktree / apply_patch / 4层记忆UI", cur: 48, top: 92, sev: "warn", note: "逐块 Diff 未落盘，缺自动蒸馏与 nms 联动" },
+  { name: "Rust 轻量化 + RWI 53工具 + 2PC + Vault", cur: 95, top: 72, sev: "ok", note: "Nexus 显著领先 Top 21 行业均值（独有护城河）" }
+];
+
+const gapEl = document.getElementById("gap-bars");
+GAP_DATA.forEach(d => {
+  const col = d.sev === "bad" ? "var(--destructive,#ef4444)"
+    : d.sev === "warn" ? "var(--warning,#f59e0b)"
+    : "var(--success,#22c55e)";
+  gapEl.innerHTML += `
+    <div class="bar-row">
+      <div class="bar-head">
+        <span><strong>${d.name}</strong></span>
+        <span class="mono" style="color:${col}">${d.cur}/100</span>
+      </div>
+      <div class="bar-track">
+        <div class="bar-fill" style="width:${d.cur}%;background:${col}"></div>
+        <div class="bar-target" style="left:${d.top}%" title="Top 21 标杆 ${d.top}"></div>
+      </div>
+      <div class="bar-note">${d.note}</div>
+    </div>`;
+});
+
+const TOP21 = [
+  ["Claude Code", "cli", "Ctrl+O 渐进披露、Prompt Caching 断点、Fast Mode、/loop、细粒度沙箱、Skills over MCP", "闭源单厂商；Node 内存偶发膨胀；无桌面端", "warn", "真缓存断点 + 3档显隐 + 调度台"],
+  ["OpenAI Codex", "cli", "Responses API 全旋钮 (effort+priority+verbosity)、apply_patch、Worktree 线程、OS 沙箱", "失控命令无进程树 RSS 监控（曾致 32G Mac OOM 死机）", "bad", "动态模型选项 + apply_patch + 防 OOM 熔断"],
+  ["OpenCode", "cli", "MIT 开源多模型、共享后台守护、真 LSP 诊断、透明成本、models.dev 动态目录", "无原生 RWI 桌面操控与 2PC 原子回滚", "warn", "真 LSP 语言服务池 + 动态模型目录"],
+  ["Gemini CLI", "cli", "1M 超长上下文优化、Checkpointing、轻量工具链、Google Search Grounding", "无桌面工作台与企业策略审计链", "ok", "扩展 Document/PDF/音视频多模态 part"],
+  ["Aider", "cli", "Tree-sitter Repo Map 压缩全仓、极简 Git 自动提交与 /undo、--verbose 控制", "无 MCP 生态、无多代理编排与 GUI", "bad", "Tree-sitter Repo Map + 完整 Git 工具"],
+  ["Pi / omp", "cli", "极致原语低通胀、主屏内联无边框 TUI、RPC/SDK、omp LSP+动态路由", "默认偏 YOLO 权限，缺 Vault 与沙箱", "ok", "已吸收内联 TUI，补齐流式 RPC/SDK"],
+  ["Antigravity", "ide", "Execute+Observer 双模监督、Plan/Fast 模式、Artifacts 行内审阅、Browser Agent、调度台、双层权限、Python SDK", "Electron 偏重；闭源生态", "bad", "双模 Observer + 调度台 + 内置浏览器 + 项目级权限覆盖"],
+  ["T3 Code", "ide", "多 Harness 编排中枢、模型选项 Schema、html_preview/render 富汇报、PR Guide/Watch、跨机互联、隐私卡", "偏上层编排壳，依赖底层 Harness 内核", "bad", "控制面 MCP/流式 ACP 对接 + html_preview/render"],
+  ["Cursor", "ide", "Composer 并行编辑、逐块 Accept/Reject、Shadow Workspace、Cloud Agents、Bugbot、丰富 @ 上下文", "绑定 VS Code Fork；扩展宿主偶发内存泄漏", "bad", "逐块 Diff 真落盘 + @folder/@symbol/@git/@mcp"],
+  ["Windsurf", "ide", "Cascade 预测流、自动 Memories、可复用 Workflows、Turbo Mode、Preview 选 DOM", "绑定 IDE 壳，自动记忆黑盒难审计", "warn", "4层记忆自动蒸馏 + 可视化管理 UI + Workflows"],
+  ["AWS Kiro", "ide", "Spec-Driven (requirements/design/tasks)、文件事件 Hooks、Steering、Enterprise Profiles", "重流程，轻量任务偏重", "warn", "可选 Spec 三件套 + FSEvents Hook + Profiles"],
+  ["Trae SOLO", "ide", "SOLO 自主模式、可视化规划地图、多角色并发子代理、跨端接力", "权限粒度较硬，扩展性一般", "warn", "自定义 .nexus/agents/*.md + 跨端续接"],
+  ["Zed Agent", "ide", "纯 Rust 极速、开放流式 ACP 协议、Profiles、Context Server、Token 燃烧表", "缺桌面 RPA、调度台与公共市场安装", "warn", "升级 nexus acp 为 100% 流式标准服务器"],
+  ["Cline", "oss", "Plan/Act 双模型分离、细粒度自动批准矩阵、Shadow Git 任意步对比恢复、Browser Use、Memory Bank", "受限于 IDE 插件宿主，缺并发调度", "warn", "Plan/Act 独立选模 + 任意步双回滚对比器"],
+  ["Roo Code", "oss", "Boomerang Tasks 回旋镖上下文隔离、Custom Modes（独立工具/正则/图标）、语义索引", "配置复杂，上手成本高", "warn", "Custom Modes + 自定义工具/MCP 图标体系"],
+  ["Sourcegraph Amp", "oss", "Oracle 强推理顾问模型、Smart/Rush 档位、Toolbox 脚本、精炼输出", "闭源 SaaS，无本地离线模式", "warn", "consult_oracle 按需顾问原语 + 智能/极速双档"],
+  ["Block Goose", "oss", "Rust + 100% MCP 原生、Lead/Worker 自动切模降本、YAML Recipes/Subrecipes", "缺桌面级 Diff/预览与原生 RWI", "warn", "声明式 Recipes + Lead/Worker 降本路由"],
+  ["Warp / Oz", "oss", "Blocks 结构化命令块、Warp Drive 共享流程/笔记、Active AI 纠错", "闭源账号绑定，非通用 Harness", "warn", "Desktop 多标签块化 PTY 终端（告别写死 channel 1）"],
+  ["OpenHands / Devin", "oss", "5 类 StuckDetector 死循环检测、SecurityAnalyzer 动作风控、沙箱回放、全异步托管", "重容器/云端冷启慢、内存占用大", "bad", "5 类 StuckDetector + 动作风控 + 保持 11MiB 轻内核"],
+  ["GitHub Copilot Agent", "oss", "Mission Control、Issue→CI修复→PR 全异步闭环、Spaces 知识空间", "强绑定 GitHub 云端", "bad", "实装 GitHubRestPrClient + PR 创建/CI Watch"],
+  ["Continue.dev", "oss", "Hub 乐高式可组合配置块、丰富 @ Context Providers、Headless CI", "长链路多步自主能力偏弱", "warn", "可分享 Profile Bundle + 完整 @ 上下文提供器"]
+];
+
+const tbody = document.getElementById("top21-body");
+function renderTable(filter) {
+  tbody.innerHTML = "";
+  TOP21.forEach(([name, cat, pro, con, status, plan], idx) => {
+    if (filter === "cli" && cat !== "cli") return;
+    if (filter === "ide" && cat !== "ide") return;
+    if (filter === "oss" && cat !== "oss") return;
+    if (filter === "gap" && status === "ok") return;
+    const badge = status === "ok"
+      ? '<span class="badge b-ok">✅ 已达标</span>'
+      : status === "warn"
+      ? '<span class="badge b-warn">🟡 偏弱</span>'
+      : '<span class="badge b-bad">🔴 缺失</span>';
+    tbody.innerHTML += `<tr>
+      <td><strong>${idx+1}. ${name}</strong></td>
+      <td>${pro}</td>
+      <td style="color:var(--muted-foreground,#9ca3af)">${con}</td>
+      <td>${badge}</td>
+      <td>${plan}</td>
+    </tr>`;
+  });
+}
+renderTable("all");
+
+document.querySelectorAll(".f-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".f-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    renderTable(btn.dataset.filter);
+  });
+});
+
+document.querySelectorAll(".tab-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+    document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+  });
+});
+</script>
+</body>
+</html>
