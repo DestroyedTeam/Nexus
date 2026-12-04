@@ -43,6 +43,88 @@ pub trait ToolSearchBridge: Send + Sync {
     ) -> Result<Vec<NativeToolSpec>, ToolError>;
 }
 
+/// Returns the 6 V2 ecosystem tool specifications (hybrid RAG, native web search/fetch,
+/// ask-user, and persistent artifacts) in deterministic canonical order.
+pub fn ecosystem_tool_specs() -> Vec<NativeToolSpec> {
+    vec![
+        NativeToolSpec {
+            name: "rag_index".to_string(),
+            description: "Index a workspace document into the hybrid RAG knowledge base (incremental, content-hash skip).".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": { "type": "string" }
+                }
+            }),
+        },
+        NativeToolSpec {
+            name: "rag_query".to_string(),
+            description: "Query the hybrid RAG knowledge base (BM25 + dense RRF fusion, optional rerank).".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 }
+                }
+            }),
+        },
+        NativeToolSpec {
+            name: "web_search".to_string(),
+            description: "Search the web via a configured provider (brave/tavily/searxng/duckduckgo).".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 20, "default": 10 },
+                    "provider": { "type": "string", "enum": ["brave", "tavily", "searxng", "duckduckgo"] }
+                }
+            }),
+        },
+        NativeToolSpec {
+            name: "web_fetch".to_string(),
+            description: "Fetch a URL and extract readable Markdown (script/style/nav/footer stripped, 32 KiB default cap).".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": { "type": "string" },
+                    "max_bytes": { "type": "integer", "minimum": 1, "default": 32768 }
+                }
+            }),
+        },
+        NativeToolSpec {
+            name: "ask_user_question".to_string(),
+            description: "Ask the user a single clarifying question with optional mutually-exclusive choices.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["question"],
+                "properties": {
+                    "question": { "type": "string" },
+                    "options": { "type": "array", "items": { "type": "string" }, "maxItems": 4 }
+                }
+            }),
+        },
+        NativeToolSpec {
+            name: "create_artifact".to_string(),
+            description: "Publish a persistent session artifact of any canonical kind (markdown/html/mermaid/code/image/diff).".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["kind", "title", "content"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["markdown", "html", "mermaid", "code", "image", "diff"] },
+                    "title": { "type": "string" },
+                    "content": { "type": "string" },
+                    "language": { "type": "string" },
+                    "allowed_external_domains": { "type": "array", "items": { "type": "string" } }
+                }
+            }),
+        },
+    ]
+}
+
 /// Returns the 5 pinned core native tool specifications in deterministic canonical order
 /// so Prompt Cache prefixes never shift.
 pub fn core_native_primitive_specs() -> Vec<NativeToolSpec> {

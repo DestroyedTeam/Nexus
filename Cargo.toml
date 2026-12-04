@@ -14,6 +14,7 @@ members = [
     "crates/nexus-providers",
     "crates/nexus-tools",
     "crates/nexus-mcp",
+    "crates/nexus-rag",
     "crates/nexus-cli",
 ]
 
@@ -47,3 +48,4 @@ nexus-pty-shim = { path = "crates/nexus-pty-shim" }
 nexus-providers = { path = "crates/nexus-providers" }
 nexus-tools = { path = "crates/nexus-tools" }
 nexus-mcp = { path = "crates/nexus-mcp" }
+nexus-rag = { path = "crates/nexus-rag" }

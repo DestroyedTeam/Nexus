@@ -1,10 +1,12 @@
-//! `nexus-artifacts`: Markdown & self-contained HTML card publishing (with external script/network
-//! exfiltration guard) and controlled preview tab management.
+//! `nexus-artifacts`: first-class persistent session artifacts across all six canonical
+//! `nexus_types::ArtifactKind` variants (Markdown / Html / Mermaid / Code / Image / Diff), with a
+//! self-contained HTML card security guard (external script/network exfiltration blocked) and
+//! controlled preview tab management.
 
 use crate::error::{McpError, now_epoch_ms};
 use crate::router::{InProcessMcpServer, McpCallContext, McpToolDescriptor};
 use async_trait::async_trait;
-use nexus_types::SessionId;
+use nexus_types::{ArtifactId, SessionId};
 use parking_lot::RwLock;
 use regex::Regex;
 use schemars::JsonSchema;
@@ -12,26 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
-use ulid::Ulid;
 use url::{Host, Url};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ArtifactKind {
-    Markdown,
-    HtmlCard,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ArtifactRecord {
-    pub artifact_id: String,
-    pub session_id: SessionId,
-    pub kind: ArtifactKind,
-    pub title: String,
-    pub content: String,
-    pub content_blake3: String,
-    pub created_at_ms: i64,
-}
+pub use nexus_types::{ArtifactKind, ArtifactRecord};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ControlledPreviewTab {
@@ -41,9 +26,14 @@ pub struct ControlledPreviewTab {
     pub open: bool,
 }
 
-pub trait ArtifactsMcpBackend: Send + Sync {
-    fn save_artifact(&self, record: ArtifactRecord) -> Result<(), McpError>;
-    fn list_artifacts(&self, session_id: &SessionId) -> Result<Vec<ArtifactRecord>, McpError>;
+/// Persistent artifact storage abstraction (SQLite-backed in `nexusd`, in-memory for tests).
+pub trait ArtifactStore: Send + Sync {
+    fn save(&self, record: &ArtifactRecord) -> Result<(), McpError>;
+    fn list(&self, session_id: &SessionId) -> Result<Vec<ArtifactRecord>, McpError>;
+}
+
+/// Full artifact backend: persistent `ArtifactStore` + controlled preview-tab lifecycle.
+pub trait ArtifactsMcpBackend: ArtifactStore + Send + Sync {
     fn open_preview(&self, tab: ControlledPreviewTab) -> Result<ControlledPreviewTab, McpError>;
     fn close_preview(&self, tab_id: &str) -> Result<bool, McpError>;
 }
@@ -60,13 +50,13 @@ impl InMemoryArtifactsBackend {
     }
 }
 
-impl ArtifactsMcpBackend for InMemoryArtifactsBackend {
-    fn save_artifact(&self, record: ArtifactRecord) -> Result<(), McpError> {
-        self.artifacts.write().push(record);
+impl ArtifactStore for InMemoryArtifactsBackend {
+    fn save(&self, record: &ArtifactRecord) -> Result<(), McpError> {
+        self.artifacts.write().push(record.clone());
         Ok(())
     }
 
-    fn list_artifacts(&self, session_id: &SessionId) -> Result<Vec<ArtifactRecord>, McpError> {
+    fn list(&self, session_id: &SessionId) -> Result<Vec<ArtifactRecord>, McpError> {
         Ok(self
             .artifacts
             .read()
@@ -75,7 +65,9 @@ impl ArtifactsMcpBackend for InMemoryArtifactsBackend {
             .cloned()
             .collect())
     }
+}
 
+impl ArtifactsMcpBackend for InMemoryArtifactsBackend {
     fn open_preview(&self, tab: ControlledPreviewTab) -> Result<ControlledPreviewTab, McpError> {
         self.tabs.write().insert(tab.tab_id.clone(), tab.clone());
         Ok(tab)
@@ -255,6 +247,26 @@ impl NexusArtifactsServer {
     }
 }
 
+fn new_record(
+    session_id: SessionId,
+    kind: ArtifactKind,
+    title: String,
+    language: Option<String>,
+    content: String,
+) -> ArtifactRecord {
+    let now = now_epoch_ms();
+    ArtifactRecord {
+        artifact_id: ArtifactId::new(),
+        session_id,
+        title,
+        kind,
+        language,
+        content,
+        created_at_ms: now,
+        updated_at_ms: now,
+    }
+}
+
 #[async_trait]
 impl InProcessMcpServer for NexusArtifactsServer {
     fn server_id(&self) -> &str {
@@ -262,11 +274,28 @@ impl InProcessMcpServer for NexusArtifactsServer {
     }
 
     fn domain_summary(&self) -> &str {
-        "Markdown reports, CSP-validated self-contained HTML cards, and loopback-controlled preview tabs."
+        "Persistent session artifacts (Markdown/Html/Mermaid/Code/Image/Diff), CSP-validated self-contained HTML cards, and loopback-controlled preview tabs."
     }
 
     fn tools(&self) -> Vec<McpToolDescriptor> {
         vec![
+            McpToolDescriptor::new(
+                "nexus-artifacts",
+                "create_artifact",
+                "Publish a persistent session artifact of any canonical kind (markdown/html/mermaid/code/image/diff).",
+                json!({
+                    "type": "object",
+                    "required": ["kind", "title", "content"],
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["markdown", "html", "mermaid", "code", "image", "diff"] },
+                        "title": { "type": "string" },
+                        "content": { "type": "string" },
+                        "language": { "type": "string" },
+                        "allowed_external_domains": { "type": "array", "items": { "type": "string" } }
+                    }
+                }),
+                false,
+            ),
             McpToolDescriptor::new(
                 "nexus-artifacts",
                 "artifact_publish_markdown",
@@ -299,7 +328,7 @@ impl InProcessMcpServer for NexusArtifactsServer {
             McpToolDescriptor::new(
                 "nexus-artifacts",
                 "artifact_list",
-                "List published Markdown and HTML card artifacts in the current session.",
+                "List published artifacts in the current session.",
                 json!({ "type": "object", "properties": {} }),
                 true,
             ),
@@ -335,6 +364,41 @@ impl InProcessMcpServer for NexusArtifactsServer {
         args: Value,
     ) -> Result<Value, McpError> {
         match tool_name {
+            "create_artifact" => {
+                #[derive(Deserialize)]
+                struct Args {
+                    kind: String,
+                    title: String,
+                    content: String,
+                    #[serde(default)]
+                    language: Option<String>,
+                    #[serde(default)]
+                    allowed_external_domains: Vec<String>,
+                }
+                let p: Args = serde_json::from_value(args).map_err(|e| McpError::InvalidArguments {
+                    tool_name: tool_name.to_string(),
+                    message: e.to_string(),
+                })?;
+                let kind = parse_artifact_kind(&p.kind).ok_or_else(|| McpError::InvalidArguments {
+                    tool_name: tool_name.to_string(),
+                    message: format!(
+                        "unknown artifact kind '{}' (markdown|html|mermaid|code|image|diff)",
+                        p.kind
+                    ),
+                })?;
+                if kind == ArtifactKind::Html {
+                    validate_self_contained_html_card(&p.content, &p.allowed_external_domains)?;
+                }
+                let record = new_record(
+                    ctx.session_id.clone(),
+                    kind,
+                    p.title,
+                    p.language,
+                    p.content,
+                );
+                self.backend.save(&record)?;
+                Ok(serde_json::to_value(record)?)
+            }
             "artifact_publish_markdown" => {
                 #[derive(Deserialize)]
                 struct Args {
@@ -345,16 +409,14 @@ impl InProcessMcpServer for NexusArtifactsServer {
                     tool_name: tool_name.to_string(),
                     message: e.to_string(),
                 })?;
-                let record = ArtifactRecord {
-                    artifact_id: format!("art_{}", Ulid::new()),
-                    session_id: ctx.session_id.clone(),
-                    kind: ArtifactKind::Markdown,
-                    title: p.title,
-                    content_blake3: blake3::hash(p.markdown.as_bytes()).to_hex().to_string(),
-                    content: p.markdown,
-                    created_at_ms: now_epoch_ms(),
-                };
-                self.backend.save_artifact(record.clone())?;
+                let record = new_record(
+                    ctx.session_id.clone(),
+                    ArtifactKind::Markdown,
+                    p.title,
+                    None,
+                    p.markdown,
+                );
+                self.backend.save(&record)?;
                 Ok(serde_json::to_value(record)?)
             }
             "artifact_publish_html_card" => {
@@ -370,20 +432,18 @@ impl InProcessMcpServer for NexusArtifactsServer {
                     message: e.to_string(),
                 })?;
                 validate_self_contained_html_card(&p.html, &p.allowed_external_domains)?;
-                let record = ArtifactRecord {
-                    artifact_id: format!("art_{}", Ulid::new()),
-                    session_id: ctx.session_id.clone(),
-                    kind: ArtifactKind::HtmlCard,
-                    title: p.title,
-                    content_blake3: blake3::hash(p.html.as_bytes()).to_hex().to_string(),
-                    content: p.html,
-                    created_at_ms: now_epoch_ms(),
-                };
-                self.backend.save_artifact(record.clone())?;
+                let record = new_record(
+                    ctx.session_id.clone(),
+                    ArtifactKind::Html,
+                    p.title,
+                    None,
+                    p.html,
+                );
+                self.backend.save(&record)?;
                 Ok(serde_json::to_value(record)?)
             }
             "artifact_list" => {
-                let items = self.backend.list_artifacts(&ctx.session_id)?;
+                let items = self.backend.list(&ctx.session_id)?;
                 Ok(json!({ "artifacts": items }))
             }
             "preview_open_controlled" => {
@@ -397,7 +457,7 @@ impl InProcessMcpServer for NexusArtifactsServer {
                 })?;
                 validate_controlled_preview_url(&p.target_url)?;
                 let tab = ControlledPreviewTab {
-                    tab_id: format!("tab_{}", Ulid::new()),
+                    tab_id: format!("tab_{}", ulid::Ulid::new()),
                     session_id: ctx.session_id.clone(),
                     target_url: p.target_url,
                     open: true,
@@ -421,6 +481,18 @@ impl InProcessMcpServer for NexusArtifactsServer {
                 tool_name: tool_name.to_string(),
             }),
         }
+    }
+}
+
+fn parse_artifact_kind(s: &str) -> Option<ArtifactKind> {
+    match s {
+        "markdown" => Some(ArtifactKind::Markdown),
+        "html" => Some(ArtifactKind::Html),
+        "mermaid" => Some(ArtifactKind::Mermaid),
+        "code" => Some(ArtifactKind::Code),
+        "image" => Some(ArtifactKind::Image),
+        "diff" => Some(ArtifactKind::Diff),
+        _ => None,
     }
 }
 

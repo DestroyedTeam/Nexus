@@ -28,7 +28,7 @@ async fn config_l0_cas_rollback_l1_origin_gate_l2_hard_intercept_and_secret_reda
     let router = InProcessMcpRouter::with_backends(
         BuiltinBackends::default().with_secret_vault(vault.clone()),
     );
-    assert_eq!(router.server_count(), 8);
+    assert_eq!(router.server_count(), 10);
 
     let session_id = SessionId::new();
     let agent_ctx = McpCallContext::new(session_id.clone(), CallerOrigin::AgentSubprocess);
@@ -1243,7 +1243,7 @@ async fn router_qualified_dispatch_git_pr_artifacts_mailbox_and_marketplace_life
         )
         .await
         .unwrap();
-    assert_eq!(card["kind"], "html_card");
+    assert_eq!(card["kind"], "html");
 
     let tab = router
         .call_qualified(
@@ -2094,4 +2094,141 @@ async fn nexus_computer_use_rwi_default_routing_leases_and_l2_anti_self_tamper_g
         .await
         .unwrap();
     assert_eq!(stopped["released_leases"], 1);
+}
+
+#[tokio::test]
+async fn web_ssrf_offline_lock_rag_roundtrip_and_ecosystem_scanner() {
+    // 1. Strict SSRF guard: reject file://, gopher://, loopback, RFC1918, link-local, metadata,
+    //    CGNAT, unspecified, and localhost — all before any DNS resolution.
+    for bad in [
+        "file:///etc/passwd",
+        "gopher://example.com/_",
+        "http://127.0.0.1:8080/x",
+        "http://[::1]/x",
+        "http://10.0.0.1/x",
+        "http://192.168.1.1/x",
+        "http://172.16.0.1/x",
+        "http://169.254.169.254/latest/meta-data",
+        "http://100.64.0.1/x",
+        "http://0.0.0.0/x",
+        "http://[fe80::1]/x",
+        "http://localhost:8080/x",
+        "http://user:secret@example.com/x",
+    ] {
+        let err = validate_fetch_url(bad, false).unwrap_err();
+        assert!(
+            matches!(err, McpError::InvalidArguments { .. }),
+            "expected SSRF reject for {bad}"
+        );
+    }
+    // Loopback is only permitted under the explicit test-only opt-in.
+    validate_fetch_url("http://127.0.0.1:8080/x", true).expect("loopback opt-in should pass");
+
+    // 2. HTML -> Markdown extractor strips script/nav and converts heading + link.
+    let md = html_to_markdown(
+        "<html><body><script>alert(1)</script><nav>menu</nav><h1>Title</h1>\
+         <p>Hello <a href=\"https://example.com\">world</a></p></body></html>",
+    );
+    assert!(!md.contains("alert"));
+    assert!(!md.contains("menu"));
+    assert!(md.contains("# Title"));
+    assert!(md.contains("[world](https://example.com)"));
+
+    // 3. offline_local_only L2 lock blocks web_search/web_fetch before any network egress.
+    let web = HttpWebBackend::new();
+    web.set_offline_local_only(true);
+    let router = InProcessMcpRouter::with_backends(
+        BuiltinBackends::default().with_web(Arc::new(web)),
+    );
+    let ctx = McpCallContext::new(SessionId::new(), CallerOrigin::AgentSubprocess);
+    let search_err = router
+        .call_tool(&ctx, "nexus-web", "web_search", json!({ "query": "rust" }))
+        .await
+        .unwrap_err();
+    assert_eq!(search_err.code(), ERR_OFFLINE_LOCKED);
+    let fetch_err = router
+        .call_tool(
+            &ctx,
+            "nexus-web",
+            "web_fetch",
+            json!({ "url": "https://example.com" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(fetch_err.code(), ERR_OFFLINE_LOCKED);
+
+    // With the lock off, an SSRF-forbidden scheme is refused before any network I/O.
+    let router2 = InProcessMcpRouter::with_backends(
+        BuiltinBackends::default().with_web(Arc::new(HttpWebBackend::new())),
+    );
+    let ssrf_err = router2
+        .call_tool(
+            &ctx,
+            "nexus-web",
+            "web_fetch",
+            json!({ "url": "file:///etc/passwd" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(ssrf_err.code(), "ERR_INVALID_ARGUMENTS");
+
+    // 4. In-memory RAG index/query roundtrip over the router.
+    let temp = TempDir::new().unwrap();
+    let doc = temp.path().join("notes.md");
+    fs::write(&doc, "# Ownership\nMemory safety is enforced by the borrow checker.\n").unwrap();
+    let router3 = InProcessMcpRouter::with_backends(
+        BuiltinBackends::default().with_rag(Arc::new(InMemoryRagBackend::new())),
+    );
+    let stats = router3
+        .call_tool(
+            &ctx,
+            "nexus-rag",
+            "rag_index",
+            json!({ "path": doc.to_str().unwrap() }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stats["total_documents"], 1);
+    let hits = router3
+        .call_tool(&ctx, "nexus-rag", "rag_query", json!({ "query": "borrow checker" }))
+        .await
+        .unwrap();
+    assert!(!hits["hits"].as_array().unwrap().is_empty());
+
+    // 5. Local ecosystem filesystem scanner dedups by id across harness homes + workspace.
+    let home = temp.path().join("home");
+    let ws = temp.path().join("ws");
+    fs::create_dir_all(home.join(".claude/skills/shared")).unwrap();
+    fs::create_dir_all(home.join(".codex/skills/beta")).unwrap();
+    fs::create_dir_all(home.join(".agents/skills/shared-dup")).unwrap();
+    fs::create_dir_all(ws.join(".nexus/skills/gamma")).unwrap();
+    fs::write(
+        home.join(".claude/skills/shared/SKILL.md"),
+        "---\nname: shared-id\ndescription: first\n---\nbody\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join(".codex/skills/beta/SKILL.md"),
+        "---\nname: beta\ndescription: beta\n---\nbody\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join(".agents/skills/shared-dup/SKILL.md"),
+        "---\nname: shared-id\ndescription: duplicate\n---\nbody\n",
+    )
+    .unwrap();
+    fs::write(
+        ws.join(".nexus/skills/gamma/SKILL.md"),
+        "---\nname: gamma\ndescription: gamma\n---\nbody\n",
+    )
+    .unwrap();
+
+    let entries = discover_local_ecosystem(&home, &ws).unwrap();
+    assert_eq!(entries.len(), 3);
+    let by_name: BTreeMap<&str, &LocalEcosystemEntry> =
+        entries.iter().map(|e| (e.id.as_str(), e)).collect();
+    assert_eq!(by_name["shared-id"].format, "claude-skill");
+    assert_eq!(by_name["beta"].format, "codex-skill");
+    assert_eq!(by_name["gamma"].format, "nexus-skill");
+    assert!(by_name["shared-id"].to_status_summary().installed);
 }

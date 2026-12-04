@@ -322,6 +322,16 @@ pub struct SpawnedMcpServerInfo {
     pub seatbelt_sbpl: String,
 }
 
+/// Live health snapshot for one managed external MCP server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerHealth {
+    pub server_id: String,
+    pub pid: u32,
+    pub process_group_id: u32,
+    pub alive: bool,
+    pub stderr_tail: String,
+}
+
 #[derive(Default)]
 struct BoundedStderrRing {
     bytes: VecDeque<u8>,
@@ -705,6 +715,37 @@ impl ExternalMcpBroker {
             );
         }
         Ok(true)
+    }
+
+    /// Returns a live health snapshot for a managed external MCP server (PID liveness + stderr tail).
+    pub async fn health(&self, server_id: &str) -> Result<McpServerHealth, McpError> {
+        let info = self
+            .active_servers()
+            .await
+            .into_iter()
+            .find(|s| s.server_id == server_id)
+            .ok_or_else(|| McpError::ServerNotFound(server_id.to_string()))?;
+        let alive = is_pid_alive(info.pid);
+        let stderr_tail = self.recent_stderr(server_id).await.unwrap_or_default();
+        Ok(McpServerHealth {
+            server_id: server_id.to_string(),
+            pid: info.pid,
+            process_group_id: info.process_group_id,
+            alive,
+            stderr_tail,
+        })
+    }
+
+    /// Restarts a managed external MCP server: tears down any running instance, then respawns
+    /// using `spec` (its `server_id` is forced to `server_id` for consistency).
+    pub async fn restart(
+        &self,
+        server_id: &str,
+        mut spec: ExternalMcpSpawnSpec,
+    ) -> Result<SpawnedMcpServerInfo, McpError> {
+        spec.server_id = server_id.to_string();
+        self.uninstall(server_id).await?;
+        self.spawn_server(spec).await
     }
 
     pub async fn shutdown_all(&self) -> Result<usize, McpError> {

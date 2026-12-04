@@ -42,8 +42,9 @@ pub use guard::{
     GuardDecision, MemoryWriteOrigin, evaluate_memory_write, inspect_for_prompt_injection,
 };
 pub use rrf::{
-    EMBED_DIM, PATH_GLOB_BOOST, RRF_K, RankedMemory, cosine_similarity, embed_text_256,
-    rank_candidates_rrf, rrf_score,
+    EMBED_DIM, EmbedBatchFn, PATH_GLOB_BOOST, RRF_K, NeuralEmbeddingProvider, RankedMemory,
+    cosine_similarity, cosine_similarity_slices, embed_text_256, rank_candidates_rrf,
+    rank_candidates_rrf_with_provider, rrf_score,
 };
 
 #[inline]
