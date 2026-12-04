@@ -250,6 +250,10 @@ pub async fn boot_v3() -> V3Harness {
 
 impl V3Harness {
     pub async fn reboot(&mut self) {
+        // Release the previous daemon's single-instance flock before `boot` re-acquires it on the
+        // same data dir; `NexusDaemon::boot` acquires the lock before the assignment below drops
+        // the old value, so release it explicitly first.
+        self.daemon.release_instance_lock();
         self.daemon = NexusDaemon::boot(
             DaemonConfig::new(self.data.path(), self.sock.path()),
             self.keys.clone(),

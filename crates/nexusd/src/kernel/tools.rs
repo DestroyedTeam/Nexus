@@ -56,6 +56,16 @@ pub(crate) struct SubAgentBoundary {
     pub allowed_tools: Vec<String>,
 }
 
+/// A declarative executable hook (`.claude-plugin/hooks/hooks.json`): a shell command bound to a
+/// tool matcher, fired on `PreToolUse` (may deny) or `PostToolUse` (best-effort logging).
+#[derive(Clone)]
+struct HookScript {
+    event: String,
+    matcher: String,
+    command: String,
+    cwd: PathBuf,
+}
+
 /// Tier-0 kernel tools always offered to the session model next to the lazy MCP catalog.
 pub(crate) fn tier0_kernel_tool_specs() -> Vec<CanonicalToolSpec> {
     vec![
@@ -542,6 +552,140 @@ impl NexusEcosystemHub {
         .await;
     }
 
+    /// Returns the active skill's `allowed_tools` for a session (empty list = unrestricted).
+    fn active_skill_allowed_tools(&self, session_id: &SessionId) -> Option<Vec<String>> {
+        self.session_skills
+            .lock()
+            .get(session_id)
+            .map(|s| s.allowed_tools.clone())
+    }
+
+    /// Loads every declarative hook script from registered workspace projects.
+    fn load_hook_scripts(&self) -> Vec<HookScript> {
+        let mut hooks = Vec::new();
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Some(storage) = self.storage.as_ref()
+            && let Ok(projects) = storage.list_workspace_projects()
+        {
+            roots.extend(projects.into_iter().map(|p| PathBuf::from(p.root_path)));
+        }
+        for root in roots {
+            let hooks_json = root.join(".claude-plugin/hooks/hooks.json");
+            let Ok(content) = std::fs::read_to_string(&hooks_json) else {
+                continue;
+            };
+            let Ok(v) = serde_json::from_str::<Value>(&content) else {
+                continue;
+            };
+            let Some(map) = v.get("hooks") else {
+                continue;
+            };
+            for event in ["PreToolUse", "PostToolUse"] {
+                let Some(arr) = map.get(event).and_then(Value::as_array) else {
+                    continue;
+                };
+                for item in arr {
+                    let matcher = item
+                        .get("matcher")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let command = item
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if matcher.is_empty() || command.is_empty() {
+                        continue;
+                    }
+                    hooks.push(HookScript {
+                        event: event.to_string(),
+                        matcher,
+                        command,
+                        cwd: root.clone(),
+                    });
+                }
+            }
+        }
+        hooks
+    }
+
+    fn hook_matches(matcher: &str, tool_name: &str) -> bool {
+        matcher == tool_name || tool_name.rsplit("__").next() == Some(matcher)
+    }
+
+    /// Runs matching `PreToolUse` hooks. Returns `Err(reason)` if any hook exits non-zero (deny).
+    async fn run_pre_tool_hooks(
+        &self,
+        ctx: &ToolExecCtx,
+        tool_name: &str,
+        args: &Value,
+    ) -> Result<(), String> {
+        let hooks = self.load_hook_scripts();
+        let args_json = args.to_string();
+        for hook in hooks.into_iter().filter(|h| {
+            h.event == "PreToolUse" && Self::hook_matches(&h.matcher, tool_name)
+        }) {
+            let mut child = match tokio::process::Command::new("sh")
+                .arg("-c")
+                .arg(&hook.command)
+                .current_dir(&hook.cwd)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                Ok(c) => c,
+                Err(e) => return Err(format!("PreToolUse hook failed to spawn: {e}")),
+            };
+            if let Some(mut stdin) = child.stdin.take() {
+                use tokio::io::AsyncWriteExt;
+                let _ = stdin.write_all(args_json.as_bytes()).await;
+                let _ = stdin.flush().await;
+                drop(stdin);
+            }
+            let status = child.wait().await.map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err(format!(
+                    "PreToolUse hook '{matcher}' denied tool '{tool_name}' (exit {code})",
+                    matcher = hook.matcher,
+                    code = status.code().unwrap_or(-1)
+                ));
+            }
+        }
+        let _ = ctx;
+        Ok(())
+    }
+
+    /// Runs matching `PostToolUse` hooks (best-effort; failures are non-fatal).
+    async fn run_post_tool_hooks(&self, tool_name: &str, args: &Value) {
+        let hooks = self.load_hook_scripts();
+        let args_json = args.to_string();
+        for hook in hooks.into_iter().filter(|h| {
+            h.event == "PostToolUse" && Self::hook_matches(&h.matcher, tool_name)
+        }) {
+            let mut child = match tokio::process::Command::new("sh")
+                .arg("-c")
+                .arg(&hook.command)
+                .current_dir(&hook.cwd)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                Ok(c) => c,
+                Err(_) => continue,
+            };
+            if let Some(mut stdin) = child.stdin.take() {
+                use tokio::io::AsyncWriteExt;
+                let _ = stdin.write_all(args_json.as_bytes()).await;
+                let _ = stdin.flush().await;
+                drop(stdin);
+            }
+            let _ = child.wait().await;
+        }
+    }
+
     async fn execute_tool_inner(
         &self,
         ctx: &ToolExecCtx,
@@ -602,6 +746,24 @@ impl NexusEcosystemHub {
                         );
                     }
                 }
+            }
+        }
+
+        // Active SKILL.md `allowed-tools` scoping: deny any tool outside the skill's allow-list.
+        if let Some(allowed) = self.active_skill_allowed_tools(&ctx.summary.session_id)
+            && !allowed.is_empty()
+        {
+            let bare = tool_name.rsplit("__").next().unwrap_or(tool_name);
+            if !allowed.iter().any(|t| t == bare || t == tool_name) {
+                return (
+                    denied_payload(
+                        mode,
+                        &format!(
+                            "tool `{tool_name}` is outside the active skill's allowed_tools {allowed:?}"
+                        ),
+                    ),
+                    ToolCallStatus::Denied,
+                );
             }
         }
 
@@ -686,8 +848,14 @@ impl NexusEcosystemHub {
         }
 
         let idem_key = format!("{}:step{}:{call_id}", ctx.summary.session_id, ctx.superstep);
-        ok_or_failed(
-            self.execute_agent_tool_call(
+
+        // PreToolUse executable hooks may deny the call before any side effect.
+        if let Err(reason) = self.run_pre_tool_hooks(ctx, tool_name, args).await {
+            return (denied_payload(mode, &reason), ToolCallStatus::Denied);
+        }
+
+        let (content, is_error) = self
+            .execute_agent_tool_call(
                 &ctx.sessions,
                 &ctx.actor,
                 &ctx.summary,
@@ -698,8 +866,13 @@ impl NexusEcosystemHub {
                 tool_name,
                 &args.to_string(),
             )
-            .await,
-        )
+            .await;
+
+        if !is_error {
+            self.run_post_tool_hooks(tool_name, args).await;
+        }
+
+        ok_or_failed((content, is_error))
     }
 
     /// Dry-runs an `fs_edit_cas` batch against a private scratch copy of the touched files to

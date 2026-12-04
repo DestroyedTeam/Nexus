@@ -20,7 +20,7 @@ use nexus_rag::{
 };
 use nexus_memory::{MemoryEngine, inspect_for_prompt_injection};
 use nexus_policy::PolicyEngine;
-use nexus_protocol::{ClientRequest, ServerResponse};
+use nexus_protocol::{ClientRequest, SemanticEventPayload, ServerResponse};
 use nexus_providers::{
     AnthropicMessagesConfig, AnthropicMessagesProvider, ClaudeCliAcpTransport,
     ClaudeOfficialAcpConfig, ClaudeOfficialAcpConnector, CodexAppServerConfig,
@@ -42,7 +42,7 @@ use nexus_tools::{
 use nexus_types::{
     BackgroundTaskSummary, BenchmarkMetrics, CallerOrigin, ComputerUseSubstrateStatus,
     ConfigRiskLevel, EffectIntent, McpServerStatusSummary, MemoryId, MemoryScope, MemoryStatus,
-    PluginStatusSummary, SessionId, SessionSummary,
+    PluginStatusSummary, SessionId, SessionSummary, SkillSummary,
 };
 use nexus_vault::NexusVault;
 use parking_lot::{Mutex, RwLock};
@@ -68,6 +68,137 @@ pub(crate) fn now_epoch_ms() -> i64 {
 pub(crate) fn host_seatbelt_available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(probe_sandbox_exec_available)
+}
+
+/// Path of the durable plugin-enable/disable override map (persists across `nexusd` reboots).
+fn plugin_overrides_file(vault: &NexusVault) -> Option<PathBuf> {
+    let dir = vault.vault_path().parent()?.to_path_buf();
+    Some(dir.join("plugin_overrides.json"))
+}
+
+/// Loads persisted plugin overrides (`plugin_id -> enabled`) from the daemon data dir.
+fn load_plugin_overrides(vault: &NexusVault) -> BTreeMap<String, bool> {
+    let Some(path) = plugin_overrides_file(vault) else {
+        return BTreeMap::new();
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+        Err(_) => BTreeMap::new(),
+    }
+}
+
+/// Parsed YAML-ish frontmatter + body of a `SKILL.md` file.
+struct ParsedSkillFrontmatter {
+    name: String,
+    description: String,
+    allowed_tools: Vec<String>,
+    body: String,
+}
+
+/// Minimal `SKILL.md` parser: leading `---` YAML frontmatter (`name`, `description`, `allowed-tools`
+/// list) followed by the markdown instruction body.
+fn parse_skill_markdown(content: &str) -> ParsedSkillFrontmatter {
+    let mut name = String::new();
+    let mut description = String::new();
+    let mut allowed_tools: Vec<String> = Vec::new();
+    let mut body = content.to_string();
+
+    if let Some(rest) = content.strip_prefix("---")
+        && let Some(end) = rest.find("\n---")
+    {
+        let fm = &rest[..end];
+        body = rest[end + 4..].trim_start().to_string();
+        let mut current_list: Option<String> = None;
+        for raw in fm.lines() {
+            let line = raw.trim_end();
+            if let Some(item) = line.trim_start().strip_prefix("- ") {
+                if let Some(key) = &current_list
+                    && matches!(key.as_str(), "allowed-tools" | "allowed_tools")
+                {
+                    allowed_tools.push(item.trim().to_string());
+                }
+                continue;
+            }
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim().to_ascii_lowercase();
+                let val = v.trim().trim_matches('"').trim_matches('\'').to_string();
+                match key.as_str() {
+                    "name" => name = val,
+                    "description" => description = val,
+                    "allowed-tools" | "allowed_tools" => {
+                        current_list = Some(key);
+                    }
+                    _ => {}
+                }
+            } else {
+                current_list = None;
+            }
+        }
+    }
+
+    ParsedSkillFrontmatter {
+        name,
+        description,
+        allowed_tools,
+        body,
+    }
+}
+
+/// Discovers executable `SKILL.md` skills from every registered workspace project
+/// (`<root>/.nexus/skills/*/SKILL.md` and `<root>/.claude/skills/*/SKILL.md`).
+fn discover_skills(storage: Option<&SqliteStorage>) -> Vec<SkillSummary> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(s) = storage
+        && let Ok(projects) = s.list_workspace_projects()
+    {
+        roots.extend(projects.into_iter().map(|p| PathBuf::from(p.root_path)));
+    }
+    if let Ok(cwd) = std::env::current_dir()
+        && !roots.iter().any(|r| r == &cwd)
+    {
+        roots.push(cwd);
+    }
+
+    let mut out = Vec::new();
+    for root in roots {
+        for sub in [".nexus/skills", ".claude/skills"] {
+            let base = root.join(sub);
+            let Ok(entries) = std::fs::read_dir(&base) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let skill_dir = entry.path();
+                if !skill_dir.is_dir() {
+                    continue;
+                }
+                let md = skill_dir.join("SKILL.md");
+                let Ok(content) = std::fs::read_to_string(&md) else {
+                    continue;
+                };
+                let parsed = parse_skill_markdown(&content);
+                let dir_name = skill_dir
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                let name = if parsed.name.is_empty() {
+                    dir_name.clone()
+                } else {
+                    parsed.name.clone()
+                };
+                out.push(SkillSummary {
+                    id: name.clone(),
+                    name,
+                    description: parsed.description,
+                    source_format: "SKILL.md".to_string(),
+                    source_path: md.to_string_lossy().into_owned(),
+                    allowed_tools: parsed.allowed_tools,
+                    enabled: true,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Bridges `nexus-mcp`'s `SecretVaultSink` directly onto `T1`'s encrypted `NexusVault`.
@@ -685,6 +816,16 @@ pub(crate) struct BackgroundTaskRecord {
     pub started_at_ms: i64,
 }
 
+/// Active (invoked) `SKILL.md` binding for a session: instructions to inject plus `allowed-tools`
+/// tool scoping. Empty `allowed_tools` means "no restriction".
+#[derive(Clone)]
+pub(crate) struct ActiveSkill {
+    pub skill_id: String,
+    pub name: String,
+    pub instructions_markdown: String,
+    pub allowed_tools: Vec<String>,
+}
+
 /// Unified ecosystem runtime owned by `NexusDaemon`.
 #[derive(Clone)]
 pub struct NexusEcosystemHub {
@@ -704,6 +845,7 @@ pub struct NexusEcosystemHub {
     pub(crate) session_tools:
         Arc<Mutex<BTreeMap<SessionId, Arc<Mutex<LazyToolAssembler>>>>>,
     pub(crate) background_tasks: Arc<Mutex<BTreeMap<String, BackgroundTaskRecord>>>,
+    pub(crate) session_skills: Arc<Mutex<BTreeMap<SessionId, ActiveSkill>>>,
     pub(crate) metrics: Arc<Mutex<BenchmarkMetrics>>,
     /// Persistent V2 kernel runtime state (resilience router, schedulers, pending questions,
     /// session approval grants) shared across every turn and RPC.
@@ -797,6 +939,7 @@ impl NexusEcosystemHub {
         let mcp_router = Arc::new(InProcessMcpRouter::with_backends(backends));
         let mut assembler = LazyToolAssembler::new();
         assembler.register_tools(mcp_router.all_tools());
+        let plugin_overrides = Arc::new(RwLock::new(load_plugin_overrides(&vault)));
 
         Self {
             vault,
@@ -810,10 +953,11 @@ impl NexusEcosystemHub {
             computer_use: live_rwi,
             rag: live_rag,
             web: live_web,
-            plugin_overrides: Arc::new(RwLock::new(BTreeMap::new())),
+            plugin_overrides,
             lazy_tools: Arc::new(Mutex::new(assembler)),
             session_tools: Arc::new(Mutex::new(BTreeMap::new())),
             background_tasks: Arc::new(Mutex::new(BTreeMap::new())),
+            session_skills: Arc::new(Mutex::new(BTreeMap::new())),
             metrics,
             kernel: Arc::new(crate::kernel::KernelRuntime::new()),
         }
@@ -829,6 +973,22 @@ impl NexusEcosystemHub {
 
     pub fn lazy_tools(&self) -> &Arc<Mutex<LazyToolAssembler>> {
         &self.lazy_tools
+    }
+
+    /// Persists the plugin enable/disable override map to the daemon data dir (survives reboot).
+    fn persist_plugin_overrides(&self) {
+        let Some(path) = plugin_overrides_file(&self.vault) else {
+            return;
+        };
+        let overrides = self.plugin_overrides.read();
+        if let Ok(s) = serde_json::to_string_pretty(&*overrides) {
+            let _ = std::fs::write(path, s);
+        }
+    }
+
+    /// Returns the active skill bound to a session, if any.
+    pub(crate) fn active_skill_for_session(&self, session_id: &SessionId) -> Option<ActiveSkill> {
+        self.session_skills.lock().get(session_id).cloned()
     }
 
     /// Returns (or lazily creates) the per-session `LazyToolAssembler` clone. Each session gets its
@@ -886,7 +1046,7 @@ impl NexusEcosystemHub {
                 started_at_ms: r.started_at_ms,
             })
             .collect();
-        out.sort_by(|a, b| a.started_at_ms.cmp(&b.started_at_ms));
+        out.sort_by_key(|a| a.started_at_ms);
         out
     }
 
@@ -980,11 +1140,11 @@ impl NexusEcosystemHub {
             Ok(other) => Err(format!("unexpected shim reply: {other:?}")),
             Err(err) => Err(err.to_string()),
         };
-        if result.is_ok() {
-            if let Some(rec) = self.background_tasks.lock().get_mut(task_id) {
-                rec.running = false;
-                rec.exit_code = Some(-1);
-            }
+        if result.is_ok()
+            && let Some(rec) = self.background_tasks.lock().get_mut(task_id)
+        {
+            rec.running = false;
+            rec.exit_code = Some(-1);
         }
         result
     }
@@ -1186,6 +1346,53 @@ impl NexusEcosystemHub {
                 }
                 Some(ServerResponse::PluginCatalog { plugins })
             }
+            ClientRequest::ListSkills => {
+                let skills = discover_skills(self.storage.as_ref());
+                Some(ServerResponse::SkillCatalog { skills })
+            }
+            ClientRequest::InvokeSkill {
+                command_id,
+                session_id,
+                skill_id,
+                arguments,
+            } => {
+                if !crate::kernel::is_human_origin(caller_origin) {
+                    return Some(ServerResponse::Error {
+                        code: nexus_policy::ERR_AGENT_PRIVILEGE_DENIED.to_string(),
+                        message: "invoke_skill requires a verified human surface".to_string(),
+                    });
+                }
+                let _ = (command_id, arguments);
+                let skills = discover_skills(self.storage.as_ref());
+                let Some(skill) = skills
+                    .into_iter()
+                    .find(|s| s.id == *skill_id || s.name == *skill_id)
+                else {
+                    return Some(ServerResponse::Error {
+                        code: "ERR_SKILL_NOT_FOUND".to_string(),
+                        message: format!("skill '{skill_id}' not found in any registered workspace"),
+                    });
+                };
+                let instructions_markdown = std::fs::read_to_string(&skill.source_path)
+                    .ok()
+                    .map(|c| parse_skill_markdown(&c).body)
+                    .unwrap_or_default();
+                let allowed_tools = skill.allowed_tools.clone();
+                self.session_skills.lock().insert(
+                    session_id.clone(),
+                    ActiveSkill {
+                        skill_id: skill.id.clone(),
+                        name: skill.name.clone(),
+                        instructions_markdown,
+                        allowed_tools: allowed_tools.clone(),
+                    },
+                );
+                Some(ServerResponse::SkillInvoked {
+                    skill_id: skill.id.clone(),
+                    name: skill.name.clone(),
+                    allowed_tools,
+                })
+            }
             ClientRequest::ComputerUseStatus => match self.computer_use.status().await {
                 Ok(status) => Some(ServerResponse::ComputerUseStatusReport { status }),
                 Err(err) => Some(mcp_error_to_response(err)),
@@ -1344,6 +1551,7 @@ impl NexusEcosystemHub {
                 self.plugin_overrides
                     .write()
                     .insert(trimmed.to_string(), *enabled);
+                self.persist_plugin_overrides();
                 Some(ServerResponse::CommandApplied {
                     command_id: command_id.clone(),
                     new_state_rev: 1,
@@ -1418,7 +1626,7 @@ impl NexusEcosystemHub {
         sessions: SessionManager,
         memory: MemoryEngine,
         session_id: SessionId,
-        prompt: String,
+        mut prompt: String,
     ) {
         let Ok(actor) = sessions.get_actor(&session_id) else {
             return;
@@ -1464,6 +1672,25 @@ impl NexusEcosystemHub {
             emit_lane_delta(&actor, &session_id, "assistant", &reply_msg).await;
             let _ = actor.complete_turn(reply_msg).await;
             return;
+        }
+
+        // 1b. Activate any skill bound to this session: emit `SkillActivated` and inject the
+        //     `SKILL.md` instruction body into the turn so it reaches the LLM prompt.
+        if let Some(skill) = self.active_skill_for_session(&session_id) {
+            let _ = actor
+                .commit_event(
+                    SemanticEventPayload::SkillActivated {
+                        skill_id: skill.skill_id.clone(),
+                        name: skill.name.clone(),
+                        allowed_tools: skill.allowed_tools.clone(),
+                    },
+                    None,
+                )
+                .await;
+            if !skill.instructions_markdown.trim().is_empty() {
+                prompt.push_str("\n\n[Active Skill Instructions]\n");
+                prompt.push_str(&skill.instructions_markdown);
+            }
         }
 
         // 2. Refresh the PERSISTENT `RoleModelRouter` role pools from Vault + Env (the router itself,
