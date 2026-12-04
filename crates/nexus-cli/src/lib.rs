@@ -124,17 +124,23 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
             prompt,
             project,
             session,
+            output_schema,
+            attach,
             wait_approval,
             idle_timeout_ms,
         }) => {
-            commands::run::execute_run(
+            commands::run::execute_run_with_options(
                 &client,
-                prompt,
-                project.as_deref(),
-                session.as_deref(),
-                cli.json,
-                *wait_approval,
-                *idle_timeout_ms,
+                commands::run::RunCommandOptions {
+                    prompt,
+                    project: project.as_deref(),
+                    existing_session: session.as_deref(),
+                    output_schema: output_schema.as_deref(),
+                    attachments: attach,
+                    json_mode: cli.json,
+                    wait_approval: *wait_approval,
+                    idle_timeout_ms: *idle_timeout_ms,
+                },
             )
             .await
         }
@@ -152,6 +158,9 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
         }
         Some(Commands::Mcp { action }) => {
             commands::ecosystem::execute_mcp_command(&client, action, cli.json).await
+        }
+        Some(Commands::Skill { action }) => {
+            commands::skill::execute_skill_command(&client, action, cli.json).await
         }
         Some(Commands::Computer { action }) => {
             commands::computer::execute_computer_command(&client, action, cli.json).await

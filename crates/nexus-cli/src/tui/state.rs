@@ -1,11 +1,13 @@
-//! Pure thin-client TUI state projection driven exclusively by `nexus-protocol` V2 events.
+//! Pure thin-client TUI state projection driven exclusively by `nexus-protocol` V2 & V3 events.
 
 use nexus_protocol::{SemanticEvent, SemanticEventPayload, ServerResponse};
 use nexus_types::{
-    ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactRecord, DiffBatchId, GraphNodeStatus,
-    ModelRole, PermissionMode, QuestionId, SessionId, SessionStatus, SessionSummary,
-    StagedDiffBatchSummary, SubAgentRunId, ToolCallStatus, ToolCallTrace, UserQuestionAnswer,
-    UserQuestionRequest,
+    ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactRecord, BackgroundTaskSummary,
+    ContextWindowBreakdown, DiffBatchId, GoalSpec, GraphNodeStatus, ModelRole, PermissionMode,
+    PlanDraftRecord, PlanId, PlanStatus, QuestionId, QueuedPromptRecord, RewindScope,
+    SessionAnnotation, SessionCostSummary, SessionId, SessionStatus, SessionSummary, SkillSummary,
+    StagedDiffBatchSummary, SubAgentRunId, SubAgentRunSummary, TodoStepItem, ToolCallStatus,
+    ToolCallTrace, UserQuestionAnswer, UserQuestionRequest,
 };
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
@@ -152,6 +154,80 @@ pub enum TranscriptEntry {
         message: String,
         tone: ToastTone,
     },
+    // ── V3 Flagship Parity Inline Cards ──────────────────────────────────────
+    SideQuestionCard {
+        question: String,
+        answer: String,
+        model_id: String,
+        ledger_mutated: bool,
+    },
+    ContextBudgetCard(ContextWindowBreakdown),
+    SessionCostCard(SessionCostSummary),
+    CompactionCard {
+        epoch: u64,
+        compacted_through_ledger_seq: u64,
+        summary_preview: String,
+        tokens_before: u64,
+        tokens_after: u64,
+    },
+    TurnCancelledCard {
+        reason: String,
+        partial_summary: Option<String>,
+    },
+    TurnSteeredCard {
+        guidance: String,
+        weight: f32,
+        steered_by: String,
+    },
+    QueueSnapshotCard {
+        items: Vec<QueuedPromptRecord>,
+    },
+    AnnotationsCard {
+        annotations: Vec<SessionAnnotation>,
+    },
+    PlanCard(PlanDraftRecord),
+    PlanDecisionCard {
+        plan_id: PlanId,
+        status: PlanStatus,
+        feedback: Option<String>,
+    },
+    TodoChecklistCard {
+        steps: Vec<TodoStepItem>,
+    },
+    GoalProgressCard(GoalSpec),
+    TurnRewoundCard {
+        target_ledger_seq: u64,
+        scope: RewindScope,
+        restored_files: Vec<String>,
+    },
+    SkillActivatedCard {
+        skill_id: String,
+        name: String,
+        allowed_tools: Vec<String>,
+    },
+    SkillCatalogCard {
+        skills: Vec<SkillSummary>,
+    },
+    BackgroundTasksCard {
+        tasks: Vec<BackgroundTaskSummary>,
+        subagents: Vec<SubAgentRunSummary>,
+    },
+    McpStatusCard {
+        server_id: String,
+        tool_count: usize,
+        status: String,
+    },
+    ComputerUseStatusCard {
+        active_leases: Vec<String>,
+        hud_active: bool,
+        last_action: Option<String>,
+    },
+    ModelSwitchedCard {
+        previous_model: Option<String>,
+        new_model: String,
+        reasoning_effort: Option<String>,
+        auto_compacted: bool,
+    },
 }
 
 impl TranscriptEntry {
@@ -165,7 +241,26 @@ impl TranscriptEntry {
             | Self::StagedDiffBatch(_)
             | Self::ArtifactPill(_)
             | Self::PermissionModeNotice { .. }
-            | Self::ApprovalResolutionNotice { .. } => true,
+            | Self::ApprovalResolutionNotice { .. }
+            | Self::SideQuestionCard { .. }
+            | Self::ContextBudgetCard(_)
+            | Self::SessionCostCard(_)
+            | Self::CompactionCard { .. }
+            | Self::TurnCancelledCard { .. }
+            | Self::TurnSteeredCard { .. }
+            | Self::QueueSnapshotCard { .. }
+            | Self::AnnotationsCard { .. }
+            | Self::PlanCard(_)
+            | Self::PlanDecisionCard { .. }
+            | Self::TodoChecklistCard { .. }
+            | Self::TurnRewoundCard { .. }
+            | Self::SkillActivatedCard { .. }
+            | Self::SkillCatalogCard { .. }
+            | Self::BackgroundTasksCard { .. }
+            | Self::McpStatusCard { .. }
+            | Self::ComputerUseStatusCard { .. }
+            | Self::ModelSwitchedCard { .. } => true,
+            Self::GoalProgressCard(goal) => !goal.active || goal.achieved,
             Self::Reasoning { streaming, .. } | Self::Assistant { streaming, .. } => !*streaming,
             Self::ToolCall(trace) => !matches!(
                 trace.status,
@@ -214,7 +309,6 @@ impl ActiveQuestionCard {
         }
     }
 
-    /// Total selectable rows on the active tab: `options.len()` + 1 (`Other...` freeform row).
     pub fn option_row_count(&self) -> usize {
         self.request
             .questions
@@ -309,8 +403,6 @@ impl ActiveQuestionCard {
         }
     }
 
-    /// Confirms the current tab: advances to next tab if multiple tabs remain, otherwise returns
-    /// the finalized `Vec<UserQuestionAnswer>` payload ready for `ClientRequest::AnswerUserQuestion`.
     pub fn confirm_or_advance(&mut self) -> Option<Vec<UserQuestionAnswer>> {
         if let (Some(q), Some(d)) = (
             self.request.questions.get(self.active_tab),
@@ -382,6 +474,18 @@ pub struct SessionViewProjection {
     pub seen_ledger_seqs: BTreeSet<u64>,
     pub pending_approvals: BTreeMap<ApprovalId, ApprovalRequest>,
     pub pending_questions: BTreeMap<QuestionId, UserQuestionRequest>,
+    // ── V3 Per-Session Live Projections ──
+    pub had_active_turn: bool,
+    pub queued_prompts: Vec<QueuedPromptRecord>,
+    pub annotations: Vec<SessionAnnotation>,
+    pub context_breakdown: Option<ContextWindowBreakdown>,
+    pub session_cost: Option<SessionCostSummary>,
+    pub active_plan: Option<PlanDraftRecord>,
+    pub todo_steps: Vec<TodoStepItem>,
+    pub active_goal: Option<GoalSpec>,
+    pub background_tasks: Vec<BackgroundTaskSummary>,
+    pub subagent_runs: Vec<SubAgentRunSummary>,
+    pub active_skills: Vec<String>,
 }
 
 impl SessionViewProjection {
@@ -403,22 +507,25 @@ impl SessionViewProjection {
             seen_ledger_seqs: BTreeSet::new(),
             pending_approvals: BTreeMap::new(),
             pending_questions: BTreeMap::new(),
+            had_active_turn: false,
+            queued_prompts: Vec::new(),
+            annotations: Vec::new(),
+            context_breakdown: None,
+            session_cost: None,
+            active_plan: None,
+            todo_steps: Vec::new(),
+            active_goal: None,
+            background_tasks: Vec::new(),
+            subagent_runs: Vec::new(),
+            active_skills: Vec::new(),
         }
     }
 
     pub fn has_conversation_turns(&self) -> bool {
         self.messages.iter().any(|m| {
-            matches!(
+            !matches!(
                 m,
-                TranscriptEntry::UserPrompt(_)
-                    | TranscriptEntry::Reasoning { .. }
-                    | TranscriptEntry::Assistant { .. }
-                    | TranscriptEntry::ToolCall(_)
-                    | TranscriptEntry::StagedDiffBatch(_)
-                    | TranscriptEntry::GraphProgress { .. }
-                    | TranscriptEntry::SubAgentCard(_)
-                    | TranscriptEntry::ArtifactPill(_)
-                    | TranscriptEntry::UserQuestionTrace { .. }
+                TranscriptEntry::SemanticMilestone(SemanticMilestone::SessionCreated { .. })
             )
         })
     }
@@ -439,6 +546,10 @@ pub struct TuiState {
     pub config_revision: u64,
     pub model_slot: String,
     pub rwi_active: bool,
+    pub rwi_hud_active: bool,
+    pub rwi_active_leases: Vec<String>,
+    pub rwi_last_action: Option<String>,
+    pub ctrl_c_interrupt_pending: bool,
     pub workspace_root: PathBuf,
     pub workspace_display: String,
     pub git_branch_fallback: Option<String>,
@@ -490,6 +601,10 @@ impl Default for TuiState {
             config_revision: 1,
             model_slot: "auto/deepseek-v4-pro".to_string(),
             rwi_active: false,
+            rwi_hud_active: false,
+            rwi_active_leases: Vec::new(),
+            rwi_last_action: None,
+            ctrl_c_interrupt_pending: false,
             workspace_root: cwd,
             workspace_display: ws_display,
             git_branch_fallback: git_branch,
@@ -532,6 +647,11 @@ impl Default for TuiState {
 impl TuiState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn is_active_session_running(&self) -> bool {
+        self.active_summary()
+            .is_some_and(|s| s.status == SessionStatus::Running)
     }
 
     pub fn set_workspace_root(&mut self, path: impl Into<PathBuf>) {
@@ -849,6 +969,7 @@ impl TuiState {
     }
 
     pub fn upsert_session_summary(&mut self, summary: SessionSummary) {
+        let is_running = summary.status == SessionStatus::Running;
         if let Some(existing) = self
             .sessions
             .iter_mut()
@@ -864,15 +985,48 @@ impl TuiState {
         }
         let (r, c) = self.pty_dims;
         let default_mode = self.permission_mode;
-        self.views
+        let view = self
+            .views
             .entry(summary.session_id.clone())
             .or_insert_with(|| {
                 let mut v = SessionViewProjection::with_pty_size(r, c);
                 v.permission_mode = default_mode;
                 v
             });
+        if is_running {
+            view.had_active_turn = true;
+        }
         if self.active_session_id.is_none() {
             self.active_session_id = Some(summary.session_id);
+        }
+    }
+
+    pub fn apply_tasks_and_subagents_responses(
+        &mut self,
+        bg_resp: ServerResponse,
+        sub_resp: ServerResponse,
+    ) {
+        let tasks = match bg_resp {
+            ServerResponse::BackgroundTaskList { tasks } => tasks,
+            other => {
+                self.apply_server_response(other);
+                Vec::new()
+            }
+        };
+        let runs = match sub_resp {
+            ServerResponse::SubAgentList { runs } => runs,
+            other => {
+                self.apply_server_response(other);
+                Vec::new()
+            }
+        };
+        if let Some(v) = self.active_view_mut() {
+            v.background_tasks = tasks.clone();
+            v.subagent_runs = runs.clone();
+            v.messages.push(TranscriptEntry::BackgroundTasksCard {
+                tasks,
+                subagents: runs,
+            });
         }
     }
 
@@ -924,6 +1078,277 @@ impl TuiState {
                     s.state_rev = s.state_rev.max(new_state_rev);
                 }
             }
+            ServerResponse::TurnCancelAck {
+                cancelled,
+                new_state_rev,
+                ..
+            } => {
+                self.ctrl_c_interrupt_pending = false;
+                if let Some(active_sid) = self.active_session_id.clone() {
+                    if let Some(s) = self
+                        .sessions
+                        .iter_mut()
+                        .find(|s| s.session_id == active_sid)
+                    {
+                        s.state_rev = s.state_rev.max(new_state_rev);
+                        if cancelled {
+                            s.status = SessionStatus::Idle;
+                        }
+                    }
+                    if cancelled && let Some(v) = self.views.get_mut(&active_sid) {
+                        v.had_active_turn = false;
+                    }
+                }
+            }
+            ServerResponse::SideQuestionAnswer {
+                question,
+                answer,
+                model_id,
+                ledger_mutated,
+                ..
+            } => {
+                if let Some(v) = self.active_view_mut() {
+                    v.messages.push(TranscriptEntry::SideQuestionCard {
+                        question,
+                        answer,
+                        model_id,
+                        ledger_mutated,
+                    });
+                }
+            }
+            ServerResponse::ContextBudgetReport { breakdown } => {
+                if let Some(v) = self.active_view_mut() {
+                    v.context_breakdown = Some(breakdown.clone());
+                    v.messages.push(TranscriptEntry::ContextBudgetCard(breakdown));
+                }
+            }
+            ServerResponse::SessionCostReport { cost } => {
+                if let Some(v) = self.active_view_mut() {
+                    v.session_cost = Some(cost.clone());
+                    v.messages.push(TranscriptEntry::SessionCostCard(cost));
+                }
+            }
+            ServerResponse::SessionCompactedReport {
+                epoch,
+                compacted_through_ledger_seq,
+                summary_preview,
+                tokens_before,
+                tokens_after,
+            } => {
+                let toast = match self.locale {
+                    TuiLocale::ZhCn => {
+                        format!("✓ 上下文已压缩 ({tokens_before} -> {tokens_after} tok)")
+                    }
+                    TuiLocale::EnUs => {
+                        format!("✓ Session compacted ({tokens_before} -> {tokens_after} tok)")
+                    }
+                };
+                self.set_toast(toast, ToastTone::Positive);
+                if let Some(v) = self.active_view_mut() {
+                    v.messages.push(TranscriptEntry::CompactionCard {
+                        epoch,
+                        compacted_through_ledger_seq,
+                        summary_preview,
+                        tokens_before,
+                        tokens_after,
+                    });
+                }
+            }
+            ServerResponse::SessionModelSwitchedReport {
+                previous_model,
+                new_model,
+                reasoning_effort,
+                auto_compacted,
+                breakdown,
+            } => {
+                self.model_slot = new_model.clone();
+                if let Some(v) = self.active_view_mut() {
+                    v.context_breakdown = Some(breakdown);
+                    v.messages.push(TranscriptEntry::ModelSwitchedCard {
+                        previous_model,
+                        new_model,
+                        reasoning_effort,
+                        auto_compacted,
+                    });
+                }
+            }
+            ServerResponse::QueuedPromptList { items } => {
+                if let Some(v) = self.active_view_mut() {
+                    v.queued_prompts = items.clone();
+                    v.messages.push(TranscriptEntry::QueueSnapshotCard { items });
+                }
+            }
+            ServerResponse::AnnotationList { annotations } => {
+                if let Some(v) = self.active_view_mut() {
+                    v.annotations = annotations.clone();
+                    v.messages
+                        .push(TranscriptEntry::AnnotationsCard { annotations });
+                }
+            }
+            ServerResponse::AnnotationUpserted { annotation } => {
+                let toast = match self.locale {
+                    TuiLocale::ZhCn => format!("📌 已保存权重约束 [w={:.1}]", annotation.weight),
+                    TuiLocale::EnUs => format!("📌 Saved annotation [w={:.1}]", annotation.weight),
+                };
+                self.set_toast(toast, ToastTone::Positive);
+                if let Some(v) = self.active_view_mut() {
+                    if let Some(existing) = v
+                        .annotations
+                        .iter_mut()
+                        .find(|a| a.annotation_id == annotation.annotation_id)
+                    {
+                        *existing = annotation.clone();
+                    } else {
+                        v.annotations.push(annotation.clone());
+                    }
+                    let snap = v.annotations.clone();
+                    v.messages
+                        .push(TranscriptEntry::AnnotationsCard { annotations: snap });
+                }
+            }
+            ServerResponse::SessionPlanReport { plan, steps } => {
+                if let Some(v) = self.active_view_mut() {
+                    if !steps.is_empty() {
+                        v.todo_steps = steps.clone();
+                    }
+                    if let Some(p) = plan {
+                        v.active_plan = Some(p.clone());
+                        v.messages.push(TranscriptEntry::PlanCard(p));
+                    } else if !steps.is_empty() {
+                        v.messages
+                            .push(TranscriptEntry::TodoChecklistCard { steps });
+                    }
+                }
+            }
+            ServerResponse::GoalStatusReport { goal } => {
+                let loc = self.locale;
+                if let Some(v) = self.active_view_mut() {
+                    v.active_goal = goal.clone();
+                    if let Some(g) = goal {
+                        v.messages.push(TranscriptEntry::GoalProgressCard(g));
+                    } else {
+                        let txt = match loc {
+                            TuiLocale::ZhCn => "⏹ 已停止自主目标循环".to_string(),
+                            TuiLocale::EnUs => "⏹ Autonomous goal loop stopped".to_string(),
+                        };
+                        v.messages.push(TranscriptEntry::Milestone(txt));
+                    }
+                }
+            }
+            ServerResponse::TurnRewoundReport {
+                target_ledger_seq,
+                scope,
+                restored_files,
+            } => {
+                let msg = match self.locale {
+                    TuiLocale::ZhCn => format!(
+                        "↶ 已撤销上一回合至 seq#{target_ledger_seq}（恢复 {} 个文件）",
+                        restored_files.len()
+                    ),
+                    TuiLocale::EnUs => format!(
+                        "↶ Rewound turn to seq#{target_ledger_seq} ({} files restored)",
+                        restored_files.len()
+                    ),
+                };
+                self.set_toast(msg, ToastTone::Positive);
+                if let Some(v) = self.active_view_mut() {
+                    v.messages.push(TranscriptEntry::TurnRewoundCard {
+                        target_ledger_seq,
+                        scope,
+                        restored_files,
+                    });
+                }
+            }
+            ServerResponse::SkillCatalog { skills } => {
+                if let Some(v) = self.active_view_mut() {
+                    v.messages.push(TranscriptEntry::SkillCatalogCard { skills });
+                }
+            }
+            ServerResponse::SkillInvoked {
+                skill_id,
+                name,
+                allowed_tools,
+            } => {
+                let msg = match self.locale {
+                    TuiLocale::ZhCn => format!("✦ 技能 `{name}` 已激活"),
+                    TuiLocale::EnUs => format!("✦ Activated skill `{name}`"),
+                };
+                self.set_toast(msg, ToastTone::Positive);
+                if let Some(v) = self.active_view_mut() {
+                    if !v.active_skills.contains(&skill_id) {
+                        v.active_skills.push(skill_id.clone());
+                    }
+                    v.messages.push(TranscriptEntry::SkillActivatedCard {
+                        skill_id,
+                        name,
+                        allowed_tools,
+                    });
+                }
+            }
+            ServerResponse::BackgroundTaskList { tasks } => {
+                if let Some(v) = self.active_view_mut() {
+                    v.background_tasks = tasks.clone();
+                    let subagents = v.subagent_runs.clone();
+                    v.messages.push(TranscriptEntry::BackgroundTasksCard {
+                        tasks,
+                        subagents,
+                    });
+                }
+            }
+            ServerResponse::BackgroundTaskOutput { task } => {
+                if let Some(v) = self.active_view_mut() {
+                    if let Some(ex) = v
+                        .background_tasks
+                        .iter_mut()
+                        .find(|t| t.task_id == task.task_id)
+                    {
+                        *ex = task.clone();
+                    } else {
+                        v.background_tasks.push(task.clone());
+                    }
+                    v.messages.push(TranscriptEntry::BackgroundTasksCard {
+                        tasks: vec![task],
+                        subagents: Vec::new(),
+                    });
+                }
+            }
+            ServerResponse::SubAgentList { runs } => {
+                if let Some(v) = self.active_view_mut() {
+                    v.subagent_runs = runs.clone();
+                    let tasks = v.background_tasks.clone();
+                    v.messages.push(TranscriptEntry::BackgroundTasksCard {
+                        tasks,
+                        subagents: runs,
+                    });
+                }
+            }
+            ServerResponse::ComputerUseStopped {
+                released_leases,
+                canceled_ops,
+                note,
+            } => {
+                self.rwi_active = false;
+                self.rwi_hud_active = false;
+                self.rwi_active_leases.clear();
+                let banner = match self.locale {
+                    TuiLocale::ZhCn => format!(
+                        "🛑 RWI 紧急停止完成：释放 {released_leases} 个租约 · 取消 {canceled_ops} 个操作"
+                    ),
+                    TuiLocale::EnUs => format!(
+                        "🛑 RWI Emergency Stop: released {released_leases} leases · canceled {canceled_ops} ops"
+                    ),
+                };
+                self.set_toast(banner, ToastTone::Danger);
+                if let Some(v) = self.active_view_mut() {
+                    v.messages.push(TranscriptEntry::ComputerUseStatusCard {
+                        active_leases: Vec::new(),
+                        hud_active: false,
+                        last_action: Some(format!(
+                            "emergency_stop (released={released_leases}, canceled={canceled_ops}: {note})"
+                        )),
+                    });
+                }
+            }
             ServerResponse::ConfigValue {
                 key,
                 value,
@@ -939,17 +1364,15 @@ impl TuiState {
                             }
                         }
                         "ui.theme" | "ui.theme_preset" => {
-                            if let Some(tm) = TuiThemeMode::from_config_str(s) {
-                                // Only let `ui.theme = "dark"` override when not already on a specific dark preset
-                                if key == "ui.theme_preset"
+                            if let Some(tm) = TuiThemeMode::from_config_str(s)
+                                && (key == "ui.theme_preset"
                                     || tm == TuiThemeMode::Auto
                                     || tm == TuiThemeMode::Light
                                     || self.theme_mode == TuiThemeMode::Auto
-                                    || self.theme_mode == TuiThemeMode::Light
-                                {
-                                    self.theme_mode = tm;
-                                    self.custom_theme = None;
-                                }
+                                    || self.theme_mode == TuiThemeMode::Light)
+                            {
+                                self.theme_mode = tm;
+                                self.custom_theme = None;
                             }
                         }
                         "permissions.default_mode" => {
@@ -967,6 +1390,7 @@ impl TuiState {
                 }
             }
             ServerResponse::ComputerUseStatusReport { status } => {
+                self.rwi_active_leases = status.active_leases.clone();
                 self.rwi_active = status.rwi_agent_running || !status.active_leases.is_empty();
             }
             ServerResponse::DiffBatchRolledBack {
@@ -994,12 +1418,14 @@ impl TuiState {
             } => {
                 let summary = if entries.is_empty() {
                     match self.locale {
-                        TuiLocale::ZhCn => {
-                            format!("Provider 健康状态：当前槽位 `{}` 就绪 · 累计 ${total_cost_usd:.4}", self.model_slot)
-                        }
-                        TuiLocale::EnUs => {
-                            format!("Provider health: active slot `{}` healthy · total ${total_cost_usd:.4}", self.model_slot)
-                        }
+                        TuiLocale::ZhCn => format!(
+                            "Provider 健康状态：当前槽位 `{}` 就绪 · 累计 ${total_cost_usd:.4}",
+                            self.model_slot
+                        ),
+                        TuiLocale::EnUs => format!(
+                            "Provider health: active slot `{}` healthy · total ${total_cost_usd:.4}",
+                            self.model_slot
+                        ),
                     }
                 } else {
                     let parts: Vec<String> = entries
@@ -1071,7 +1497,9 @@ impl TuiState {
                     if artifacts.is_empty() {
                         let empty = match loc {
                             TuiLocale::ZhCn => "当前会话暂无已发布 Artifact".to_string(),
-                            TuiLocale::EnUs => "No published artifacts in current session".to_string(),
+                            TuiLocale::EnUs => {
+                                "No published artifacts in current session".to_string()
+                            }
                         };
                         v.messages.push(TranscriptEntry::Milestone(empty));
                     } else {
@@ -1084,7 +1512,9 @@ impl TuiState {
             ServerResponse::PermissionRuleList { rules } => {
                 let msg = if rules.is_empty() {
                     match self.locale {
-                        TuiLocale::ZhCn => "权限规则表：当前无自定义持久化规则（使用会话模式默认策略）".to_string(),
+                        TuiLocale::ZhCn => {
+                            "权限规则表：当前无自定义持久化规则（使用会话模式默认策略）".to_string()
+                        }
                         TuiLocale::EnUs => "Permission rules: 0 custom rules configured".to_string(),
                     }
                 } else {
@@ -1111,9 +1541,11 @@ impl TuiState {
 
                 if let Some((target_sid, target_aid)) = target_pair {
                     let mut remaining_empty = true;
+                    let mut had_turn = false;
                     if let Some(view) = self.views.get_mut(&target_sid) {
                         view.pending_approvals.remove(&target_aid);
                         remaining_empty = view.pending_approvals.is_empty();
+                        had_turn = view.had_active_turn;
                     }
                     if let Some(s) = self
                         .sessions
@@ -1122,7 +1554,11 @@ impl TuiState {
                     {
                         s.state_rev = s.state_rev.max(current_state_rev);
                         if remaining_empty {
-                            s.status = SessionStatus::Running;
+                            s.status = if had_turn {
+                                SessionStatus::Running
+                            } else {
+                                SessionStatus::Idle
+                            };
                         }
                     }
                     if self
@@ -1264,6 +1700,7 @@ impl TuiState {
             return;
         }
 
+        // Exhaustive match over ALL V2 + V3 `SemanticEventPayload` variants (zero wildcard!).
         match ev.payload {
             SemanticEventPayload::SessionCreated { title } => {
                 if let Some(summary) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
@@ -1274,6 +1711,8 @@ impl TuiState {
                 ));
             }
             SemanticEventPayload::UserPromptCommitted { prompt } => {
+                self.ctrl_c_interrupt_pending = false;
+                view.had_active_turn = true;
                 if let Some(summary) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
                     summary.status = SessionStatus::Running;
                 }
@@ -1283,6 +1722,9 @@ impl TuiState {
             }
             SemanticEventPayload::ApprovalPending { mut request } => {
                 if let Some(summary) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
+                    if summary.status == SessionStatus::Running {
+                        view.had_active_turn = true;
+                    }
                     summary.status = SessionStatus::InterruptedAwaitingApproval;
                 }
                 if request.diff_preview.is_none() {
@@ -1319,15 +1761,18 @@ impl TuiState {
                     .insert(approval_id.clone(), (decision, resolved_by.clone()));
                 view.pending_approvals.remove(&approval_id);
                 let no_more_pending = view.pending_approvals.is_empty();
+                let had_turn = view.had_active_turn;
 
                 if let Some(summary) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
-                    summary.status = if no_more_pending {
+                    summary.status = if !no_more_pending {
+                        SessionStatus::InterruptedAwaitingApproval
+                    } else if had_turn {
                         SessionStatus::Running
                     } else {
-                        SessionStatus::InterruptedAwaitingApproval
+                        SessionStatus::Idle
                     };
                 }
-                if no_more_pending {
+                if no_more_pending && had_turn {
                     view.telemetry.node_status = GraphNodeStatus::Running;
                 }
 
@@ -1395,6 +1840,8 @@ impl TuiState {
                 }
             }
             SemanticEventPayload::TurnCompleted { summary } => {
+                self.ctrl_c_interrupt_pending = false;
+                view.had_active_turn = false;
                 if let Some(s) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
                     s.status = SessionStatus::Completed;
                 }
@@ -1411,8 +1858,6 @@ impl TuiState {
                 ));
             }
             SemanticEventPayload::ToolCallObserved { trace } => {
-                // Close any active streaming prose before inserting a new tool card,
-                // or update an existing tool card matching `call_id` in-place!
                 let mut updated_in_place = false;
                 for (idx, entry) in view.messages.iter_mut().enumerate().rev() {
                     if idx < view.flushed_scrollback_count {
@@ -1612,25 +2057,298 @@ impl TuiState {
                     }
                 }
             }
-            SemanticEventPayload::TurnCancelled { .. }
-            | SemanticEventPayload::TurnSteered { .. }
-            | SemanticEventPayload::QueueUpdated { .. }
-            | SemanticEventPayload::AnnotationUpdated { .. }
-            | SemanticEventPayload::ContextBudgetUpdated { .. }
-            | SemanticEventPayload::SessionCompacted { .. }
-            | SemanticEventPayload::SessionModelSwitched { .. }
-            | SemanticEventPayload::PlanProposed { .. }
-            | SemanticEventPayload::PlanDecisionRecorded { .. }
-            | SemanticEventPayload::TodoChecklistUpdated { .. }
-            | SemanticEventPayload::GoalProgressUpdated { .. }
-            | SemanticEventPayload::TurnRewound { .. }
-            | SemanticEventPayload::SkillActivated { .. }
-            | SemanticEventPayload::McpCatalogChanged { .. }
-            | SemanticEventPayload::ComputerUseStatusChanged { .. } => {}
+            // ── All 15 New V3 SemanticEventPayload Variants ──────────────────
+            SemanticEventPayload::TurnCancelled {
+                reason,
+                partial_summary,
+            } => {
+                self.ctrl_c_interrupt_pending = false;
+                view.had_active_turn = false;
+                if let Some(s) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
+                    s.status = SessionStatus::Idle;
+                }
+                for m in &mut view.messages {
+                    match m {
+                        TranscriptEntry::Reasoning { streaming, .. }
+                        | TranscriptEntry::Assistant { streaming, .. } => *streaming = false,
+                        TranscriptEntry::ToolCall(t)
+                            if matches!(
+                                t.status,
+                                ToolCallStatus::Pending | ToolCallStatus::Running
+                            ) =>
+                        {
+                            t.status = ToolCallStatus::Failed;
+                        }
+                        _ => {}
+                    }
+                }
+                view.telemetry.node_status = GraphNodeStatus::Interrupted;
+                let toast_txt = match locale {
+                    TuiLocale::ZhCn => format!("⏹ 回合已中断 ({reason})"),
+                    TuiLocale::EnUs => format!("⏹ Turn interrupted ({reason})"),
+                };
+                view.messages.push(TranscriptEntry::TurnCancelledCard {
+                    reason,
+                    partial_summary,
+                });
+                if is_active_session && !is_replay {
+                    self.set_toast(toast_txt, ToastTone::Neutral);
+                }
+            }
+            SemanticEventPayload::TurnSteered {
+                guidance,
+                weight,
+                steered_by,
+            } => {
+                view.messages.push(TranscriptEntry::TurnSteeredCard {
+                    guidance,
+                    weight,
+                    steered_by,
+                });
+            }
+            SemanticEventPayload::QueueUpdated { queued } => {
+                view.queued_prompts = queued.clone();
+                let mut updated = false;
+                for (idx, entry) in view.messages.iter_mut().enumerate().rev() {
+                    if idx < view.flushed_scrollback_count {
+                        break;
+                    }
+                    if let TranscriptEntry::QueueSnapshotCard { items } = entry {
+                        *items = queued.clone();
+                        updated = true;
+                        break;
+                    }
+                }
+                if !updated {
+                    view.messages
+                        .push(TranscriptEntry::QueueSnapshotCard { items: queued });
+                }
+            }
+            SemanticEventPayload::AnnotationUpdated { annotations } => {
+                view.annotations = annotations.clone();
+                let mut updated = false;
+                for (idx, entry) in view.messages.iter_mut().enumerate().rev() {
+                    if idx < view.flushed_scrollback_count {
+                        break;
+                    }
+                    if let TranscriptEntry::AnnotationsCard {
+                        annotations: existing,
+                    } = entry
+                    {
+                        *existing = annotations.clone();
+                        updated = true;
+                        break;
+                    }
+                }
+                if !updated {
+                    view.messages
+                        .push(TranscriptEntry::AnnotationsCard { annotations });
+                }
+            }
+            SemanticEventPayload::ContextBudgetUpdated { breakdown } => {
+                view.context_breakdown = Some(breakdown.clone());
+                let mut updated = false;
+                for (idx, entry) in view.messages.iter_mut().enumerate().rev() {
+                    if idx < view.flushed_scrollback_count {
+                        break;
+                    }
+                    if let TranscriptEntry::ContextBudgetCard(existing) = entry {
+                        *existing = breakdown.clone();
+                        updated = true;
+                        break;
+                    }
+                }
+                if !updated {
+                    view.messages
+                        .push(TranscriptEntry::ContextBudgetCard(breakdown));
+                }
+            }
+            SemanticEventPayload::SessionCompacted {
+                epoch,
+                compacted_through_ledger_seq,
+                summary_preview,
+                tokens_before,
+                tokens_after,
+            } => {
+                view.messages.push(TranscriptEntry::CompactionCard {
+                    epoch,
+                    compacted_through_ledger_seq,
+                    summary_preview,
+                    tokens_before,
+                    tokens_after,
+                });
+                if is_active_session && !is_replay {
+                    let msg = match locale {
+                        TuiLocale::ZhCn => {
+                            format!("⟳ 上下文已压缩 ({tokens_before} -> {tokens_after} tok)")
+                        }
+                        TuiLocale::EnUs => {
+                            format!("⟳ Context compacted ({tokens_before} -> {tokens_after} tok)")
+                        }
+                    };
+                    self.set_toast(msg, ToastTone::Positive);
+                }
+            }
+            SemanticEventPayload::SessionModelSwitched {
+                previous_model,
+                new_model,
+                reasoning_effort,
+                auto_compacted,
+            } => {
+                if is_active_session {
+                    self.model_slot = new_model.clone();
+                }
+                view.messages.push(TranscriptEntry::ModelSwitchedCard {
+                    previous_model,
+                    new_model,
+                    reasoning_effort,
+                    auto_compacted,
+                });
+            }
+            SemanticEventPayload::PlanProposed { plan } => {
+                if !plan.steps.is_empty() {
+                    view.todo_steps = plan.steps.clone();
+                }
+                view.active_plan = Some(plan.clone());
+                view.messages.push(TranscriptEntry::PlanCard(plan));
+                if is_active_session && !is_replay {
+                    let msg = match locale {
+                        TuiLocale::ZhCn => "📋 方案草案已就绪 — 输入 /plan approve 批准执行",
+                        TuiLocale::EnUs => "📋 Plan proposed — run /plan approve to execute",
+                    };
+                    self.set_toast(msg, ToastTone::Positive);
+                }
+            }
+            SemanticEventPayload::PlanDecisionRecorded {
+                plan_id,
+                status,
+                feedback,
+            } => {
+                if let Some(p) = &mut view.active_plan
+                    && p.plan_id == plan_id
+                {
+                    p.status = status;
+                }
+                view.messages.push(TranscriptEntry::PlanDecisionCard {
+                    plan_id,
+                    status,
+                    feedback,
+                });
+            }
+            SemanticEventPayload::TodoChecklistUpdated { steps } => {
+                view.todo_steps = steps.clone();
+                let mut updated = false;
+                for (idx, entry) in view.messages.iter_mut().enumerate().rev() {
+                    if idx < view.flushed_scrollback_count {
+                        break;
+                    }
+                    if matches!(entry, TranscriptEntry::UserPrompt(_)) {
+                        break;
+                    }
+                    if let TranscriptEntry::TodoChecklistCard { steps: existing } = entry {
+                        *existing = steps.clone();
+                        updated = true;
+                        break;
+                    }
+                }
+                if !updated {
+                    view.messages
+                        .push(TranscriptEntry::TodoChecklistCard { steps });
+                }
+            }
+            SemanticEventPayload::GoalProgressUpdated { goal } => {
+                view.active_goal = Some(goal.clone());
+                let mut updated = false;
+                for (idx, entry) in view.messages.iter_mut().enumerate().rev() {
+                    if idx < view.flushed_scrollback_count {
+                        break;
+                    }
+                    if let TranscriptEntry::GoalProgressCard(existing) = entry
+                        && existing.goal_id == goal.goal_id
+                    {
+                        *existing = goal.clone();
+                        updated = true;
+                        break;
+                    }
+                }
+                if !updated {
+                    view.messages.push(TranscriptEntry::GoalProgressCard(goal));
+                }
+            }
+            SemanticEventPayload::TurnRewound {
+                target_ledger_seq,
+                scope,
+                restored_files,
+            } => {
+                view.messages.push(TranscriptEntry::TurnRewoundCard {
+                    target_ledger_seq,
+                    scope,
+                    restored_files,
+                });
+            }
+            SemanticEventPayload::SkillActivated {
+                skill_id,
+                name,
+                allowed_tools,
+            } => {
+                if !view.active_skills.contains(&skill_id) {
+                    view.active_skills.push(skill_id.clone());
+                }
+                view.messages.push(TranscriptEntry::SkillActivatedCard {
+                    skill_id,
+                    name,
+                    allowed_tools,
+                });
+            }
+            SemanticEventPayload::McpCatalogChanged {
+                server_id,
+                tool_count,
+                status,
+            } => {
+                view.messages.push(TranscriptEntry::McpStatusCard {
+                    server_id,
+                    tool_count,
+                    status,
+                });
+            }
+            SemanticEventPayload::ComputerUseStatusChanged {
+                active_leases,
+                hud_active,
+                last_action,
+            } => {
+                self.rwi_active_leases = active_leases.clone();
+                self.rwi_hud_active = hud_active;
+                self.rwi_last_action = last_action.clone();
+                self.rwi_active = hud_active || !active_leases.is_empty();
+                let mut updated = false;
+                for (idx, entry) in view.messages.iter_mut().enumerate().rev() {
+                    if idx < view.flushed_scrollback_count {
+                        break;
+                    }
+                    if let TranscriptEntry::ComputerUseStatusCard {
+                        active_leases: l,
+                        hud_active: h,
+                        last_action: a,
+                    } = entry
+                    {
+                        *l = active_leases.clone();
+                        *h = hud_active;
+                        *a = last_action.clone();
+                        updated = true;
+                        break;
+                    }
+                }
+                if !updated {
+                    view.messages.push(TranscriptEntry::ComputerUseStatusCard {
+                        active_leases,
+                        hud_active,
+                        last_action,
+                    });
+                }
+            }
         }
     }
 
-    /// Collapses a pending `ActiveQuestionCard` optimistically on user submit so UI feedback is instant.
     pub fn record_local_question_submission(
         &mut self,
         session_id: &SessionId,
@@ -1763,6 +2481,7 @@ impl TuiState {
 
     pub fn switch_active_session(&mut self, sid: SessionId) {
         self.active_session_id = Some(sid.clone());
+        self.ctrl_c_interrupt_pending = false;
         self.modal_diff_scroll = 0;
         self.max_modal_diff_scroll.set(0);
         if let Some(view) = self.views.get(&sid) {
@@ -1791,8 +2510,6 @@ impl TuiState {
         self.autocomplete_dismissed_query = None;
     }
 
-    /// Handles bracketed paste: pastes exceeding 6 lines collapse into `[paste #1 +N lines]`
-    /// token pills in the composer while expanding to the full text upon `Enter` submission!
     pub fn insert_pasted_text(&mut self, raw_paste: &str) {
         let normalized = raw_paste.replace("\r\n", "\n").replace('\r', "\n");
         let line_count = normalized.split('\n').count();
@@ -1960,7 +2677,6 @@ fn detect_git_head_branch(dir: &std::path::Path) -> Option<String> {
             let head = std::fs::read_to_string(dot_git.join("HEAD")).ok()?;
             return parse_git_head_content(&head);
         } else if dot_git.is_file() {
-            // Git worktree `.git` file pointing to `gitdir: .../worktrees/<name>`
             let ptr = std::fs::read_to_string(&dot_git).ok()?;
             if let Some(gitdir) = ptr.trim().strip_prefix("gitdir:") {
                 let gd_path = PathBuf::from(gitdir.trim());

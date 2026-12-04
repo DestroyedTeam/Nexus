@@ -837,6 +837,11 @@ pub fn render_transcript_entry_lines(
                 lines.push(Line::from(Span::styled(wrapped, notice_style)));
             }
         }
+        v3_entry => {
+            lines.extend(super::render_v3::render_v3_entry_lines(
+                state, view, v3_entry, max_w, pal,
+            ));
+        }
     }
 
     lines
@@ -1327,6 +1332,8 @@ fn render_composer_hairline(
 
     let line_badge = if vp.total_lines > 1 {
         format!(" {}L ", vp.total_lines)
+    } else if state.is_active_session_running() {
+        loc.composer_running_badge().to_string()
     } else {
         String::new()
     };
@@ -1717,13 +1724,23 @@ fn render_footer_strip(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal:
         ConnectionStatus::Disconnected { .. } => ("○ Offline", pal.intent_danger),
     };
 
-    let (in_tok, out_tok) = state
+    let (mut in_tok, out_tok) = state
         .active_view()
         .map(|v| (v.telemetry.metrics.input_tokens, v.telemetry.metrics.output_tokens))
         .unwrap_or((0, 0));
-    let ctx_pct = (((in_tok + out_tok) as f64 / 128_000.0) * 100.0)
-        .round()
-        .clamp(0.0, 100.0) as u64;
+    let ctx_pct = if let Some(bd) = state
+        .active_view()
+        .and_then(|v| v.context_breakdown.as_ref())
+    {
+        if in_tok == 0 && bd.total_used_tokens > 0 {
+            in_tok = bd.total_used_tokens;
+        }
+        bd.utilization_pct.round().clamp(0.0, 100.0) as u64
+    } else {
+        (((in_tok + out_tok) as f64 / 128_000.0) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u64
+    };
     let tok_right = format!(
         "↑{} ↓{} · {}% · {} · {}",
         format_compact_tokens(in_tok),
@@ -1789,19 +1806,25 @@ fn render_footer_strip(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal:
     }
 
     if state.rwi_active && used1 + 8 <= left1_budget {
-        let rwi = loc.rwi_active_badge();
-        used1 += 3 + display_width(rwi);
-        row1_spans.push(Span::styled(" · ", pal.muted_text()));
-        row1_spans.push(Span::styled(
-            rwi,
-            if pal.no_color {
-                Style::default().add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-                    .fg(pal.intent_success)
-                    .add_modifier(Modifier::BOLD)
-            },
-        ));
+        let rwi_txt = if !state.rwi_active_leases.is_empty() {
+            format!("{}({})", loc.rwi_active_badge(), state.rwi_active_leases.len())
+        } else {
+            loc.rwi_active_badge().to_string()
+        };
+        if used1 + 3 + display_width(&rwi_txt) <= left1_budget {
+            used1 += 3 + display_width(&rwi_txt);
+            row1_spans.push(Span::styled(" · ", pal.muted_text()));
+            row1_spans.push(Span::styled(
+                rwi_txt,
+                if pal.no_color {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                        .fg(pal.intent_success)
+                        .add_modifier(Modifier::BOLD)
+                },
+            ));
+        }
     }
 
     if !right1_clipped.is_empty() && used1 + right1_w < max_cols {
@@ -1844,6 +1867,27 @@ fn render_footer_strip(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal:
     } else {
         String::new()
     };
+    let (queue_count, todo_done, todo_total) = state
+        .active_view()
+        .map(|v| {
+            let done = v
+                .todo_steps
+                .iter()
+                .filter(|s| s.status == nexus_types::TodoStepStatus::Completed)
+                .count();
+            (v.queued_prompts.len(), done, v.todo_steps.len())
+        })
+        .unwrap_or((0, 0, 0));
+    let queue_badge = if queue_count > 0 {
+        format!(" [Q:{queue_count}]")
+    } else {
+        String::new()
+    };
+    let todo_badge = if todo_total > 0 {
+        format!(" [✓ {todo_done}/{todo_total}]")
+    } else {
+        String::new()
+    };
 
     let right2_str = if state.active_approval.is_some() {
         truncate_to_cols(
@@ -1874,7 +1918,9 @@ fn render_footer_strip(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal:
 
     let right2_w = display_width(&right2_str);
     let left2_budget = max_cols.saturating_sub(right2_w + 3);
-    let title_budget = left2_budget.saturating_sub(3 + display_width(&unread_badge));
+    let extra_badges_w =
+        display_width(&unread_badge) + display_width(&queue_badge) + display_width(&todo_badge);
+    let title_budget = left2_budget.saturating_sub(3 + extra_badges_w);
     let clipped_ses = truncate_to_cols(ses_title, title_budget.max(6), "…");
 
     let mut row2_spans = vec![
@@ -1901,6 +1947,32 @@ fn render_footer_strip(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal:
             } else {
                 Style::default()
                     .fg(pal.intent_warning)
+                    .add_modifier(Modifier::BOLD)
+            },
+        ));
+    }
+    if !queue_badge.is_empty() && used2 + display_width(&queue_badge) <= left2_budget {
+        used2 += display_width(&queue_badge);
+        row2_spans.push(Span::styled(
+            queue_badge,
+            if pal.no_color {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(pal.intent_info)
+                    .add_modifier(Modifier::BOLD)
+            },
+        ));
+    }
+    if !todo_badge.is_empty() && used2 + display_width(&todo_badge) <= left2_budget {
+        used2 += display_width(&todo_badge);
+        row2_spans.push(Span::styled(
+            todo_badge,
+            if pal.no_color {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(pal.intent_success)
                     .add_modifier(Modifier::BOLD)
             },
         ));

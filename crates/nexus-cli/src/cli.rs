@@ -53,7 +53,8 @@ pub enum Commands {
 
     /// Execute a prompt against `nexusd` and stream semantic/token events.
     Run {
-        /// Prompt text to submit.
+        /// Prompt text to submit (may be omitted when stdin is piped).
+        #[arg(default_value = "")]
         prompt: String,
         /// Project workspace path associated with this run.
         #[arg(long, short = 'p')]
@@ -61,6 +62,12 @@ pub enum Commands {
         /// Existing session ID (`ses_...`) to append to; creates a new session if omitted.
         #[arg(long, short = 's')]
         session: Option<String>,
+        /// JSON Schema file path or inline JSON string enforcing structured output (`SubmitPromptRich`).
+        #[arg(long = "output-schema")]
+        output_schema: Option<String>,
+        /// Optional multimodal image or workspace file paths to attach (`SubmitPromptRich`).
+        #[arg(long = "attach")]
+        attach: Vec<PathBuf>,
         /// Wait for external L1 approval resolution (e.g., from Nexus.app) when interrupted.
         #[arg(long)]
         wait_approval: bool,
@@ -69,7 +76,7 @@ pub enum Commands {
         idle_timeout_ms: u64,
     },
 
-    /// Manage long-lived Nexus sessions (`list | create | attach | fork | delegate`).
+    /// Manage long-lived Nexus sessions (`list | create | attach | fork | delegate | search | rename | export`).
     Session {
         #[command(subcommand)]
         action: SessionCommand,
@@ -82,10 +89,16 @@ pub enum Commands {
         action: ConfigCommand,
     },
 
-    /// Inspect built-in in-process and external MCP servers.
+    /// Manage built-in first-party and external MCP 2025-03-26 servers (`list | status | add | remove | restart`).
     Mcp {
         #[command(subcommand)]
         action: McpCommand,
+    },
+
+    /// Discover and execute `SKILL.md` skills (`list | run`).
+    Skill {
+        #[command(subcommand)]
+        action: SkillCommand,
     },
 
     /// Native Computer Use powered by RWI (`status | targets | route | call | stop`).
@@ -135,15 +148,15 @@ pub enum SessionCommand {
         #[arg(long, default_value_t = 0)]
         last_stream_seq: u64,
     },
-    /// Time-travel fork a session from its latest or specified `ledger_seq`.
+    /// Time-travel fork a session from its latest or specified `ledger_seq` (`ForkSession`).
     Fork {
         session_id: String,
-        #[arg(long)]
-        at_ledger_seq: Option<u64>,
+        #[arg(long = "at-seq", visible_alias = "at-ledger-seq")]
+        at_seq: Option<u64>,
         #[arg(long, short = 't')]
         title: Option<String>,
     },
-    /// Dispatch a clean-room `ContextSlice` delegation (`<= 4,000` input tokens).
+    /// Dispatch a clean-room `ContextSlice` delegation (`<= 4,000` input tokens) via `DispatchSubAgent`.
     Delegate {
         session_id: String,
         #[arg(long)]
@@ -156,6 +169,23 @@ pub enum SessionCommand {
         files: Vec<String>,
         #[arg(long, default_value_t = 4_000)]
         max_tokens: u32,
+    },
+    /// Search historic session transcripts via SQLite FTS5 (`SearchSessions`).
+    Search {
+        query: String,
+        #[arg(long, short = 'n', default_value_t = 20)]
+        limit: usize,
+    },
+    /// Rename an existing session (`RenameSession`).
+    Rename {
+        session_id: String,
+        title: String,
+    },
+    /// Export a session transcript as Markdown or JSON (`ExportSession`).
+    Export {
+        session_id: String,
+        #[arg(long, short = 'f', default_value = "markdown")]
+        format: String,
     },
 }
 
@@ -196,10 +226,78 @@ pub enum ConfigCommand {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum McpCommand {
-    /// List all 8 built-in first-party MCP servers (including RWI Computer Use) and external brokers.
+    /// List all built-in first-party MCP servers (including RWI Computer Use) and external brokers.
     List,
     /// Inspect runtime health and lazy-loading tier of MCP servers.
     Status { name: Option<String> },
+    /// Mount or update an external `stdio` or `Streamable HTTP` MCP server (`UpsertExternalMcpServer`).
+    Add {
+        /// Unique server identifier.
+        id: String,
+        /// Executable command for `stdio` transport.
+        #[arg(long)]
+        command: Option<String>,
+        /// Arguments passed to `--command` (repeatable).
+        #[arg(long = "arg", visible_alias = "args", allow_hyphen_values = true)]
+        args: Vec<String>,
+        /// Environment variables `KEY=VALUE` for `stdio` transport (repeatable).
+        #[arg(long = "env")]
+        env: Vec<String>,
+        /// Endpoint URL for MCP 2025-03-26 Streamable HTTP transport.
+        #[arg(long)]
+        url: Option<String>,
+        /// HTTP headers `KEY=VALUE` for `--url` transport (repeatable).
+        #[arg(long = "header")]
+        headers: Vec<String>,
+        /// Optional description of the MCP server.
+        #[arg(long, default_value = "")]
+        description: String,
+        /// Register the server disabled without auto-starting.
+        #[arg(long)]
+        disabled: bool,
+    },
+    /// Remove a mounted external MCP server (`RemoveExternalMcpServer`).
+    Remove {
+        /// Server identifier.
+        id: String,
+    },
+    /// Hot-restart a mounted external MCP server (`RestartExternalMcpServer`).
+    Restart {
+        /// Server identifier.
+        id: String,
+    },
+    /// List MCP 2025-03-26 resources exposed by MCP servers (`McpListResources`).
+    Resources {
+        #[arg(long)]
+        server: Option<String>,
+    },
+    /// Read an MCP 2025-03-26 resource by URI (`McpReadResource`).
+    ReadResource {
+        server: String,
+        uri: String,
+    },
+    /// List MCP 2025-03-26 prompt templates (`McpListPrompts`).
+    Prompts {
+        #[arg(long)]
+        server: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum SkillCommand {
+    /// List all discovered `SKILL.md` skills (`ListSkills`).
+    List,
+    /// Invoke a `SKILL.md` skill in an active or newly created session (`InvokeSkill`).
+    Run {
+        /// Skill identifier (`<skill_id>`).
+        skill_id: String,
+        /// Target session ID (`ses_...`); creates a new session if omitted.
+        #[arg(long, short = 's')]
+        session: Option<String>,
+        /// Optional skill arguments.
+        #[arg(long, allow_hyphen_values = true)]
+        args: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand)]

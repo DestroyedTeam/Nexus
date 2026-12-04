@@ -1,8 +1,8 @@
-//! Full bilingual (`简体中文 zh-CN` / `English en-US`) copy catalog for `nexus-cli` V2 inline TUI.
+//! Full bilingual (`简体中文 zh-CN` / `English en-US`) copy catalog for `nexus-cli` V3 inline TUI.
 //!
 //! Craft invariant: Zero mixed Chinglish chrome. Every visible header, empty-state guide,
 //! role label, tool/diff/graph/subagent card, interactive `AskUserQuestion` card, footer strip,
-//! and local command toast switches atomically when `state.locale` changes (`Ctrl+L` or `/lang`).
+//! V3 runtime control cards, and local command toast switches atomically when `state.locale` changes.
 
 use nexus_types::{ModelRole, PermissionMode};
 
@@ -165,15 +165,15 @@ impl TuiLocale {
         match self {
             Self::ZhCn => [
                 "• 引用与命令：输入 @ 模糊搜索工作区文件，输入 / 打开命令补全菜单",
-                "• 权限与换行：Shift+Tab 切换 Plan/Ask/AutoEdit/Full · Shift/Alt+Enter 换行",
+                "• 运行态控制：Esc 中断运行回合 · Enter 排队 · Alt+Enter 实时纠偏 · Ctrl+X 急停 RWI",
                 "• 会话与终端：Ctrl+K / Ctrl+S 切换会话 · Ctrl+P 交互终端 · Ctrl+D 变更视图",
-                "• 语言与主题：Ctrl+L 切换 简体中文 / English · /theme 切换 5 套 TrueColor 主题",
+                "• 智能与工作流：/btw 旁路问答 · /context 7桶预算 · /plan · /goal · /skill · /undo",
             ],
             Self::EnUs => [
                 "• Context & commands: Type @ for fuzzy file picker, / for slash commands",
-                "• Mode & multiline: Shift+Tab cycles Plan/Ask/AutoEdit/Full · Shift/Alt+Enter newline",
+                "• Mid-turn control: Esc interrupt · Enter queue · Alt+Enter steer · Ctrl+X RWI stop",
                 "• Sessions & shell: Ctrl+K / Ctrl+S sessions · Ctrl+P live PTY · Ctrl+D Diff",
-                "• Language & theme: Ctrl+L toggles 中文 / English · /theme switches TrueColor presets",
+                "• V3 workflows: /btw side-ask · /context 7-bucket bar · /plan · /goal · /skill · /undo",
             ],
         }
     }
@@ -320,6 +320,13 @@ impl TuiLocale {
         match self {
             Self::ZhCn => "输入问题、@文件、/命令 或桌面操控指令（Enter 发送 · Shift/Alt+Enter 换行）",
             Self::EnUs => "Ask anything, @file, /command, or Computer Use task (Enter send · Shift/Alt+Enter newline)",
+        }
+    }
+
+    pub const fn composer_running_badge(self) -> &'static str {
+        match self {
+            Self::ZhCn => " ● 运行中 · Esc中断 · Enter排队 · Alt+Enter纠偏 ",
+            Self::EnUs => " ● Running · Esc stop · Enter queue · Alt+Enter steer ",
         }
     }
 
@@ -519,30 +526,30 @@ impl TuiLocale {
     pub const fn help_modal_rows(self) -> &'static [&'static str] {
         match self {
             Self::ZhCn => &[
-                "Enter / Shift+Enter 发送消息 / 在细线输入框内插入换行（多行粘贴自动折叠）",
+                "Esc / Ctrl+C        运行中按 Esc 或首次 Ctrl+C 立即中断当前回合；空闲按 Ctrl+C 退出",
+                "Enter / Alt+Enter   运行中 Enter 加入待发队列 · Alt+Enter (/steer) 实时纠偏当前回合",
+                "Ctrl+X              RWI 桌面操控紧急制动（立即取消在途操作并释放所有窗口租约）",
                 "Shift+Tab (/mode)   循环切换会话权限模式 Plan -> Ask -> AutoEdit -> FullAccess",
-                "@文件 / /命令       实时工作区模糊文件选择器 / 斜杠命令自动补全菜单",
+                "@文件 / /命令       实时工作区模糊文件选择器 / V3 全量斜杠命令补全菜单",
+                "/btw /context /cost 零账本旁路问答 / 7 桶上下文透明分布 / 会话账单与缓存分析",
+                "/plan /goal /undo   结构化方案审批 / 带测试校验的自主闭环 / 原子撤销上一回合",
+                "/skill /tasks /pin  激活 SKILL.md 技能 / 管理后台 PTY 与 SubAgent / 权重标注锚定",
                 "Ctrl+K / Ctrl+S     打开会话切换卡片（j/k选择 · Enter切换 · n新建 · /过滤）",
-                "Ctrl+O              展开或折叠思考过程、工具输出详情与长补丁预览",
-                "Ctrl+P / Ctrl+D     打开交互式 PTY 终端直通 / 文件变更 Diff 分栏视图",
-                "Ctrl+R (/rollback)  一键回滚最新 2PC 暂存文件补丁批次",
-                "Ctrl+L (/lang)      实时切换 简体中文 / English 并同步至 nexusd",
-                "Alt+T  (/theme)     循环切换 5 套 TrueColor 主题或加载 ~/.nexus/themes/<name>.json",
-                "a/y · s · d/n       L1 敏感审批：批准本次 / 本会话批准 / 拒绝",
-                "/fork /rag /web     分叉当前会话 / 混合知识库检索 / 实时联网搜索",
+                "Ctrl+O · ^P · ^D    展开折叠轨迹 · 交互式 PTY 终端直通 · 文件变更 Diff 分栏",
+                "Ctrl+L · Alt+T      实时切换 简体中文 / English · 循环切换 5 套 TrueColor 主题",
             ],
             Self::EnUs => &[
-                "Enter / Shift+Enter Send prompt / Insert newline (pastes >6 lines collapse to pills)",
+                "Esc / Ctrl+C        Esc or 1st Ctrl+C interrupts active turn; idle Ctrl+C quits cleanly",
+                "Enter / Alt+Enter   While running: Enter queues prompt · Alt+Enter (/steer) steers live",
+                "Ctrl+X              RWI Computer Use Emergency Stop (aborts ops & releases all leases)",
                 "Shift+Tab (/mode)   Cycle permission mode Plan -> Ask -> AutoEdit -> FullAccess",
-                "@file / /command    Fuzzy workspace file picker / Interactive slash command menu",
+                "@file / /command    Fuzzy workspace file picker / Full V3 slash command menu",
+                "/btw /context /cost Ephemeral side-ask / 7-bucket context bar / Session token & USD cost",
+                "/plan /goal /undo   Plan draft approval / Verified autonomous goal loop / Rewind last turn",
+                "/skill /tasks /pin  Invoke SKILL.md / Manage background PTYs & SubAgents / Pin constraints",
                 "Ctrl+K / Ctrl+S     Toggle Session Switcher card (j/k · Enter · n new · / filter)",
-                "Ctrl+O              Expand or collapse reasoning, tool outputs, and diff previews",
-                "Ctrl+P / Ctrl+D     Toggle live interactive PTY shell / Diff split view",
-                "Ctrl+R (/rollback)  Atomically roll back latest 2PC staged diff batch",
-                "Ctrl+L (/lang)      Toggle 简体中文 / English live & sync to nexusd",
-                "Alt+T  (/theme)     Cycle 5 TrueColor presets or load ~/.nexus/themes/<name>.json",
-                "a/y · s · d/n       L1 Approval: Approve once / Allow for session / Deny",
-                "/fork /rag /web     Fork session / Hybrid RAG query / Live web search",
+                "Ctrl+O · ^P · ^D    Toggle reasoning & tool traces · Live PTY shell · Diff split view",
+                "Ctrl+L · Alt+T      Toggle 简体中文 / English · Cycle 5 TrueColor theme presets",
             ],
         }
     }
@@ -606,6 +613,41 @@ impl TuiLocale {
         match self {
             Self::ZhCn => "用法：/mode <plan|ask|auto_edit|full_access>",
             Self::EnUs => "Usage: /mode <plan|ask|auto_edit|full_access>",
+        }
+    }
+
+    pub const fn toast_interrupting_turn(self) -> &'static str {
+        match self {
+            Self::ZhCn => "⏹ 正在中断当前运行回合…",
+            Self::EnUs => "⏹ Interrupting active turn…",
+        }
+    }
+
+    pub const fn toast_ctrl_c_interrupt(self) -> &'static str {
+        match self {
+            Self::ZhCn => "⏹ 已中断当前回合（空闲态再按 Ctrl+C 退出）",
+            Self::EnUs => "⏹ Interrupting turn (press Ctrl+C again when idle to quit)",
+        }
+    }
+
+    pub const fn toast_rwi_emergency_stop(self) -> &'static str {
+        match self {
+            Self::ZhCn => "🛑 RWI 紧急停止已触发 — 正在取消操作并释放所有窗口租约",
+            Self::EnUs => "🛑 RWI Emergency Stop triggered — aborting ops & releasing leases",
+        }
+    }
+
+    pub const fn toast_queued_mid_turn(self) -> &'static str {
+        match self {
+            Self::ZhCn => "⏳ 已加入待发队列（按 Alt+Enter 或 /steer 可实时纠偏）",
+            Self::EnUs => "⏳ Queued follow-up prompt (Alt+Enter or /steer to steer live)",
+        }
+    }
+
+    pub const fn toast_steered_mid_turn(self) -> &'static str {
+        match self {
+            Self::ZhCn => "↪ 已向当前运行回合注入实时纠偏指令",
+            Self::EnUs => "↪ Injected live mid-turn steering guidance",
         }
     }
 }

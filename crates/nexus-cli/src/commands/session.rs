@@ -1,4 +1,4 @@
-//! `nexus session list | create | attach | fork | delegate` thin projection commands.
+//! `nexus session list | create | attach | fork | delegate | search | rename | export` thin projection commands.
 
 use nexus_protocol::{AttachCursor, ClientRequest, ServerResponse};
 use nexus_types::{
@@ -129,55 +129,47 @@ pub async fn execute_session_command(
         }
         SessionCommand::Fork {
             session_id,
-            at_ledger_seq,
+            at_seq,
             title,
         } => {
             let source_sid = SessionId(session_id.clone());
-            let attached = client
-                .request(ClientRequest::AttachSession {
-                    session_id: source_sid.clone(),
-                    cursor: AttachCursor::default(),
-                })
-                .await?;
-            let (source_summary, events) = match attached {
-                ServerResponse::Attached {
-                    summary,
-                    missed_events,
-                } => (summary, missed_events),
-                ServerResponse::Error { code, message } => {
-                    return Err(TransportError::ServerError { code, message });
-                }
-                other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
-            };
-            let target_seq = at_ledger_seq
-                .unwrap_or(source_summary.last_ledger_seq)
-                .min(source_summary.last_ledger_seq);
-            let replayed_count = events.iter().filter(|e| e.ledger_seq <= target_seq).count();
-            let fork_title = title.clone().unwrap_or_else(|| {
-                format!("{} [fork@{}#{}]", source_summary.title, source_sid, target_seq)
-            });
-
-            let created = client
-                .request(ClientRequest::CreateSession {
+            let forked = client
+                .request(ClientRequest::ForkSession {
                     command_id: CommandId::new(),
-                    project_id: source_summary.project_id.clone(),
-                    title: fork_title,
+                    parent_session_id: source_sid.clone(),
+                    at_ledger_seq: *at_seq,
+                    title: title.clone(),
                 })
                 .await?;
-            match created {
-                ServerResponse::SessionCreated { summary } => {
+            match forked {
+                ServerResponse::SessionForked { summary, meta } => {
+                    let replayed_count = match client
+                        .request(ClientRequest::AttachSession {
+                            session_id: summary.session_id.clone(),
+                            cursor: AttachCursor::default(),
+                        })
+                        .await
+                    {
+                        Ok(ServerResponse::Attached { missed_events, .. }) => missed_events.len(),
+                        _ => summary.last_ledger_seq as usize,
+                    };
+                    let target_seq = meta
+                        .forked_from_ledger_seq
+                        .or(*at_seq)
+                        .unwrap_or(summary.last_ledger_seq);
                     let payload = serde_json::json!({
                         "forked_from": source_sid,
                         "at_ledger_seq": target_seq,
                         "replayed_events": replayed_count,
                         "new_session": summary,
+                        "meta": meta,
                     });
                     if json_mode {
                         println!("{}", serde_json::to_string(&payload).unwrap_or_default());
                     } else {
                         println!(
-                            "Forked {} @ ledger#{} -> {} ({})",
-                            source_sid, target_seq, summary.session_id, summary.title
+                            "Forked {} @ ledger#{} ({} events) -> {} ({})",
+                            source_sid, target_seq, replayed_count, summary.session_id, summary.title
                         );
                     }
                     Ok(None)
@@ -228,33 +220,18 @@ pub async fn execute_session_command(
                 output_schema: None,
             };
 
-            let attached = client
-                .request(ClientRequest::AttachSession {
-                    session_id: sub_req.parent_session_id.clone(),
-                    cursor: AttachCursor::default(),
-                })
-                .await?;
-            let state_rev = match attached {
-                ServerResponse::Attached { summary, .. } => summary.state_rev,
-                ServerResponse::Error { code, message } => {
-                    return Err(TransportError::ServerError { code, message });
-                }
-                other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
-            };
-
-            let serialized_req = serde_json::to_string(&sub_req)
-                .map_err(nexus_protocol::ProtocolError::Serde)?;
             let dispatch = client
-                .request(ClientRequest::SubmitPrompt {
+                .request(ClientRequest::DispatchSubAgent {
                     command_id: CommandId::new(),
-                    session_id: sub_req.parent_session_id.clone(),
-                    expected_state_rev: state_rev,
-                    prompt: format!("@subagent/dispatch {serialized_req}"),
+                    request: sub_req.clone(),
                 })
                 .await?;
 
-            let new_rev = match dispatch {
-                ServerResponse::CommandApplied { new_state_rev, .. } => new_state_rev,
+            let (run_id, backend_status) = match dispatch {
+                ServerResponse::SubAgentDispatched { run_id, status } => (run_id, status),
+                ServerResponse::CommandApplied { .. } => {
+                    (sub_req.run_id.clone(), "dispatched".to_string())
+                }
                 ServerResponse::Error { code, message } => {
                     return Err(TransportError::ServerError { code, message });
                 }
@@ -263,18 +240,137 @@ pub async fn execute_session_command(
 
             let out = serde_json::json!({
                 "status": "dispatched",
-                "new_state_rev": new_rev,
+                "backend_status": backend_status,
+                "run_id": run_id,
                 "subagent_request": sub_req,
             });
             if json_mode {
                 println!("{}", serde_json::to_string(&out).unwrap_or_default());
             } else {
                 println!(
-                    "Dispatched Clean-Room SubAgent {} (role={:?}, slice<={} tok, rev=#{})",
-                    sub_req.run_id, sub_req.role, sub_req.token_budget, new_rev
+                    "Dispatched Clean-Room SubAgent {} (role={:?}, slice<={} tok, status={})",
+                    run_id, sub_req.role, sub_req.token_budget, backend_status
                 );
             }
             Ok(None)
+        }
+        SessionCommand::Search { query, limit } => {
+            let resp = client
+                .request(ClientRequest::SearchSessions {
+                    query: query.clone(),
+                    limit: *limit,
+                })
+                .await?;
+            match resp {
+                ServerResponse::SessionSearchResults { hits } => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({
+                                "query": query,
+                                "hits": hits,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else if hits.is_empty() {
+                        println!("No sessions matched `{query}`.");
+                    } else {
+                        for hit in hits {
+                            println!(
+                                "{} [seq#{:<4} score={:.2}] {} — {}",
+                                hit.session_id,
+                                hit.ledger_seq,
+                                hit.score,
+                                hit.title,
+                                hit.snippet.replace('\n', " ")
+                            );
+                        }
+                    }
+                    Ok(None)
+                }
+                ServerResponse::Error { code, message } => {
+                    Err(TransportError::ServerError { code, message })
+                }
+                other => Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+            }
+        }
+        SessionCommand::Rename { session_id, title } => {
+            let sid = SessionId(session_id.clone());
+            let resp = client
+                .request(ClientRequest::RenameSession {
+                    command_id: CommandId::new(),
+                    session_id: sid.clone(),
+                    title: title.clone(),
+                })
+                .await?;
+            match resp {
+                ServerResponse::CommandApplied { new_state_rev, .. } => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({
+                                "status": "renamed",
+                                "session_id": sid,
+                                "title": title,
+                                "new_state_rev": new_state_rev,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        println!("Renamed {} -> {} (rev#{new_state_rev})", sid, title);
+                    }
+                    Ok(None)
+                }
+                ServerResponse::Error { code, message } => {
+                    Err(TransportError::ServerError { code, message })
+                }
+                other => Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+            }
+        }
+        SessionCommand::Export { session_id, format } => {
+            let sid = SessionId(session_id.clone());
+            let fmt = format.trim().to_ascii_lowercase();
+            if !matches!(fmt.as_str(), "markdown" | "md" | "json") {
+                return Err(TransportError::ServerError {
+                    code: "ERR_INVALID_EXPORT_FORMAT".to_string(),
+                    message: format!(
+                        "unsupported export format `{format}` (expected: markdown | json)"
+                    ),
+                });
+            }
+            let normalized_fmt = if fmt == "md" { "markdown".to_string() } else { fmt };
+            let resp = client
+                .request(ClientRequest::ExportSession {
+                    session_id: sid.clone(),
+                    format: normalized_fmt,
+                })
+                .await?;
+            match resp {
+                ServerResponse::SessionExported {
+                    session_id,
+                    format,
+                    content,
+                } => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({
+                                "session_id": session_id,
+                                "format": format,
+                                "content": content,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        println!("{content}");
+                    }
+                    Ok(None)
+                }
+                ServerResponse::Error { code, message } => {
+                    Err(TransportError::ServerError { code, message })
+                }
+                other => Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+            }
         }
     }
 }
