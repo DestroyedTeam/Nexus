@@ -177,7 +177,7 @@ pub type SecretLookupFn = Arc<dyn Fn(&str) -> Option<Zeroizing<String>> + Send +
 /// (across canonical `cred_id`, `providers.<vendor>.api_key`, and `<vendor>.api_key` aliases)
 /// and cleanly falls back to standard provider environment variables (`OPENAI_API_KEY`,
 /// `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `DEEPSEEK_API_KEY`,
-/// `OPENROUTER_API_KEY`).
+/// `OPENROUTER_API_KEY`, `MAGPIE_API_KEY`).
 #[derive(Clone)]
 pub struct LayeredSecretResolver {
     callback: Option<SecretLookupFn>,
@@ -276,6 +276,7 @@ impl LayeredSecretResolver {
             Some("gemini") => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
             Some("deepseek") => &["DEEPSEEK_API_KEY"],
             Some("openrouter") => &["OPENROUTER_API_KEY"],
+            Some("magpie") => &["MAGPIE_API_KEY"],
             _ => &[],
         }
     }
@@ -315,6 +316,11 @@ impl LayeredSecretResolver {
             | "providers.openrouter.api_key"
             | "credentials.openrouter.api_key"
             | "openrouter_api_key" => Some("openrouter"),
+            "magpie"
+            | "magpie.api_key"
+            | "providers.magpie.api_key"
+            | "credentials.magpie.api_key"
+            | "magpie_api_key" => Some("magpie"),
             _ => None,
         }
     }

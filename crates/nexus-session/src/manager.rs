@@ -200,6 +200,96 @@ impl SessionManager {
         Ok(summary)
     }
 
+    /// Forks `parent_session_id` into a brand-new session by replaying the parent's durable
+    /// hash-chained `semantic_ledger` events with `ledger_seq <= at_ledger_seq` (defaults to the
+    /// parent's latest seq, clamped to `1..=last`) into the child's SQLite ledger, then spawning a
+    /// live `SessionActor` positioned exactly at the fork point. Returns `(summary, cutoff_seq)`.
+    /// Idempotent per `command_id`.
+    pub async fn fork_session(
+        &self,
+        command_id: CommandId,
+        parent_session_id: &SessionId,
+        at_ledger_seq: Option<u64>,
+        title: Option<String>,
+    ) -> Result<(SessionSummary, u64), SessionError> {
+        if let Some(existing) = self.create_dedup.read().get(&command_id).cloned() {
+            let cutoff = existing.last_ledger_seq;
+            return Ok((existing, cutoff));
+        }
+
+        let parent_actor = self.get_actor(parent_session_id)?;
+        let parent = parent_actor.summary().await?;
+        let stored_parent = self.storage.get_session(parent_session_id)?;
+        let pinned_constraints = stored_parent
+            .as_ref()
+            .map(|s| s.pinned_constraints.clone())
+            .unwrap_or_default();
+
+        let parent_events = self.storage.load_events_after(parent_session_id, 0)?;
+        let parent_last = parent_events
+            .last()
+            .map(|e| e.ledger_seq)
+            .unwrap_or(parent.last_ledger_seq)
+            .max(1);
+        let cutoff = at_ledger_seq.unwrap_or(parent_last).clamp(1, parent_last);
+
+        let new_id = SessionId::new();
+        let new_title = title
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| format!("{} (Fork)", parent.title));
+
+        let mut replay: Vec<SemanticEvent> = parent_events
+            .into_iter()
+            .filter(|ev| ev.ledger_seq <= cutoff)
+            .map(|mut ev| {
+                ev.session_id = new_id.clone();
+                ev
+            })
+            .collect();
+        if replay.is_empty() {
+            replay.push(SemanticEvent {
+                session_id: new_id.clone(),
+                ledger_seq: 1,
+                state_rev: 1,
+                payload: SemanticEventPayload::SessionCreated {
+                    title: new_title.clone(),
+                },
+            });
+        }
+        let last_seq = replay.last().map(|e| e.ledger_seq).unwrap_or(1);
+        let last_rev = replay.last().map(|e| e.state_rev).unwrap_or(1).max(last_seq);
+
+        let summary = SessionSummary {
+            session_id: new_id.clone(),
+            project_id: parent.project_id.clone(),
+            title: new_title,
+            worktree_path: parent.worktree_path.clone(),
+            branch: parent.branch.clone(),
+            status: SessionStatus::Idle,
+            state_rev: last_rev,
+            last_ledger_seq: last_seq,
+            last_stream_seq: 0,
+            updated_at_ms: now_epoch_ms(),
+        };
+
+        self.storage
+            .upsert_session(&summary, &pinned_constraints, "")
+            .await?;
+        append_events_in_order(&self.storage, &replay).await?;
+
+        let handle = spawn_session_actor(
+            self.storage.clone(),
+            summary.clone(),
+            pinned_constraints,
+            String::new(),
+            self.hot_ring_bytes,
+            self.global_events_tx.clone(),
+        );
+        self.actors.write().insert(new_id, handle);
+        self.create_dedup.write().insert(command_id, summary.clone());
+        Ok((summary, cutoff))
+    }
+
     pub async fn attach_full(
         &self,
         session_id: &SessionId,
@@ -577,4 +667,43 @@ impl SessionManager {
             }),
         }
     }
+}
+
+/// Enqueues every append onto the single `nexus-wal-writer` FIFO in exact ledger order before
+/// awaiting any reply, so a long replay coalesces into one 50ms group-commit window instead of
+/// paying one window per event, while preserving the per-session BLAKE3 hash-chain order.
+async fn append_events_in_order(
+    storage: &SqliteStorage,
+    events: &[SemanticEvent],
+) -> Result<(), SessionError> {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::Poll;
+
+    type AppendFut<'a> =
+        Pin<Box<dyn Future<Output = Result<String, nexus_storage::StorageError>> + Send + 'a>>;
+    let mut pending: Vec<Option<AppendFut<'_>>> = events
+        .iter()
+        .map(|ev| Some(Box::pin(storage.append_semantic_event(ev, None)) as AppendFut<'_>))
+        .collect();
+
+    std::future::poll_fn(|cx| {
+        let mut all_done = true;
+        // First poll of each future enqueues it; iterating in index order keeps FIFO order.
+        for slot in pending.iter_mut() {
+            if let Some(fut) = slot.as_mut() {
+                match fut.as_mut().poll(cx) {
+                    Poll::Ready(Ok(_)) => *slot = None,
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(SessionError::Storage(e))),
+                    Poll::Pending => all_done = false,
+                }
+            }
+        }
+        if all_done {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
 }

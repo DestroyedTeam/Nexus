@@ -115,6 +115,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn v2_commit_event_and_ledger_replayed_fork_session() {
+        use nexus_protocol::SemanticEventPayload;
+        use nexus_types::{GraphNodeStatus, PermissionMode, SessionStatus};
+
+        let tmp = TempDir::new().unwrap();
+        let mgr = make_manager(&tmp, None);
+        let parent = mgr
+            .create_session(CommandId::new(), ProjectId::new(), "Parent".into(), vec![
+                "pin-a".into(),
+            ])
+            .await
+            .unwrap();
+        let actor = mgr.get_actor(&parent.session_id).unwrap();
+        for attempt in 1..=3u32 {
+            actor
+                .commit_event(
+                    SemanticEventPayload::GraphNodeTransition {
+                        node: "plan".into(),
+                        status: GraphNodeStatus::Running,
+                        attempt,
+                        detail: None,
+                    },
+                    Some(SessionStatus::Running),
+                )
+                .await
+                .unwrap();
+        }
+        let last = actor
+            .commit_event(
+                SemanticEventPayload::PermissionModeChanged {
+                    mode: PermissionMode::Plan,
+                    changed_by: "test".into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(last.ledger_seq, 5);
+        assert_eq!(actor.summary().await.unwrap().status, SessionStatus::Running);
+
+        let parent_events = mgr.storage().load_events_after(&parent.session_id, 0).unwrap();
+        assert_eq!(parent_events.len(), 5);
+
+        let cmd = CommandId::new();
+        let (child, cutoff) = mgr
+            .fork_session(cmd.clone(), &parent.session_id, Some(3), None)
+            .await
+            .unwrap();
+        assert_eq!(cutoff, 3);
+        assert_eq!(child.title, "Parent (Fork)");
+        assert_eq!(child.last_ledger_seq, 3);
+        assert_eq!(child.project_id, parent.project_id);
+        let child_events = mgr.storage().load_events_after(&child.session_id, 0).unwrap();
+        assert_eq!(child_events.len(), 3);
+        for (c, p) in child_events.iter().zip(parent_events.iter()) {
+            assert_eq!(c.ledger_seq, p.ledger_seq);
+            assert_eq!(c.payload, p.payload);
+            assert_eq!(c.session_id, child.session_id);
+        }
+        assert_eq!(mgr.storage().verify_ledger_chain(&child.session_id).unwrap(), 3);
+        // Child actor continues from the fork point.
+        let child_actor = mgr.get_actor(&child.session_id).unwrap();
+        let next = child_actor
+            .commit_event(
+                SemanticEventPayload::TurnCompleted {
+                    summary: "child".into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(next.ledger_seq, 4);
+        // Idempotent replay of the same command id.
+        let (again, _) = mgr
+            .fork_session(cmd, &parent.session_id, Some(1), None)
+            .await
+            .unwrap();
+        assert_eq!(again.session_id, child.session_id);
+        // Out-of-range cutoff clamps to the parent's last seq.
+        let (full, full_cut) = mgr
+            .fork_session(CommandId::new(), &parent.session_id, Some(99), Some("Full".into()))
+            .await
+            .unwrap();
+        assert_eq!(full_cut, 5);
+        assert_eq!(full.title, "Full");
+    }
+
+    #[tokio::test]
     async fn gt05_dual_surface_concurrent_cas_approval_and_agent_spoof_rejection() {
         let tmp = TempDir::new().unwrap();
         let mgr = make_manager(&tmp, None);

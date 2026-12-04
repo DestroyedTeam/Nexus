@@ -32,6 +32,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use tracing::warn;
 
+mod v2;
+pub use v2::{StagedDiffBatchRecord, StagedFileSnapshot};
+
 /// Configuration for `SqliteStorage`.
 #[derive(Debug, Clone)]
 pub struct StorageConfig {
@@ -230,6 +233,9 @@ enum WriteOp {
     AppendAuditRow {
         row: AuditRowInsert,
     },
+    /// V2 workspace organization writes (projects/sections/session meta/permission rules/
+    /// artifacts/staged diff batches), executed by `v2::execute_v2_op`.
+    V2(Box<v2::V2WriteOp>),
     FlushBarrier,
 }
 
@@ -247,6 +253,8 @@ enum WriteReply {
     EventHash(String),
     EffectStatus(Box<EffectRecordStatus>),
     AuditSeq(u64),
+    /// Whether a conditional mutation (e.g. delete) affected at least one row.
+    Changed(bool),
 }
 
 enum ReplyHandle {
@@ -1974,6 +1982,7 @@ fn execute_single_op(conn: &Connection, op: WriteOp) -> Result<WriteReply, Stora
             let seq = conn.last_insert_rowid() as u64;
             Ok(WriteReply::AuditSeq(seq))
         }
+        WriteOp::V2(op) => v2::execute_v2_op(conn, *op),
         WriteOp::FlushBarrier => Ok(WriteReply::Unit),
     }
 }

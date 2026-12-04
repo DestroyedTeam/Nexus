@@ -9,6 +9,8 @@ pub mod storage;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_v2;
 
 use thiserror::Error;
 
@@ -20,7 +22,8 @@ pub use ledger::{GENESIS_PREV_HASH, compute_ledger_event_hash, default_event_ind
 pub use schema::{SCHEMA_VERSION, initialize_schema, sanitize_fts5_query};
 pub use storage::{
     AuditRowInsert, CheckpointRecord, EffectRecordStatus, MailboxEnvelope, ProjectRecord,
-    SqliteStorage, StorageConfig, StoredAuditRow, StoredEffect, StoredSession,
+    SqliteStorage, StagedDiffBatchRecord, StagedFileSnapshot, StorageConfig, StoredAuditRow,
+    StoredEffect, StoredSession,
 };
 
 #[derive(Debug, Error)]

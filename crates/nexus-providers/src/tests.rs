@@ -1117,6 +1117,7 @@ async fn router_sticky_affinity_429_5xx_first_token_timeout_failover_and_backoff
             base_backoff: Duration::from_millis(90),
             max_backoff: Duration::from_millis(1_000),
             heterogeneous_review: true,
+            ..RouterConfig::default()
         },
         Arc::new(BillingLedger::new()),
     );
@@ -1278,6 +1279,7 @@ async fn subagent_review_heterogeneous_selection_and_billing_exact_vs_estimated_
             base_backoff: Duration::from_secs(30),
             max_backoff: Duration::from_secs(60),
             heterogeneous_review: true,
+            ..RouterConfig::default()
         },
         Arc::clone(&ledger),
     );
@@ -1512,6 +1514,7 @@ async fn track_b_codex_and_claude_compliant_connectors_and_exponential_sink_cap(
             base_backoff: Duration::from_millis(20),
             max_backoff: Duration::from_millis(50),
             heterogeneous_review: true,
+            ..RouterConfig::default()
         },
         Arc::new(BillingLedger::new()),
     );

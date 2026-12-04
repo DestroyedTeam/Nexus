@@ -80,6 +80,11 @@ enum ActorMsg {
         summary_text: String,
         reply: oneshot::Sender<Result<SemanticEvent, SessionError>>,
     },
+    CommitEvent {
+        payload: SemanticEventPayload,
+        status: Option<SessionStatus>,
+        reply: oneshot::Sender<Result<SemanticEvent, SessionError>>,
+    },
 }
 
 #[derive(Clone)]
@@ -267,6 +272,28 @@ impl SessionActorHandle {
         self.cmd_tx
             .send(ActorMsg::CompleteTurn {
                 summary_text: summary_text.into(),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))?;
+        rx.await
+            .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))?
+    }
+
+    /// Durably appends an arbitrary V2 `SemanticEventPayload` (tool traces, graph transitions,
+    /// question cards, permission changes, artifacts, ...) onto this session's hash-chained ledger,
+    /// bumping `state_rev` / `last_ledger_seq`, optionally updating `SessionStatus`, and
+    /// broadcasting it to attached CLI / Desktop surfaces.
+    pub async fn commit_event(
+        &self,
+        payload: SemanticEventPayload,
+        status: Option<SessionStatus>,
+    ) -> Result<SemanticEvent, SessionError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(ActorMsg::CommitEvent {
+                payload,
+                status,
                 reply: tx,
             })
             .await
@@ -647,6 +674,44 @@ pub(crate) fn spawn_session_actor(
                         payload: SemanticEventPayload::TurnCompleted {
                             summary: summary_text,
                         },
+                    };
+                    match persist_turn_transition(
+                        &storage,
+                        &summary,
+                        &pinned_constraints,
+                        &rolling_summary,
+                        &ev,
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            let _ = semantic_tx.send(ev.clone());
+                            let _ = global_semantic_tx.send(ev.clone());
+                            let _ = reply.send(Ok(ev));
+                        }
+                        Err(e) => {
+                            let _ = reply.send(Err(e));
+                        }
+                    }
+                }
+                ActorMsg::CommitEvent {
+                    payload,
+                    status,
+                    reply,
+                } => {
+                    summary.state_rev += 1;
+                    summary.last_ledger_seq += 1;
+                    if let Some(st) = status {
+                        summary.status = st;
+                    }
+                    summary.updated_at_ms = now_epoch_ms();
+                    graph_state.state_rev = summary.state_rev;
+
+                    let ev = SemanticEvent {
+                        session_id: summary.session_id.clone(),
+                        ledger_seq: summary.last_ledger_seq,
+                        state_rev: summary.state_rev,
+                        payload,
                     };
                     match persist_turn_transition(
                         &storage,

@@ -1,0 +1,1013 @@
+//! Tool execution kernel: four-mode permission gate, human approvals with `ApproveForSession`
+//! caching, immutable L2 baselines, staged 2PC diff batches (rollback snapshots),
+//! `ask_user_question` turn suspension, and `ToolCallObserved` structured traces.
+
+use crate::ecosystem::{NexusEcosystemHub, SqliteEffectWalSink, command_requires_l1_approval};
+use crate::kernel::{PendingQuestion, bounded_preview, sha256_hex};
+use nexus_mcp::{classify_rwi_tool_risk, normalize_rwi_tool_name};
+use nexus_policy::{
+    PermissionContext, PermissionVerdict, ToolMutationClass, approval_cache_key,
+    classify_computer_use, classify_tool, evaluate_tool_permission, parse_permission_mode,
+    tool_argument_text,
+};
+use nexus_protocol::SemanticEventPayload;
+use nexus_providers::CanonicalToolSpec;
+use nexus_session::{SessionActorHandle, SessionManager};
+use nexus_storage::{StagedDiffBatchRecord, StagedFileSnapshot};
+use nexus_tools::{
+    CodeIntelEngine, FileEditMutation, FsEditBatchRequest, FsEditCasEngine, resolve_confined_path,
+};
+use nexus_types::{
+    ApprovalDecision, ConfigRiskLevel, DiffBatchId, PermissionMode, QuestionId, SessionId,
+    SessionStatus, SessionSummary, StagedDiffBatchSummary, StagedFileDiff, ToolCallStatus,
+    ToolCallTrace, UserQuestionItem, UserQuestionOption, UserQuestionRequest,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
+use ulid::Ulid;
+
+pub(crate) const TOOL_ASK_USER_QUESTION: &str = "ask_user_question";
+pub(crate) const TOOL_DISPATCH_SUBAGENT: &str = "dispatch_subagent";
+
+const DEFAULT_QUESTION_TIMEOUT_SECS: u64 = 1_800;
+const APPROVAL_TIMEOUT_SECS: u64 = 300;
+
+/// Per-call execution context threaded through the gate and executors.
+#[derive(Clone)]
+pub(crate) struct ToolExecCtx {
+    pub sessions: SessionManager,
+    pub actor: SessionActorHandle,
+    pub summary: SessionSummary,
+    pub workspace_root: PathBuf,
+    pub cfg_view: Value,
+    pub superstep: u64,
+    /// `Some` when executing inside a Clean-Room SubAgent: the disjoint write whitelist
+    /// (empty = strictly read-only) and the tool allow-list.
+    pub subagent_boundary: Option<SubAgentBoundary>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SubAgentBoundary {
+    pub write_paths: Vec<String>,
+    pub allowed_tools: Vec<String>,
+}
+
+/// Tier-0 kernel tools always offered to the session model next to the lazy MCP catalog.
+pub(crate) fn tier0_kernel_tool_specs() -> Vec<CanonicalToolSpec> {
+    vec![
+        CanonicalToolSpec {
+            name: TOOL_ASK_USER_QUESTION.into(),
+            description: "Pause the turn and ask the human operator one or more structured multiple-choice clarification questions. Use only when a missing decision materially changes the result. Returns the structured answers.".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string" },
+                    "questions": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "header": { "type": "string" },
+                                "question": { "type": "string" },
+                                "multi_select": { "type": "boolean" },
+                                "options": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "label": { "type": "string" },
+                                            "description": { "type": "string" }
+                                        },
+                                        "required": ["label"]
+                                    }
+                                }
+                            },
+                            "required": ["question"]
+                        }
+                    }
+                },
+                "required": ["questions"]
+            }),
+            cache_control: None,
+        },
+        CanonicalToolSpec {
+            name: TOOL_DISPATCH_SUBAGENT.into(),
+            description: "Dispatch a Clean-Room SubAgent (no parent transcript) on the persistent model router. role: subagent_explore (read-only research), subagent_implement (may edit ONLY the disjoint write_paths), subagent_review (heterogeneous critique), background_utility. Returns its structured output.".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "role": { "type": "string", "enum": ["subagent_explore", "subagent_implement", "subagent_review", "background_utility"] },
+                    "objective": { "type": "string" },
+                    "facts": { "type": "array", "items": { "type": "string" } },
+                    "file_refs": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string" },
+                                "start_line": { "type": "integer" },
+                                "end_line": { "type": "integer" }
+                            },
+                            "required": ["path"]
+                        }
+                    },
+                    "write_paths": { "type": "array", "items": { "type": "string" } },
+                    "allowed_tools": { "type": "array", "items": { "type": "string" } },
+                    "timeout_ms": { "type": "integer" },
+                    "output_schema": { "type": "object" }
+                },
+                "required": ["role", "objective"]
+            }),
+            cache_control: None,
+        },
+    ]
+}
+
+/// One-line human summary of a tool call for inline trace cards.
+pub(crate) fn describe_tool_call(tool_name: &str, args: &Value) -> String {
+    let bare = tool_name.rsplit("__").next().unwrap_or(tool_name);
+    match bare {
+        "fs_read" => format!(
+            "Read {}",
+            args.get("path").and_then(Value::as_str).unwrap_or("?")
+        ),
+        "fs_edit_cas" => format!("Edit {}", tool_argument_text(tool_name, args)),
+        "pty_exec" => format!("Run `{}`", tool_argument_text(tool_name, args)),
+        "code_intel" => format!(
+            "Code intel {} {}",
+            args.get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("symbols"),
+            args.get("path").and_then(Value::as_str).unwrap_or("")
+        ),
+        TOOL_ASK_USER_QUESTION => format!(
+            "Ask user: {}",
+            args.get("title")
+                .and_then(Value::as_str)
+                .or_else(|| args
+                    .pointer("/questions/0/question")
+                    .and_then(Value::as_str))
+                .unwrap_or("clarification")
+        ),
+        TOOL_DISPATCH_SUBAGENT => format!(
+            "SubAgent {}: {}",
+            args.get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("subagent_explore"),
+            bounded_preview(
+                args.get("objective").and_then(Value::as_str).unwrap_or(""),
+                80
+            )
+        ),
+        other => other.to_string(),
+    }
+}
+
+fn denied_payload(mode: PermissionMode, reason: &str) -> String {
+    json!({
+        "ok": false,
+        "code": "ERR_PERMISSION_DENIED",
+        "permission_mode": mode,
+        "error": reason,
+    })
+    .to_string()
+}
+
+/// Waits for the human decision on an injected `ApprovalPending` request.
+pub(crate) async fn await_human_approval_decision(
+    actor: &SessionActorHandle,
+    risk_level: ConfigRiskLevel,
+    title: impl Into<String>,
+    summary_text: impl Into<String>,
+    diff_preview: Option<String>,
+) -> Result<ApprovalDecision, String> {
+    let mut sem_rx = actor.subscribe_semantic();
+    let req = actor
+        .inject_approval(risk_level, title, summary_text, diff_preview)
+        .await
+        .map_err(|e| format!("failed to inject approval request: {e}"))?;
+
+    let wait = tokio::time::timeout(Duration::from_secs(APPROVAL_TIMEOUT_SECS), async move {
+        loop {
+            match sem_rx.recv().await {
+                Ok(ev) => {
+                    if let SemanticEventPayload::ApprovalResolved {
+                        approval_id,
+                        decision,
+                        ..
+                    } = ev.payload
+                        && approval_id == req.approval_id
+                    {
+                        return Ok(decision);
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    return Err("session semantic channel closed awaiting approval".to_string());
+                }
+            }
+        }
+    })
+    .await;
+    match wait {
+        Ok(res) => res,
+        Err(_) => Err("timed out awaiting human approval decision".to_string()),
+    }
+}
+
+enum GateOutcome {
+    Proceed,
+    Denied(String),
+}
+
+impl NexusEcosystemHub {
+    /// Commits a `ToolCallObserved` structured trace onto the session ledger.
+    pub(crate) async fn emit_tool_trace(&self, actor: &SessionActorHandle, trace: ToolCallTrace) {
+        let _ = actor
+            .commit_event(SemanticEventPayload::ToolCallObserved { trace }, None)
+            .await;
+    }
+
+    pub(crate) fn default_permission_mode(cfg_view: &Value) -> PermissionMode {
+        cfg_view
+            .pointer("/permissions/default_mode")
+            .and_then(Value::as_str)
+            .and_then(parse_permission_mode)
+            .unwrap_or_default()
+    }
+
+    /// Effective session permission mode: persisted `session_meta` or vault default.
+    pub(crate) fn session_permission_mode(
+        &self,
+        session_id: &SessionId,
+        cfg_view: &Value,
+    ) -> PermissionMode {
+        self.storage
+            .as_ref()
+            .and_then(|s| s.get_session_meta(session_id).ok().flatten())
+            .map(|m| m.permission_mode)
+            .unwrap_or_else(|| Self::default_permission_mode(cfg_view))
+    }
+
+    /// Number of cached `ApproveForSession` grants for `session_id`.
+    pub fn session_grant_count(&self, session_id: &SessionId) -> usize {
+        self.kernel
+            .approval_grants
+            .lock()
+            .get(session_id)
+            .map(|g| g.len())
+            .unwrap_or(0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn gate_tool_call(
+        &self,
+        ctx: &ToolExecCtx,
+        mode: PermissionMode,
+        tool_name: &str,
+        class: ToolMutationClass,
+        args: &Value,
+    ) -> GateOutcome {
+        let rules = self
+            .storage
+            .as_ref()
+            .and_then(|s| s.list_permission_rules().ok())
+            .unwrap_or_default();
+        let sid = ctx.summary.session_id.as_str().to_string();
+        let pid = ctx.summary.project_id.as_str().to_string();
+        let scope_ids = [sid.as_str(), pid.as_str()];
+        let grants = self
+            .kernel
+            .approval_grants
+            .lock()
+            .get(&ctx.summary.session_id)
+            .cloned();
+
+        let verdict = evaluate_tool_permission(PermissionContext {
+            mode,
+            tool_name,
+            class,
+            args,
+            rules: &rules,
+            scope_ids: &scope_ids,
+            session_grants: grants.as_ref(),
+        });
+
+        match verdict {
+            PermissionVerdict::Allow { .. } => GateOutcome::Proceed,
+            PermissionVerdict::Deny { reason } => GateOutcome::Denied(reason),
+            PermissionVerdict::Ask { reason } => {
+                let (title, preview) = match class {
+                    ToolMutationClass::FileWrite | ToolMutationClass::PatchApply => (
+                        format!("Approve file edit ({tool_name})"),
+                        self.preview_fs_edit_diff(ctx, args)
+                            .await
+                            .or_else(|| serde_json::to_string_pretty(args).ok()),
+                    ),
+                    ToolMutationClass::ShellExec => {
+                        let cmd = tool_argument_text(tool_name, args);
+                        let cwd = args
+                            .get("cwd")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(".");
+                        let risky = args
+                            .get("command")
+                            .and_then(Value::as_array)
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_string)
+                                    .collect::<Vec<_>>()
+                            })
+                            .is_some_and(|c| command_requires_l1_approval(&c));
+                        (
+                            if risky {
+                                "Approve high-risk command execution".to_string()
+                            } else {
+                                "Approve command execution".to_string()
+                            },
+                            Some(format!("$ cd {cwd} && {cmd}")),
+                        )
+                    }
+                    _ => (
+                        format!("Approve Computer Use action ({tool_name})"),
+                        serde_json::to_string_pretty(args).ok(),
+                    ),
+                };
+                match await_human_approval_decision(
+                    &ctx.actor,
+                    ConfigRiskLevel::L1Sensitive,
+                    title,
+                    reason,
+                    preview,
+                )
+                .await
+                {
+                    Ok(ApprovalDecision::ApproveOnce) => GateOutcome::Proceed,
+                    Ok(ApprovalDecision::ApproveForSession) => {
+                        self.kernel
+                            .approval_grants
+                            .lock()
+                            .entry(ctx.summary.session_id.clone())
+                            .or_default()
+                            .grant(approval_cache_key(tool_name, args));
+                        GateOutcome::Proceed
+                    }
+                    Ok(ApprovalDecision::Deny) => {
+                        GateOutcome::Denied(format!("`{tool_name}` denied by human operator"))
+                    }
+                    Err(e) => GateOutcome::Denied(e),
+                }
+            }
+        }
+    }
+
+    /// Full gated tool execution with `ToolCallObserved` traces (Running → final status).
+    pub(crate) async fn execute_tool_gated(
+        &self,
+        ctx: &ToolExecCtx,
+        call_id: &str,
+        tool_name: &str,
+        arguments_json: &str,
+    ) -> (String, bool) {
+        let started = Instant::now();
+        let args_val: Value = match serde_json::from_str(arguments_json) {
+            Ok(v) => v,
+            Err(e) => {
+                let content = json!({
+                    "ok": false,
+                    "error": format!("invalid tool JSON arguments: {e}"),
+                })
+                .to_string();
+                self.finish_trace(
+                    ctx,
+                    call_id,
+                    tool_name,
+                    &Value::Null,
+                    &content,
+                    ToolCallStatus::Failed,
+                    started,
+                )
+                .await;
+                return (content, true);
+            }
+        };
+
+        self.emit_tool_trace(
+            &ctx.actor,
+            ToolCallTrace {
+                call_id: call_id.to_string(),
+                tool_name: tool_name.to_string(),
+                summary: describe_tool_call(tool_name, &args_val),
+                arguments_preview: Some(bounded_preview(&args_val.to_string(), 240)),
+                output_preview: None,
+                status: ToolCallStatus::Running,
+                duration_ms: None,
+            },
+        )
+        .await;
+
+        let (content, status) = self
+            .execute_tool_inner(ctx, call_id, tool_name, &args_val)
+            .await;
+        self.finish_trace(
+            ctx, call_id, tool_name, &args_val, &content, status, started,
+        )
+        .await;
+        (content, status != ToolCallStatus::Succeeded)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn finish_trace(
+        &self,
+        ctx: &ToolExecCtx,
+        call_id: &str,
+        tool_name: &str,
+        args: &Value,
+        content: &str,
+        status: ToolCallStatus,
+        started: Instant,
+    ) {
+        self.emit_tool_trace(
+            &ctx.actor,
+            ToolCallTrace {
+                call_id: call_id.to_string(),
+                tool_name: tool_name.to_string(),
+                summary: describe_tool_call(tool_name, args),
+                arguments_preview: Some(bounded_preview(&args.to_string(), 240)),
+                output_preview: Some(bounded_preview(content, 400)),
+                status,
+                duration_ms: Some(started.elapsed().as_millis() as u64),
+            },
+        )
+        .await;
+    }
+
+    async fn execute_tool_inner(
+        &self,
+        ctx: &ToolExecCtx,
+        call_id: &str,
+        tool_name: &str,
+        args: &Value,
+    ) -> (String, ToolCallStatus) {
+        let ok_or_failed = |(content, is_error): (String, bool)| {
+            let st = if is_error {
+                ToolCallStatus::Failed
+            } else {
+                ToolCallStatus::Succeeded
+            };
+            (content, st)
+        };
+        let mode = self.session_permission_mode(&ctx.summary.session_id, &ctx.cfg_view);
+
+        // Clean-Room SubAgent boundary: tool allow-list + disjoint write whitelist.
+        if let Some(boundary) = &ctx.subagent_boundary {
+            let bare = tool_name.rsplit("__").next().unwrap_or(tool_name);
+            if !boundary
+                .allowed_tools
+                .iter()
+                .any(|t| t == bare || t == tool_name)
+            {
+                return (
+                    denied_payload(
+                        mode,
+                        &format!("tool `{tool_name}` is not in this SubAgent's allowed_tools"),
+                    ),
+                    ToolCallStatus::Denied,
+                );
+            }
+            if classify_tool(tool_name).is_mutating()
+                && classify_tool(tool_name) != ToolMutationClass::FileWrite
+            {
+                return (
+                    denied_payload(
+                        mode,
+                        "SubAgents may only mutate files via fs_edit_cas inside write_paths",
+                    ),
+                    ToolCallStatus::Denied,
+                );
+            }
+            if classify_tool(tool_name) == ToolMutationClass::FileWrite {
+                let paths = tool_argument_text(tool_name, args);
+                for p in paths.split_whitespace() {
+                    if !path_within_whitelist(p, &boundary.write_paths) {
+                        return (
+                            denied_payload(
+                                mode,
+                                &format!(
+                                    "path `{p}` is outside this SubAgent's disjoint write_paths {:?} (empty = read-only)",
+                                    boundary.write_paths
+                                ),
+                            ),
+                            ToolCallStatus::Denied,
+                        );
+                    }
+                }
+            }
+        }
+
+        match tool_name {
+            TOOL_ASK_USER_QUESTION => {
+                if ctx.subagent_boundary.is_some() {
+                    return (
+                        denied_payload(
+                            mode,
+                            "Clean-Room SubAgents cannot interrupt the human operator",
+                        ),
+                        ToolCallStatus::Denied,
+                    );
+                }
+                return ok_or_failed(self.execute_ask_user_question(ctx, args).await);
+            }
+            TOOL_DISPATCH_SUBAGENT => {
+                return ok_or_failed(
+                    self.execute_dispatch_subagent_tool(ctx, call_id, args)
+                        .await,
+                );
+            }
+            _ => {}
+        }
+
+        // Classify (RWI Computer Use risk is per-action) + immutable L2 baselines.
+        let is_computer_use = tool_name.starts_with("mcp__nexus-computer-use__")
+            || tool_name.starts_with("computer_")
+            || tool_name.starts_with("browser_");
+        let class = if is_computer_use {
+            let normalized = normalize_rwi_tool_name(
+                tool_name
+                    .strip_prefix("mcp__nexus-computer-use__")
+                    .unwrap_or(tool_name),
+            );
+            match classify_rwi_tool_risk(&normalized) {
+                ConfigRiskLevel::L2Forbidden => {
+                    return (
+                        json!({
+                            "ok": false,
+                            "code": "ERR_L2_FORBIDDEN_HARD_INTERCEPT",
+                            "error": format!("RWI tool '{normalized}' blocked by L2 policy gate"),
+                        })
+                        .to_string(),
+                        ToolCallStatus::Denied,
+                    );
+                }
+                ConfigRiskLevel::L1Sensitive => classify_computer_use(true),
+                ConfigRiskLevel::L0Safe => classify_computer_use(false),
+            }
+        } else {
+            classify_tool(tool_name)
+        };
+
+        if class == ToolMutationClass::ShellExec {
+            let joined = tool_argument_text(tool_name, args);
+            if let Some(blacklist) = ctx
+                .cfg_view
+                .pointer("/security/command_blacklist")
+                .and_then(Value::as_array)
+            {
+                for entry in blacklist.iter().filter_map(Value::as_str) {
+                    if !entry.is_empty() && joined.contains(entry) {
+                        return (
+                            json!({
+                                "ok": false,
+                                "code": "ERR_L2_FORBIDDEN_HARD_INTERCEPT",
+                                "error": format!("command blocked by L2 security.command_blacklist pattern '{entry}'"),
+                            })
+                            .to_string(),
+                            ToolCallStatus::Denied,
+                        );
+                    }
+                }
+            }
+        }
+
+        if let GateOutcome::Denied(reason) =
+            self.gate_tool_call(ctx, mode, tool_name, class, args).await
+        {
+            return (denied_payload(mode, &reason), ToolCallStatus::Denied);
+        }
+
+        let idem_key = format!("{}:step{}:{call_id}", ctx.summary.session_id, ctx.superstep);
+        ok_or_failed(
+            self.execute_agent_tool_call(
+                &ctx.sessions,
+                &ctx.actor,
+                &ctx.summary,
+                &ctx.workspace_root,
+                &ctx.cfg_view,
+                ctx.superstep,
+                &idem_key,
+                tool_name,
+                &args.to_string(),
+            )
+            .await,
+        )
+    }
+
+    /// Dry-runs an `fs_edit_cas` batch against a private scratch copy of the touched files to
+    /// render an exact unified diff preview for `Ask`-mode approvals (workspace untouched).
+    async fn preview_fs_edit_diff(&self, ctx: &ToolExecCtx, args: &Value) -> Option<String> {
+        let mutations: Vec<FileEditMutation> =
+            serde_json::from_value(args.get("mutations")?.clone()).ok()?;
+        let scratch = std::env::temp_dir().join(format!("nexus-edit-preview-{}", Ulid::new()));
+        std::fs::create_dir_all(&scratch).ok()?;
+        for m in &mutations {
+            if let Ok(src) = resolve_confined_path(&ctx.workspace_root, m.path())
+                && src.is_file()
+                && let Ok(dst) = resolve_confined_path(&scratch, m.path())
+            {
+                if let Some(parent) = dst.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::copy(&src, &dst);
+            }
+        }
+        let engine = FsEditCasEngine::new(&scratch);
+        let res = engine
+            .execute_batch(&FsEditBatchRequest {
+                session_id: ctx.summary.session_id.clone(),
+                superstep: ctx.superstep,
+                idempotency_key: format!("preview:{}", Ulid::new()),
+                mutations,
+            })
+            .await;
+        let _ = std::fs::remove_dir_all(&scratch);
+        match res {
+            Ok(receipt) => Some(
+                receipt
+                    .files
+                    .iter()
+                    .map(|f| f.unified_diff.clone())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            Err(err) => Some(format!("(diff preview unavailable: {err})")),
+        }
+    }
+
+    /// Applies an `fs_edit_cas` 2PC batch while capturing exact pre-edit bytes into a durable
+    /// `staged_diff_batches` row and emitting `SemanticEventPayload::StagedDiffBatch`.
+    pub(crate) async fn execute_fs_edit_cas_staged(
+        &self,
+        actor: &SessionActorHandle,
+        summary: &SessionSummary,
+        workspace_root: &Path,
+        superstep: u64,
+        default_idem_key: &str,
+        args_val: &Value,
+    ) -> (String, bool) {
+        let mutations: Vec<FileEditMutation> = match serde_json::from_value(
+            args_val
+                .get("mutations")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        ) {
+            Ok(m) => m,
+            Err(e) => {
+                return (
+                    json!({ "ok": false, "error": format!("invalid fs_edit_cas mutations: {e}") })
+                        .to_string(),
+                    true,
+                );
+            }
+        };
+        let idem_key = args_val
+            .get("idempotency_key")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(default_idem_key)
+            .to_string();
+
+        // Pre-edit snapshots (exact bytes; None = file absent).
+        let mut seen = BTreeSet::new();
+        let mut snapshots: Vec<(String, PathBuf, Option<Vec<u8>>)> = Vec::new();
+        for m in &mutations {
+            let rel = m.path().to_string();
+            if !seen.insert(rel.clone()) {
+                continue;
+            }
+            let full = match resolve_confined_path(workspace_root, &rel) {
+                Ok(p) => p,
+                Err(e) => {
+                    return (
+                        json!({ "ok": false, "error": e.to_string() }).to_string(),
+                        true,
+                    );
+                }
+            };
+            let before = std::fs::read(&full).ok();
+            snapshots.push((rel, full, before));
+        }
+
+        let intel = Arc::new(CodeIntelEngine::new(workspace_root));
+        let mut cas_engine = FsEditCasEngine::new(workspace_root)
+            .with_shared_lock_table(self.path_locks.clone())
+            .with_code_intel(intel);
+        if let Some(ref storage) = self.storage {
+            cas_engine = cas_engine.with_intent_wal_sink(Arc::new(SqliteEffectWalSink {
+                storage: storage.clone(),
+            }));
+        }
+        let batch_req = FsEditBatchRequest {
+            session_id: summary.session_id.clone(),
+            superstep,
+            idempotency_key: idem_key,
+            mutations,
+        };
+        let receipt = match cas_engine.execute_batch(&batch_req).await {
+            Ok(r) => r,
+            Err(err) => {
+                return (
+                    json!({ "ok": false, "error": err.to_string() }).to_string(),
+                    true,
+                );
+            }
+        };
+        if let Some(ref storage) = self.storage {
+            let _ = storage.commit_effect(&receipt.commit).await;
+        }
+
+        let mut files = Vec::with_capacity(snapshots.len());
+        let mut snaps = Vec::with_capacity(snapshots.len());
+        for (rel, full, before) in snapshots {
+            let after = std::fs::read(&full).ok();
+            let unified_diff = receipt
+                .files
+                .iter()
+                .find(|f| f.path == rel || f.path.ends_with(&rel) || rel.ends_with(&f.path))
+                .map(|f| f.unified_diff.clone())
+                .unwrap_or_default();
+            let (added, removed) = count_diff_lines(&unified_diff);
+            files.push(StagedFileDiff {
+                path: rel.clone(),
+                before_sha256: before.as_deref().map(sha256_hex),
+                after_sha256: after.as_deref().map(sha256_hex),
+                unified_diff,
+                added_lines: added,
+                removed_lines: removed,
+            });
+            snaps.push(StagedFileSnapshot {
+                path: rel,
+                before_bytes: before,
+                after_sha256: after.as_deref().map(sha256_hex),
+            });
+        }
+        let batch = StagedDiffBatchSummary {
+            batch_id: DiffBatchId::new(),
+            session_id: summary.session_id.clone(),
+            label: format!("fs_edit_cas · {} file(s) · step {superstep}", files.len()),
+            files,
+            rollback_available: true,
+            created_at_ms: crate::ecosystem::now_epoch_ms(),
+        };
+        let mut staged_ok = false;
+        if let Some(ref storage) = self.storage {
+            staged_ok = storage
+                .insert_staged_diff_batch(&StagedDiffBatchRecord {
+                    summary: batch.clone(),
+                    snapshots: snaps,
+                    rolled_back: false,
+                })
+                .await
+                .is_ok();
+        }
+        let batch_id = batch.batch_id.clone();
+        if staged_ok {
+            let _ = actor
+                .commit_event(SemanticEventPayload::StagedDiffBatch { batch }, None)
+                .await;
+        }
+
+        let mut out = serde_json::to_value(&receipt).unwrap_or_else(|_| json!({}));
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("ok".into(), json!(true));
+            if staged_ok {
+                obj.insert("staged_batch_id".into(), json!(batch_id));
+            }
+        }
+        (out.to_string(), false)
+    }
+
+    /// `ask_user_question`: emits `UserQuestionPending`, suspends on a oneshot keyed by
+    /// `QuestionId`, and returns the structured answers once `AnswerUserQuestion` arrives.
+    async fn execute_ask_user_question(&self, ctx: &ToolExecCtx, args: &Value) -> (String, bool) {
+        let Some(raw_questions) = args.get("questions").and_then(Value::as_array) else {
+            return (
+                json!({ "ok": false, "error": "ask_user_question requires a non-empty `questions` array" })
+                    .to_string(),
+                true,
+            );
+        };
+        let mut questions = Vec::with_capacity(raw_questions.len());
+        for (idx, q) in raw_questions.iter().enumerate() {
+            let question = q
+                .get("question")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if question.trim().is_empty() {
+                continue;
+            }
+            let options = q
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|opts| {
+                    opts.iter()
+                        .filter_map(|o| match o {
+                            Value::String(s) => Some(UserQuestionOption {
+                                label: s.clone(),
+                                description: String::new(),
+                            }),
+                            Value::Object(_) => Some(UserQuestionOption {
+                                label: o.get("label")?.as_str()?.to_string(),
+                                description: o
+                                    .get("description")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string(),
+                            }),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            questions.push(UserQuestionItem {
+                id: q
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("q{}", idx + 1)),
+                header: q
+                    .get("header")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                question,
+                options,
+                multi_select: q
+                    .get("multi_select")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            });
+        }
+        if questions.is_empty() {
+            return (
+                json!({ "ok": false, "error": "ask_user_question: every question was empty" })
+                    .to_string(),
+                true,
+            );
+        }
+
+        let request = UserQuestionRequest {
+            question_id: QuestionId::new(),
+            session_id: ctx.summary.session_id.clone(),
+            title: args
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Clarification needed")
+                .to_string(),
+            questions,
+            created_at_ms: crate::ecosystem::now_epoch_ms(),
+        };
+        let question_id = request.question_id.clone();
+        let (tx, rx) = oneshot::channel();
+        // Register BEFORE publishing so an instant answer can never be lost.
+        self.kernel.pending_questions.lock().insert(
+            question_id.clone(),
+            PendingQuestion {
+                session_id: ctx.summary.session_id.clone(),
+                reply: tx,
+            },
+        );
+        if let Err(e) = ctx
+            .actor
+            .commit_event(
+                SemanticEventPayload::UserQuestionPending { request },
+                Some(SessionStatus::Paused),
+            )
+            .await
+        {
+            self.kernel.pending_questions.lock().remove(&question_id);
+            return (
+                json!({ "ok": false, "error": format!("failed to publish question: {e}") })
+                    .to_string(),
+                true,
+            );
+        }
+
+        let timeout_secs = ctx
+            .cfg_view
+            .pointer("/agent/question_timeout_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_QUESTION_TIMEOUT_SECS);
+        match tokio::time::timeout(Duration::from_secs(timeout_secs), rx).await {
+            Ok(Ok(answers)) => (
+                json!({ "ok": true, "question_id": question_id, "answers": answers }).to_string(),
+                false,
+            ),
+            Ok(Err(_)) => (
+                json!({ "ok": false, "question_id": question_id, "error": "question was cancelled" })
+                    .to_string(),
+                true,
+            ),
+            Err(_) => {
+                self.kernel.pending_questions.lock().remove(&question_id);
+                (
+                    json!({ "ok": false, "question_id": question_id, "error": "timed out waiting for the user's answer; proceed with the safest reasonable assumption and state it" })
+                        .to_string(),
+                    true,
+                )
+            }
+        }
+    }
+}
+
+fn count_diff_lines(diff: &str) -> (usize, usize) {
+    let mut added = 0;
+    let mut removed = 0;
+    for line in diff.lines() {
+        if line.starts_with("+++") || line.starts_with("---") {
+            continue;
+        }
+        if line.starts_with('+') {
+            added += 1;
+        } else if line.starts_with('-') {
+            removed += 1;
+        }
+    }
+    (added, removed)
+}
+
+/// Normalized prefix check of a workspace-relative path against a SubAgent write whitelist.
+pub(crate) fn path_within_whitelist(path: &str, whitelist: &[String]) -> bool {
+    fn norm(p: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for c in Path::new(p.trim_start_matches("./")).components() {
+            match c {
+                std::path::Component::Normal(s) => out.push(s.to_string_lossy().into_owned()),
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+    if p_has_parent_escape(path) {
+        return false;
+    }
+    let target = norm(path);
+    whitelist.iter().any(|w| {
+        let allowed = norm(w);
+        !allowed.is_empty()
+            && target.len() >= allowed.len()
+            && target[..allowed.len()] == allowed[..]
+    })
+}
+
+fn p_has_parent_escape(path: &str) -> bool {
+    let mut depth: i32 = 0;
+    for c in Path::new(path).components() {
+        match c {
+            std::path::Component::ParentDir => {
+                depth -= 1;
+                if depth < 0 {
+                    return true;
+                }
+            }
+            std::path::Component::Normal(_) => depth += 1,
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subagent_write_whitelist_is_prefix_and_escape_safe() {
+        let wl = vec!["src/feature".to_string(), "docs/notes.md".to_string()];
+        assert!(path_within_whitelist("src/feature/a.rs", &wl));
+        assert!(path_within_whitelist("./docs/notes.md", &wl));
+        assert!(!path_within_whitelist("src/featurex/a.rs", &wl));
+        assert!(!path_within_whitelist("src/feature/../../etc/passwd", &wl));
+        assert!(!path_within_whitelist("/etc/passwd", &wl));
+        assert!(!path_within_whitelist("src/other.rs", &[]));
+    }
+
+    #[test]
+    fn diff_line_counting() {
+        let d = "--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-old\n+new\n+more\n ctx\n";
+        assert_eq!(count_diff_lines(d), (2, 1));
+    }
+}

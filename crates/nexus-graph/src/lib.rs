@@ -3,6 +3,7 @@
 //! and Clean-Room `ContextSlice` SubAgent scheduler.
 
 pub mod effects;
+pub mod observer;
 pub mod runtime;
 pub mod state;
 pub mod subagent;
@@ -11,8 +12,12 @@ pub use effects::{
     CrashRecoveryEngine, EffectRecoveryPayload, IdempotentExecutionOutcome,
     InflightRecoveryOutcome, execute_idempotent_effect,
 };
+pub use observer::{
+    DiagnosticCircuitBreaker, GraphTransition, GraphTransitionSink, NoopTransitionSink,
+    RecordingTransitionSink, phase, run_fast_loop_observed,
+};
 pub use runtime::{
-    ActStepOutput, GraphRunOutcome, ReasonStepDecision, VerificationReport, VerifyRepairSummary,
+    ActStepOutput, BoxFuture, GraphRunOutcome, ReasonStepDecision, VerificationReport, VerifyRepairSummary,
     compute_diagnostic_fingerprint, run_bounded_verify_repair_loop, run_fast_loop,
     run_parallel_fan_out,
 };

@@ -2770,8 +2770,10 @@ dependencies = [
 name = "nexusd"
 version = "0.1.0-alpha.0"
 dependencies = [
+ "async-trait",
  "blake3",
  "bytes",
+ "futures-util",
  "libc",
  "nexus-graph",
  "nexus-mcp",
@@ -2788,6 +2790,7 @@ dependencies = [
  "parking_lot",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

@@ -7,18 +7,23 @@
 //!   and loopback-locked Ollama & Apple Silicon MLX)
 //! - Track B Compliant Subscription Connectors (`track_b`: `SingleflightRefreshGroup`,
 //!   `DuplicateAuthSnapshotRegistry`, `CodexAppServerConnector`, `ClaudeOfficialAcpConnector`)
-//! - Sticky-Cache 5-Role HA Router (`router`) & Exact/Estimated `BillingLedger` (`billing`)
+//! - Sticky-Cache 5-Role HA Router with retry/backoff + circuit breaker (`router`) &
+//!   Exact/Estimated `BillingLedger` (`billing`)
+//! - Magpie OpenAI-compatible gateway helpers & `routing.*` policy parsing (`magpie`)
 
 pub const CRATE_NAME: &str = "nexus-providers";
 
 pub mod billing;
 pub mod ir;
+pub mod magpie;
 pub mod router;
 pub mod sse;
 pub mod track_a;
 pub mod track_b;
 pub mod traits;
 
+#[cfg(test)]
+mod resilience_tests;
 #[cfg(test)]
 mod tests;
 
@@ -31,8 +36,14 @@ pub use ir::{
     CanonicalStreamChunk, CanonicalToolSpec, FinishReason, StreamAccumulator, TokenUsage,
     sanitize_for_deepseek_wire,
 };
+pub use magpie::{
+    MAGPIE_BASE_URL_ENV, MAGPIE_CRED_ID, MAGPIE_PROVIDER_PREFIX, MagpieGatewayConfig, RoutingPolicy,
+    build_magpie_provider, is_magpie_model_slot, magpie_model_family, magpie_provider_id,
+    resolve_magpie_base_url, resolve_magpie_base_url_from,
+};
 pub use router::{
-     DEFAULT_FIRST_TOKEN_TIMEOUT, RoleModelRouter, RoutedStream, RouterConfig, SinkState,
+    DEFAULT_FIRST_TOKEN_TIMEOUT, ProviderHealthCounters, RoleModelRouter, RoutedStream,
+    RouterConfig, SinkState,
 };
 pub use sse::{SseEventStream, SseFrame, SseParser};
 pub use track_a::{
