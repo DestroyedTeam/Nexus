@@ -1,0 +1,8 @@
+{
+  "schema_version": "uios.usage-log-receipt/v0.1",
+  "event_id": "utl_62fe968e55e6a19a50d2",
+  "recorded_at": "2026-12-04T11:44:33Z",
+  "event_type": "design_shipped",
+  "stage": "implement",
+  "severity": "info"
+}

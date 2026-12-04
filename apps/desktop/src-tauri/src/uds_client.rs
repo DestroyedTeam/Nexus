@@ -1,0 +1,884 @@
+//! 9-byte binary multiplexed UDS client (`nexusd-ui.sock`) + embedded `LoopbackDaemon`
+//! wire server over real `tokio::net::UnixStream::pair()`.
+//!
+//! Hardened per independent Red-Team audit:
+//! - Persistent `raw_wire_tx: broadcast::Sender<Bytes>` survives hot `reconnect_daemon_socket`
+//! - `RecvError::Lagged` continues cleanly without killing the wire stream
+//! - Explicit `Err` handling on `WireFrame::try_decode` aborts corrupt streams and clears `pending_rpcs`
+//! - Dynamic `new_state_rev` passed as `superstep` + `TurnCompleted` emitted on simulated turns
+//! - Single atomic `ApprovalPending` broadcast with `diff_preview` (zero race overwrite)
+
+use bytes::{Bytes, BytesMut};
+use nexus_protocol::{
+    ClientKind, ClientRequest, FrameTag, LoopbackDaemon, MAX_FRAME_PAYLOAD_LEN, SemanticEvent,
+    SemanticEventPayload, ServerResponse, WireFrame,
+};
+use nexus_types::{
+    APP_NAMESPACE, ApprovalDecision, ApprovalId, ApprovalRequest, CommandId, PROTOCOL_VERSION,
+    ProjectId, SessionId,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
+use tokio::task::AbortHandle;
+
+const PTY_STDIN_CHUNK_MAX: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransportMode {
+    LiveUds,
+    LoopbackWire,
+}
+
+impl TransportMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::LiveUds => "live_uds",
+            Self::LoopbackWire => "loopback_wire",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenDeltaPacket {
+    pub session_id: SessionId,
+    pub stream_seq: u64,
+    pub superstep: u64,
+    pub lane: String,
+    pub delta: String,
+}
+
+pub fn default_ui_socket_path() -> PathBuf {
+    if let Ok(custom) = std::env::var("NEXUS_UI_SOCKET")
+        && !custom.trim().is_empty()
+    {
+        return PathBuf::from(custom);
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home)
+        .join("Library")
+        .join("Application Support")
+        .join(APP_NAMESPACE)
+        .join("run")
+        .join("nexusd-ui.sock")
+}
+
+struct PriorityOutboundQueues {
+    control_tx: mpsc::UnboundedSender<WireFrame>,
+    pty_tx: mpsc::UnboundedSender<WireFrame>,
+}
+
+pub struct UdsMultiplexClient {
+    mode: TransportMode,
+    socket_path: PathBuf,
+    daemon_boot_id: RwLock<String>,
+    next_rpc_channel: AtomicU32,
+    inbound_stream_seq: Arc<AtomicU64>,
+    outbound: PriorityOutboundQueues,
+    pending_rpcs: Arc<Mutex<HashMap<u32, oneshot::Sender<ServerResponse>>>>,
+    raw_wire_tx: broadcast::Sender<Bytes>,
+    loopback_handle: Option<EmbeddedLoopbackHandle>,
+    task_aborts: Vec<AbortHandle>,
+}
+
+impl Drop for UdsMultiplexClient {
+    fn drop(&mut self) {
+        for handle in &self.task_aborts {
+            handle.abort();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct EmbeddedLoopbackHandle {
+    pub daemon: LoopbackDaemon,
+    wire_push_tx: mpsc::UnboundedSender<WireFrame>,
+    diff_overrides: Arc<RwLock<HashMap<String, String>>>,
+    stream_seq: Arc<AtomicU64>,
+}
+
+impl UdsMultiplexClient {
+    pub async fn connect_or_loopback(
+        force_loopback: bool,
+        shared_raw_tx: broadcast::Sender<Bytes>,
+    ) -> Result<Arc<Self>, String> {
+        let socket_path = default_ui_socket_path();
+        let require_live = std::env::var("NEXUS_REQUIRE_LIVE_UDS").as_deref() == Ok("1");
+
+        if !force_loopback && socket_path.exists() {
+            match Self::from_live_socket(&socket_path, shared_raw_tx.clone()).await {
+                Ok(client) => return Ok(client),
+                Err(err) if require_live => return Err(err),
+                Err(err) => {
+                    tracing::warn!(
+                        "Failed connecting to live {} ({err}); falling back to LoopbackDaemon wire pair",
+                        socket_path.display()
+                    );
+                }
+            }
+        } else if require_live && !force_loopback {
+            return Err(format!(
+                "NEXUS_REQUIRE_LIVE_UDS=1 but socket does not exist at {}",
+                socket_path.display()
+            ));
+        }
+
+        Self::from_embedded_loopback(socket_path, shared_raw_tx).await
+    }
+
+    pub async fn from_live_socket(
+        socket_path: &Path,
+        shared_raw_tx: broadcast::Sender<Bytes>,
+    ) -> Result<Arc<Self>, String> {
+        let stream = UnixStream::connect(socket_path)
+            .await
+            .map_err(|e| format!("UDS connect {} failed: {e}", socket_path.display()))?;
+        let client = Self::attach_unix_stream(
+            stream,
+            TransportMode::LiveUds,
+            socket_path.to_path_buf(),
+            shared_raw_tx,
+            None,
+        );
+        client.perform_hello_handshake().await?;
+        Ok(client)
+    }
+
+    pub async fn from_embedded_loopback(
+        socket_path: PathBuf,
+        shared_raw_tx: broadcast::Sender<Bytes>,
+    ) -> Result<Arc<Self>, String> {
+        let (client_stream, server_stream) =
+            UnixStream::pair().map_err(|e| format!("UnixStream::pair failed: {e}"))?;
+        let loopback = spawn_embedded_loopback_wire_server(server_stream).await?;
+        let client = Self::attach_unix_stream(
+            client_stream,
+            TransportMode::LoopbackWire,
+            socket_path,
+            shared_raw_tx,
+            Some(loopback),
+        );
+        client.perform_hello_handshake().await?;
+        Ok(client)
+    }
+
+    fn attach_unix_stream(
+        stream: UnixStream,
+        mode: TransportMode,
+        socket_path: PathBuf,
+        raw_wire_tx: broadcast::Sender<Bytes>,
+        loopback_handle: Option<EmbeddedLoopbackHandle>,
+    ) -> Arc<Self> {
+        let (mut rd, mut wr) = stream.into_split();
+        let (control_tx, mut control_rx) = mpsc::unbounded_channel::<WireFrame>();
+        let (pty_tx, mut pty_rx) = mpsc::unbounded_channel::<WireFrame>();
+        let pending_rpcs: Arc<Mutex<HashMap<u32, oneshot::Sender<ServerResponse>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let inbound_stream_seq = Arc::new(AtomicU64::new(0));
+
+        let writer_task = tokio::spawn(async move {
+            loop {
+                let next_frame = tokio::select! {
+                    biased;
+                    Some(ctrl) = control_rx.recv() => Some(ctrl),
+                    Some(pty) = pty_rx.recv() => Some(pty),
+                    else => None,
+                };
+                let Some(frame) = next_frame else { break };
+                match frame.encode() {
+                    Ok(encoded) => {
+                        if wr.write_all(&encoded).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        tracing::error!("Dropping invalid outbound WireFrame: {err}");
+                    }
+                }
+            }
+        });
+
+        let pending_clone = pending_rpcs.clone();
+        let raw_tx_clone = raw_wire_tx.clone();
+        let seq_clone = inbound_stream_seq.clone();
+
+        let reader_task = tokio::spawn(async move {
+            let mut read_buf = BytesMut::with_capacity(64 * 1024);
+            let mut scratch = [0u8; 16 * 1024];
+            'read_outer: loop {
+                match rd.read(&mut scratch).await {
+                    Ok(0) | Err(_) => break 'read_outer,
+                    Ok(n) => {
+                        read_buf.extend_from_slice(&scratch[..n]);
+                        loop {
+                            match WireFrame::try_decode(&mut read_buf) {
+                                Ok(Some(frame)) => match frame.tag {
+                                    FrameTag::ControlRpc => {
+                                        if let Ok(resp) =
+                                            serde_json::from_slice::<ServerResponse>(&frame.payload)
+                                            && let Some(waiter) =
+                                                pending_clone.lock().await.remove(&frame.channel_id)
+                                        {
+                                            let _ = waiter.send(resp);
+                                        }
+                                    }
+                                    FrameTag::SemanticEvent
+                                    | FrameTag::TokenDelta
+                                    | FrameTag::PtyStream => {
+                                        seq_clone.fetch_add(1, Ordering::SeqCst);
+                                        if let Ok(raw_bytes) = frame.encode() {
+                                            let _ = raw_tx_clone.send(raw_bytes);
+                                        }
+                                    }
+                                },
+                                Ok(None) => break,
+                                Err(err) => {
+                                    tracing::error!("Fatal UDS WireFrame decode error: {err}");
+                                    break 'read_outer;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Fail all in-flight RPCs immediately on socket close or framing error
+            pending_clone.lock().await.clear();
+        });
+
+        let mut task_aborts = vec![writer_task.abort_handle(), reader_task.abort_handle()];
+        if let Some(lb) = &loopback_handle {
+            let _ = lb;
+        }
+
+        Arc::new(Self {
+            mode,
+            socket_path,
+            daemon_boot_id: RwLock::new("connecting".to_string()),
+            next_rpc_channel: AtomicU32::new(1),
+            inbound_stream_seq,
+            outbound: PriorityOutboundQueues { control_tx, pty_tx },
+            pending_rpcs,
+            raw_wire_tx,
+            loopback_handle,
+            task_aborts: std::mem::take(&mut task_aborts),
+        })
+    }
+
+    async fn perform_hello_handshake(&self) -> Result<(), String> {
+        let resp = self
+            .send_rpc(ClientRequest::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                client_kind: ClientKind::MacOsDesktop,
+                client_version: env!("CARGO_PKG_VERSION").to_string(),
+            })
+            .await?;
+        match resp {
+            ServerResponse::HelloAck { daemon_boot_id, .. } => {
+                *self.daemon_boot_id.write().await = daemon_boot_id;
+                Ok(())
+            }
+            ServerResponse::Error { code, message } => {
+                Err(format!("Hello rejected ({code}): {message}"))
+            }
+            other => Err(format!("Unexpected Hello response: {other:?}")),
+        }
+    }
+
+    pub fn mode(&self) -> TransportMode {
+        self.mode
+    }
+
+    pub fn socket_path(&self) -> &Path {
+        &self.socket_path
+    }
+
+    pub async fn daemon_boot_id(&self) -> String {
+        self.daemon_boot_id.read().await.clone()
+    }
+
+    pub fn daemon_stream_seq(&self) -> u64 {
+        self.inbound_stream_seq.load(Ordering::SeqCst)
+    }
+
+    pub fn subscribe_raw_frames(&self) -> broadcast::Receiver<Bytes> {
+        self.raw_wire_tx.subscribe()
+    }
+
+    pub async fn send_rpc(&self, req: ClientRequest) -> Result<ServerResponse, String> {
+        let payload = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
+        if payload.len() > MAX_FRAME_PAYLOAD_LEN {
+            return Err(format!(
+                "RPC payload {} bytes exceeds max {} bytes",
+                payload.len(),
+                MAX_FRAME_PAYLOAD_LEN
+            ));
+        }
+        let channel_id = self.next_rpc_channel.fetch_add(1, Ordering::Relaxed).max(1);
+        let (tx, rx) = oneshot::channel();
+        self.pending_rpcs.lock().await.insert(channel_id, tx);
+
+        let frame = WireFrame {
+            tag: FrameTag::ControlRpc,
+            channel_id,
+            payload: Bytes::from(payload),
+        };
+        if self.outbound.control_tx.send(frame).is_err() {
+            self.pending_rpcs.lock().await.remove(&channel_id);
+            return Err("UDS ControlRpc lane closed".to_string());
+        }
+
+        match tokio::time::timeout(std::time::Duration::from_secs(10), rx).await {
+            Ok(Ok(resp)) => Ok(resp),
+            Ok(Err(_)) => {
+                self.pending_rpcs.lock().await.remove(&channel_id);
+                Err("UDS ControlRpc connection closed while awaiting response".to_string())
+            }
+            Err(_) => {
+                self.pending_rpcs.lock().await.remove(&channel_id);
+                Err(format!("UDS ControlRpc timeout on channel #{channel_id}"))
+            }
+        }
+    }
+
+    pub fn send_pty_stdin(&self, pane_channel_id: u32, data: &[u8]) -> Result<(), String> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        for chunk in data.chunks(PTY_STDIN_CHUNK_MAX) {
+            let frame = WireFrame {
+                tag: FrameTag::PtyStream,
+                channel_id: pane_channel_id,
+                payload: Bytes::copy_from_slice(chunk),
+            };
+            self.outbound
+                .pty_tx
+                .send(frame)
+                .map_err(|_| "UDS PtyStream lane closed".to_string())?;
+        }
+        Ok(())
+    }
+
+    pub async fn inject_loopback_approval(
+        &self,
+        session_id: &SessionId,
+        title: String,
+        summary: String,
+        diff_preview: Option<String>,
+    ) -> Result<ApprovalRequest, String> {
+        let Some(handle) = &self.loopback_handle else {
+            return Err("inject_loopback_approval is only available in loopback mode".to_string());
+        };
+        if let Some(diff) = &diff_preview {
+            handle
+                .diff_overrides
+                .write()
+                .await
+                .insert(format!("{}::{}", session_id.as_str(), title), diff.clone());
+        }
+        let mut req = handle
+            .daemon
+            .inject_pending_approval(session_id, title, summary)
+            .await
+            .map_err(|e| e.to_string())?;
+        req.diff_preview = diff_preview;
+        Ok(req)
+    }
+
+    pub async fn simulate_peer_cli_resolve(
+        &self,
+        session_id: SessionId,
+        approval_id: ApprovalId,
+        expected_state_rev: u64,
+        decision: ApprovalDecision,
+    ) -> Result<ServerResponse, String> {
+        let Some(handle) = &self.loopback_handle else {
+            return Err("simulate_peer_cli_resolve is only available in loopback mode".to_string());
+        };
+        handle
+            .daemon
+            .handle(
+                "nexus-cli",
+                ClientRequest::ResolveApproval {
+                    command_id: CommandId::new(),
+                    session_id,
+                    approval_id,
+                    expected_state_rev,
+                    decision,
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn replay_loopback_pty_banner(&self) {
+        if let Some(handle) = &self.loopback_handle {
+            let banner = concat!(
+                "\x1b[38;2;45;225;194m╭─ Nexus Shared PTY Shim (SCM_RIGHTS Hot-Upgrade Ready)\x1b[0m\r\n",
+                "\x1b[38;2;154;161;181m│ Socket:\x1b[0m ~/Library/Application Support/dev.nexus.harness/run/nexusd-ui.sock\r\n",
+                "\x1b[38;2;154;161;181m│ Sandbox:\x1b[0m macOS Seatbelt (\x1b[32mdeny vault.nxcfg & ui.sock\x1b[0m · .git write-protected)\r\n",
+                "\x1b[38;2;45;225;194m╰─$\x1b[0m cargo test --workspace --quiet \x1b[32m✓ 42 passed in 0.38s\x1b[0m\r\n",
+                "\x1b[38;2;45;225;194mnexus@macos\x1b[0m:\x1b[38;2;94;158;255mfeat/nexus-desktop\x1b[0m$ "
+            );
+            let _ = handle.wire_push_tx.send(WireFrame {
+                tag: FrameTag::PtyStream,
+                channel_id: 1,
+                payload: Bytes::from_static(banner.as_bytes()),
+            });
+            let _ = handle.stream_seq;
+        }
+    }
+}
+
+async fn spawn_embedded_loopback_wire_server(
+    stream: UnixStream,
+) -> Result<EmbeddedLoopbackHandle, String> {
+    let daemon = LoopbackDaemon::new();
+    seed_loopback_sessions(&daemon).await?;
+
+    let (mut rd, mut wr) = stream.into_split();
+    let (wire_push_tx, mut wire_push_rx) = mpsc::unbounded_channel::<WireFrame>();
+    let diff_overrides: Arc<RwLock<HashMap<String, String>>> =
+        Arc::new(RwLock::new(HashMap::new()));
+    let stream_seq = Arc::new(AtomicU64::new(0));
+
+    // Forward `LoopbackDaemon` broadcast `SemanticEvent`s onto wire lane `0x02` (recovering cleanly from Lagged)
+    let mut daemon_events = daemon.subscribe();
+    let push_events_tx = wire_push_tx.clone();
+    let diff_map_for_events = diff_overrides.clone();
+    tokio::spawn(async move {
+        loop {
+            match daemon_events.recv().await {
+                Ok(mut ev) => {
+                    if let SemanticEventPayload::ApprovalPending { ref mut request } = ev.payload
+                        && request.diff_preview.is_none()
+                    {
+                        let key = format!("{}::{}", ev.session_id.as_str(), request.title);
+                        if let Some(diff) = diff_map_for_events.write().await.remove(&key) {
+                            request.diff_preview = Some(diff);
+                        }
+                    }
+                    if let Ok(bytes) = serde_json::to_vec(&ev) {
+                        let _ = push_events_tx.send(WireFrame {
+                            tag: FrameTag::SemanticEvent,
+                            channel_id: 0,
+                            payload: Bytes::from(bytes),
+                        });
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::warn!("LoopbackDaemon event stream lagged by {skipped} events");
+                    continue;
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    tokio::spawn(async move {
+        while let Some(frame) = wire_push_rx.recv().await {
+            if let Ok(encoded) = frame.encode()
+                && wr.write_all(&encoded).await.is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let daemon_for_rpc = daemon.clone();
+    let push_for_rpc = wire_push_tx.clone();
+    let seq_for_rpc = stream_seq.clone();
+    tokio::spawn(async move {
+        let mut buf = BytesMut::with_capacity(64 * 1024);
+        let mut scratch = [0u8; 8192];
+        let mut pty_line_buf = String::new();
+
+        'srv_outer: loop {
+            match rd.read(&mut scratch).await {
+                Ok(0) | Err(_) => break 'srv_outer,
+                Ok(n) => {
+                    buf.extend_from_slice(&scratch[..n]);
+                    loop {
+                        match WireFrame::try_decode(&mut buf) {
+                            Ok(Some(frame)) => match frame.tag {
+                                FrameTag::ControlRpc => {
+                                    let resp = match serde_json::from_slice::<ClientRequest>(&frame.payload) {
+                                        Ok(req) => {
+                                            let prompt_stream_target = match &req {
+                                                ClientRequest::SubmitPrompt {
+                                                    session_id, prompt, ..
+                                                } => Some((session_id.clone(), prompt.clone())),
+                                                _ => None,
+                                            };
+                                            match daemon_for_rpc.handle("Nexus.app", req).await {
+                                                Ok(ok_resp) => {
+                                                    if let Some((sid, prompt_text)) = prompt_stream_target
+                                                        && let ServerResponse::CommandApplied {
+                                                            new_state_rev,
+                                                            ..
+                                                        } = ok_resp
+                                                    {
+                                                        spawn_simulated_turn_stream(
+                                                            sid,
+                                                            new_state_rev,
+                                                            prompt_text,
+                                                            push_for_rpc.clone(),
+                                                            seq_for_rpc.clone(),
+                                                        );
+                                                    }
+                                                    ok_resp
+                                                }
+                                                Err(err) => ServerResponse::Error {
+                                                    code: "PROTOCOL_ERR".to_string(),
+                                                    message: err.to_string(),
+                                                },
+                                            }
+                                        }
+                                        Err(err) => ServerResponse::Error {
+                                            code: "BAD_JSON".to_string(),
+                                            message: err.to_string(),
+                                        },
+                                    };
+                                    if let Ok(resp_bytes) = serde_json::to_vec(&resp) {
+                                        let _ = push_for_rpc.send(WireFrame {
+                                            tag: FrameTag::ControlRpc,
+                                            channel_id: frame.channel_id,
+                                            payload: Bytes::from(resp_bytes),
+                                        });
+                                    }
+                                }
+                                FrameTag::PtyStream => {
+                                    handle_loopback_pty_input(
+                                        frame.channel_id,
+                                        &frame.payload,
+                                        &mut pty_line_buf,
+                                        &push_for_rpc,
+                                    );
+                                }
+                                _ => {}
+                            },
+                            Ok(None) => break,
+                            Err(_) => break 'srv_outer,
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    Ok(EmbeddedLoopbackHandle {
+        daemon,
+        wire_push_tx,
+        diff_overrides,
+        stream_seq,
+    })
+}
+
+fn spawn_simulated_turn_stream(
+    session_id: SessionId,
+    turn_state_rev: u64,
+    prompt_text: String,
+    push_tx: mpsc::UnboundedSender<WireFrame>,
+    stream_seq: Arc<AtomicU64>,
+) {
+    tokio::spawn(async move {
+        let thinking_chunks = [
+            "Checking StateGraph Fast-Loop invariants & pinned memory cards... ",
+            "Recording EffectIntent(fs_edit_cas, expected_blake3) before workspace mutation.",
+        ];
+        for chunk in thinking_chunks {
+            tokio::time::sleep(std::time::Duration::from_millis(24)).await;
+            let pkt = TokenDeltaPacket {
+                session_id: session_id.clone(),
+                stream_seq: stream_seq.fetch_add(1, Ordering::SeqCst) + 1,
+                superstep: turn_state_rev,
+                lane: "thinking".to_string(),
+                delta: chunk.to_string(),
+            };
+            if let Ok(bytes) = serde_json::to_vec(&pkt) {
+                let _ = push_tx.send(WireFrame {
+                    tag: FrameTag::TokenDelta,
+                    channel_id: 0,
+                    payload: Bytes::from(bytes),
+                });
+            }
+        }
+
+        let reply_chunks = [
+            format!("Executed request: **{}**\n", prompt_text.trim()),
+            format!("- Verified `state_rev = #{turn_state_rev}` optimistic CAS progression across CLI & Desktop\n"),
+            "- Confirmed 2PC atomic staging (`blake3` pre-image matched, LSP 0 errors in `118ms`)\n".to_string(),
+            format!("- Updated `StateGraph` superstep `S{turn_state_rev}` with `goal_verified = true`."),
+        ];
+        for chunk in reply_chunks {
+            tokio::time::sleep(std::time::Duration::from_millis(28)).await;
+            let pkt = TokenDeltaPacket {
+                session_id: session_id.clone(),
+                stream_seq: stream_seq.fetch_add(1, Ordering::SeqCst) + 1,
+                superstep: turn_state_rev,
+                lane: "assistant".to_string(),
+                delta: chunk,
+            };
+            if let Ok(bytes) = serde_json::to_vec(&pkt) {
+                let _ = push_tx.send(WireFrame {
+                    tag: FrameTag::TokenDelta,
+                    channel_id: 0,
+                    payload: Bytes::from(bytes),
+                });
+            }
+        }
+
+        let completed_ev = SemanticEvent {
+            session_id: session_id.clone(),
+            ledger_seq: turn_state_rev,
+            state_rev: turn_state_rev,
+            payload: SemanticEventPayload::TurnCompleted {
+                summary: format!("Turn #{turn_state_rev} verified"),
+            },
+        };
+        if let Ok(bytes) = serde_json::to_vec(&completed_ev) {
+            let _ = push_tx.send(WireFrame {
+                tag: FrameTag::SemanticEvent,
+                channel_id: 0,
+                payload: Bytes::from(bytes),
+            });
+        }
+
+        let pty_note = format!(
+            "\r\n\x1b[38;2;45;225;194m[nexus-pty-shim]\x1b[0m superstep S{turn_state_rev} committed for {}\r\n\x1b[38;2;45;225;194mnexus@macos\x1b[0m:\x1b[38;2;94;158;255mfeat/nexus-desktop\x1b[0m$ ",
+            session_id
+        );
+        let _ = push_tx.send(WireFrame {
+            tag: FrameTag::PtyStream,
+            channel_id: 1,
+            payload: Bytes::from(pty_note.into_bytes()),
+        });
+    });
+}
+
+fn handle_loopback_pty_input(
+    channel_id: u32,
+    input: &[u8],
+    line_buf: &mut String,
+    push_tx: &mpsc::UnboundedSender<WireFrame>,
+) {
+    let text = String::from_utf8_lossy(input);
+    for ch in text.chars() {
+        match ch {
+            '\r' | '\n' => {
+                let cmd = line_buf.trim().to_string();
+                line_buf.clear();
+                let response = match cmd.as_str() {
+                    "" => "\r\n\x1b[38;2;45;225;194mnexus@macos\x1b[0m:\x1b[38;2;94;158;255mfeat/nexus-desktop\x1b[0m$ ".to_string(),
+                    "help" => concat!(
+                        "\r\nAvailable loopback PTY commands: ",
+                        "\x1b[36mnexus status\x1b[0m, \x1b[36mcargo test\x1b[0m, \x1b[36mgit status\x1b[0m, \x1b[36mclear\x1b[0m\r\n",
+                        "\x1b[38;2;45;225;194mnexus@macos\x1b[0m:\x1b[38;2;94;158;255mfeat/nexus-desktop\x1b[0m$ "
+                    ).to_string(),
+                    "nexus status" => concat!(
+                        "\r\n\x1b[32m● nexusd loopback active\x1b[0m · 9-byte mux lanes [0x01..0x04] · Seatbelt MAC enforced\r\n",
+                        "\x1b[38;2;45;225;194mnexus@macos\x1b[0m:\x1b[38;2;94;158;255mfeat/nexus-desktop\x1b[0m$ "
+                    ).to_string(),
+                    "cargo test" => concat!(
+                        "\r\n   Compiling nexus-desktop v0.1.0-alpha.0\r\n",
+                        "    Finished `test` profile [unoptimized + debuginfo] in 0.24s\r\n",
+                        "test result: \x1b[32mok\x1b[0m. 12 passed; 0 failed; 0 ignored\r\n",
+                        "\x1b[38;2;45;225;194mnexus@macos\x1b[0m:\x1b[38;2;94;158;255mfeat/nexus-desktop\x1b[0m$ "
+                    ).to_string(),
+                    "git status" => concat!(
+                        "\r\nOn branch \x1b[36mfeat/nexus-desktop\x1b[0m (isolated worktree, clean 2PC staging)\r\n",
+                        "\x1b[38;2;45;225;194mnexus@macos\x1b[0m:\x1b[38;2;94;158;255mfeat/nexus-desktop\x1b[0m$ "
+                    ).to_string(),
+                    "clear" => "\x1b[2J\x1b[H\x1b[38;2;45;225;194mnexus@macos\x1b[0m:\x1b[38;2;94;158;255mfeat/nexus-desktop\x1b[0m$ ".to_string(),
+                    other => format!(
+                        "\r\n\x1b[38;2;154;161;181m[pty-shim exec]\x1b[0m {other}\r\n\x1b[38;2;45;225;194mnexus@macos\x1b[0m:\x1b[38;2;94;158;255mfeat/nexus-desktop\x1b[0m$ "
+                    ),
+                };
+                let _ = push_tx.send(WireFrame {
+                    tag: FrameTag::PtyStream,
+                    channel_id,
+                    payload: Bytes::from(response.into_bytes()),
+                });
+            }
+            '\u{007f}' | '\u{0008}' => {
+                if line_buf.pop().is_some() {
+                    let _ = push_tx.send(WireFrame {
+                        tag: FrameTag::PtyStream,
+                        channel_id,
+                        payload: Bytes::from_static(b"\x08 \x08"),
+                    });
+                }
+            }
+            c => {
+                line_buf.push(c);
+                let mut tmp = [0u8; 4];
+                let encoded = c.encode_utf8(&mut tmp);
+                let _ = push_tx.send(WireFrame {
+                    tag: FrameTag::PtyStream,
+                    channel_id,
+                    payload: Bytes::copy_from_slice(encoded.as_bytes()),
+                });
+            }
+        }
+    }
+}
+
+async fn seed_loopback_sessions(daemon: &LoopbackDaemon) -> Result<(), String> {
+    let prj_nexus = ProjectId("prj_01JNXS0000COREHARNESS00001".to_string());
+    let prj_gateway = ProjectId("prj_01JNXS0000ECOSYSTEM0000002".to_string());
+
+    let s1 = daemon
+        .handle(
+            "nexus-cli",
+            ClientRequest::CreateSession {
+                command_id: CommandId::new(),
+                project_id: prj_nexus.clone(),
+                title: "macOS Desktop 9B UDS & AXUIElement Surface".to_string(),
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let s2 = daemon
+        .handle(
+            "nexus-cli",
+            ClientRequest::CreateSession {
+                command_id: CommandId::new(),
+                project_id: prj_nexus,
+                title: "Keychain XChaCha20 Vault & L1 Policy Gate".to_string(),
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let _s3 = daemon
+        .handle(
+            "nexus-cli",
+            ClientRequest::CreateSession {
+                command_id: CommandId::new(),
+                project_id: prj_gateway,
+                title: "MCP Registry OAuth 2.1 PKCE & Singleflight".to_string(),
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if let ServerResponse::SessionCreated { summary } = s2 {
+        let _ = daemon
+            .inject_pending_approval(
+                &summary.session_id,
+                "Mount External Postgres Analytics MCP (@modelcontextprotocol/server-postgres)",
+                "Agent requests L1 permission to spawn external stdio MCP with read-only DSN injection from nexus-vault.",
+            )
+            .await;
+    }
+
+    if let ServerResponse::SessionCreated { summary } = s1 {
+        let _ = daemon
+            .handle(
+                "nexus-cli",
+                ClientRequest::SubmitPrompt {
+                    command_id: CommandId::new(),
+                    session_id: summary.session_id,
+                    expected_state_rev: summary.state_rev,
+                    prompt: "Audit 2PC CAS rollback safety and synchronize WebGL xterm CJK IME composition guard.".to_string(),
+                },
+            )
+            .await;
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn uds_multiplex_client_streams_all_lanes_and_survives_reconnect() {
+        let (shared_tx, _) = broadcast::channel::<Bytes>(2048);
+        let client = UdsMultiplexClient::from_embedded_loopback(
+            PathBuf::from("/tmp/nexus-test.sock"),
+            shared_tx.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(client.mode(), TransportMode::LoopbackWire);
+        assert!(client.daemon_boot_id().await.starts_with("loopback_"));
+
+        let mut raw_rx = shared_tx.subscribe();
+
+        let list = client.send_rpc(ClientRequest::ListSessions).await.unwrap();
+        let sessions = match list {
+            ServerResponse::SessionList { sessions } => sessions,
+            other => panic!("expected SessionList, got {other:?}"),
+        };
+        assert_eq!(sessions.len(), 3);
+
+        let created = client
+            .send_rpc(ClientRequest::CreateSession {
+                command_id: CommandId::new(),
+                project_id: ProjectId::new(),
+                title: "Live Wire Test".into(),
+            })
+            .await
+            .unwrap();
+        let summary = match created {
+            ServerResponse::SessionCreated { summary } => summary,
+            other => panic!("unexpected {other:?}"),
+        };
+
+        let expected_diff = "--- a/policy.toml\n+++ b/policy.toml\n@@ -1 +1 @@\n-allow = []\n+allow = [\"apps/desktop\"]";
+        let approval = client
+            .inject_loopback_approval(
+                &summary.session_id,
+                "Expand Workspace Allowlist".into(),
+                "Grant write access to apps/desktop/src".into(),
+                Some(expected_diff.into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(approval.diff_preview.as_deref(), Some(expected_diff));
+
+        // Drain SessionCreated then verify single ApprovalPending carries diff_preview!
+        let mut saw_approval_with_diff = false;
+        for _ in 0..2 {
+            let raw_bytes = tokio::time::timeout(std::time::Duration::from_secs(2), raw_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut decode_buf = BytesMut::from(&raw_bytes[..]);
+            let decoded = WireFrame::try_decode(&mut decode_buf).unwrap().unwrap();
+            assert_eq!(decoded.tag, FrameTag::SemanticEvent);
+            let ev: SemanticEvent = serde_json::from_slice(&decoded.payload).unwrap();
+            if let SemanticEventPayload::ApprovalPending { request } = ev.payload {
+                assert_eq!(request.diff_preview.as_deref(), Some(expected_diff));
+                saw_approval_with_diff = true;
+            }
+        }
+        assert!(saw_approval_with_diff);
+
+        // Verify hot reconnect onto same `shared_tx` continues delivering frames to existing `raw_rx`
+        drop(client);
+        let client2 = UdsMultiplexClient::from_embedded_loopback(
+            PathBuf::from("/tmp/nexus-test-2.sock"),
+            shared_tx,
+        )
+        .await
+        .unwrap();
+        client2.replay_loopback_pty_banner();
+        let pty_frame = tokio::time::timeout(std::time::Duration::from_secs(2), raw_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut pty_buf = BytesMut::from(&pty_frame[..]);
+        let decoded_pty = WireFrame::try_decode(&mut pty_buf).unwrap().unwrap();
+        assert_eq!(decoded_pty.tag, FrameTag::PtyStream);
+    }
+}

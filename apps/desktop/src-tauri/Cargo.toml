@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = ["."]
+
+[package]
+name = "nexus-desktop"
+version = "0.1.0-alpha.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+authors = ["VincentAdamNemessis"]
+description = "Nexus macOS Tauri v2 thin surface connecting to nexusd-ui.sock via 9-byte binary multiplexing"
+
+[lib]
+name = "nexus_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = []
+devtools = ["tauri/devtools"]
+
+[build-dependencies]
+tauri-build = { version = "2.7", features = [] }
+
+[dependencies]
+blake3 = "1.8"
+bytes = "1.10"
+nexus-protocol = { path = "../../../crates/nexus-protocol" }
+nexus-types = { path = "../../../crates/nexus-types" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2.12", features = ["macos-private-api"] }
+tauri-plugin-global-shortcut = "2.4"
+tauri-plugin-notification = "2.8"
+thiserror = "2.0"
+tokio = { version = "1.45", features = ["full"] }
+tracing = "0.1"
+ulid = { version = "1.2", features = ["serde"] }
+window-vibrancy = "0.8"
+zeroize = { version = "1.8", features = ["derive", "serde"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-local-authentication = "0.3.2"

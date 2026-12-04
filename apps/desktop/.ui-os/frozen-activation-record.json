@@ -1,0 +1,11 @@
+{
+  "schema": "uios.direction-freeze-activation/v0.5-studio",
+  "project_id": "nexus-desktop",
+  "direction_id": "dir-neural-liquid-obsidian-v1",
+  "frozen_at": "2026-12-04T10:14:00Z",
+  "status": "frozen_active",
+  "direction_lock_sha256": "314f2766bd3bc17138926a1cdcd65d9381f699791d4d1e56b0f727d31aed7a4e",
+  "design_review_receipt_sha256": "a52c2af29d3264f85210c6e524efcd44831be6d5dbffe9135d3ae419aceaa8bc",
+  "authorized_stage": "uios-implement",
+  "release_eligible": false
+}

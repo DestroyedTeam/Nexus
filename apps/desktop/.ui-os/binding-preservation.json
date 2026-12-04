@@ -1,0 +1,55 @@
+{
+  "schema": "uios.binding-preservation/v0.1",
+  "project_id": "nexus-desktop",
+  "invariants": [
+    {
+      "id": "bind-01-uds-9b-mux",
+      "contract": "crates/nexus-protocol WireFrame 9-byte [len:u32 BE][tag:u8][channel:u32 BE] over Tauri Channel<InvokeResponseBody::Raw>",
+      "tauri_commands": [
+        "get_shell_bootstrap",
+        "subscribe_wire_stream",
+        "rpc_list_sessions",
+        "rpc_create_session",
+        "rpc_attach_session",
+        "rpc_submit_prompt",
+        "rpc_resolve_approval",
+        "write_pty_stdin"
+      ],
+      "zero_agent_loop_in_ui": true
+    },
+    {
+      "id": "bind-02-wkwebview-ime-bug165004",
+      "contract": "Suppress post-compositionend trailing Enter/Escape (keyCode===229 or <35ms) across React textareas, Command Palette, global window Esc listener, and xterm .xterm-helper-textarea + <20ms CJK duplicate commit filter",
+      "modules": [
+        "src/lib/imeGuard.ts",
+        "src/components/SessionStreamPane.tsx",
+        "src/components/XtermTerminalPanel.tsx",
+        "src/App.tsx"
+      ]
+    },
+    {
+      "id": "bind-03-touchid-l2-writeonly",
+      "contract": "objc2-local-authentication LAContext hardware unlock + Zeroizing<String> write-only secret seal + zero secret readback IPC",
+      "modules": [
+        "src-tauri/src/touch_id.rs",
+        "src/components/L2SecurityCenter.tsx"
+      ]
+    },
+    {
+      "id": "bind-04-ax-dom-identifier-rwi",
+      "contract": "Zero <div onClick>; 100% interactive controls carry unique kebab-case id='nx-<surface>-<widget>-<key>' + data-automation-id + explicit non-empty aria-label; xterm screenReaderMode:true; modal background inert",
+      "modules": [
+        "src/lib/axContract.ts",
+        "src/test/workbench.test.tsx"
+      ]
+    },
+    {
+      "id": "bind-05-e2e-token-banner",
+      "contract": "NEXUS_E2E_SESSION_TOKEN constant-time whitebox gate forcing 'Nexus [E2E VERIFICATION INSTANCE]' native window title and header status badge",
+      "modules": [
+        "src-tauri/src/e2e_probe.rs",
+        "src/App.tsx"
+      ]
+    }
+  ]
+}
