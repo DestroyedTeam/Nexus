@@ -1,0 +1,603 @@
+//! Safe workspace-confined `fs_read` engine with Hashline formatting, BLAKE3 CAS stamps,
+//! and anti-truncation media integrity precheck (PNG `IEND`, JPEG `EOI`, WebP `RIFF`, GIF `;` + full decode).
+
+use crate::error::ToolError;
+use crate::hashline::format_with_hashlines;
+use base64::Engine;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::path::{Component, Path, PathBuf};
+
+pub const DEFAULT_MAX_INLINE_BYTES: usize = 16 * 1024; // 16 KiB inline cap before spillover notice
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FsReadRequest {
+    pub path: String,
+    pub start_line: Option<usize>,
+    pub end_line: Option<usize>,
+    #[serde(default = "default_true")]
+    pub include_hashlines: bool,
+    pub max_inline_bytes: Option<usize>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FsReadResponse {
+    Text {
+        path: String,
+        blake3_hex: String,
+        total_lines: usize,
+        shown_start_line: usize,
+        shown_end_line: usize,
+        truncated_by_byte_cap: bool,
+        rendered: String,
+    },
+    VerifiedMedia {
+        path: String,
+        blake3_hex: String,
+        mime_type: String,
+        width: u32,
+        height: u32,
+        byte_len: usize,
+        base64_data: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MediaIntegrityMeta {
+    pub format: String,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub byte_len: usize,
+    pub blake3_hex: String,
+}
+
+/// Resolves `candidate` strictly inside `workspace_root`, rejecting `..` escapes and external symlinks.
+pub fn resolve_confined_path(
+    workspace_root: &Path,
+    candidate: &str,
+) -> Result<PathBuf, ToolError> {
+    let canon_root = std::fs::canonicalize(workspace_root).map_err(|_| ToolError::WorkspaceEscape {
+        path: candidate.to_string(),
+        workspace_root: workspace_root.to_path_buf(),
+    })?;
+
+    let raw = Path::new(candidate);
+    let joined = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        canon_root.join(raw)
+    };
+
+    // Normalize lexically first to reject obvious `..` escapes even when target does not yet exist.
+    let mut normalized = PathBuf::new();
+    for comp in joined.components() {
+        match comp {
+            Component::Prefix(p) => normalized.push(p.as_os_str()),
+            Component::RootDir => normalized.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    return Err(ToolError::WorkspaceEscape {
+                        path: candidate.to_string(),
+                        workspace_root: canon_root,
+                    });
+                }
+            }
+            Component::Normal(seg) => normalized.push(seg),
+        }
+    }
+
+    if !normalized.starts_with(&canon_root) {
+        return Err(ToolError::WorkspaceEscape {
+            path: candidate.to_string(),
+            workspace_root: canon_root,
+        });
+    }
+
+    // Walk `lstat` (`symlink_metadata`) rather than `exists()` so dangling symlinks pointing
+    // outside the workspace are caught immediately instead of acting as a host oracle or escape.
+    let mut probe = normalized.as_path();
+    let mut tail_segments: Vec<&std::ffi::OsStr> = Vec::new();
+    loop {
+        match std::fs::symlink_metadata(probe) {
+            Ok(_meta) => {
+                // Entry exists in directory table (including symlinks). `canonicalize` resolves
+                // live symlinks and fails on dangling symlinks — both escape cases map to WorkspaceEscape.
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(name) = probe.file_name() {
+                    tail_segments.push(name);
+                }
+                match probe.parent() {
+                    Some(p) => probe = p,
+                    None => break,
+                }
+            }
+            Err(_) => {
+                return Err(ToolError::WorkspaceEscape {
+                    path: candidate.to_string(),
+                    workspace_root: canon_root,
+                });
+            }
+        }
+    }
+    let mut resolved = std::fs::canonicalize(probe).map_err(|_| ToolError::WorkspaceEscape {
+        path: candidate.to_string(),
+        workspace_root: canon_root.clone(),
+    })?;
+    if !resolved.starts_with(&canon_root) {
+        return Err(ToolError::WorkspaceEscape {
+            path: candidate.to_string(),
+            workspace_root: canon_root,
+        });
+    }
+    for seg in tail_segments.into_iter().rev() {
+        resolved.push(seg);
+    }
+    if !resolved.starts_with(&canon_root) {
+        return Err(ToolError::WorkspaceEscape {
+            path: candidate.to_string(),
+            workspace_root: canon_root,
+        });
+    }
+    Ok(resolved)
+}
+
+#[derive(Debug, Clone)]
+pub struct FsReadEngine {
+    workspace_root: PathBuf,
+}
+
+impl FsReadEngine {
+    pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
+        Self {
+            workspace_root: workspace_root.into(),
+        }
+    }
+
+    pub fn workspace_root(&self) -> &Path {
+        &self.workspace_root
+    }
+
+    pub fn read(&self, req: &FsReadRequest) -> Result<FsReadResponse, ToolError> {
+        let target = resolve_confined_path(&self.workspace_root, &req.path)?;
+        if !target.exists() {
+            return Err(ToolError::FileNotFound(target));
+        }
+        let bytes = std::fs::read(&target)?;
+        let blake3_hex = blake3::hash(&bytes).to_hex().to_string();
+
+        if is_media_path_or_magic(&target, &bytes) {
+            let meta = verify_media_bytes(&target, &bytes)?;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            return Ok(FsReadResponse::VerifiedMedia {
+                path: req.path.clone(),
+                blake3_hex,
+                mime_type: meta.mime_type,
+                width: meta.width,
+                height: meta.height,
+                byte_len: bytes.len(),
+                base64_data: b64,
+            });
+        }
+
+        // Guard against arbitrary binary blobs.
+        if bytes.iter().take(8192).any(|&b| b == 0) {
+            return Err(ToolError::BinaryFileUnsupported(target));
+        }
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| ToolError::BinaryFileUnsupported(target.clone()))?;
+
+        let total_lines = if text.is_empty() {
+            0
+        } else {
+            let t = text.strip_suffix('\n').unwrap_or(text);
+            t.split('\n').count()
+        };
+        let s = req.start_line.unwrap_or(1).max(1);
+        let e = req.end_line.unwrap_or(total_lines.max(1)).min(total_lines.max(1));
+
+        let mut rendered = if req.include_hashlines {
+            format_with_hashlines(text, Some(s), Some(e))
+        } else {
+            slice_plain_lines(text, s, e)
+        };
+
+        let cap = req.max_inline_bytes.unwrap_or(DEFAULT_MAX_INLINE_BYTES);
+        let mut truncated = false;
+        if rendered.len() > cap {
+            // Truncate cleanly at a UTF-8 char & line boundary.
+            let mut cut = cap;
+            while cut > 0 && !rendered.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            if let Some(nl) = rendered[..cut].rfind('\n') {
+                cut = nl + 1;
+            }
+            rendered.truncate(cut);
+            rendered.push_str(&format!(
+                "... [truncated inline output > {cap} bytes; file blake3={blake3_hex}]\n"
+            ));
+            truncated = true;
+        }
+
+        Ok(FsReadResponse::Text {
+            path: req.path.clone(),
+            blake3_hex,
+            total_lines,
+            shown_start_line: if total_lines == 0 { 0 } else { s },
+            shown_end_line: if total_lines == 0 { 0 } else { e },
+            truncated_by_byte_cap: truncated,
+            rendered,
+        })
+    }
+}
+
+/// Strictly validates that an image buffer is non-empty, structurally complete up to its format
+/// trailer (`IEND` for PNG, `FFD9` for JPEG, exact `RIFF` payload size for WebP, `;` for GIF),
+/// and decodes cleanly without truncated scanlines.
+pub fn verify_media_bytes(path: &Path, bytes: &[u8]) -> Result<MediaIntegrityMeta, ToolError> {
+    if bytes.is_empty() {
+        return Err(ToolError::CorruptOrTruncatedMedia {
+            path: path.to_path_buf(),
+            format: "unknown".to_string(),
+            reason: "empty 0-byte media file".to_string(),
+        });
+    }
+
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let blake3_hex = blake3::hash(bytes).to_hex().to_string();
+
+    // 1. PNG check
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") || ext == "png" {
+        verify_png_framing(path, bytes)?;
+        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).map_err(|e| {
+            ToolError::CorruptOrTruncatedMedia {
+                path: path.to_path_buf(),
+                format: "png".to_string(),
+                reason: format!("PNG pixel decode failed: {e}"),
+            }
+        })?;
+        return Ok(MediaIntegrityMeta {
+            format: "png".to_string(),
+            mime_type: "image/png".to_string(),
+            width: img.width(),
+            height: img.height(),
+            byte_len: bytes.len(),
+            blake3_hex,
+        });
+    }
+
+    // 2. JPEG check
+    if bytes.starts_with(&[0xFF, 0xD8]) || ext == "jpg" || ext == "jpeg" {
+        verify_jpeg_framing(path, bytes)?;
+        let img =
+            image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).map_err(|e| {
+                ToolError::CorruptOrTruncatedMedia {
+                    path: path.to_path_buf(),
+                    format: "jpeg".to_string(),
+                    reason: format!("JPEG pixel decode failed: {e}"),
+                }
+            })?;
+        return Ok(MediaIntegrityMeta {
+            format: "jpeg".to_string(),
+            mime_type: "image/jpeg".to_string(),
+            width: img.width(),
+            height: img.height(),
+            byte_len: bytes.len(),
+            blake3_hex,
+        });
+    }
+
+    // 3. WebP check
+    if (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP") || ext == "webp" {
+        verify_webp_framing(path, bytes)?;
+        let img =
+            image::load_from_memory_with_format(bytes, image::ImageFormat::WebP).map_err(|e| {
+                ToolError::CorruptOrTruncatedMedia {
+                    path: path.to_path_buf(),
+                    format: "webp".to_string(),
+                    reason: format!("WebP pixel decode failed: {e}"),
+                }
+            })?;
+        return Ok(MediaIntegrityMeta {
+            format: "webp".to_string(),
+            mime_type: "image/webp".to_string(),
+            width: img.width(),
+            height: img.height(),
+            byte_len: bytes.len(),
+            blake3_hex,
+        });
+    }
+
+    // 4. GIF check
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") || ext == "gif" {
+        let (w, h) = verify_gif_framing(path, bytes)?;
+        return Ok(MediaIntegrityMeta {
+            format: "gif".to_string(),
+            mime_type: "image/gif".to_string(),
+            width: w,
+            height: h,
+            byte_len: bytes.len(),
+            blake3_hex,
+        });
+    }
+
+    Err(ToolError::CorruptOrTruncatedMedia {
+        path: path.to_path_buf(),
+        format: ext,
+        reason: "unrecognized or corrupt media header".to_string(),
+    })
+}
+
+fn verify_png_framing(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(ToolError::CorruptOrTruncatedMedia {
+            path: path.to_path_buf(),
+            format: "png".to_string(),
+            reason: "missing 8-byte PNG signature".to_string(),
+        });
+    }
+    let mut offset = 8usize;
+    let mut saw_ihdr = false;
+    let mut saw_iend = false;
+    while offset < bytes.len() {
+        if offset + 12 > bytes.len() {
+            return Err(ToolError::CorruptOrTruncatedMedia {
+                path: path.to_path_buf(),
+                format: "png".to_string(),
+                reason: "truncated PNG chunk header".to_string(),
+            });
+        }
+        let len = u32::from_be_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]) as usize;
+        let chunk_type = &bytes[offset + 4..offset + 8];
+        let next = offset
+            .checked_add(12)
+            .and_then(|v| v.checked_add(len))
+            .ok_or_else(|| ToolError::CorruptOrTruncatedMedia {
+                path: path.to_path_buf(),
+                format: "png".to_string(),
+                reason: "PNG chunk length overflow".to_string(),
+            })?;
+        if next > bytes.len() {
+            return Err(ToolError::CorruptOrTruncatedMedia {
+                path: path.to_path_buf(),
+                format: "png".to_string(),
+                reason: format!(
+                    "truncated PNG chunk {:?}: needed {} bytes, file ends at {}",
+                    std::str::from_utf8(chunk_type).unwrap_or("?"),
+                    next,
+                    bytes.len()
+                ),
+            });
+        }
+        if chunk_type == b"IHDR" {
+            saw_ihdr = true;
+        }
+        if chunk_type == b"IEND" {
+            saw_iend = true;
+            offset = next;
+            break;
+        }
+        offset = next;
+    }
+    if !saw_ihdr || !saw_iend || offset != bytes.len() {
+        return Err(ToolError::CorruptOrTruncatedMedia {
+            path: path.to_path_buf(),
+            format: "png".to_string(),
+            reason: "missing terminal IEND chunk or trailing garbage".to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn verify_jpeg_framing(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return Err(ToolError::CorruptOrTruncatedMedia {
+            path: path.to_path_buf(),
+            format: "jpeg".to_string(),
+            reason: "missing JPEG SOI (FFD8) marker".to_string(),
+        });
+    }
+    // Trim trailing NUL/whitespace padding rarely emitted by cameras, then require FFD9 EOI.
+    let mut end = bytes.len();
+    while end > 2 && matches!(bytes[end - 1], b'\n' | b'\r' | b' ') {
+        end -= 1;
+    }
+    if end < 4 || bytes[end - 2] != 0xFF || bytes[end - 1] != 0xD9 {
+        return Err(ToolError::CorruptOrTruncatedMedia {
+            path: path.to_path_buf(),
+            format: "jpeg".to_string(),
+            reason: "missing JPEG EOI (FFD9) trailer — likely truncated write".to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn verify_webp_framing(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
+    if bytes.len() < 16 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return Err(ToolError::CorruptOrTruncatedMedia {
+            path: path.to_path_buf(),
+            format: "webp".to_string(),
+            reason: "missing RIFF/WEBP header".to_string(),
+        });
+    }
+    let riff_size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    if riff_size + 8 != bytes.len() {
+        return Err(ToolError::CorruptOrTruncatedMedia {
+            path: path.to_path_buf(),
+            format: "webp".to_string(),
+            reason: format!(
+                "RIFF declared payload {} bytes (+8), actual file is {} bytes",
+                riff_size,
+                bytes.len()
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn verify_gif_framing(path: &Path, bytes: &[u8]) -> Result<(u32, u32), ToolError> {
+    let bad = |reason: &str| ToolError::CorruptOrTruncatedMedia {
+        path: path.to_path_buf(),
+        format: "gif".to_string(),
+        reason: reason.to_string(),
+    };
+    if bytes.len() < 14 || (!bytes.starts_with(b"GIF87a") && !bytes.starts_with(b"GIF89a")) {
+        return Err(bad("missing GIF87a/GIF89a header"));
+    }
+    let width = u16::from_le_bytes([bytes[6], bytes[7]]) as u32;
+    let height = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
+    if width == 0 || height == 0 {
+        return Err(bad("zero logical screen dimensions"));
+    }
+    let packed = bytes[10];
+    let mut pos = 13usize;
+    if (packed & 0x80) != 0 {
+        let gct_len = 3usize << ((packed & 0x07) + 1);
+        pos = pos.checked_add(gct_len).ok_or_else(|| bad("GCT overflow"))?;
+    }
+    if pos >= bytes.len() {
+        return Err(bad("truncated GIF global color table"));
+    }
+
+    let mut saw_image_frame = false;
+    loop {
+        if pos >= bytes.len() {
+            return Err(bad("unexpected EOF before GIF 0x3B trailer"));
+        }
+        match bytes[pos] {
+            0x3B => {
+                pos += 1;
+                break;
+            }
+            0x21 => {
+                // Extension block: introducer (0x21) + label + sub-blocks terminated by 0x00.
+                if pos + 2 >= bytes.len() {
+                    return Err(bad("truncated GIF extension header"));
+                }
+                pos += 2;
+                loop {
+                    if pos >= bytes.len() {
+                        return Err(bad("truncated GIF extension sub-block"));
+                    }
+                    let sub_len = bytes[pos] as usize;
+                    pos += 1;
+                    if sub_len == 0 {
+                        break;
+                    }
+                    pos = pos
+                        .checked_add(sub_len)
+                        .ok_or_else(|| bad("GIF extension sub-block overflow"))?;
+                    if pos > bytes.len() {
+                        return Err(bad("truncated GIF extension payload"));
+                    }
+                }
+            }
+            0x2C => {
+                // Image Descriptor (10 bytes incl 0x2C) + optional LCT + LZW min code + sub-blocks.
+                if pos + 10 > bytes.len() {
+                    return Err(bad("truncated GIF image descriptor"));
+                }
+                let img_w = u16::from_le_bytes([bytes[pos + 5], bytes[pos + 6]]);
+                let img_h = u16::from_le_bytes([bytes[pos + 7], bytes[pos + 8]]);
+                if img_w == 0 || img_h == 0 {
+                    return Err(bad("zero GIF frame dimensions"));
+                }
+                let img_packed = bytes[pos + 9];
+                pos += 10;
+                if (img_packed & 0x80) != 0 {
+                    let lct_len = 3usize << ((img_packed & 0x07) + 1);
+                    pos = pos.checked_add(lct_len).ok_or_else(|| bad("LCT overflow"))?;
+                }
+                if pos >= bytes.len() {
+                    return Err(bad("missing GIF LZW minimum code size"));
+                }
+                let lzw_min_code = bytes[pos];
+                if !(2..=11).contains(&lzw_min_code) {
+                    return Err(bad("invalid GIF LZW minimum code size"));
+                }
+                pos += 1;
+                let mut lzw_data_bytes = 0usize;
+                loop {
+                    if pos >= bytes.len() {
+                        return Err(bad("truncated GIF LZW data sub-block"));
+                    }
+                    let sub_len = bytes[pos] as usize;
+                    pos += 1;
+                    if sub_len == 0 {
+                        break;
+                    }
+                    lzw_data_bytes += sub_len;
+                    pos = pos
+                        .checked_add(sub_len)
+                        .ok_or_else(|| bad("GIF LZW sub-block overflow"))?;
+                    if pos > bytes.len() {
+                        return Err(bad("truncated GIF LZW scanline data"));
+                    }
+                }
+                if lzw_data_bytes == 0 {
+                    return Err(bad("empty GIF LZW frame data"));
+                }
+                saw_image_frame = true;
+            }
+            other => {
+                return Err(bad(&format!("unknown GIF block sentinel 0x{other:02x}")));
+            }
+        }
+    }
+    if !saw_image_frame || pos != bytes.len() {
+        return Err(bad("GIF has zero image frames or trailing garbage after 0x3B"));
+    }
+    Ok((width, height))
+}
+
+fn is_media_path_or_magic(path: &Path, bytes: &[u8]) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
+        return true;
+    }
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || (bytes.len() >= 3 && bytes[0..3] == [0xFF, 0xD8, 0xFF])
+        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+}
+
+fn slice_plain_lines(text: &str, start_line: usize, end_line: usize) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let t = text.strip_suffix('\n').unwrap_or(text);
+    let lines: Vec<&str> = t.split('\n').collect();
+    if start_line > end_line || start_line > lines.len() {
+        return String::new();
+    }
+    let e = end_line.min(lines.len());
+    let mut out = String::new();
+    for ln in start_line..=e {
+        out.push_str(&format!("{ln}: {}\n", lines[ln - 1]));
+    }
+    out
+}
