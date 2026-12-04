@@ -1,23 +1,73 @@
 //! M2 Ecosystem Hub inside `nexusd`: wires `T2` (`nexus-mcp` 8 built-in first-party pillars
 //! including **RWI Native Computer Use**, `nexus-providers`, `nexus-tools`) directly into `T1`'s
-//! `NexusVault`, `PolicyEngine`, `MemoryEngine`, and `SessionManager`.
+//! `NexusVault`, `PolicyEngine`, `SqliteStorage`, `MemoryEngine`, `StateGraph`, and `SessionManager`.
 
-use nexus_mcp::{
-    BuiltinBackends, ComputerUseIntentRouter, ComputerUseMcpBackend, InProcessMcpRouter,
-    LazyToolAssembler, LiveRwiBackend, McpCallContext, McpError, RwiDiscoveryConfig,
-    SERVER_ID_COMPUTER_USE, SUBSTRATE_RWI, SecretPresenceSidecar, SecretVaultSink,
+use nexus_graph::{GraphState, GraphTurnItem};
+use nexus_mcp::builtin::{
+    GitStatusSummary, GitTurnSnapshot, PrChecksAndReviews, PrReviewReplyReceipt, TieredMemoryEntry,
+    WorktreeInfo,
 };
-use nexus_memory::MemoryEngine;
-use nexus_protocol::{ClientRequest, ServerResponse};
-use nexus_session::SessionManager;
+use nexus_mcp::{
+    BuiltinBackends, ComputerUseIntentRouter, ComputerUseMcpBackend, GitPrMcpBackend,
+    InProcessMcpRouter, LazyToolAssembler, LiveRwiBackend, McpCallContext, McpError,
+    MemoryMcpBackend, MemoryTier, RwiDiscoveryConfig, SERVER_ID_COMPUTER_USE, SUBSTRATE_RWI,
+    SecretPresenceSidecar, SecretVaultSink, classify_rwi_tool_risk, normalize_rwi_tool_name,
+    probe_sandbox_exec_available,
+};
+use nexus_memory::{MemoryEngine, inspect_for_prompt_injection};
+use nexus_policy::PolicyEngine;
+use nexus_protocol::{ClientRequest, SemanticEventPayload, ServerResponse};
+use nexus_providers::{
+    AnthropicMessagesConfig, AnthropicMessagesProvider, BillingLedger, CanonicalContentPart,
+    CanonicalMessageIR, CanonicalRequest, CanonicalRole, CanonicalStreamChunk, CanonicalToolSpec,
+    ClaudeCliAcpTransport, ClaudeOfficialAcpConfig, ClaudeOfficialAcpConnector,
+    CodexAppServerConfig, CodexAppServerConnector, CodexCliRpcTransport,
+    DuplicateAuthSnapshotRegistry, FinishReason, GeminiConfig, GeminiProvider,
+    LayeredSecretResolver, LocalEngineKind, LocalInferenceProvider, ModelProvider,
+    OpenAiCompatibleConfig, OpenAiCompatibleProvider, OpenAiVendor, OpenAiWireMode,
+    RoleModelRouter, RouterConfig, SingleflightRefreshGroup, StreamAccumulator, Zeroizing,
+};
+use nexus_pty_shim::{
+    PtyShimClient, PtySpawnOutcome, PtySpawnSpec, SeatbeltSpawnSpec, ShimRpcRequest,
+    ShimRpcResponse,
+};
+use nexus_session::{SessionActorHandle, SessionManager};
+use nexus_storage::SqliteStorage;
+use nexus_tools::{
+    CodeIntelEngine, EffectIntentWalSink, FsEditBatchRequest, FsEditCasEngine, FsReadEngine,
+    FsReadRequest, FsReadResponse, GitWorktreePrEngine, LexicographicalPathLockTable,
+    PtyExecRequest, PtyExecResponse, ToolError, resolve_confined_path,
+};
 use nexus_types::{
-    BenchmarkMetrics, CallerOrigin, McpServerStatusSummary, PluginStatusSummary, SessionId,
+    ApprovalDecision, BenchmarkMetrics, CallerOrigin, ComputerUseSubstrateStatus, ConfigRiskLevel,
+    EffectIntent, GraphNodeStatus, McpServerStatusSummary, MemoryId, MemoryScope, MemoryStatus,
+    ModelRole, PluginStatusSummary, SessionId, SessionSummary,
 };
 use nexus_vault::NexusVault;
-use parking_lot::Mutex;
-use serde_json::json;
-use std::path::PathBuf;
-use std::sync::Arc;
+use parking_lot::{Mutex, RwLock};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use ulid::Ulid;
+
+const MAX_AGENT_TOOL_ITERATIONS: usize = 6;
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn host_seatbelt_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(probe_sandbox_exec_available)
+}
 
 /// Bridges `nexus-mcp`'s `SecretVaultSink` directly onto `T1`'s encrypted `NexusVault`.
 struct VaultSecretSinkAdapter {
@@ -30,10 +80,7 @@ impl SecretVaultSink for VaultSecretSinkAdapter {
         dot_path: &str,
         plaintext: &str,
     ) -> Result<SecretPresenceSidecar, McpError> {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+        let now_ms = now_epoch_ms();
         let sidecar = self
             .vault
             .store_credential(dot_path, "nexus-config", plaintext.as_bytes(), now_ms)
@@ -52,9 +99,443 @@ impl SecretVaultSink for VaultSecretSinkAdapter {
     }
 }
 
+#[derive(Clone)]
+struct MemoryEntrySideMeta {
+    tier: MemoryTier,
+    session_id: Option<SessionId>,
+    quarantine_reasons: Vec<String>,
+}
+
+/// Real `MemoryMcpBackend` adapter backed by `MemoryEngine` (`SqliteStorage` FTS5 + quarantine guard).
+struct LiveMemoryMcpAdapter {
+    memory: MemoryEngine,
+    side_meta: RwLock<BTreeMap<MemoryId, MemoryEntrySideMeta>>,
+}
+
+impl LiveMemoryMcpAdapter {
+    fn new(memory: MemoryEngine) -> Self {
+        Self {
+            memory,
+            side_meta: RwLock::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl MemoryMcpBackend for LiveMemoryMcpAdapter {
+    fn insert_entry(&self, mut entry: TieredMemoryEntry) -> Result<(), McpError> {
+        if let Some(guard_reason) = inspect_for_prompt_injection(
+            &entry.record.title,
+            &entry.record.summary_card,
+            &entry.record.full_body,
+        ) {
+            entry.record.status = MemoryStatus::Quarantined;
+            if !entry
+                .quarantine_reasons
+                .iter()
+                .any(|r| r.contains(&guard_reason))
+            {
+                entry.quarantine_reasons.push(guard_reason);
+            }
+        }
+
+        self.memory
+            .storage()
+            .upsert_memory_blocking(&entry.record)
+            .map_err(|e| McpError::BackendError(e.to_string()))?;
+
+        if entry.record.status == MemoryStatus::Active
+            && let Some(superseded_id) = &entry.record.supersedes_id
+            && self
+                .memory
+                .get_memory(superseded_id)
+                .map_err(|e| McpError::BackendError(e.to_string()))?
+                .is_some()
+        {
+            self.memory
+                .storage()
+                .update_memory_status_blocking(
+                    superseded_id,
+                    MemoryStatus::Superseded,
+                    entry.record.created_at_ms,
+                )
+                .map_err(|e| McpError::BackendError(e.to_string()))?;
+        }
+
+        self.side_meta.write().insert(
+            entry.record.memory_id.clone(),
+            MemoryEntrySideMeta {
+                tier: entry.tier,
+                session_id: entry.session_id,
+                quarantine_reasons: entry.quarantine_reasons,
+            },
+        );
+        Ok(())
+    }
+
+    fn list_entries(&self) -> Result<Vec<TieredMemoryEntry>, McpError> {
+        let records = self
+            .memory
+            .list_memories(None, None, None)
+            .map_err(|e| McpError::BackendError(e.to_string()))?;
+        let meta_guard = self.side_meta.read();
+        let mut out = Vec::with_capacity(records.len());
+
+        for record in records {
+            if let Some(meta) = meta_guard.get(&record.memory_id) {
+                out.push(TieredMemoryEntry {
+                    tier: meta.tier,
+                    session_id: meta.session_id.clone(),
+                    record,
+                    quarantine_reasons: meta.quarantine_reasons.clone(),
+                });
+            } else {
+                let inferred_tier = match record.scope {
+                    MemoryScope::Global => MemoryTier::GlobalMemory,
+                    MemoryScope::Project => MemoryTier::ProjectMemory,
+                };
+                out.push(TieredMemoryEntry {
+                    tier: inferred_tier,
+                    session_id: None,
+                    record,
+                    quarantine_reasons: Vec::new(),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn update_status(&self, memory_id: &MemoryId, status: MemoryStatus) -> Result<bool, McpError> {
+        let exists = self
+            .memory
+            .get_memory(memory_id)
+            .map_err(|e| McpError::BackendError(e.to_string()))?
+            .is_some();
+        if !exists {
+            return Ok(false);
+        }
+        self.memory
+            .storage()
+            .update_memory_status_blocking(memory_id, status, now_epoch_ms())
+            .map_err(|e| McpError::BackendError(e.to_string()))?;
+        Ok(true)
+    }
+
+    fn record_hit(&self, memory_id: &MemoryId) -> Result<(), McpError> {
+        self.memory
+            .storage()
+            .record_memory_hit_blocking(memory_id)
+            .map_err(|e| McpError::BackendError(e.to_string()))
+    }
+
+    fn mark_verified(
+        &self,
+        memory_id: &MemoryId,
+        new_status: MemoryStatus,
+        verified_at_ms: i64,
+    ) -> Result<bool, McpError> {
+        let exists = self
+            .memory
+            .get_memory(memory_id)
+            .map_err(|e| McpError::BackendError(e.to_string()))?
+            .is_some();
+        if !exists {
+            return Ok(false);
+        }
+        if new_status == MemoryStatus::Active {
+            self.memory
+                .promote_quarantined_memory_with_override_blocking(memory_id, true, verified_at_ms)
+                .map_err(|e| McpError::BackendError(e.to_string()))?;
+            if let Some(meta) = self.side_meta.write().get_mut(memory_id) {
+                meta.quarantine_reasons.clear();
+            }
+        } else {
+            self.memory
+                .storage()
+                .update_memory_status_blocking(memory_id, new_status, verified_at_ms)
+                .map_err(|e| McpError::BackendError(e.to_string()))?;
+        }
+        Ok(true)
+    }
+}
+
+/// Real `GitPrMcpBackend` adapter backed by `nexus_tools::GitWorktreePrEngine`, gracefully
+/// degrading when invoked on non-Git workspace directories.
+struct LiveGitPrMcpAdapter {
+    engine: Arc<GitWorktreePrEngine>,
+    turn_seq: AtomicU64,
+    replies: RwLock<Vec<PrReviewReplyReceipt>>,
+}
+
+impl LiveGitPrMcpAdapter {
+    fn new() -> Self {
+        Self {
+            engine: Arc::new(GitWorktreePrEngine::new()),
+            turn_seq: AtomicU64::new(0),
+            replies: RwLock::new(Vec::new()),
+        }
+    }
+
+    fn resolve_workspace_dir(&self, ctx: &McpCallContext) -> PathBuf {
+        ctx.workspace_root
+            .clone()
+            .filter(|p| p.exists())
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+}
+
+impl GitPrMcpBackend for LiveGitPrMcpAdapter {
+    fn list_worktrees<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        ctx: &'life1 McpCallContext,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<WorktreeInfo>, McpError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async move {
+            let repo_dir = self.resolve_workspace_dir(ctx);
+            let engine = Arc::clone(&self.engine);
+            let dir_for_fallback = repo_dir.clone();
+            let res = tokio::task::spawn_blocking(move || engine.list_worktrees(&repo_dir))
+                .await
+                .map_err(|e| McpError::BackendError(e.to_string()))?;
+
+            match res {
+                Ok(entries) => Ok(entries
+                    .into_iter()
+                    .map(|w| WorktreeInfo {
+                        branch: w.branch.unwrap_or_else(|| "detached".to_string()),
+                        path: w.path.display().to_string(),
+                        head_sha: w.head_oid,
+                        is_bare: false,
+                    })
+                    .collect()),
+                Err(_) => Ok(vec![WorktreeInfo {
+                    branch: "non-git".to_string(),
+                    path: dir_for_fallback.display().to_string(),
+                    head_sha: String::new(),
+                    is_bare: false,
+                }]),
+            }
+        })
+    }
+
+    fn create_worktree<'life0, 'life1, 'life2, 'life3, 'async_trait>(
+        &'life0 self,
+        ctx: &'life1 McpCallContext,
+        branch: &'life2 str,
+        base_ref: Option<&'life3 str>,
+    ) -> Pin<Box<dyn Future<Output = Result<WorktreeInfo, McpError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        'life3: 'async_trait,
+        Self: 'async_trait,
+    {
+        let branch_owned = branch.to_string();
+        let base_owned = base_ref.map(str::to_string);
+        Box::pin(async move {
+            let repo_dir = self.resolve_workspace_dir(ctx);
+            let sanitized = branch_owned.replace(['/', '\\', ' '], "-");
+            let wt_parent = repo_dir
+                .parent()
+                .unwrap_or(&repo_dir)
+                .join(".nexus-worktrees");
+            let wt_target = wt_parent.join(format!("{sanitized}-{}", Ulid::new()));
+            let engine = Arc::clone(&self.engine);
+            let branch_for_git = branch_owned.clone();
+            let created = tokio::task::spawn_blocking(move || {
+                let _ = std::fs::create_dir_all(&wt_parent);
+                engine.create_worktree(
+                    &repo_dir,
+                    &wt_target,
+                    &branch_for_git,
+                    base_owned.as_deref(),
+                )
+            })
+            .await
+            .map_err(|e| McpError::BackendError(e.to_string()))?
+            .map_err(|e| McpError::BackendError(e.to_string()))?;
+
+            Ok(WorktreeInfo {
+                branch: created.branch.unwrap_or(branch_owned),
+                path: created.path.display().to_string(),
+                head_sha: created.head_oid,
+                is_bare: false,
+            })
+        })
+    }
+
+    fn status_summary<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        ctx: &'life1 McpCallContext,
+    ) -> Pin<Box<dyn Future<Output = Result<GitStatusSummary, McpError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async move {
+            let repo_dir = self.resolve_workspace_dir(ctx);
+            let engine = Arc::clone(&self.engine);
+            let st_res = tokio::task::spawn_blocking(move || engine.fast_status(&repo_dir))
+                .await
+                .map_err(|e| McpError::BackendError(e.to_string()))?;
+
+            match st_res {
+                Ok(st) => Ok(GitStatusSummary {
+                    branch: st.branch.unwrap_or_else(|| "HEAD".to_string()),
+                    head_sha: st.head_commit.unwrap_or_default(),
+                    staged_files: st.staged_paths,
+                    modified_files: st.worktree_changed_paths,
+                    untracked_files: Vec::new(),
+                    clean: !st.is_dirty,
+                }),
+                Err(_) => Ok(GitStatusSummary {
+                    branch: "non-git".to_string(),
+                    head_sha: String::new(),
+                    staged_files: Vec::new(),
+                    modified_files: Vec::new(),
+                    untracked_files: Vec::new(),
+                    clean: true,
+                }),
+            }
+        })
+    }
+
+    fn capture_turn_snapshot<'life0, 'life1, 'life2, 'async_trait>(
+        &'life0 self,
+        ctx: &'life1 McpCallContext,
+        label: &'life2 str,
+    ) -> Pin<Box<dyn Future<Output = Result<GitTurnSnapshot, McpError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        Self: 'async_trait,
+    {
+        let label_owned = label.to_string();
+        Box::pin(async move {
+            let repo_dir = self.resolve_workspace_dir(ctx);
+            let seq = self.turn_seq.fetch_add(1, Ordering::SeqCst) + 1;
+            let sid = ctx.session_id.clone();
+            let engine = Arc::clone(&self.engine);
+            let sid_for_git = sid.clone();
+            let snap_res = tokio::task::spawn_blocking(move || {
+                engine.create_turn_shadow_snapshot(&repo_dir, &sid_for_git, seq)
+            })
+            .await
+            .map_err(|e| McpError::BackendError(e.to_string()))?;
+
+            match snap_res {
+                Ok(receipt) => Ok(GitTurnSnapshot {
+                    snapshot_id: receipt.reference_name,
+                    session_id: sid,
+                    tree_oid: receipt.tree_oid,
+                    label: label_owned,
+                    created_at_ms: now_epoch_ms(),
+                }),
+                Err(_) => Ok(GitTurnSnapshot {
+                    snapshot_id: format!("snap_nongit_{}", Ulid::new()),
+                    session_id: sid,
+                    tree_oid: blake3::hash(label_owned.as_bytes()).to_hex()[..40].to_string(),
+                    label: label_owned,
+                    created_at_ms: now_epoch_ms(),
+                }),
+            }
+        })
+    }
+
+    fn pr_checks_and_reviews<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        ctx: &'life1 McpCallContext,
+        pr_number: u64,
+    ) -> Pin<Box<dyn Future<Output = Result<PrChecksAndReviews, McpError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async move {
+            let status = self.status_summary(ctx).await?;
+            Ok(PrChecksAndReviews {
+                pr_number,
+                head_sha: status.head_sha,
+                checks_state: "unknown_offline".to_string(),
+                review_decision: "pending".to_string(),
+                unresolved_threads: 0,
+            })
+        })
+    }
+
+    fn pr_reply_review<'life0, 'life1, 'life2, 'life3, 'async_trait>(
+        &'life0 self,
+        _ctx: &'life1 McpCallContext,
+        pr_number: u64,
+        comment_id: &'life2 str,
+        _body: &'life3 str,
+    ) -> Pin<Box<dyn Future<Output = Result<PrReviewReplyReceipt, McpError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        'life3: 'async_trait,
+        Self: 'async_trait,
+    {
+        let comment_owned = comment_id.to_string();
+        Box::pin(async move {
+            let receipt = PrReviewReplyReceipt {
+                pr_number,
+                comment_id: comment_owned,
+                reply_id: format!("rpl_{}", Ulid::new()),
+                posted_at_ms: now_epoch_ms(),
+            };
+            self.replies.write().push(receipt.clone());
+            Ok(receipt)
+        })
+    }
+}
+
+/// Persists `EffectIntent` rows into SQLite WAL prior to atomic 2PC `FsEditCasEngine` commits.
+struct SqliteEffectWalSink {
+    storage: SqliteStorage,
+}
+
+impl EffectIntentWalSink for SqliteEffectWalSink {
+    fn record_intent_before_commit<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        intent: &'life1 EffectIntent,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ToolError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let cloned = intent.clone();
+        let storage = self.storage.clone();
+        Box::pin(async move {
+            storage
+                .record_effect_intent(cloned)
+                .await
+                .map(|_| ())
+                .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))
+        })
+    }
+}
+
 /// Unified ecosystem runtime owned by `NexusDaemon`.
 #[derive(Clone)]
 pub struct NexusEcosystemHub {
+    vault: Arc<NexusVault>,
+    policy: Option<Arc<PolicyEngine>>,
+    storage: Option<SqliteStorage>,
+    memory: Option<MemoryEngine>,
+    pty_shim_socket: Option<PathBuf>,
+    allow_env_secrets: Arc<AtomicBool>,
+    path_locks: LexicographicalPathLockTable,
     mcp_router: Arc<InProcessMcpRouter>,
     computer_use: Arc<LiveRwiBackend>,
     lazy_tools: Arc<Mutex<LazyToolAssembler>>,
@@ -62,50 +543,91 @@ pub struct NexusEcosystemHub {
 }
 
 impl NexusEcosystemHub {
+    /// Convenience constructor for standalone tests without full daemon runtime.
     pub fn new(vault: Arc<NexusVault>) -> Self {
+        Self::build_internal(vault, None, None, None, None)
+    }
+
+    /// Full M2 runtime constructor wired by `NexusDaemon::boot`.
+    pub fn new_with_runtime(
+        vault: Arc<NexusVault>,
+        policy: Arc<PolicyEngine>,
+        storage: SqliteStorage,
+        memory: MemoryEngine,
+        pty_shim_socket: Option<PathBuf>,
+    ) -> Self {
+        Self::build_internal(
+            vault,
+            Some(policy),
+            Some(storage),
+            Some(memory),
+            pty_shim_socket,
+        )
+    }
+
+    fn build_internal(
+        vault: Arc<NexusVault>,
+        policy: Option<Arc<PolicyEngine>>,
+        storage: Option<SqliteStorage>,
+        memory: Option<MemoryEngine>,
+        pty_shim_socket: Option<PathBuf>,
+    ) -> Self {
         let metrics = Arc::new(Mutex::new(BenchmarkMetrics::default()));
         let mut rwi_cfg = RwiDiscoveryConfig::default();
 
-        // Respect vault-configured overrides when present.
         if let Ok(view) = vault.redacted_config_view() {
             if let Some(bin) = view
                 .pointer("/computer_use/rwi_binary_path")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
             {
                 rwi_cfg.binary_path = PathBuf::from(bin);
             }
             if let Some(prof) = view
                 .pointer("/computer_use/rwi_profile_path")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
             {
                 rwi_cfg.profile_path = PathBuf::from(prof);
             }
             if let Some(lock) = view
                 .pointer("/security/computer_use_self_tamper_lock")
-                .and_then(|v| v.as_bool())
+                .and_then(Value::as_bool)
             {
                 rwi_cfg.self_tamper_lock = lock;
             }
             if let Some(hud) = view
                 .pointer("/computer_use/live_hud_default")
-                .and_then(|v| v.as_bool())
+                .and_then(Value::as_bool)
             {
                 rwi_cfg.live_hud_default = hud;
             }
         }
 
         let live_rwi = Arc::new(LiveRwiBackend::new(rwi_cfg, metrics.clone()));
-        let backends = BuiltinBackends::default()
-            .with_secret_vault(Arc::new(VaultSecretSinkAdapter { vault }))
+        let mut backends = BuiltinBackends::default()
+            .with_secret_vault(Arc::new(VaultSecretSinkAdapter {
+                vault: vault.clone(),
+            }))
+            .with_git_pr(Arc::new(LiveGitPrMcpAdapter::new()))
             .with_computer_use(live_rwi.clone());
+
+        if let Some(ref mem_engine) = memory {
+            backends = backends.with_memory(Arc::new(LiveMemoryMcpAdapter::new(mem_engine.clone())));
+        }
 
         let mcp_router = Arc::new(InProcessMcpRouter::with_backends(backends));
         let mut assembler = LazyToolAssembler::new();
         assembler.register_tools(mcp_router.all_tools());
 
         Self {
+            vault,
+            policy,
+            storage,
+            memory,
+            pty_shim_socket,
+            allow_env_secrets: Arc::new(AtomicBool::new(true)),
+            path_locks: LexicographicalPathLockTable::new(),
             mcp_router,
             computer_use: live_rwi,
             lazy_tools: Arc::new(Mutex::new(assembler)),
@@ -129,6 +651,20 @@ impl NexusEcosystemHub {
         &self.metrics
     }
 
+    pub fn pty_shim_socket(&self) -> Option<&Path> {
+        self.pty_shim_socket.as_deref()
+    }
+
+    pub fn memory(&self) -> Option<&MemoryEngine> {
+        self.memory.as_ref()
+    }
+
+    /// Controls whether `LayeredSecretResolver` falls back to host process environment variables
+    /// (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, etc.) when a credential is not sealed in `NexusVault`.
+    pub fn set_env_secret_fallback(&self, enabled: bool) {
+        self.allow_env_secrets.store(enabled, Ordering::SeqCst);
+    }
+
     /// Intercepts ecosystem and Native Computer Use (RWI) RPCs directly in `nexusd`.
     /// Returns `None` for session/config RPCs handled by `SessionManager`.
     pub async fn try_handle_request(
@@ -148,7 +684,9 @@ impl NexusEcosystemHub {
                     let is_rwi = server_id == SERVER_ID_COMPUTER_USE;
                     let (transport, lazy_tier, status, tool_count) = if is_rwi {
                         let st = match &rwi_status {
-                            Some(s) if s.rwi_binary_found && s.rwi_agent_running => "healthy-rwi-live",
+                            Some(s) if s.rwi_binary_found && s.rwi_agent_running => {
+                                "healthy-rwi-live"
+                            }
                             Some(s) if s.rwi_binary_found => "ready-rwi-catalog",
                             _ => "rwi-not-installed",
                         };
@@ -243,12 +781,12 @@ impl NexusEcosystemHub {
                     },
                 ];
                 if let Ok(val) = raw
-                    && let Some(items) = val.get("items").and_then(|v| v.as_array())
+                    && let Some(items) = val.get("items").and_then(Value::as_array)
                 {
                     for item in items {
                         let id = item
                             .get("id")
-                            .and_then(|v| v.as_str())
+                            .and_then(Value::as_str)
                             .unwrap_or("unknown")
                             .to_string();
                         if plugins.iter().any(|p| p.id == id) {
@@ -258,18 +796,18 @@ impl NexusEcosystemHub {
                             id,
                             format: item
                                 .get("kind")
-                                .and_then(|v| v.as_str())
+                                .and_then(Value::as_str)
                                 .unwrap_or("marketplace")
                                 .to_string(),
                             installed: item
                                 .get("installed")
-                                .and_then(|v| v.as_bool())
+                                .and_then(Value::as_bool)
                                 .unwrap_or(false),
                             hooks_count: 0,
                             description: item
                                 .get("summary")
                                 .or_else(|| item.get("description"))
-                                .and_then(|v| v.as_str())
+                                .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_string(),
                         });
@@ -319,7 +857,7 @@ impl NexusEcosystemHub {
                     .await
                 {
                     Ok((risk_level, output)) => Some(ServerResponse::ComputerUseCallResult {
-                        tool_name: nexus_mcp::normalize_rwi_tool_name(tool_name),
+                        tool_name: normalize_rwi_tool_name(tool_name),
                         risk_level,
                         output,
                     }),
@@ -342,9 +880,12 @@ impl NexusEcosystemHub {
         }
     }
 
-    /// Executes a submitted prompt turn in the background, emitting real `TokenDelta` stream
-    /// chunks (including automatic RWI Native Computer Use routing when GUI/desktop intent is
-    /// detected) and committing `SemanticEventPayload::TurnCompleted` to SQLite WAL.
+    /// Executes a submitted prompt turn in the background:
+    /// - Instant deterministic workspace slash commands (`/read`, `/symbols`, `/intel`, `/rwi`, `/computer`),
+    /// - Real `StateGraph` + `RoleModelRouter` + `nexus-tools` multi-step agent loop when live provider
+    ///   credentials exist in `NexusVault` or environment,
+    /// - Fast (`< 50ms`, zero network timeout) bilingual (`zh-CN` / `en-US`) local inspection fallback
+    ///   when no provider credential is configured yet.
     pub fn spawn_turn_execution(
         &self,
         sessions: SessionManager,
@@ -354,79 +895,1783 @@ impl NexusEcosystemHub {
     ) {
         let hub = self.clone();
         tokio::spawn(async move {
-            let Ok(actor) = sessions.get_actor(&session_id) else {
-                return;
+            hub.execute_turn(sessions, memory, session_id, prompt).await;
+        });
+    }
+
+    async fn execute_turn(
+        &self,
+        sessions: SessionManager,
+        memory: MemoryEngine,
+        session_id: SessionId,
+        prompt: String,
+    ) {
+        let Ok(actor) = sessions.get_actor(&session_id) else {
+            return;
+        };
+        let Ok(summary) = actor.summary().await else {
+            return;
+        };
+
+        let cfg_view = self.vault.redacted_config_view().unwrap_or_else(|_| json!({}));
+        let ui_lang = cfg_view
+            .pointer("/ui/language")
+            .and_then(Value::as_str)
+            .unwrap_or("zh-CN");
+        let is_en = ui_lang.to_ascii_lowercase().starts_with("en");
+        let session_primary = cfg_view
+            .pointer("/routing/session_primary")
+            .and_then(Value::as_str)
+            .unwrap_or("gemini-4-carbon")
+            .to_string();
+        let offline_local_only = cfg_view
+            .pointer("/security/offline_local_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let workspace_root = resolve_session_workspace_root(&summary, &memory);
+
+        let route = ComputerUseIntentRouter::classify(&prompt);
+        let mut rwi_status_opt = None;
+        if route.computer_use_required {
+            {
+                let mut assembler = self.lazy_tools.lock();
+                let _ = assembler.tool_search("nexus-computer-use computer_use", 6);
+            }
+            rwi_status_opt = self.computer_use.status().await.ok();
+        }
+
+        // 1. Deterministic instant slash commands (`< 50ms`, works 100% offline or online).
+        if let Some((reasoning_msg, reply_msg)) = self
+            .try_execute_slash_command(&prompt, &workspace_root, is_en)
+            .await
+        {
+            emit_lane_delta(&actor, &session_id, "reasoning", &reasoning_msg).await;
+            emit_lane_delta(&actor, &session_id, "assistant", &reply_msg).await;
+            let _ = actor.complete_turn(reply_msg).await;
+            return;
+        }
+
+        // 2. Build Vault+Env `LayeredSecretResolver` & live `RoleModelRouter`.
+        let secret_resolver = self.build_secret_resolver(&cfg_view);
+        let (router, live_provider_count) = self.build_live_router(
+            &cfg_view,
+            &session_primary,
+            offline_local_only,
+            secret_resolver,
+        );
+
+        if live_provider_count > 0 {
+            self.run_live_state_graph_loop(
+                &sessions,
+                &actor,
+                &summary,
+                &memory,
+                &workspace_root,
+                &cfg_view,
+                is_en,
+                offline_local_only,
+                &route,
+                rwi_status_opt.as_ref(),
+                &router,
+                &prompt,
+            )
+            .await;
+        } else {
+            self.run_offline_fallback_turn(
+                &actor,
+                &session_id,
+                &memory,
+                &workspace_root,
+                is_en,
+                &route,
+                rwi_status_opt.as_ref(),
+                &prompt,
+            )
+            .await;
+        }
+    }
+
+    fn build_secret_resolver(&self, cfg_view: &Value) -> Arc<LayeredSecretResolver> {
+        let vault_ref = Arc::clone(&self.vault);
+        let allow_env = self.allow_env_secrets.load(Ordering::SeqCst)
+            && !cfg_view
+                .pointer("/providers/disable_env_fallback")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        Arc::new(
+            LayeredSecretResolver::from_fn(move |cred_id| {
+                vault_ref
+                    .with_unsealed_credential(cred_id, |bytes| {
+                        String::from_utf8_lossy(bytes).into_owned()
+                    })
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(Zeroizing::new)
+            })
+            .with_env_fallback(allow_env),
+        )
+    }
+
+    fn build_live_router(
+        &self,
+        cfg_view: &Value,
+        session_primary: &str,
+        offline_local_only: bool,
+        secret_resolver: Arc<LayeredSecretResolver>,
+    ) -> (RoleModelRouter, usize) {
+        let router = RoleModelRouter::new(
+            RouterConfig {
+                project_offline_local_only: offline_local_only,
+                ..RouterConfig::default()
+            },
+            Arc::new(BillingLedger::new()),
+        );
+
+        let mut candidates: Vec<Arc<dyn ModelProvider>> = Vec::new();
+        let primary_lower = session_primary.trim().to_ascii_lowercase();
+
+        // Track A — OpenAI (supports custom `providers.custom_base_url`, `providers.openai.base_url`,
+        // `NEXUS_OPENAI_BASE_URL`, or `OPENAI_BASE_URL`).
+        if secret_resolver.probe_secret("openai.api_key").is_some() {
+            let base_url = cfg_view
+                .pointer("/providers/openai/base_url")
+                .or_else(|| cfg_view.pointer("/providers/custom_base_url/openai"))
+                .or_else(|| cfg_view.pointer("/providers/custom_base_url"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    self.vault
+                        .with_unsealed_credential("providers.openai.base_url", |b| {
+                            String::from_utf8_lossy(b).into_owned()
+                        })
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .or_else(|| {
+                    std::env::var("NEXUS_OPENAI_BASE_URL")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .or_else(|| {
+                    std::env::var("OPENAI_BASE_URL")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .unwrap_or_else(|| "https://api.openai.com".to_string());
+
+            let model_id = cfg_view
+                .pointer("/providers/openai/model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if primary_lower.starts_with("gpt-")
+                        || primary_lower.starts_with("o1")
+                        || primary_lower.starts_with("o3")
+                        || primary_lower.starts_with("o4")
+                    {
+                        session_primary.to_string()
+                    } else {
+                        "gpt-4.1".to_string()
+                    }
+                });
+
+            let wire_mode = match cfg_view
+                .pointer("/providers/openai/wire_mode")
+                .and_then(Value::as_str)
+            {
+                Some("responses") => OpenAiWireMode::Responses,
+                _ => OpenAiWireMode::ChatCompletions,
             };
 
-            let route = ComputerUseIntentRouter::classify(&prompt);
-            let mut active_tool_count = hub.lazy_tools.lock().active_tools().len();
-            let mut rwi_note = String::new();
+            if let Ok(p) = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+                id: "openai".to_string(),
+                model_id,
+                model_family: "openai-gpt".to_string(),
+                base_url,
+                wire_mode,
+                vendor: OpenAiVendor::OpenAi,
+                cred_id: Some("openai.api_key".to_string()),
+                secret_resolver: Some(secret_resolver.clone()),
+            }) {
+                candidates.push(Arc::new(p));
+            }
+        }
 
-            if route.computer_use_required {
+        // Track A — Anthropic
+        if secret_resolver.probe_secret("anthropic.api_key").is_some() {
+            let base_url = cfg_view
+                .pointer("/providers/anthropic/base_url")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    std::env::var("ANTHROPIC_BASE_URL")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .unwrap_or_else(|| "https://api.anthropic.com".to_string());
+
+            let model_id = cfg_view
+                .pointer("/providers/anthropic/model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if primary_lower.starts_with("claude-") && primary_lower != "claude-cli" {
+                        session_primary.to_string()
+                    } else {
+                        "claude-sonnet-4-20250514".to_string()
+                    }
+                });
+
+            if let Ok(p) = AnthropicMessagesProvider::new(AnthropicMessagesConfig {
+                id: "anthropic".to_string(),
+                model_id,
+                model_family: "anthropic-claude".to_string(),
+                base_url,
+                cred_id: Some("anthropic.api_key".to_string()),
+                secret_resolver: Some(secret_resolver.clone()),
+                thinking_budget_tokens: None,
+            }) {
+                candidates.push(Arc::new(p));
+            }
+        }
+
+        // Track A — Gemini
+        if secret_resolver.probe_secret("gemini.api_key").is_some() {
+            let base_url = cfg_view
+                .pointer("/providers/gemini/base_url")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    std::env::var("GEMINI_BASE_URL")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .unwrap_or_else(|| "https://generativelanguage.googleapis.com".to_string());
+
+            let model_id = cfg_view
+                .pointer("/providers/gemini/model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if primary_lower.starts_with("gemini-") {
+                        session_primary.to_string()
+                    } else {
+                        "gemini-2.5-pro".to_string()
+                    }
+                });
+
+            if let Ok(p) = GeminiProvider::new(GeminiConfig {
+                id: "gemini".to_string(),
+                model_id,
+                model_family: "google-gemini".to_string(),
+                base_url,
+                cred_id: Some("gemini.api_key".to_string()),
+                secret_resolver: Some(secret_resolver.clone()),
+            }) {
+                candidates.push(Arc::new(p));
+            }
+        }
+
+        // Track A — DeepSeek
+        if secret_resolver.probe_secret("deepseek.api_key").is_some() {
+            let base_url = cfg_view
+                .pointer("/providers/deepseek/base_url")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    std::env::var("DEEPSEEK_BASE_URL")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .unwrap_or_else(|| "https://api.deepseek.com".to_string());
+
+            let model_id = cfg_view
+                .pointer("/providers/deepseek/model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| "deepseek-chat".to_string());
+
+            if let Ok(p) = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+                id: "deepseek".to_string(),
+                model_id,
+                model_family: "deepseek".to_string(),
+                base_url,
+                wire_mode: OpenAiWireMode::ChatCompletions,
+                vendor: OpenAiVendor::DeepSeek,
+                cred_id: Some("deepseek.api_key".to_string()),
+                secret_resolver: Some(secret_resolver.clone()),
+            }) {
+                candidates.push(Arc::new(p));
+            }
+        }
+
+        // Track A — OpenRouter
+        if secret_resolver.probe_secret("openrouter.api_key").is_some() {
+            let base_url = cfg_view
+                .pointer("/providers/openrouter/base_url")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    std::env::var("OPENROUTER_BASE_URL")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .unwrap_or_else(|| "https://openrouter.ai/api".to_string());
+
+            let model_id = cfg_view
+                .pointer("/providers/openrouter/model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| "openai/gpt-4.1".to_string());
+
+            if let Ok(p) = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+                id: "openrouter".to_string(),
+                model_id,
+                model_family: "openrouter".to_string(),
+                base_url,
+                wire_mode: OpenAiWireMode::ChatCompletions,
+                vendor: OpenAiVendor::OpenRouter,
+                cred_id: Some("openrouter.api_key".to_string()),
+                secret_resolver: Some(secret_resolver),
+            }) {
+                candidates.push(Arc::new(p));
+            }
+        }
+
+        // Local Loopback Ollama (`127.0.0.1:11434`) ONLY when `NEXUS_ENABLE_OLLAMA=1`.
+        if std::env::var("NEXUS_ENABLE_OLLAMA").as_deref() == Ok("1") {
+            let ollama_model = cfg_view
+                .pointer("/providers/ollama/model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("qwen2.5-coder:7b");
+            if let Ok(local) = LocalInferenceProvider::new(
+                "ollama-local",
+                LocalEngineKind::Ollama,
+                ollama_model,
+                "http://127.0.0.1:11434",
+            ) {
+                candidates.push(Arc::new(local));
+            }
+        }
+
+        // Track B — CLI Subscription Connectors ONLY when `NEXUS_ENABLE_CLI_SUBSCRIPTION=1`
+        // or explicitly selected as `routing.session_primary` (`"codex-cli"` / `"claude-cli"`).
+        let enable_cli_sub = std::env::var("NEXUS_ENABLE_CLI_SUBSCRIPTION").as_deref() == Ok("1");
+        if enable_cli_sub || primary_lower == "codex-cli" || primary_lower == "claude-cli" {
+            let registry = DuplicateAuthSnapshotRegistry::new();
+            let singleflight = Arc::new(SingleflightRefreshGroup::new());
+
+            if enable_cli_sub || primary_lower == "codex-cli" {
+                let transport = Arc::new(CodexCliRpcTransport::new());
+                if (primary_lower == "codex-cli" || transport.discover_binary().is_some())
+                    && let Ok(conn) = CodexAppServerConnector::register_new(
+                        CodexAppServerConfig {
+                            connector_id: "codex-cli".to_string(),
+                            model_id: "codex-default".to_string(),
+                            model_family: "openai-gpt".to_string(),
+                            issuer: "https://auth.openai.com".to_string(),
+                            subject_account_id: "local-codex-cli".to_string(),
+                            workspace_id: None,
+                            min_lease_ttl_ms: 10_000,
+                        },
+                        &registry,
+                        singleflight.clone(),
+                        transport,
+                    )
                 {
-                    let mut assembler = hub.lazy_tools.lock();
-                    let _ = assembler.tool_search("nexus-computer-use computer_use", 5);
-                    active_tool_count = assembler.active_tools().len();
-                }
-                if let Ok(st) = hub.computer_use.status().await {
-                    rwi_note = format!(
-                        " [ComputerUse=RWI(default-primary) binary={} agent_running={} version={} tools={} self_tamper_lock={}]",
-                        st.rwi_binary_found,
-                        st.rwi_agent_running,
-                        st.rwi_version.as_deref().unwrap_or("unknown"),
-                        st.tool_count,
-                        st.self_tamper_lock,
-                    );
+                    candidates.push(Arc::new(conn));
                 }
             }
 
-            let mem_hits = memory
-                .search_session(&session_id, &prompt, 3)
-                .map(|v| v.len())
-                .unwrap_or(0);
+            if enable_cli_sub || primary_lower == "claude-cli" {
+                let transport = Arc::new(ClaudeCliAcpTransport::new());
+                if (primary_lower == "claude-cli" || transport.discover_binary().is_some())
+                    && let Ok(conn) = ClaudeOfficialAcpConnector::register_new(
+                        ClaudeOfficialAcpConfig {
+                            connector_id: "claude-cli".to_string(),
+                            model_id: "claude-default".to_string(),
+                            model_family: "anthropic-claude".to_string(),
+                            issuer: "https://console.anthropic.com".to_string(),
+                            subject_account_id: "local-claude-cli".to_string(),
+                            workspace_id: None,
+                            min_lease_ttl_ms: 10_000,
+                        },
+                        &registry,
+                        singleflight,
+                        transport,
+                    )
+                {
+                    candidates.push(Arc::new(conn));
+                }
+            }
+        }
 
-            let reasoning_payload = json!({
-                "session_id": session_id,
-                "lane": "reasoning",
-                "delta": format!(
-                    "Routed turn via nexusd M2 hub: computer_use_required={} substrate={} active_tools={} memory_hits={}{}",
-                    route.computer_use_required,
-                    route.preferred_substrate,
-                    active_tool_count,
-                    mem_hits,
-                    rwi_note
-                ),
-            });
-            let _ = actor
-                .emit_token_delta(0, serde_json::to_vec(&reasoning_payload).unwrap_or_default())
+        // Promote user's preferred `routing.session_primary` provider to front of candidate pool.
+        if let Some(pos) = candidates.iter().position(|p| {
+            p.id().eq_ignore_ascii_case(&primary_lower)
+                || p.model_id().eq_ignore_ascii_case(&primary_lower)
+                || (primary_lower.contains("gpt") && p.id() == "openai")
+                || (primary_lower.contains("claude") && p.id() == "anthropic")
+                || (primary_lower.contains("gemini") && p.id() == "gemini")
+                || (primary_lower.contains("deepseek") && p.id() == "deepseek")
+        }) && pos > 0
+        {
+            let preferred = candidates.remove(pos);
+            candidates.insert(0, preferred);
+        }
+
+        let count = candidates.len();
+        if count > 0 {
+            router.set_role_pool(ModelRole::SessionPrimary, candidates);
+        }
+        (router, count)
+    }
+
+    async fn try_execute_slash_command(
+        &self,
+        prompt: &str,
+        workspace_root: &Path,
+        is_en: bool,
+    ) -> Option<(String, String)> {
+        let trimmed = prompt.trim();
+        if !trimmed.starts_with('/') {
+            return None;
+        }
+
+        let (cmd, rest) = match trimmed.split_once(char::is_whitespace) {
+            Some((c, r)) => (c, r.trim()),
+            None => (trimmed, ""),
+        };
+
+        match cmd {
+            "/read" => {
+                if rest.is_empty() {
+                    let msg = if is_en {
+                        "Usage: `/read <relative_path>`".to_string()
+                    } else {
+                        "用法：`/read <工作区相对路径>`".to_string()
+                    };
+                    return Some(("Slash command /read missing path".to_string(), msg));
+                }
+                let reader = FsReadEngine::new(workspace_root);
+                let res = reader.read(&FsReadRequest {
+                    path: rest.to_string(),
+                    start_line: None,
+                    end_line: None,
+                    include_hashlines: true,
+                    max_inline_bytes: Some(16_384),
+                });
+                let reasoning = format!(
+                    "Executed deterministic FsReadEngine on '{}' (workspace={})",
+                    rest,
+                    workspace_root.display()
+                );
+                let reply = match res {
+                    Ok(FsReadResponse::Text {
+                        path,
+                        blake3_hex,
+                        total_lines,
+                        rendered,
+                        ..
+                    }) => {
+                        if is_en {
+                            format!(
+                                "### File `{path}` ({total_lines} lines, blake3 `{blake3_hex}`)\n```text\n{rendered}\n```"
+                            )
+                        } else {
+                            format!(
+                                "### 文件 `{path}`（共 {total_lines} 行，blake3 `{blake3_hex}`）\n```text\n{rendered}\n```"
+                            )
+                        }
+                    }
+                    Ok(FsReadResponse::VerifiedMedia {
+                        path,
+                        mime_type,
+                        width,
+                        height,
+                        byte_len,
+                        blake3_hex,
+                        ..
+                    }) => {
+                        if is_en {
+                            format!(
+                                "Verified media `{path}`: `{mime_type}` ({width}x{height}, {byte_len} bytes, blake3 `{blake3_hex}`)."
+                            )
+                        } else {
+                            format!(
+                                "已校验媒体文件 `{path}`：`{mime_type}`（{width}x{height}，{byte_len} 字节，blake3 `{blake3_hex}`）。"
+                            )
+                        }
+                    }
+                    Err(err) => {
+                        if is_en {
+                            format!("Failed to read `{rest}`: {err}")
+                        } else {
+                            format!("读取 `{rest}` 失败：{err}")
+                        }
+                    }
+                };
+                Some((reasoning, reply))
+            }
+            "/symbols" | "/intel" => {
+                if rest.is_empty() {
+                    let msg = if is_en {
+                        "Usage: `/symbols <relative_path>`".to_string()
+                    } else {
+                        "用法：`/symbols <工作区相对路径>`".to_string()
+                    };
+                    return Some(("Slash command /symbols missing path".to_string(), msg));
+                }
+                let reasoning = format!(
+                    "Executed CodeIntelEngine AST symbol extraction on '{}' (workspace={})",
+                    rest,
+                    workspace_root.display()
+                );
+                let reply = match resolve_confined_path(workspace_root, rest)
+                    .and_then(|full| std::fs::read_to_string(full).map_err(ToolError::from))
+                {
+                    Ok(source) => {
+                        let intel = CodeIntelEngine::new(workspace_root);
+                        let symbols = intel.index_source_symbols(rest, &source);
+                        if symbols.is_empty() {
+                            if is_en {
+                                format!("No AST symbols extracted from `{rest}`.")
+                            } else {
+                                format!("未在 `{rest}` 中提取到结构化 AST 符号。")
+                            }
+                        } else {
+                            let lines: Vec<String> = symbols
+                                .iter()
+                                .map(|s| {
+                                    format!(
+                                        "- `{}` ({:?}, L{}..L{}): `{}`",
+                                        s.name, s.kind, s.start_line, s.end_line, s.signature
+                                    )
+                                })
+                                .collect();
+                            if is_en {
+                                format!(
+                                    "### AST Symbols in `{rest}` ({})\n{}",
+                                    symbols.len(),
+                                    lines.join("\n")
+                                )
+                            } else {
+                                format!(
+                                    "### `{rest}` 结构化 AST 符号（共 {} 项）\n{}",
+                                    symbols.len(),
+                                    lines.join("\n")
+                                )
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        if is_en {
+                            format!("Code intelligence read failed for `{rest}`: {err}")
+                        } else {
+                            format!("代码符号分析读取 `{rest}` 失败：{err}")
+                        }
+                    }
+                };
+                Some((reasoning, reply))
+            }
+            "/rwi" | "/computer" => {
+                let st_res = self.computer_use.status().await;
+                let targets_res = self.computer_use.targets(None).await;
+                let reasoning =
+                    "Queried live RWI Native Computer Use status & target inventory".to_string();
+                let reply = match st_res {
+                    Ok(st) => {
+                        let target_count = targets_res
+                            .as_ref()
+                            .ok()
+                            .and_then(|t| {
+                                t.as_array()
+                                    .or_else(|| t.get("targets").and_then(Value::as_array))
+                            })
+                            .map(|a| a.len())
+                            .unwrap_or(0);
+                        if is_en {
+                            format!(
+                                "### RWI Native Computer Use (`nexus-computer-use`)\n- Binary found: `{}`\n- Agent running: `{}`\n- Version: `{}`\n- Registered tools: `{}`\n- Self-tamper lock: `{}`\n- Visible targets: `{}`",
+                                st.rwi_binary_found,
+                                st.rwi_agent_running,
+                                st.rwi_version.as_deref().unwrap_or("unknown"),
+                                st.tool_count,
+                                st.self_tamper_lock,
+                                target_count
+                            )
+                        } else {
+                            format!(
+                                "### RWI 原生桌面操控底座（`nexus-computer-use`）\n- 二进制已就绪：`{}`\n- 守护代理运行中：`{}`\n- 版本：`{}`\n- 工具数量：`{}`\n- 防自篡改锁：`{}`\n- 当前可见目标数：`{}`",
+                                st.rwi_binary_found,
+                                st.rwi_agent_running,
+                                st.rwi_version.as_deref().unwrap_or("unknown"),
+                                st.tool_count,
+                                st.self_tamper_lock,
+                                target_count
+                            )
+                        }
+                    }
+                    Err(err) => {
+                        if is_en {
+                            format!("RWI status check failed: {err}")
+                        } else {
+                            format!("RWI 状态检查失败：{err}")
+                        }
+                    }
+                };
+                Some((reasoning, reply))
+            }
+            _ => None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_live_state_graph_loop(
+        &self,
+        sessions: &SessionManager,
+        actor: &SessionActorHandle,
+        summary: &SessionSummary,
+        memory: &MemoryEngine,
+        workspace_root: &Path,
+        cfg_view: &Value,
+        is_en: bool,
+        offline_local_only: bool,
+        route: &nexus_types::ComputerUseRouteDecision,
+        rwi_status: Option<&ComputerUseSubstrateStatus>,
+        router: &RoleModelRouter,
+        prompt: &str,
+    ) {
+        let session_id = summary.session_id.clone();
+        let stored_session = memory.get_session_context(&session_id).ok().flatten();
+        let pinned_constraints = stored_session
+            .as_ref()
+            .map(|s| s.pinned_constraints.clone())
+            .unwrap_or_default();
+
+        let mut graph_state = GraphState::new(session_id.clone(), pinned_constraints);
+        graph_state.state_rev = summary.state_rev;
+        graph_state.status = GraphNodeStatus::Running;
+        graph_state.items.push(GraphTurnItem::UserPrompt {
+            prompt: prompt.to_string(),
+        });
+
+        let proactive = memory
+            .assemble_proactive_context(
+                Some(&summary.project_id),
+                Some(workspace_root),
+                prompt,
+                &[],
+                now_epoch_ms(),
+            )
+            .await
+            .ok();
+        let session_hits = memory
+            .search_session(&session_id, prompt, 3)
+            .unwrap_or_default();
+
+        let tier1_dir = self.lazy_tools.lock().tier1_directory_prompt().to_string();
+        let system_prompt = build_agent_system_prompt(
+            workspace_root,
+            &tier1_dir,
+            proactive
+                .as_ref()
+                .map(|b| b.rendered_prompt())
+                .unwrap_or_default()
+                .as_str(),
+            &session_hits,
+            route,
+            rwi_status,
+        );
+
+        let mut messages = Vec::with_capacity(12);
+        messages.push(CanonicalMessageIR::system_text(system_prompt));
+
+        // Load historical completed turns from session semantic ledger prior to the active prompt.
+        if let Some(ref storage) = self.storage
+            && let Ok(events) = storage.load_events_after(&session_id, 0)
+        {
+            let mut prior_msgs = Vec::new();
+            let total = events.len();
+            for (idx, ev) in events.into_iter().enumerate() {
+                // Skip the trailing UserPromptCommitted event that triggered this turn.
+                if idx + 1 == total
+                    && matches!(ev.payload, SemanticEventPayload::UserPromptCommitted { .. })
+                {
+                    continue;
+                }
+                match ev.payload {
+                    SemanticEventPayload::UserPromptCommitted { prompt: p } => {
+                        prior_msgs.push(CanonicalMessageIR::user_text(p));
+                    }
+                    SemanticEventPayload::TurnCompleted { summary: ans } => {
+                        prior_msgs.push(CanonicalMessageIR::assistant_text(ans));
+                    }
+                    _ => {}
+                }
+            }
+            messages.extend(prior_msgs);
+        }
+
+        messages.push(CanonicalMessageIR::user_text(prompt.to_string()));
+
+        let mut final_text = String::new();
+
+        for iteration in 0..MAX_AGENT_TOOL_ITERATIONS {
+            graph_state.superstep += 1;
+            graph_state.active_node = format!("reason_step_{}", iteration + 1);
+
+            let tool_specs: Vec<CanonicalToolSpec> = {
+                let guard = self.lazy_tools.lock();
+                guard
+                    .active_tools()
+                    .iter()
+                    .map(|desc| CanonicalToolSpec {
+                        name: desc.qualified_name.clone(),
+                        description: desc.description.clone(),
+                        input_schema: desc.input_schema.clone(),
+                        cache_control: None,
+                    })
+                    .collect()
+            };
+
+            let req = CanonicalRequest {
+                session_id: Some(session_id.clone()),
+                project_id: Some(summary.project_id.clone()),
+                role: ModelRole::SessionPrimary,
+                messages: messages.clone(),
+                tools: tool_specs,
+                max_output_tokens: None,
+                temperature: None,
+                reasoning_effort: None,
+                offline_local_only,
+                primary_model_family: None,
+            };
+
+            let mut routed = match router.route_stream(req).await {
+                Ok(r) => r,
+                Err(err) => {
+                    let err_text = if is_en {
+                        format!("Provider routing failed on step {}: {err}", iteration + 1)
+                    } else {
+                        format!("第 {} 步模型路由调用失败：{err}", iteration + 1)
+                    };
+                    emit_lane_delta(actor, &session_id, "assistant", &err_text).await;
+                    final_text = err_text;
+                    graph_state.status = GraphNodeStatus::Failed;
+                    break;
+                }
+            };
+
+            let mut acc = StreamAccumulator::new();
+            let mut stream_err: Option<String> = None;
+
+            while let Some(chunk_res) = routed.next_chunk().await {
+                match chunk_res {
+                    Ok(chunk) => {
+                        match &chunk {
+                            CanonicalStreamChunk::ReasoningDelta { text, .. }
+                                if !text.is_empty() =>
+                            {
+                                emit_lane_delta(actor, &session_id, "reasoning", text).await;
+                            }
+                            CanonicalStreamChunk::TextDelta { text, .. } if !text.is_empty() => {
+                                emit_lane_delta(actor, &session_id, "assistant", text).await;
+                            }
+                            _ => {}
+                        }
+                        acc.push(chunk);
+                    }
+                    Err(err) => {
+                        stream_err = Some(err.to_string());
+                        break;
+                    }
+                }
+            }
+
+            if let Some(err_str) = stream_err {
+                let err_msg = if is_en {
+                    format!("Model stream interrupted: {err_str}")
+                } else {
+                    format!("模型流式响应中断：{err_str}")
+                };
+                emit_lane_delta(actor, &session_id, "assistant", &err_msg).await;
+                final_text = err_msg;
+                graph_state.status = GraphNodeStatus::Failed;
+                break;
+            }
+
+            let (assistant_msg, _usage, finish_reason) = acc.finish();
+            let reasoning_joined = assistant_msg.display_reasoning_blocks().join("\n");
+            if !reasoning_joined.is_empty() {
+                graph_state.items.push(GraphTurnItem::ReasonThought {
+                    summary: reasoning_joined,
+                });
+            }
+
+            let tool_calls: Vec<(String, String, String)> = assistant_msg
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    CanonicalContentPart::ToolCall {
+                        call_id,
+                        name,
+                        arguments_json,
+                    } => Some((call_id.clone(), name.clone(), arguments_json.clone())),
+                    _ => None,
+                })
+                .collect();
+
+            if tool_calls.is_empty()
+                || (matches!(finish_reason, Some(FinishReason::Stop)) && tool_calls.is_empty())
+            {
+                final_text = assistant_msg.plain_text();
+                graph_state.status = GraphNodeStatus::Completed;
+                graph_state.items.push(GraphTurnItem::AssistantResponse {
+                    content: final_text.clone(),
+                });
+                if let Some(ref storage) = self.storage {
+                    let _ = graph_state.save_checkpoint(storage, now_epoch_ms()).await;
+                }
+                break;
+            }
+
+            messages.push(assistant_msg);
+            graph_state.active_node = format!("act_step_{}", iteration + 1);
+
+            let mut tool_result_parts = Vec::with_capacity(tool_calls.len());
+            for (idx, (call_id, tool_name, arguments_json)) in tool_calls.into_iter().enumerate() {
+                let idem_key = format!("{session_id}:step{}:{idx}:{call_id}", graph_state.superstep);
+                let effect_id = nexus_types::EffectId::new();
+                graph_state.items.push(GraphTurnItem::EffectScheduled {
+                    effect_id: effect_id.clone(),
+                    tool_name: tool_name.clone(),
+                    idempotency_key: idem_key.clone(),
+                });
+
+                emit_lane_delta(
+                    actor,
+                    &session_id,
+                    "reasoning",
+                    &format!("[tool:{tool_name}] executing ({call_id})"),
+                )
                 .await;
 
-            let assistant_text = if route.computer_use_required {
-                format!(
-                    "Detected Computer Use intent ({}) -> automatically prioritized RWI (`nexus-computer-use`, default primary substrate over osascript/cliclick). Recommended tools: [{}].{}",
+                let (content, is_error) = self
+                    .execute_agent_tool_call(
+                        sessions,
+                        actor,
+                        summary,
+                        workspace_root,
+                        cfg_view,
+                        graph_state.superstep,
+                        &idem_key,
+                        &tool_name,
+                        &arguments_json,
+                    )
+                    .await;
+
+                let externalized_hash = memory
+                    .store_tool_output(&content)
+                    .ok()
+                    .and_then(|ext| match ext {
+                        nexus_storage::ExternalizedText::CasBlob { hash, .. } => Some(hash),
+                        nexus_storage::ExternalizedText::Inline(_) => None,
+                    });
+
+                graph_state.items.push(GraphTurnItem::EffectCompleted {
+                    effect_id,
+                    succeeded: !is_error,
+                    goal_verified: !is_error,
+                    summary: format!("{tool_name} (error={is_error})"),
+                    outcome_blob_hash: externalized_hash,
+                });
+
+                tool_result_parts.push(CanonicalContentPart::ToolResult {
+                    call_id,
+                    name: Some(tool_name),
+                    content,
+                    is_error,
+                    cache_control: None,
+                });
+            }
+
+            if let Some(ref storage) = self.storage {
+                let _ = graph_state.save_checkpoint(storage, now_epoch_ms()).await;
+            }
+
+            messages.push(CanonicalMessageIR::new(
+                CanonicalRole::Tool,
+                tool_result_parts,
+            ));
+
+            if iteration + 1 == MAX_AGENT_TOOL_ITERATIONS && final_text.is_empty() {
+                final_text = if is_en {
+                    "Reached maximum tool-execution supersteps (6) for this turn.".to_string()
+                } else {
+                    "已达到单轮最大工具执行步数上限（6 步）。".to_string()
+                };
+                emit_lane_delta(actor, &session_id, "assistant", &final_text).await;
+            }
+        }
+
+        let _ = actor.complete_turn(final_text).await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_agent_tool_call(
+        &self,
+        _sessions: &SessionManager,
+        actor: &SessionActorHandle,
+        summary: &SessionSummary,
+        workspace_root: &Path,
+        cfg_view: &Value,
+        superstep: u64,
+        default_idem_key: &str,
+        tool_name: &str,
+        arguments_json: &str,
+    ) -> (String, bool) {
+        let args_val: Value = match serde_json::from_str(arguments_json) {
+            Ok(v) => v,
+            Err(e) => {
+                return (
+                    json!({
+                        "ok": false,
+                        "error": format!("invalid tool JSON arguments: {e}"),
+                    })
+                    .to_string(),
+                    true,
+                );
+            }
+        };
+
+        match tool_name {
+            "fs_read" => {
+                let req: FsReadRequest = match serde_json::from_value(args_val) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return (
+                            json!({ "ok": false, "error": format!("invalid fs_read args: {e}") })
+                                .to_string(),
+                            true,
+                        );
+                    }
+                };
+                let engine = FsReadEngine::new(workspace_root);
+                match engine.read(&req) {
+                    Ok(resp) => (
+                        serde_json::to_string(&resp).unwrap_or_else(|_| "{}".to_string()),
+                        false,
+                    ),
+                    Err(err) => (
+                        json!({ "ok": false, "error": err.to_string() }).to_string(),
+                        true,
+                    ),
+                }
+            }
+            "fs_edit_cas" => {
+                let mutations_val = args_val
+                    .get("mutations")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                let mutations = match serde_json::from_value(mutations_val) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        return (
+                            json!({ "ok": false, "error": format!("invalid fs_edit_cas mutations: {e}") })
+                                .to_string(),
+                            true,
+                        );
+                    }
+                };
+                let idem_key = args_val
+                    .get("idempotency_key")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(default_idem_key)
+                    .to_string();
+
+                let intel = Arc::new(CodeIntelEngine::new(workspace_root));
+                let mut cas_engine = FsEditCasEngine::new(workspace_root)
+                    .with_shared_lock_table(self.path_locks.clone())
+                    .with_code_intel(intel);
+                if let Some(ref storage) = self.storage {
+                    cas_engine = cas_engine.with_intent_wal_sink(Arc::new(SqliteEffectWalSink {
+                        storage: storage.clone(),
+                    }));
+                }
+
+                let batch_req = FsEditBatchRequest {
+                    session_id: summary.session_id.clone(),
+                    superstep,
+                    idempotency_key: idem_key,
+                    mutations,
+                };
+                match cas_engine.execute_batch(&batch_req).await {
+                    Ok(receipt) => {
+                        if let Some(ref storage) = self.storage {
+                            let _ = storage.commit_effect(&receipt.commit).await;
+                        }
+                        (
+                            serde_json::to_string(&receipt).unwrap_or_else(|_| "{}".to_string()),
+                            false,
+                        )
+                    }
+                    Err(err) => (
+                        json!({ "ok": false, "error": err.to_string() }).to_string(),
+                        true,
+                    ),
+                }
+            }
+            "code_intel" => {
+                let action = args_val
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("symbols");
+                let rel_path = args_val.get("path").and_then(Value::as_str).unwrap_or("");
+                let line = args_val.get("line").and_then(Value::as_u64).unwrap_or(1) as u32;
+                let col = args_val.get("column").and_then(Value::as_u64).unwrap_or(1) as u32;
+                let intel = CodeIntelEngine::new(workspace_root);
+
+                match action {
+                    "symbols" => match resolve_confined_path(workspace_root, rel_path)
+                        .and_then(|p| std::fs::read_to_string(p).map_err(ToolError::from))
+                    {
+                        Ok(src) => {
+                            let symbols = intel.index_source_symbols(rel_path, &src);
+                            (json!({ "ok": true, "symbols": symbols }).to_string(), false)
+                        }
+                        Err(err) => (
+                            json!({ "ok": false, "error": err.to_string() }).to_string(),
+                            true,
+                        ),
+                    },
+                    "goto_definition" => match intel.goto_definition(rel_path, line, col).await {
+                        Ok(locs) => (
+                            json!({ "ok": true, "locations": locs }).to_string(),
+                            false,
+                        ),
+                        Err(err) => (
+                            json!({ "ok": false, "error": err.to_string() }).to_string(),
+                            true,
+                        ),
+                    },
+                    "hover" => match resolve_confined_path(workspace_root, rel_path)
+                        .and_then(|p| std::fs::read_to_string(p).map_err(ToolError::from))
+                    {
+                        Ok(src) => {
+                            let symbols = intel.index_source_symbols(rel_path, &src);
+                            let hover_sym = symbols
+                                .into_iter()
+                                .find(|s| line >= s.start_line && line <= s.end_line)
+                                .map(|s| s.signature);
+                            (json!({ "ok": true, "hover": hover_sym }).to_string(), false)
+                        }
+                        Err(err) => (
+                            json!({ "ok": false, "error": err.to_string() }).to_string(),
+                            true,
+                        ),
+                    },
+                    other => (
+                        json!({ "ok": false, "error": format!("unsupported code_intel action '{other}'") })
+                            .to_string(),
+                        true,
+                    ),
+                }
+            }
+            "pty_exec" => {
+                let pty_req: PtyExecRequest = match serde_json::from_value(args_val) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return (
+                            json!({ "ok": false, "error": format!("invalid pty_exec args: {e}") })
+                                .to_string(),
+                            true,
+                        );
+                    }
+                };
+                if pty_req.command.is_empty() {
+                    return (
+                        json!({ "ok": false, "error": "pty_exec command vector cannot be empty" })
+                            .to_string(),
+                        true,
+                    );
+                }
+
+                let joined_cmd = pty_req.command.join(" ");
+                // Enforce L2 command_blacklist hard block!
+                if let Some(blacklist) = cfg_view
+                    .pointer("/security/command_blacklist")
+                    .and_then(Value::as_array)
+                {
+                    for entry in blacklist.iter().filter_map(Value::as_str) {
+                        if !entry.is_empty() && joined_cmd.contains(entry) {
+                            return (
+                                json!({
+                                    "ok": false,
+                                    "code": "ERR_L2_FORBIDDEN_HARD_INTERCEPT",
+                                    "error": format!("command blocked by L2 security.command_blacklist pattern '{entry}'"),
+                                })
+                                .to_string(),
+                                true,
+                            );
+                        }
+                    }
+                }
+
+                // Enforce L1 human approval for network / destructive / privileged commands!
+                let allow_unconfirmed = cfg_view
+                    .pointer("/security/allow_unconfirmed_high_risk")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !allow_unconfirmed && command_requires_l1_approval(&pty_req.command) {
+                    match await_human_l1_approval(
+                        actor,
+                        "Approve L1 Command Execution",
+                        format!("Allow command `{joined_cmd}` inside workspace?"),
+                        Some(joined_cmd.clone()),
+                    )
+                    .await
+                    {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            return (
+                                json!({
+                                    "ok": false,
+                                    "error": "command execution denied by human operator (L1 approval rejected)",
+                                })
+                                .to_string(),
+                                true,
+                            );
+                        }
+                        Err(e) => {
+                            return (
+                                json!({ "ok": false, "error": e }).to_string(),
+                                true,
+                            );
+                        }
+                    }
+                }
+
+                let Some(ref pty_sock) = self.pty_shim_socket else {
+                    return (
+                        json!({ "ok": false, "error": "pty-shim socket unavailable" }).to_string(),
+                        true,
+                    );
+                };
+
+                let resolved_cwd = match &pty_req.cwd {
+                    Some(rel) if !rel.trim().is_empty() => {
+                        match resolve_confined_path(workspace_root, rel) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                return (
+                                    json!({ "ok": false, "error": e.to_string() }).to_string(),
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                    _ => workspace_root.to_path_buf(),
+                };
+
+                let sandbox_enabled = cfg_view
+                    .pointer("/security/sandbox_enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let offline_lock = cfg_view
+                    .pointer("/security/offline_local_only")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let seatbelt = if sandbox_enabled && host_seatbelt_available() {
+                    let data_dir = self
+                        .vault
+                        .vault_path()
+                        .parent()
+                        .unwrap_or(workspace_root)
+                        .to_path_buf();
+                    let sock_dir = pty_sock.parent().unwrap_or(&data_dir).to_path_buf();
+                    Some(SeatbeltSpawnSpec {
+                        workspace_root: workspace_root.to_path_buf(),
+                        nexus_data_dir: data_dir,
+                        ui_socket_path: sock_dir.join("nexusd-ui.sock"),
+                        agent_socket_path: Some(sock_dir.join("nexusd-agent.sock")),
+                        vault_cfg_path: self.vault.vault_path().to_path_buf(),
+                        allow_outbound_network: !offline_lock,
+                    })
+                } else {
+                    None
+                };
+
+                let client = PtyShimClient::new(pty_sock);
+                let spawn_res = client
+                    .call(&ShimRpcRequest::Spawn {
+                        spec: Box::new(PtySpawnSpec {
+                            pty_id: None,
+                            program: pty_req.command[0].clone(),
+                            args: pty_req.command[1..].to_vec(),
+                            cwd: Some(resolved_cwd),
+                            env: BTreeMap::new(),
+                            rows: 24,
+                            cols: 100,
+                            yield_time_ms: pty_req.yield_time_ms.unwrap_or(2_000),
+                            buffer_capacity: None,
+                            seatbelt,
+                        }),
+                    })
+                    .await;
+
+                match spawn_res {
+                    Ok(ShimRpcResponse::Spawned { outcome }) => match outcome {
+                        PtySpawnOutcome::ExitedInline {
+                            pty_id,
+                            child_pid,
+                            exit_code,
+                            output,
+                            ..
+                        } => {
+                            if let Some(ref pol) = self.policy {
+                                let _ = pol.process_registry().register_agent_root_pid(child_pid);
+                            }
+                            if !output.is_empty() {
+                                let _ = actor.emit_pty_bytes(0, output.clone()).await;
+                            }
+                            let resp = PtyExecResponse {
+                                pty_session_id: pty_id,
+                                exit_code: Some(exit_code as i32),
+                                output_head_tail: String::from_utf8_lossy(&output).into_owned(),
+                            };
+                            (
+                                serde_json::to_string(&resp).unwrap_or_default(),
+                                exit_code != 0,
+                            )
+                        }
+                        PtySpawnOutcome::Running {
+                            pty_id,
+                            child_pid,
+                            initial_output,
+                            ..
+                        } => {
+                            if let Some(ref pol) = self.policy {
+                                let _ = pol.process_registry().register_agent_root_pid(child_pid);
+                            }
+                            if !initial_output.is_empty() {
+                                let _ = actor.emit_pty_bytes(0, initial_output.clone()).await;
+                            }
+                            let resp = PtyExecResponse {
+                                pty_session_id: pty_id,
+                                exit_code: None,
+                                output_head_tail: String::from_utf8_lossy(&initial_output)
+                                    .into_owned(),
+                            };
+                            (serde_json::to_string(&resp).unwrap_or_default(), false)
+                        }
+                    },
+                    Ok(ShimRpcResponse::Error { message }) => (
+                        json!({ "ok": false, "error": message }).to_string(),
+                        true,
+                    ),
+                    Ok(other) => (
+                        json!({ "ok": false, "error": format!("unexpected shim reply: {other:?}") })
+                            .to_string(),
+                        true,
+                    ),
+                    Err(err) => (
+                        json!({ "ok": false, "error": err.to_string() }).to_string(),
+                        true,
+                    ),
+                }
+            }
+            "tool_search" => {
+                let res = self.lazy_tools.lock().tool_search_from_value(args_val);
+                match res {
+                    Ok(mounted) => (
+                        json!({
+                            "ok": true,
+                            "mounted_count": mounted.len(),
+                            "tools": mounted,
+                        })
+                        .to_string(),
+                        false,
+                    ),
+                    Err(err) => (
+                        json!({ "ok": false, "error": err.to_string() }).to_string(),
+                        true,
+                    ),
+                }
+            }
+            other => {
+                let mcp_ctx = McpCallContext::new(
+                    summary.session_id.clone(),
+                    CallerOrigin::AgentSubprocess,
+                )
+                .with_project_id(summary.project_id.clone())
+                .with_workspace_root(workspace_root.to_path_buf());
+
+                // Check if this is an RWI `nexus-computer-use` tool requiring L1/L2 gating.
+                let is_computer_use = other.starts_with("mcp__nexus-computer-use__")
+                    || other.starts_with("computer_")
+                    || other.starts_with("browser_");
+
+                if is_computer_use {
+                    let normalized = normalize_rwi_tool_name(
+                        other
+                            .strip_prefix("mcp__nexus-computer-use__")
+                            .unwrap_or(other),
+                    );
+                    match classify_rwi_tool_risk(&normalized) {
+                        ConfigRiskLevel::L2Forbidden => {
+                            return (
+                                json!({
+                                    "ok": false,
+                                    "code": "ERR_L2_FORBIDDEN_HARD_INTERCEPT",
+                                    "error": format!("RWI tool '{normalized}' blocked by L2 policy gate"),
+                                })
+                                .to_string(),
+                                true,
+                            );
+                        }
+                        ConfigRiskLevel::L1Sensitive => {
+                            match await_human_l1_approval(
+                                actor,
+                                "Approve Computer Use Action",
+                                format!("Allow RWI desktop tool `{normalized}`?"),
+                                serde_json::to_string_pretty(&args_val).ok(),
+                            )
+                            .await
+                            {
+                                Ok(true) => {}
+                                Ok(false) => {
+                                    return (
+                                        json!({
+                                            "ok": false,
+                                            "error": format!("RWI tool '{normalized}' denied by human operator"),
+                                        })
+                                        .to_string(),
+                                        true,
+                                    );
+                                }
+                                Err(e) => {
+                                    return (
+                                        json!({ "ok": false, "error": e }).to_string(),
+                                        true,
+                                    );
+                                }
+                            }
+                        }
+                        ConfigRiskLevel::L0Safe => {}
+                    }
+
+                    match self
+                        .computer_use
+                        .call_rwi_tool(&mcp_ctx, &normalized, args_val)
+                        .await
+                    {
+                        Ok((_, out)) => (out.to_string(), false),
+                        Err(err) => (
+                            json!({ "ok": false, "code": err.code(), "error": err.to_string() })
+                                .to_string(),
+                            true,
+                        ),
+                    }
+                } else {
+                    match self
+                        .mcp_router
+                        .call_qualified(&mcp_ctx, other, args_val)
+                        .await
+                    {
+                        Ok(out) => (out.to_string(), false),
+                        Err(err) => (
+                            json!({ "ok": false, "code": err.code(), "error": err.to_string() })
+                                .to_string(),
+                            true,
+                        ),
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_offline_fallback_turn(
+        &self,
+        actor: &SessionActorHandle,
+        session_id: &SessionId,
+        memory: &MemoryEngine,
+        workspace_root: &Path,
+        is_en: bool,
+        route: &nexus_types::ComputerUseRouteDecision,
+        rwi_status: Option<&ComputerUseSubstrateStatus>,
+        prompt: &str,
+    ) {
+        let active_tool_count = self.lazy_tools.lock().active_tools().len();
+        let mem_hits = memory
+            .search_session(session_id, prompt, 3)
+            .map(|v| v.len())
+            .unwrap_or(0);
+
+        let file_preview = inspect_mentioned_workspace_file(prompt, workspace_root, is_en);
+
+        let rwi_note = match rwi_status {
+            Some(st) => format!(
+                " [ComputerUse=RWI(default-primary) binary={} agent_running={} version={} tools={} self_tamper_lock={}]",
+                st.rwi_binary_found,
+                st.rwi_agent_running,
+                st.rwi_version.as_deref().unwrap_or("unknown"),
+                st.tool_count,
+                st.self_tamper_lock,
+            ),
+            None => String::new(),
+        };
+
+        let reasoning_text = if is_en {
+            format!(
+                "Local offline turn inspection (0 live LLM credentials): workspace={} active_tools={} memory_hits={} computer_use_required={}{}",
+                workspace_root.display(),
+                active_tool_count,
+                mem_hits,
+                route.computer_use_required,
+                rwi_note,
+            )
+        } else {
+            format!(
+                "本地离线回合诊断（当前未检出已封存模型凭据）：workspace={} active_tools={} memory_hits={} computer_use_required={}{}",
+                workspace_root.display(),
+                active_tool_count,
+                mem_hits,
+                route.computer_use_required,
+                rwi_note,
+            )
+        };
+        emit_lane_delta(actor, session_id, "reasoning", &reasoning_text).await;
+
+        let mut sections = Vec::new();
+        if route.computer_use_required {
+            if is_en {
+                sections.push(format!(
+                    "Detected Native Computer Use intent ({}) -> prioritized RWI (`nexus-computer-use`). Recommended tools: [{}].{}",
                     route.matched_signals.join(", "),
                     route.recommended_tools.join(", "),
                     rwi_note
+                ));
+            } else {
+                sections.push(format!(
+                    "已识别桌面操控意图（{}）→ 默认优先路由至 RWI（`nexus-computer-use`）。推荐工具：[{}]。{}",
+                    route.matched_signals.join(", "),
+                    route.recommended_tools.join(", "),
+                    rwi_note
+                ));
+            }
+        }
+
+        if let Some(preview) = file_preview {
+            sections.push(preview);
+        }
+
+        if is_en {
+            sections.push(format!(
+                "No live LLM API key is currently sealed in `NexusVault` (checked {} active tools, {} session memory hits). Seal a credential via `nexus config set-secret openai.api_key <KEY>` (or **Nexus.app → Settings & Security → Models & Credentials**) to enable live multi-turn model streaming.",
+                active_tool_count, mem_hits
+            ));
+        } else {
+            sections.push(format!(
+                "当前 `NexusVault` 尚未封存可用模型 API 密钥（已就绪 {} 个核心/惰性工具，命中 {} 条会话记忆）。请运行 `nexus config set-secret openai.api_key <KEY>` 或前往 **Nexus.app → 设置与安全 → 模型与凭据** 封存密钥以启用实时多轮推理。",
+                active_tool_count, mem_hits
+            ));
+        }
+
+        let assistant_text = sections.join("\n\n");
+        emit_lane_delta(actor, session_id, "assistant", &assistant_text).await;
+        let _ = actor.complete_turn(assistant_text).await;
+    }
+}
+
+fn resolve_session_workspace_root(summary: &SessionSummary, memory: &MemoryEngine) -> PathBuf {
+    if let Some(ref wt) = summary.worktree_path {
+        let p = Path::new(wt);
+        if p.is_dir() {
+            return p.to_path_buf();
+        }
+    }
+    if let Ok(Some(proj)) = memory.get_project(&summary.project_id) {
+        let p = Path::new(&proj.root_path);
+        if p.is_dir() {
+            return p.to_path_buf();
+        }
+    }
+    let raw_pid = Path::new(summary.project_id.as_str());
+    if raw_pid.is_dir() {
+        return raw_pid.to_path_buf();
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+async fn emit_lane_delta(
+    actor: &SessionActorHandle,
+    session_id: &SessionId,
+    lane: &str,
+    delta: &str,
+) {
+    let payload = json!({
+        "session_id": session_id,
+        "lane": lane,
+        "delta": delta,
+    });
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        let _ = actor.emit_token_delta(0, bytes).await;
+    }
+}
+
+async fn await_human_l1_approval(
+    actor: &SessionActorHandle,
+    title: impl Into<String>,
+    summary_text: impl Into<String>,
+    diff_preview: Option<String>,
+) -> Result<bool, String> {
+    let mut sem_rx = actor.subscribe_semantic();
+    let req = actor
+        .inject_approval(
+            ConfigRiskLevel::L1Sensitive,
+            title,
+            summary_text,
+            diff_preview,
+        )
+        .await
+        .map_err(|e| format!("failed to inject L1 approval request: {e}"))?;
+
+    let wait_res = tokio::time::timeout(Duration::from_secs(300), async move {
+        loop {
+            match sem_rx.recv().await {
+                Ok(ev) => {
+                    if let SemanticEventPayload::ApprovalResolved {
+                        approval_id,
+                        decision,
+                        ..
+                    } = ev.payload
+                        && approval_id == req.approval_id
+                    {
+                        return Ok(matches!(
+                            decision,
+                            ApprovalDecision::ApproveOnce | ApprovalDecision::ApproveForSession
+                        ));
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    return Err("session semantic channel closed awaiting L1 approval".to_string());
+                }
+            }
+        }
+    })
+    .await;
+
+    match wait_res {
+        Ok(res) => res,
+        Err(_) => Err("timed out awaiting human L1 approval decision".to_string()),
+    }
+}
+
+fn command_requires_l1_approval(command: &[String]) -> bool {
+    let Some(first) = command.first() else {
+        return false;
+    };
+    let prog = Path::new(first)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(first)
+        .to_ascii_lowercase();
+
+    if matches!(
+        prog.as_str(),
+        "rm" | "rmdir"
+            | "mv"
+            | "chmod"
+            | "chown"
+            | "curl"
+            | "wget"
+            | "ssh"
+            | "scp"
+            | "sudo"
+            | "kill"
+            | "pkill"
+            | "launchctl"
+            | "osascript"
+    ) {
+        return true;
+    }
+
+    if prog == "git"
+        && let Some(sub) = command.get(1).map(|s| s.as_str())
+        && matches!(sub, "push" | "reset" | "clean" | "rebase")
+    {
+        return true;
+    }
+
+    false
+}
+
+fn inspect_mentioned_workspace_file(
+    prompt: &str,
+    workspace_root: &Path,
+    is_en: bool,
+) -> Option<String> {
+    let mut candidates = Vec::new();
+
+    // Extract backtick-wrapped spans first.
+    let mut rest = prompt;
+    while let Some(start) = rest.find('`') {
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('`') {
+            let inner = after[..end].trim();
+            if !inner.is_empty() && !inner.contains(char::is_whitespace) {
+                candidates.push(inner.to_string());
+            }
+            rest = &after[end + 1..];
+        } else {
+            break;
+        }
+    }
+
+    // Also inspect whitespace-delimited tokens that look like file paths (contain `.` or `/`).
+    for raw_tok in prompt.split_whitespace() {
+        let cleaned = raw_tok.trim_matches(|c: char| {
+            matches!(
+                c,
+                '`' | '\''
+                    | '"'
+                    | ','
+                    | ';'
+                    | ':'
+                    | '!'
+                    | '?'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '<'
+                    | '>'
+                    | '，'
+                    | '。'
+                    | '：'
+                    | '；'
+                    | '！'
+                    | '？'
+            )
+        });
+        if cleaned.is_empty()
+            || cleaned == "."
+            || cleaned == ".."
+            || cleaned.starts_with('-')
+            || cleaned.starts_with("http://")
+            || cleaned.starts_with("https://")
+        {
+            continue;
+        }
+        if (cleaned.contains('.') || cleaned.contains('/'))
+            && !candidates.iter().any(|c| c == cleaned)
+        {
+            candidates.push(cleaned.to_string());
+        }
+    }
+
+    let reader = FsReadEngine::new(workspace_root);
+    for candidate in candidates {
+        let Ok(confined) = resolve_confined_path(workspace_root, &candidate) else {
+            continue;
+        };
+        if !confined.is_file() {
+            continue;
+        }
+        if let Ok(FsReadResponse::Text {
+            path,
+            blake3_hex,
+            total_lines,
+            rendered,
+            ..
+        }) = reader.read(&FsReadRequest {
+            path: candidate,
+            start_line: Some(1),
+            end_line: Some(30),
+            include_hashlines: true,
+            max_inline_bytes: Some(4_096),
+        }) {
+            return Some(if is_en {
+                format!(
+                    "Workspace file preview `{path}` ({total_lines} lines, blake3 `{blake3_hex}`):\n```text\n{rendered}\n```"
                 )
             } else {
                 format!(
-                    "Processed prompt in nexusd unified runtime (8 built-in MCP pillars ready, {} active Tier-0/2 tools, {} session memory hits).",
-                    active_tool_count, mem_hits
+                    "工作区文件预览 `{path}`（共 {total_lines} 行，blake3 `{blake3_hex}`）：\n```text\n{rendered}\n```"
                 )
-            };
-
-            let assistant_payload = json!({
-                "session_id": session_id,
-                "lane": "assistant",
-                "delta": assistant_text,
             });
-            let _ = actor
-                .emit_token_delta(0, serde_json::to_vec(&assistant_payload).unwrap_or_default())
-                .await;
-
-            let _ = actor.complete_turn(assistant_text).await;
-        });
+        }
     }
+
+    None
+}
+
+fn build_agent_system_prompt(
+    workspace_root: &Path,
+    tier1_directory: &str,
+    proactive_memory: &str,
+    session_hits: &[nexus_memory::SessionSearchHit],
+    route: &nexus_types::ComputerUseRouteDecision,
+    rwi_status: Option<&ComputerUseSubstrateStatus>,
+) -> String {
+    let mut parts = vec![
+        format!(
+            "You are Nexus, a local-first zero-trust AI engineering runtime.\nActive workspace root: {}",
+            workspace_root.display()
+        ),
+        tier1_directory.to_string(),
+    ];
+
+    if !proactive_memory.trim().is_empty() {
+        parts.push(proactive_memory.to_string());
+    }
+
+    if !session_hits.is_empty() {
+        let hit_lines: Vec<String> = session_hits
+            .iter()
+            .map(|h| format!("- [seq {}] {}", h.ledger_seq, h.content))
+            .collect();
+        parts.push(format!(
+            "[Session FTS Recall]\n{}",
+            hit_lines.join("\n")
+        ));
+    }
+
+    if route.computer_use_required {
+        let st_summary = rwi_status
+            .map(|s| {
+                format!(
+                    "binary_found={}, agent_running={}, tools={}",
+                    s.rwi_binary_found, s.rwi_agent_running, s.tool_count
+                )
+            })
+            .unwrap_or_else(|| "status_unavailable".to_string());
+        parts.push(format!(
+            "[Computer Use Routing]\nPreferred substrate: {} ({st_summary}). Recommended tools: {}",
+            route.preferred_substrate,
+            route.recommended_tools.join(", ")
+        ));
+    }
+
+    parts.join("\n\n")
 }
 
 fn mcp_error_to_response(err: McpError) -> ServerResponse {

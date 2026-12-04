@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::pin::Pin;
+use std::sync::Arc;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -165,6 +166,211 @@ impl SecretEnvelopeResolver for InMemorySecretResolver {
             .ok_or_else(|| {
                 ProviderError::AuthRefreshFailed(format!("missing secret envelope for '{cred_id}'"))
             })
+    }
+}
+
+/// Callback signature invoked by [`LayeredSecretResolver`] to unseal a secret from `NexusVault`
+/// into a short-lived zeroizing buffer without holding plaintext at rest.
+pub type SecretLookupFn = Arc<dyn Fn(&str) -> Option<Zeroizing<String>> + Send + Sync>;
+
+/// Flexible layered secret resolver that queries an injected `NexusVault` callback first
+/// (across canonical `cred_id`, `providers.<vendor>.api_key`, and `<vendor>.api_key` aliases)
+/// and cleanly falls back to standard provider environment variables (`OPENAI_API_KEY`,
+/// `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `DEEPSEEK_API_KEY`,
+/// `OPENROUTER_API_KEY`).
+#[derive(Clone)]
+pub struct LayeredSecretResolver {
+    callback: Option<SecretLookupFn>,
+    env_override: Option<SecretLookupFn>,
+    allow_env_fallback: bool,
+}
+
+/// Ergonomic alias for [`LayeredSecretResolver`].
+pub type FnSecretResolver = LayeredSecretResolver;
+
+/// Ergonomic alias for [`LayeredSecretResolver`].
+pub type EnvAndCallbackSecretResolver = LayeredSecretResolver;
+
+impl Default for LayeredSecretResolver {
+    fn default() -> Self {
+        Self::env_only()
+    }
+}
+
+impl LayeredSecretResolver {
+    pub fn new(callback: SecretLookupFn) -> Self {
+        Self {
+            callback: Some(callback),
+            env_override: None,
+            allow_env_fallback: true,
+        }
+    }
+
+    pub fn from_fn<F>(lookup: F) -> Self
+    where
+        F: Fn(&str) -> Option<Zeroizing<String>> + Send + Sync + 'static,
+    {
+        Self::new(Arc::new(lookup))
+    }
+
+    pub fn env_only() -> Self {
+        Self {
+            callback: None,
+            env_override: None,
+            allow_env_fallback: true,
+        }
+    }
+
+    pub fn with_env_fallback(mut self, allow: bool) -> Self {
+        self.allow_env_fallback = allow;
+        self
+    }
+
+    /// Supplies a deterministic environment lookup closure (used in parallel unit tests to avoid
+    /// mutating process-global environment variables).
+    pub fn with_env_lookup<F>(mut self, env_lookup: F) -> Self
+    where
+        F: Fn(&str) -> Option<Zeroizing<String>> + Send + Sync + 'static,
+    {
+        self.env_override = Some(Arc::new(env_lookup));
+        self
+    }
+
+    /// Expands `cred_id` into deduplicated Vault credential ID candidates in lookup priority order
+    /// (exact `cred_id`, `<vendor>.api_key`, and `providers.<vendor>.api_key`).
+    pub fn candidate_cred_ids(cred_id: &str) -> Vec<String> {
+        let trimmed = cred_id.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(4);
+        let push_unique = |list: &mut Vec<String>, item: String| {
+            if !item.is_empty() && !list.iter().any(|existing| existing == &item) {
+                list.push(item);
+            }
+        };
+
+        push_unique(&mut out, trimmed.to_string());
+
+        if let Some(vendor) = Self::canonical_vendor(trimmed) {
+            push_unique(&mut out, format!("{vendor}.api_key"));
+            push_unique(&mut out, format!("providers.{vendor}.api_key"));
+            if vendor == "gemini" {
+                push_unique(&mut out, "google.api_key".to_string());
+                push_unique(&mut out, "providers.google.api_key".to_string());
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("providers.") {
+            push_unique(&mut out, rest.to_string());
+        } else if trimmed.ends_with(".api_key") {
+            push_unique(&mut out, format!("providers.{trimmed}"));
+        }
+
+        out
+    }
+
+    /// Maps a `cred_id` (or vendor/env identifier) onto standard upstream environment variable names.
+    pub fn env_var_candidates(cred_id: &str) -> &'static [&'static str] {
+        match Self::canonical_vendor(cred_id) {
+            Some("openai") => &["OPENAI_API_KEY"],
+            Some("anthropic") => &["ANTHROPIC_API_KEY"],
+            Some("gemini") => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+            Some("deepseek") => &["DEEPSEEK_API_KEY"],
+            Some("openrouter") => &["OPENROUTER_API_KEY"],
+            _ => &[],
+        }
+    }
+
+    fn canonical_vendor(cred_id: &str) -> Option<&'static str> {
+        let lower = cred_id.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "openai"
+            | "openai.api_key"
+            | "providers.openai.api_key"
+            | "credentials.openai.api_key"
+            | "openai_api_key" => Some("openai"),
+            "anthropic"
+            | "claude"
+            | "anthropic.api_key"
+            | "claude.api_key"
+            | "providers.anthropic.api_key"
+            | "providers.claude.api_key"
+            | "credentials.anthropic.api_key"
+            | "anthropic_api_key" => Some("anthropic"),
+            "gemini"
+            | "google"
+            | "gemini.api_key"
+            | "google.api_key"
+            | "providers.gemini.api_key"
+            | "providers.google.api_key"
+            | "credentials.gemini.api_key"
+            | "gemini_api_key"
+            | "google_api_key" => Some("gemini"),
+            "deepseek"
+            | "deepseek.api_key"
+            | "providers.deepseek.api_key"
+            | "credentials.deepseek.api_key"
+            | "deepseek_api_key" => Some("deepseek"),
+            "openrouter"
+            | "openrouter.api_key"
+            | "providers.openrouter.api_key"
+            | "credentials.openrouter.api_key"
+            | "openrouter_api_key" => Some("openrouter"),
+            _ => None,
+        }
+    }
+
+    fn lookup_env_var(&self, var_name: &str) -> Option<Zeroizing<String>> {
+        if let Some(ref override_fn) = self.env_override {
+            return override_fn(var_name).filter(|v| !v.trim().is_empty());
+        }
+        std::env::var(var_name)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(Zeroizing::new)
+    }
+
+    /// Synchronously probes the callback layer first and environment variable layer second,
+    /// returning `Some(Zeroizing<String>)` when a non-empty credential is available.
+    pub fn probe_secret(&self, cred_id: &str) -> Option<Zeroizing<String>> {
+        if let Some(ref cb) = self.callback {
+            for candidate in Self::candidate_cred_ids(cred_id) {
+                if let Some(secret) = cb(&candidate)
+                    && !secret.trim().is_empty()
+                {
+                    return Some(secret);
+                }
+            }
+        }
+
+        if self.allow_env_fallback {
+            for &env_name in Self::env_var_candidates(cred_id) {
+                if let Some(secret) = self.lookup_env_var(env_name) {
+                    return Some(secret);
+                }
+            }
+            let raw = cred_id.trim();
+            if !raw.is_empty()
+                && raw
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                && let Some(secret) = self.lookup_env_var(raw)
+            {
+                return Some(secret);
+            }
+        }
+
+        None
+    }
+}
+
+#[async_trait]
+impl SecretEnvelopeResolver for LayeredSecretResolver {
+    async fn resolve_secret(&self, cred_id: &str) -> Result<Zeroizing<String>, ProviderError> {
+        self.probe_secret(cred_id).ok_or_else(|| {
+            ProviderError::AuthRefreshFailed(format!(
+                "missing secret envelope or environment variable for '{cred_id}'"
+            ))
+        })
     }
 }
 
