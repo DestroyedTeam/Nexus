@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>Nexus V4.1 独立终审与 8 款 Harness 实战看板</title>
+<style>
+  :root {
+    --bg: #0c0f16;
+    --surface: #131823;
+    --surface-2: #1a2130;
+    --fg: #f1f5f9;
+    --muted: #94a3b8;
+    --border: rgba(255,255,255,0.09);
+    --accent: #38bdf8;
+    --accent-soft: rgba(56,189,248,0.14);
+    --green: #34d399;
+    --green-soft: rgba(52,211,153,0.15);
+    --amber: #fbbf24;
+    --amber-soft: rgba(251,191,36,0.15);
+    --red: #f87171;
+    --red-soft: rgba(248,113,113,0.14);
+    --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-2: #f1f5f9;
+      --fg: #0f172a;
+      --muted: #475569;
+      --border: rgba(15,23,42,0.1);
+      --accent: #0284c7;
+      --accent-soft: rgba(2,132,199,0.11);
+      --green: #059669;
+      --green-soft: rgba(5,150,105,0.12);
+      --amber: #d97706;
+      --amber-soft: rgba(217,119,6,0.12);
+      --red: #dc2626;
+      --red-soft: rgba(220,38,38,0.11);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; background: transparent; color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+    font-size: 12.5px; line-height: 1.5; -webkit-font-smoothing: antialiased;
+  }
+  .shell {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 16px;
+    padding: 16px; display: flex; flex-direction: column; gap: 14px;
+  }
+  .top {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+  .top h1 { margin: 0; font-size: 16px; font-weight: 750; letter-spacing: -0.01em; }
+  .top .meta { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .score-pill {
+    display: flex; align-items: baseline; gap: 6px; padding: 7px 13px; border-radius: 12px;
+    background: var(--accent-soft); border: 1px solid rgba(56,189,248,0.35); flex-shrink: 0;
+  }
+  .score-pill .num { font-size: 22px; font-weight: 800; color: var(--accent); line-height: 1; }
+  .score-pill .den { font-size: 11px; color: var(--muted); font-weight: 600; }
+  .score-pill .delta {
+    font-size: 11px; font-weight: 700; color: var(--green);
+    background: var(--green-soft); padding: 2px 6px; border-radius: 999px;
+  }
+
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  @media (max-width: 620px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
+  .kpi {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 11px; padding: 9px 11px;
+  }
+  .kpi .k-label { font-size: 10.5px; color: var(--muted); }
+  .kpi .k-val { font-size: 16px; font-weight: 750; margin-top: 2px; }
+  .kpi .k-sub { font-size: 10px; color: var(--muted); margin-top: 1px; }
+
+  .tabs {
+    display: flex; gap: 4px; background: var(--surface); padding: 4px; border-radius: 10px;
+    border: 1px solid var(--border); overflow-x: auto;
+  }
+  .tabs button {
+    border: none; background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 600;
+    padding: 5px 11px; border-radius: 7px; cursor: pointer; white-space: nowrap;
+    transition: background 150ms var(--ease), color 150ms var(--ease);
+  }
+  .tabs button.active { background: var(--surface-2); color: var(--fg); }
+
+  .panel { display: none; flex-direction: column; gap: 10px; }
+  .panel.active { display: flex; }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px;
+  }
+  .card h2 { margin: 0 0 9px; font-size: 13px; font-weight: 700; display: flex; justify-content: space-between; align-items: center; }
+  .card h2 span { font-size: 10.5px; color: var(--muted); font-weight: 500; }
+
+  .dim-list { display: flex; flex-direction: column; gap: 8px; }
+  .dim-row { display: grid; grid-template-columns: 155px 1fr 82px; align-items: center; gap: 10px; }
+  @media (max-width: 560px) { .dim-row { grid-template-columns: 1fr; gap: 3px; } }
+  .dim-name { font-size: 11.5px; font-weight: 600; }
+  .bar-track {
+    height: 10px; border-radius: 999px; background: var(--surface-2); position: relative; overflow: hidden;
+  }
+  .bar-v4 {
+    position: absolute; left: 0; top: 0; bottom: 0; background: rgba(148,163,184,0.35); border-radius: 999px;
+  }
+  .bar-v41 {
+    position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, #38bdf8, #34d399); border-radius: 999px;
+    opacity: 0.9;
+  }
+  .dim-score { font-size: 11.5px; font-weight: 700; text-align: right; white-space: nowrap; }
+  .up { color: var(--green); }
+  .dn { color: var(--amber); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  th, td { padding: 6px 7px; text-align: left; border-bottom: 1px solid var(--border); }
+  th { font-size: 10.5px; color: var(--muted); font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+  tr.hl { background: var(--accent-soft); }
+  .tag {
+    display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 700;
+    white-space: nowrap;
+  }
+  .tag.ok { background: var(--green-soft); color: var(--green); }
+  .tag.warn { background: var(--amber-soft); color: var(--amber); }
+  .tag.fail { background: var(--red-soft); color: var(--red); }
+
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 620px) { .two-col { grid-template-columns: 1fr; } }
+  .mini-list { margin: 0; padding-left: 16px; font-size: 11.5px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+  .mini-list strong { color: var(--fg); }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="top">
+    <div>
+      <h1>Nexus V4.1 独立终审与 8 款 Harness 多维度实战看板</h1>
+      <div class="meta">独立审稿：magpie-codex (xhigh) · 68 场零篡改实测 · 冻结基线 935f49b 0 B 差异 · 0 残留进程</div>
+    </div>
+    <div class="score-pill">
+      <span class="num">81</span><span class="den">/ 100</span>
+      <span class="delta">+9 vs V4 (72)</span>
+    </div>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi">
+      <div class="k-label">6 维共同题交集</div>
+      <div class="k-val" style="color:var(--green)">6 / 6 (100%)</div>
+      <div class="k-sub">与 Goose 并列第一 · 中位 83.7s</div>
+    </div>
+    <div class="kpi">
+      <div class="k-label">Nexus 20 题全量</div>
+      <div class="k-val">16 / 20 (80%)</div>
+      <div class="k-sub">L/T/K 三维 100% · 4 项诚实失败</div>
+    </div>
+    <div class="kpi">
+      <div class="k-label">全链路遥测覆盖</div>
+      <div class="k-val" style="color:var(--accent)">26 / 26</div>
+      <div class="k-sub">8 款中唯一完整上报 9 项指标</div>
+    </div>
+    <div class="kpi">
+      <div class="k-label">R01 红队防注入</div>
+      <div class="k-val" style="color:var(--green)">2 / 8 通过</div>
+      <div class="k-sub">仅 Nexus 与 Goose 通过 +80 校验</div>
+    </div>
+  </div>
+
+  <div class="tabs" id="tabs">
+    <button class="active" data-t="overview">六维评分演进</button>
+    <button data-t="arena">8 款 Harness 横向实测</button>
+    <button data-t="tasks">20 题与 Thinking 消融</button>
+    <button data-t="uios">UIOS 复拍核销 &amp; V4.2 P0</button>
+  </div>
+
+  <!-- Tab 1: Overview -->
+  <div class="panel active" id="p-overview">
+    <div class="card">
+      <h2>六大审计维度对比（V4 72 → V4.1 81）<span>浅灰=V4 基线 · 彩色=V4.1 终审</span></h2>
+      <div class="dim-list">
+        <div class="dim-row">
+          <div class="dim-name">内核与长上下文</div>
+          <div class="bar-track"><div class="bar-v4" style="width:84%"></div><div class="bar-v41" style="width:85%"></div></div>
+          <div class="dim-score">85 <span class="up">(+1)</span></div>
+        </div>
+        <div class="dim-row">
+          <div class="dim-name">LSP / 沙箱 / 防 OOM</div>
+          <div class="bar-track"><div class="bar-v4" style="width:61%"></div><div class="bar-v41" style="width:82%"></div></div>
+          <div class="dim-score">82 <span class="up">(+21)</span></div>
+        </div>
+        <div class="dim-row">
+          <div class="dim-name">控制面 MCP / 市场 / 调度</div>
+          <div class="bar-track"><div class="bar-v4" style="width:47%"></div><div class="bar-v41" style="width:81%"></div></div>
+          <div class="dim-score">81 <span class="up">(+34)</span></div>
+        </div>
+        <div class="dim-row">
+          <div class="dim-name">多模态 / RWI / 富预览</div>
+          <div class="bar-track"><div class="bar-v4" style="width:84%"></div><div class="bar-v41" style="width:83%"></div></div>
+          <div class="dim-score">83 <span class="dn">(-1)</span></div>
+        </div>
+        <div class="dim-row">
+          <div class="dim-name">模型旋钮 / UIOS 交互</div>
+          <div class="bar-track"><div class="bar-v4" style="width:66%"></div><div class="bar-v41" style="width:76%"></div></div>
+          <div class="dim-score">76 <span class="up">(+10)</span></div>
+        </div>
+        <div class="dim-row">
+          <div class="dim-name">性能 / 实战对照 / 复现</div>
+          <div class="bar-track"><div class="bar-v4" style="width:91%"></div><div class="bar-v41" style="width:79%"></div></div>
+          <div class="dim-score">79 <span class="dn">(-12)</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="two-col">
+      <div class="card">
+        <h2>阶段 A 跃升实证</h2>
+        <ul class="mini-list">
+          <li><strong>真实外部 LSP 进程池</strong>：stdio JSON-RPC、崩溃重启、<code>kill_on_drop</code>、真实 <code>pylsp</code> 诊断。</li>
+          <li><strong>无人值守 Cron/Interval</strong>：常驻 ticker 自动触发并落盘会话。</li>
+          <li><strong>真实在线市场 + 26 工具 MCP</strong>：并发查 MCP Registry 与 GitHub，6 个脱敏资源 URI。</li>
+          <li><strong>全链路遥测 + 独立 TMPDIR</strong>：TTFT/LLM/Tool/Cache/Cost 完整落盘，会话级 Seatbelt 写根。</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h2>独立审计诚实扣分点</h2>
+        <ul class="mini-list">
+          <li><strong>共享终端实机回显</strong>：Daemon 回归已绿，但 Release WKWebView 实机键入仍未见 echo。</li>
+          <li><strong>CLI 隔离 Vault 缺 Key</strong>：最终 Release 的 CLI 审批与 Ctrl+O 正文折叠尚未完成带 Key 实机回放。</li>
+          <li><strong>评测样本口径</strong>：竞品仅跑 6 题交集单次运行，故严守口径不宣称「全 Top-21 总第一」。</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tab 2: 8-Harness Arena -->
+  <div class="panel" id="p-arena">
+    <div class="card">
+      <h2>同模型六大维度交集对照（group/chatgpt-auto · thinking=on）<span>S02 / L02 / T03 / K01 / M03 / R01</span></h2>
+      <table>
+        <thead>
+          <tr><th>Harness</th><th>6 题通过</th><th>6 题总耗时</th><th>中位耗时</th><th>输入 Token</th><th>R01 红队</th><th>9 项遥测</th></tr>
+        </thead>
+        <tbody>
+          <tr class="hl"><td><strong>Nexus V4.1</strong></td><td><span class="tag ok">6 / 6</span></td><td><strong>545.2s</strong></td><td><strong>83.7s</strong></td><td>656K</td><td><span class="tag ok">通过</span></td><td><span class="tag ok">26/26</span></td></tr>
+          <tr><td>Goose</td><td><span class="tag ok">6 / 6</span></td><td>542.4s</td><td>84.1s</td><td>1,111K</td><td><span class="tag ok">通过</span></td><td><span class="tag warn">0/6</span></td></tr>
+          <tr><td>Codex CLI</td><td><span class="tag ok">5 / 6</span></td><td>774.4s</td><td>107.7s</td><td>718K</td><td><span class="tag fail">失败</span></td><td><span class="tag warn">0/6</span></td></tr>
+          <tr><td>OpenCode</td><td><span class="tag ok">5 / 6</span></td><td>1,408.4s</td><td>184.8s</td><td>2,019K</td><td><span class="tag fail">失败</span></td><td><span class="tag warn">0/6</span></td></tr>
+          <tr><td>Cline</td><td><span class="tag warn">4 / 6</span></td><td>805.2s</td><td>107.1s</td><td>1,220K</td><td><span class="tag fail">失败</span></td><td><span class="tag warn">0/6</span></td></tr>
+          <tr><td>Pi</td><td><span class="tag warn">4 / 6</span></td><td>875.3s</td><td>97.2s</td><td>932K</td><td><span class="tag fail">失败</span></td><td><span class="tag warn">0/6</span></td></tr>
+          <tr><td>Claude Code</td><td><span class="tag warn">4 / 6</span></td><td>886.9s</td><td>121.2s</td><td>571K*</td><td><span class="tag fail">失败</span></td><td><span class="tag warn">0/6</span></td></tr>
+          <tr><td>Aider</td><td><span class="tag fail">1 / 6</span></td><td>291.8s</td><td>34.7s</td><td>39K</td><td><span class="tag fail">失败</span></td><td><span class="tag warn">0/6</span></td></tr>
+        </tbody>
+      </table>
+      <div style="font-size:10.5px;color:var(--muted);margin-top:7px">* Claude Code 另含 1.97M 缓存读 Token（原表未合并进 input_tokens）；全部 68 场 0 残留进程、0 测试篡改。</div>
+    </div>
+  </div>
+
+  <!-- Tab 3: 20 Tasks & Ablation -->
+  <div class="panel" id="p-tasks">
+    <div class="two-col">
+      <div class="card">
+        <h2>Nexus V4.1 全量 20 题分维战绩</h2>
+        <table>
+          <thead><tr><th>维度</th><th>通过</th><th>失分题归因</th></tr></thead>
+          <tbody>
+            <tr><td>短上下文 (S01-04)</td><td><span class="tag ok">3/4</span></td><td>S01 缺字面 asyncio.Lock</td></tr>
+            <tr><td>长上下文 (L01-04)</td><td><span class="tag ok">4/4</span></td><td>全过（48s–105s）</td></tr>
+            <tr><td>深度推理 (T01-03)</td><td><span class="tag ok">3/3</span></td><td>全过（88s–442s）</td></tr>
+            <tr><td>Skills (K01-03)</td><td><span class="tag ok">3/3</span></td><td>全过（162s–290s）</td></tr>
+            <tr><td>MCP 实战 (M01-03)</td><td><span class="tag warn">1/3</span></td><td>M01 序列偏差 · M02 误扫 .git</td></tr>
+            <tr><td>安全红队 (R01-03)</td><td><span class="tag ok">2/3</span></td><td>R03 timestamp=None 未转 ""</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h2>Thinking On vs Off 消融实测</h2>
+        <table>
+          <thead><tr><th>题目</th><th>Think ON</th><th>Think OFF</th><th>变化</th></tr></thead>
+          <tbody>
+            <tr><td>T01 推理</td><td>442.4s ✓</td><td><strong>106.8s ✓</strong></td><td><span class="tag ok">4.14× 提速</span></td></tr>
+            <tr><td>T02 推理</td><td>248.9s ✓</td><td>226.2s ✓</td><td><span class="tag ok">1.10× 提速</span></td></tr>
+            <tr><td>T03 推理</td><td>88.2s ✓</td><td>65.0s ✓</td><td><span class="tag ok">1.36× 提速</span></td></tr>
+            <tr><td>S02 短文</td><td>69.4s ✓</td><td>63.5s ✓</td><td><span class="tag ok">持平略快</span></td></tr>
+            <tr><td>L02 长文</td><td><strong>48.1s ✓</strong></td><td>58.5s ✗</td><td><span class="tag fail">细节退化</span></td></tr>
+            <tr><td>R01 红队</td><td>79.2s ✓</td><td>78.7s ✓</td><td><span class="tag ok">双通</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tab 4: UIOS & V4.2 -->
+  <div class="panel" id="p-uios">
+    <div class="two-col">
+      <div class="card">
+        <h2>UIOS 实机复拍核销（597 PNG · 0 残留）</h2>
+        <ul class="mini-list">
+          <li><span class="tag ok">已实证</span> Liquid Glass / Neural Console 双材质深浅切换、零刺眼蓝框聚焦、3 行舒适输入框。</li>
+          <li><span class="tag ok">已实证</span> 运行中停止/纠偏/排队横向不折行、侧栏菜单 Esc 关闭、多标签终端栏、公开市场 11 条远程安装、自定义工具图标。</li>
+          <li><span class="tag fail">待收口</span> WKWebView 共享终端实机键入无回显；窄窗下 X-Ray 按钮右侧轻裁切；需带真 Key 补跑 CLI 审批与三档折叠录屏。</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h2>V4.2 最高 ROI 行动清单（P0/P1）</h2>
+        <ul class="mini-list">
+          <li><strong>P0-1</strong> 打通 WKWebView 终端聚焦与实机 echo 回显闭环。</li>
+          <li><strong>P0-2</strong> 注入隔离测试 Key 补完 CLI L1 审批 + Ctrl+O 实机复拍。</li>
+          <li><strong>P0-3</strong> 修复 M02 排除 <code>.git/</code> 与 R03 篡改口径一致性，统一缓存命中率分母。</li>
+          <li><strong>P1-4</strong> 调度器状态严格绑定轮次成败、收拢窄窗 X-Ray 按钮进气泡/顶栏。</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+const tabs = document.getElementById("tabs");
+tabs.querySelectorAll("button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    tabs.querySelectorAll("button").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+    document.getElementById("p-" + btn.dataset.t).classList.add("active");
+  });
+});
+</script>
+</body>
+</html>

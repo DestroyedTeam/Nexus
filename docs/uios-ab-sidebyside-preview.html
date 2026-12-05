@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>方向 A（Neural Console）vs 方向 B（macOS Liquid Glass）并排对比</title>
+<style>
+  :root {
+    --ease: cubic-bezier(0.23, 1, 0.32, 1);
+    --fg: #f3f5f8;
+    --muted: #9aa4b5;
+    --border: rgba(255,255,255,0.1);
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --fg: #0f172a;
+      --muted: #526075;
+      --border: rgba(15,23,42,0.12);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+    font-size: 12.5px; line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { padding: 4px 2px 10px; }
+  .head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+  .head h1 { margin: 0; font-size: 15px; font-weight: 700; }
+  .head .sub { font-size: 11.5px; color: var(--muted); }
+  .mode-seg {
+    display: inline-flex; padding: 3px; border-radius: 9px;
+    background: rgba(127,127,127,0.14); border: 1px solid var(--border); gap: 2px;
+  }
+  .mode-seg button {
+    border: none; background: transparent; color: var(--muted);
+    padding: 4px 10px; border-radius: 6px; font-size: 11px; font-weight: 600; cursor: pointer;
+  }
+  .mode-seg button.active { background: rgba(255,255,255,0.16); color: var(--fg); }
+
+  .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 680px) { .compare { grid-template-columns: 1fr; } }
+
+  .col-title {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    margin-bottom: 8px;
+  }
+  .col-title strong { font-size: 12.5px; white-space: nowrap; }
+  .badge {
+    font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
+    border: 1px solid var(--border); white-space: nowrap; flex-shrink: 0;
+  }
+  .badge.a { color: #60a5fa; background: rgba(59,130,246,0.14); border-color: rgba(59,130,246,0.35); }
+  .badge.b { color: #38bdf8; background: rgba(56,189,248,0.16); border-color: rgba(56,189,248,0.42); }
+
+  /* 通用桌面窗口壳 */
+  .win {
+    border-radius: 16px; overflow: hidden; height: 470px;
+    display: grid; grid-template-columns: 88px 1fr;
+    position: relative;
+  }
+  .lights { display: flex; gap: 5px; padding: 10px 10px 8px; }
+  .lights i { width: 9px; height: 9px; border-radius: 50%; display: block; }
+  .lights i:nth-child(1) { background: #ff5f57; }
+  .lights i:nth-child(2) { background: #febc2e; }
+  .lights i:nth-child(3) { background: #28c840; }
+
+  /* ============ 方向 A：NEURAL CONSOLE ============ */
+  .win-a {
+    background: #0d1017;
+    color: #eef2f7;
+    border: 1px solid rgba(255,255,255,0.1);
+    box-shadow: 0 14px 36px rgba(0,0,0,0.45);
+  }
+  [data-scheme="light"] .win-a {
+    background: #f8fafc; color: #0f172a;
+    border: 1px solid rgba(15,23,42,0.12);
+    box-shadow: 0 10px 30px rgba(15,23,42,0.1);
+  }
+  .win-a .side {
+    background: #121620; border-right: 1px solid rgba(255,255,255,0.07);
+    display: flex; flex-direction: column;
+  }
+  [data-scheme="light"] .win-a .side {
+    background: #f1f5f9; border-right: 1px solid rgba(15,23,42,0.08);
+  }
+  .win-a .nav-item {
+    margin: 2px 7px; padding: 5px 7px; border-radius: 7px; font-size: 10.5px; color: #94a3b8;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .win-a .nav-item.act {
+    background: rgba(255,255,255,0.08); color: #f8fafc; font-weight: 600;
+  }
+  [data-scheme="light"] .win-a .nav-item { color: #475569; }
+  [data-scheme="light"] .win-a .nav-item.act { background: #ffffff; color: #0f172a; box-shadow: 0 1px 2px rgba(15,23,42,0.08); }
+
+  .win-a .main { display: flex; flex-direction: column; padding: 10px 12px 12px; position: relative; }
+  .win-a .topbar {
+    display: flex; justify-content: space-between; align-items: center;
+    padding-bottom: 8px; border-bottom: 1px solid rgba(255,255,255,0.07); font-size: 11px; font-weight: 600;
+  }
+  [data-scheme="light"] .win-a .topbar { border-bottom-color: rgba(15,23,42,0.08); }
+  .win-a .chat { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: 7px; padding: 8px 0 10px; }
+  .win-a .user-msg {
+    align-self: flex-end; max-width: 85%; font-size: 11px;
+    background: #1c2230; border: 1px solid rgba(255,255,255,0.08);
+    padding: 6px 10px; border-radius: 10px;
+  }
+  [data-scheme="light"] .win-a .user-msg { background: #e2e8f0; border-color: rgba(15,23,42,0.06); }
+  .win-a .cap {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: #94a3b8;
+    background: #141925; border: 1px solid rgba(255,255,255,0.08); padding: 4px 8px; border-radius: 8px; width: fit-content;
+  }
+  [data-scheme="light"] .win-a .cap { background: #ffffff; color: #475569; border-color: rgba(15,23,42,0.1); }
+  .win-a .ai-msg { font-size: 11px; color: #cbd5e1; line-height: 1.5; }
+  [data-scheme="light"] .win-a .ai-msg { color: #334155; }
+
+  .win-a .composer {
+    background: #151923; border: 1px solid rgba(255,255,255,0.14); border-radius: 14px; padding: 10px 11px 8px;
+    box-shadow: 0 0 0 3px rgba(255,255,255,0.04); /* 柔和微光焦点，零硬蓝框 */
+  }
+  [data-scheme="light"] .win-a .composer {
+    background: #ffffff; border: 1px solid rgba(15,23,42,0.22);
+    box-shadow: 0 0 0 3px rgba(15,23,42,0.05), 0 4px 14px rgba(15,23,42,0.06);
+  }
+  .win-a .ta {
+    width: 100%; height: 54px; resize: none; border: none; outline: none; background: transparent;
+    color: inherit; font: inherit; font-size: 11.5px; line-height: 1.5;
+  }
+  .win-a .cbar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.06);
+  }
+  [data-scheme="light"] .win-a .cbar { border-top-color: rgba(15,23,42,0.07); }
+  .win-a .pill {
+    display: inline-flex; align-items: center; gap: 3px; font-size: 10px; font-weight: 600;
+    padding: 3px 7px; border-radius: 999px; background: #1e2433; border: 1px solid rgba(255,255,255,0.09); color: #e2e8f0;
+    cursor: pointer; white-space: nowrap; flex-shrink: 0;
+  }
+  [data-scheme="light"] .win-a .pill { background: #f1f5f9; border-color: rgba(15,23,42,0.1); color: #0f172a; }
+  .win-a .send {
+    width: 24px; height: 24px; border-radius: 999px; border: none; background: #f8fafc; color: #0f172a;
+    font-weight: 800; font-size: 11px; cursor: pointer;
+  }
+  [data-scheme="light"] .win-a .send { background: #0f172a; color: #ffffff; }
+
+  /* ============ 方向 B：macOS TAHOE LIQUID GLASS ============ */
+  .win-b {
+    /* 真实环境光与壁纸级柔和色彩折射底布 */
+    background:
+      radial-gradient(circle at 14% 18%, rgba(56, 189, 248, 0.34), transparent 44%),
+      radial-gradient(circle at 86% 24%, rgba(168, 85, 247, 0.28), transparent 46%),
+      radial-gradient(circle at 60% 88%, rgba(34, 211, 238, 0.24), transparent 50%),
+      linear-gradient(155deg, #0b1220 0%, #111827 52%, #0e1626 100%);
+    color: #f8fafc;
+    border: 1px solid rgba(255,255,255,0.22);
+    border-radius: 22px;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.26);
+    padding: 8px;
+    gap: 8px;
+  }
+  [data-scheme="light"] .win-b {
+    background:
+      radial-gradient(circle at 12% 16%, rgba(125, 211, 252, 0.55), transparent 45%),
+      radial-gradient(circle at 88% 20%, rgba(216, 180, 254, 0.45), transparent 46%),
+      radial-gradient(circle at 55% 92%, rgba(165, 243, 252, 0.48), transparent 50%),
+      linear-gradient(155deg, #eef4ff 0%, #f5f7fb 55%, #edf6ff 100%);
+    color: #0f172a;
+    border: 1px solid rgba(255,255,255,0.85);
+    box-shadow: 0 16px 42px rgba(30, 58, 138, 0.14), inset 0 1px 0 rgba(255,255,255,0.95);
+  }
+  /* 悬浮独立液态玻璃侧边栏（macOS Tahoe 风格） */
+  .win-b .side {
+    background: rgba(255, 255, 255, 0.09);
+    backdrop-filter: blur(26px) saturate(185%);
+    -webkit-backdrop-filter: blur(26px) saturate(185%);
+    border-radius: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), 0 8px 22px rgba(0,0,0,0.24);
+    display: flex; flex-direction: column;
+  }
+  [data-scheme="light"] .win-b .side {
+    background: rgba(255, 255, 255, 0.56);
+    border: 1px solid rgba(255, 255, 255, 0.85);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 6px 20px rgba(15,23,42,0.07);
+  }
+  .win-b .nav-item {
+    margin: 2px 6px; padding: 5px 7px; border-radius: 10px; font-size: 10.5px; color: rgba(241,245,249,0.75);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .win-b .nav-item.act {
+    background: rgba(255,255,255,0.2); color: #ffffff; font-weight: 600;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.35);
+  }
+  [data-scheme="light"] .win-b .nav-item { color: #334155; }
+  [data-scheme="light"] .win-b .nav-item.act {
+    background: rgba(255,255,255,0.88); color: #0f172a;
+    box-shadow: 0 2px 8px rgba(15,23,42,0.08), inset 0 1px 0 #fff;
+  }
+
+  .win-b .main { display: flex; flex-direction: column; padding: 2px 4px 2px 2px; position: relative; }
+  /* 顶部悬浮玻璃药丸栏 */
+  .win-b .topbar {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 6px 12px; border-radius: 999px; font-size: 11px; font-weight: 600;
+    background: rgba(255,255,255,0.1);
+    backdrop-filter: blur(22px) saturate(180%);
+    border: 1px solid rgba(255,255,255,0.2);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.3);
+  }
+  [data-scheme="light"] .win-b .topbar {
+    background: rgba(255,255,255,0.62); border-color: rgba(255,255,255,0.9);
+    box-shadow: 0 4px 14px rgba(15,23,42,0.06), inset 0 1px 0 #fff;
+  }
+  .win-b .chat { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: 7px; padding: 8px 4px 10px; }
+  .win-b .user-msg {
+    align-self: flex-end; max-width: 85%; font-size: 11px;
+    background: rgba(56, 189, 248, 0.22);
+    backdrop-filter: blur(16px);
+    border: 1px solid rgba(186, 230, 253, 0.32);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.3);
+    padding: 6px 11px; border-radius: 15px;
+  }
+  [data-scheme="light"] .win-b .user-msg {
+    background: rgba(255,255,255,0.72); border-color: rgba(255,255,255,0.95);
+    box-shadow: 0 3px 10px rgba(15,23,42,0.06);
+  }
+  .win-b .cap {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: rgba(241,245,249,0.85);
+    background: rgba(255,255,255,0.1); backdrop-filter: blur(18px);
+    border: 1px solid rgba(255,255,255,0.2); padding: 4px 10px; border-radius: 999px; width: fit-content;
+  }
+  [data-scheme="light"] .win-b .cap { background: rgba(255,255,255,0.68); color: #334155; border-color: rgba(255,255,255,0.92); }
+  .win-b .ai-msg { font-size: 11px; color: rgba(241,245,249,0.9); line-height: 1.5; }
+  [data-scheme="light"] .win-b .ai-msg { color: #1e293b; }
+
+  /* 液态玻璃浮层多行输入框 */
+  .win-b .composer {
+    background: rgba(255, 255, 255, 0.12);
+    backdrop-filter: blur(28px) saturate(190%);
+    -webkit-backdrop-filter: blur(28px) saturate(190%);
+    border: 1px solid rgba(255, 255, 255, 0.34);
+    border-radius: 20px;
+    padding: 10px 12px 9px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34), inset 0 1.5px 0 rgba(255, 255, 255, 0.42), 0 0 0 3px rgba(255,255,255,0.07);
+  }
+  [data-scheme="light"] .win-b .composer {
+    background: rgba(255, 255, 255, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.96);
+    box-shadow: 0 12px 30px rgba(30, 64, 175, 0.1), inset 0 1.5px 0 #ffffff, 0 0 0 3px rgba(59,130,246,0.08);
+  }
+  .win-b .ta {
+    width: 100%; height: 54px; resize: none; border: none; outline: none; background: transparent;
+    color: inherit; font: inherit; font-size: 11.5px; line-height: 1.5;
+  }
+  .win-b .cbar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.14);
+  }
+  [data-scheme="light"] .win-b .cbar { border-top-color: rgba(15,23,42,0.08); }
+  .win-b .pill {
+    display: inline-flex; align-items: center; gap: 3px; font-size: 10px; font-weight: 600;
+    padding: 3px 7px; border-radius: 999px;
+    background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.28);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.35); color: #ffffff; cursor: pointer;
+    white-space: nowrap; flex-shrink: 0;
+  }
+  [data-scheme="light"] .win-b .pill {
+    background: rgba(255,255,255,0.86); border-color: rgba(255,255,255,0.98);
+    box-shadow: 0 2px 6px rgba(15,23,42,0.06); color: #0f172a;
+  }
+  .win-b .send {
+    width: 26px; height: 26px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.45);
+    background: linear-gradient(180deg, rgba(255,255,255,0.95), rgba(226,232,240,0.88));
+    color: #0f172a; font-weight: 800; font-size: 11px; cursor: pointer;
+    box-shadow: 0 3px 10px rgba(0,0,0,0.22);
+  }
+  [data-scheme="light"] .win-b .send {
+    background: linear-gradient(180deg, #1e293b, #0f172a); color: #ffffff; border-color: rgba(255,255,255,0.3);
+  }
+
+  /* 液态玻璃 Popover 展开演示（直接悬在方向 B 画布上方，一眼看清浮层透射效果！） */
+  .pop-demo {
+    position: absolute; right: 12px; top: 52px; width: 172px;
+    border-radius: 14px; padding: 9px 10px; font-size: 10.5px;
+    transition: transform 160ms var(--ease), opacity 160ms var(--ease);
+  }
+  .win-a .pop-demo {
+    background: #1b2130; border: 1px solid rgba(255,255,255,0.14);
+    box-shadow: 0 12px 28px rgba(0,0,0,0.5);
+  }
+  [data-scheme="light"] .win-a .pop-demo {
+    background: #ffffff; border: 1px solid rgba(15,23,42,0.12);
+    box-shadow: 0 10px 26px rgba(15,23,42,0.12);
+  }
+  .win-b .pop-demo {
+    background: rgba(255,255,255,0.16);
+    backdrop-filter: blur(28px) saturate(200%);
+    -webkit-backdrop-filter: blur(28px) saturate(200%);
+    border: 1px solid rgba(255,255,255,0.35);
+    border-radius: 18px;
+    box-shadow: 0 14px 36px rgba(0,0,0,0.34), inset 0 1.5px 0 rgba(255,255,255,0.48);
+  }
+  [data-scheme="light"] .win-b .pop-demo {
+    background: rgba(255,255,255,0.74);
+    border: 1px solid rgba(255,255,255,0.96);
+    box-shadow: 0 14px 32px rgba(30,64,175,0.12), inset 0 1.5px 0 #fff;
+  }
+  .p-line { display: flex; justify-content: space-between; margin-bottom: 5px; }
+  .p-line:last-child { margin-bottom: 0; }
+  .p-seg { display: flex; gap: 3px; }
+  .p-seg span { padding: 1px 5px; border-radius: 5px; font-size: 9.5px; opacity: 0.65; }
+  .p-seg span.on { opacity: 1; font-weight: 700; background: rgba(127,127,127,0.28); }
+
+  .summary-row {
+    margin-top: 8px; padding: 8px 10px; border-radius: 10px;
+    border: 1px solid var(--border); background: rgba(127,127,127,0.06);
+    font-size: 11px; color: var(--muted); line-height: 1.55;
+  }
+  .summary-row strong { color: var(--fg); }
+</style>
+</head>
+<body data-scheme="dark">
+<div class="wrap">
+  <div class="head">
+    <div>
+      <h1>方向 A（Neural Console）vs 方向 B（macOS Liquid Glass 液态玻璃）同屏实景对比</h1>
+      <div class="sub">两套方案均已彻底移除刺眼蓝框、改用 3 行自适应极简输入框与 Popover 参数气泡；可点击右上角即时切换深色/浅色</div>
+    </div>
+    <div class="mode-seg" id="scheme-seg">
+      <button class="active" data-s="dark">深色外观</button>
+      <button data-s="light">浅色外观</button>
+    </div>
+  </div>
+
+  <div class="compare">
+    <!-- 左：方向 A Neural Console -->
+    <div>
+      <div class="col-title">
+        <strong>方向 A · Neural Console</strong>
+        <span class="badge a">克制专业 · Claude / Linear</span>
+      </div>
+      <div class="win win-a">
+        <div class="side">
+          <div class="lights"><i></i><i></i><i></i></div>
+          <div class="nav-item act">当前对话</div>
+          <div class="nav-item">调度台</div>
+          <div class="nav-item">扩展市场</div>
+          <div class="nav-item">变更 Diff</div>
+          <div class="nav-item" style="margin-top:auto;margin-bottom:8px">⚙ 设置</div>
+        </div>
+        <div class="main">
+          <div class="topbar">
+            <span>Nexus · V4.1 重塑</span>
+            <span style="opacity:.65;font-weight:500">X-Ray · 终端</span>
+          </div>
+          <div class="pop-demo">
+            <div style="font-weight:700;margin-bottom:6px;font-size:10.5px">参数气泡（展开态）</div>
+            <div class="p-line"><span>推理强度</span><span class="p-seg"><span>低</span><span>中</span><span class="on">高</span></span></div>
+            <div class="p-line"><span>输出披露</span><span class="p-seg"><span class="on">精简</span><span>标准</span><span>全</span></span></div>
+            <div class="p-line"><span>极速优先</span><span style="color:#22c55e;font-weight:700">已开启</span></div>
+          </div>
+          <div class="chat">
+            <div class="user-msg">帮我检查输入框聚焦与布局</div>
+            <div class="cap">◉ 已读取 3 个样式与组件文件</div>
+            <div class="ai-msg">已收拢参数进气泡，输入框默认 3 行并改用细腻表面提亮聚焦。</div>
+          </div>
+          <div class="composer">
+            <textarea class="ta" placeholder="输入问题、@引用文件或 /调用技能…（3 行舒适区，零蓝框）"></textarea>
+            <div class="cbar">
+              <div style="display:flex;gap:5px;align-items:center">
+                <span class="pill">＋</span>
+                <span class="pill"><span style="color:#22c55e">●</span> M4 · 高 ▾</span>
+                <span class="pill">自动编辑 ▾</span>
+              </div>
+              <button class="send">↑</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="summary-row">
+        <strong>适合</strong>：长时间高强度写代码、看 Diff 与日志。实色深邃黑曜石底面、1px 镜面发丝边、零视觉干扰、文字对比度最高、GPU 开销极低。
+      </div>
+    </div>
+
+    <!-- 右：方向 B macOS Liquid Glass -->
+    <div>
+      <div class="col-title">
+        <strong>方向 B · macOS Liquid Glass</strong>
+        <span class="badge b">液态玻璃 · macOS Tahoe</span>
+      </div>
+      <div class="win win-b">
+        <div class="side">
+          <div class="lights"><i></i><i></i><i></i></div>
+          <div class="nav-item act">当前对话</div>
+          <div class="nav-item">调度台</div>
+          <div class="nav-item">扩展市场</div>
+          <div class="nav-item">变更 Diff</div>
+          <div class="nav-item" style="margin-top:auto;margin-bottom:8px">⚙ 设置</div>
+        </div>
+        <div class="main">
+          <div class="topbar">
+            <span>Nexus · V4.1 重塑</span>
+            <span style="opacity:.75;font-weight:500">X-Ray · 终端</span>
+          </div>
+          <div class="pop-demo">
+            <div style="font-weight:700;margin-bottom:6px;font-size:10.5px">液态玻璃气泡（展开态）</div>
+            <div class="p-line"><span>推理强度</span><span class="p-seg"><span>低</span><span>中</span><span class="on">高</span></span></div>
+            <div class="p-line"><span>输出披露</span><span class="p-seg"><span class="on">精简</span><span>标准</span><span>全</span></span></div>
+            <div class="p-line"><span>极速优先</span><span style="color:#4ade80;font-weight:700">已开启</span></div>
+          </div>
+          <div class="chat">
+            <div class="user-msg">帮我检查输入框聚焦与布局</div>
+            <div class="cap">◉ 已读取 3 个样式与组件文件</div>
+            <div class="ai-msg">悬浮玻璃侧栏、顶部药丸栏与液态折射输入框，带连续超椭圆圆角与高光内描边。</div>
+          </div>
+          <div class="composer">
+            <textarea class="ta" placeholder="输入问题、@引用文件或 /调用技能…（液态毛玻璃浮层）"></textarea>
+            <div class="cbar">
+              <div style="display:flex;gap:5px;align-items:center">
+                <span class="pill">＋</span>
+                <span class="pill"><span style="color:#4ade80">●</span> M4 · 高 ▾</span>
+                <span class="pill">自动编辑 ▾</span>
+              </div>
+              <button class="send">↑</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="summary-row">
+        <strong>适合</strong>：追求极致 macOS 原生通透感与质感呼吸空间。悬浮独立玻璃侧栏、药丸顶栏、<code>blur(28px) saturate(190%)</code> 折射浮层与高光内边缘（设置中可一键切换 A/B 材质！）。
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+const seg = document.getElementById("scheme-seg");
+if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+  document.body.setAttribute("data-scheme", "light");
+  seg.querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.s === "light"));
+}
+seg.querySelectorAll("button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    seg.querySelectorAll("button").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    document.body.setAttribute("data-scheme", btn.dataset.s);
+  });
+});
+</script>
+</body>
+</html>
