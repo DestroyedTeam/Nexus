@@ -3,7 +3,6 @@ use nexus_protocol::{LoopbackDaemon, SemanticEvent, SemanticEventPayload};
 use nexus_types::TurnUsageSummary;
 use std::process::Command;
 use std::sync::Arc;
-use tempfile::TempDir;
 
 #[tokio::test]
 async fn json_run_projects_turn_usage_into_completed_and_settled_events() {

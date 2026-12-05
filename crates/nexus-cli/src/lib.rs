@@ -141,6 +141,7 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
             attach,
             wait_approval,
             idle_timeout_ms,
+            reasoning_effort,
         }) => {
             commands::run::execute_run_with_options(
                 &client,
@@ -154,6 +155,7 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
                     json_mode: cli.json,
                     wait_approval: *wait_approval,
                     idle_timeout_ms: *idle_timeout_ms,
+                    reasoning_effort: reasoning_effort.as_deref(),
                 },
             )
             .await

@@ -596,7 +596,7 @@ pub fn render_transcript_entry_lines(
                         card_bg,
                     ));
                 } else {
-                    let visible_limit = if verbose_output { usize::MAX } else { 8 };
+                    let visible_limit = if verbose_output { usize::MAX } else { 3 };
                     for (li, raw_l) in raw_out_lines.iter().take(visible_limit).enumerate() {
                         let tree_pfx = if li == 0 { "  ⎿ " } else { "    " };
                         let budget = max_w.saturating_sub(display_width(tree_pfx) + 1).max(1);
@@ -943,7 +943,14 @@ fn render_transcript_surface(frame: &mut Frame<'_>, area: Rect, state: &TuiState
     }
 
     if let Some(view) = state.active_view() {
-        let start_idx = view.flushed_scrollback_count.min(view.messages.len());
+        // Re-render the current turn so Ctrl+O can change disclosure after scrollback
+        // insertion. Older completed turns remain in terminal scrollback.
+        let latest_turn_start = view
+            .messages
+            .iter()
+            .rposition(|entry| matches!(entry, TranscriptEntry::UserPrompt(_)))
+            .unwrap_or(view.flushed_scrollback_count);
+        let start_idx = view.flushed_scrollback_count.min(latest_turn_start);
         let mut idx = start_idx;
         while idx < view.messages.len() {
             let entry = &view.messages[idx];
@@ -968,6 +975,33 @@ fn render_transcript_surface(frame: &mut Frame<'_>, area: Rect, state: &TuiState
                     idx = end;
                     continue;
                 }
+            }
+            if state.output_disclosure == nexus_types::OutputDisclosureLevel::Compact
+                && let TranscriptEntry::ToolCall(trace) = entry
+            {
+                let duration = trace
+                    .duration_ms
+                    .map(|ms| format!(" ({ms}ms)"))
+                    .unwrap_or_default();
+                let summary = if trace.summary.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", trace.summary.trim())
+                };
+                let (tool_label, expand_hint) = match loc {
+                    super::i18n::TuiLocale::ZhCn => ("工具", "按 Ctrl+O 展开"),
+                    super::i18n::TuiLocale::EnUs => ("Tool", "Ctrl+O to expand"),
+                };
+                let capsule = format!(
+                    "  ▸ [{tool_label}] {}{summary}{duration} · {expand_hint}",
+                    trace.tool_name
+                );
+                lines.push(Line::from(Span::styled(
+                    truncate_to_cols(&capsule, max_w, "…"),
+                    pal.secondary_text().add_modifier(Modifier::BOLD),
+                )));
+                idx += 1;
+                continue;
             }
             if show_welcome
                 && matches!(
@@ -1951,7 +1985,7 @@ fn render_footer_strip(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal:
     } else if state.focus == PaneFocus::Pty {
         truncate_to_cols(loc.status_bar_pty_hints(), max_cols.saturating_sub(16), "…")
     } else {
-        let segments = loc.status_bar_hints(state.sessions.len());
+        let segments = loc.status_bar_hints(state.sessions.len(), state.output_disclosure);
         let max_hint_budget = max_cols.saturating_sub(22);
         let mut acc = String::new();
         for seg in segments {
@@ -2034,7 +2068,18 @@ fn render_footer_strip(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal:
     if !right2_str.is_empty() && used2 + right2_w < max_cols {
         let pad = max_cols.saturating_sub(used2 + right2_w + 1).max(1);
         row2_spans.push(Span::raw(" ".repeat(pad)));
-        row2_spans.push(Span::styled(right2_str, pal.muted_text()));
+        let hint_style = if state.active_approval.is_some() {
+            if pal.no_color {
+                Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+            } else {
+                Style::default()
+                    .fg(pal.intent_warning)
+                    .add_modifier(Modifier::BOLD)
+            }
+        } else {
+            pal.muted_text()
+        };
+        row2_spans.push(Span::styled(right2_str, hint_style));
     }
 
     frame.render_widget(
@@ -2245,13 +2290,32 @@ fn render_l1_approval_card(
     pal: TuiPalette,
 ) {
     let loc = state.locale;
-    let modal_w = root.width.saturating_sub(4).clamp(24, 90).min(root.width);
-    let modal_h = root.height.saturating_sub(4).clamp(8, 22).min(root.height);
-    let modal_x = root.x + root.width.saturating_sub(modal_w) / 2;
-    let modal_y = root.y + root.height.saturating_sub(modal_h) / 2;
+    // Keep the composer and footer outside the approval overlay and clear region.
+    let footer_h = if root.height >= 9 { 2 } else { 1 };
+    let body_h = root.height.saturating_sub(1 + footer_h);
+    let composer_h = compute_composer_height(body_h, &state.input);
+    let overlay_h = root.height.saturating_sub(footer_h + composer_h).max(1);
+    let overlay = Rect::new(root.x, root.y, root.width, overlay_h);
+    let modal_w = overlay.width.saturating_sub(4).clamp(24, 90).min(overlay.width);
+    let modal_h = overlay.height.saturating_sub(2).clamp(8, 22).min(overlay.height);
+    let modal_x = overlay.x + overlay.width.saturating_sub(modal_w) / 2;
+    let modal_y = overlay.y + overlay.height.saturating_sub(modal_h) / 2;
     let modal_rect = Rect::new(modal_x, modal_y, modal_w, modal_h);
 
-    frame.render_widget(Clear, modal_rect);
+    // Clear a one-cell safety margin, clipped to the non-composer overlay.
+    let clear_x = modal_rect.x.saturating_sub(1).max(overlay.x);
+    let clear_y = modal_rect.y.saturating_sub(1).max(overlay.y);
+    let clear_right = modal_rect.right().saturating_add(1).min(overlay.right());
+    let clear_bottom = modal_rect.bottom().saturating_add(1).min(overlay.bottom());
+    frame.render_widget(
+        Clear,
+        Rect::new(
+            clear_x,
+            clear_y,
+            clear_right.saturating_sub(clear_x),
+            clear_bottom.saturating_sub(clear_y),
+        ),
+    );
 
     let bg = if pal.no_color {
         Color::Reset

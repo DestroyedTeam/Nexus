@@ -30,6 +30,7 @@ import {
   type ThemePreset,
   type UiDensity,
   type UiFontFamily,
+  useAppearance,
 } from "../lib/useAppearance";
 import { nexusBridge } from "../lib/tauriBridge";
 import type {
@@ -44,6 +45,7 @@ import type {
   SecretSidecarSummary,
   ToolPermissionRule,
   TouchIdUnlockReceipt,
+  ToolIconSpec,
 } from "../lib/wireProtocol";
 import { EntityMonogramTile, resolveEntityMonogram } from "./EntityMonogramTile";
 
@@ -174,6 +176,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const [explainKey, setExplainKey] = useState("ui.theme_preset");
   const [explainedMeta, setExplainedMeta] = useState<ConfigFieldMeta | null>(null);
+  const appearance = useAppearance();
+  const [toolIcons, setToolIcons] = useState<[string, ToolIconSpec][]>([]);
+  const [toolName, setToolName] = useState("");
+  const [toolIcon, setToolIcon] = useState("");
+  const [toolIconKind, setToolIconKind] = useState<ToolIconSpec["kind"]>("emoji");
 
   useEffect(() => {
     setMagpieUrlDraft(magpieBaseUrl);
@@ -193,6 +200,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }
     });
   }, [open]);
+
+  useEffect(() => { if (open) void nexusBridge.listToolIcons().then(setToolIcons).catch(() => setToolIcons([])); }, [open]);
 
   if (!open) return null;
 
@@ -341,6 +350,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {/* TAB 1: Appearance & Fonts */}
             {activeTab === "appearance" && (
               <div className="nx-settings-stack">
+                  <section className="nx-settings-group nx-ui-personalization">
+                    <h3 className="nx-settings-h3">界面材质与交互</h3>
+                    <div className="nx-ui-personalization-grid">
+                      <label>界面材质<select value={appearance.uiMaterial} onChange={(event) => appearance.setUiMaterial(event.target.value as typeof appearance.uiMaterial)}><option value="liquid-glass">液态玻璃</option><option value="neural-console">神经控制台</option></select></label>
+                      <label>聚焦样式<select value={appearance.focusStyle} onChange={(event) => appearance.setFocusStyle(event.target.value as typeof appearance.focusStyle)}><option value="soft">柔和</option><option value="minimal">极简</option><option value="a11y">高对比无障碍</option></select></label>
+                      <label>输入框密度<select value={appearance.composerDensity} onChange={(event) => appearance.setComposerDensity(event.target.value as typeof appearance.composerDensity)}><option value="compact">紧凑 · 2 行</option><option value="comfortable">舒适 · 3 行</option><option value="spacious">宽松 · 4 行</option></select></label>
+                    </div>
+                    <label className="nx-ui-reduce-motion"><input type="checkbox" checked={appearance.reduceMotion} onChange={(event) => appearance.setReduceMotion(event.target.checked)} />减少界面动效</label>
+                  <h3 className="nx-settings-h3">工具图标管理</h3>
+                  <div className="nx-tool-icon-form"><input aria-label="工具名称" value={toolName} onChange={(event) => setToolName(event.target.value)} placeholder="工具名称" /><select aria-label="图标类型" value={toolIconKind} onChange={(event) => setToolIconKind(event.target.value as ToolIconSpec["kind"])}><option value="emoji">表情</option><option value="lucide">图标名</option><option value="asset_path">图片路径</option></select><input aria-label="图标或标签" value={toolIcon} onChange={(event) => setToolIcon(event.target.value)} placeholder="图标、表情或图片路径" /><button type="button" className="nx-primary-btn" disabled={!toolName.trim() || !toolIcon.trim()} onClick={() => void nexusBridge.upsertToolIcon(toolName.trim(), { kind: toolIconKind, value: toolIcon.trim() }).then(() => nexusBridge.listToolIcons()).then(setToolIcons)}>保存</button></div>
+                  <ul className="nx-tool-icon-list">{toolIcons.map(([name, icon]) => <li key={name}><span>{name}</span><span>{icon.value}</span><button type="button" onClick={() => { setToolName(name); setToolIcon(icon.value); setToolIconKind(icon.kind); }}>编辑</button></li>)}</ul>
+                  </section>
                 <div className="nx-settings-group">
                   <h3 className="nx-settings-h3">{dict.settings.appearancePresetHeading}</h3>
                   <p className="nx-settings-sub">{dict.settings.appearancePresetSub}</p>

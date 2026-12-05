@@ -239,6 +239,9 @@ export interface Dictionary {
     terminalRunStatus: string;
     terminalClear: string;
     terminalInputAria: string;
+    terminalTabsAria: string;
+    terminalNewTab: string;
+    terminalCloseTab: string;
     rwiHeaderTitle: string;
     rwiRefresh: string;
     rwiRefreshAria: string;
@@ -401,6 +404,9 @@ export interface Dictionary {
     beforeLabel: string;
     afterLabel: string;
     beforeFallback: string;
+    titleFileEdit: string;
+    titleShellCommand: string;
+    titleGeneric: string;
     deny: string;
     approveOnce: string;
     approveSession: string;
@@ -798,6 +804,9 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       terminalRunStatus: "状态",
       terminalClear: "清空",
       terminalInputAria: "共享终端输入区",
+      terminalTabsAria: "终端标签",
+      terminalNewTab: "新建终端",
+      terminalCloseTab: "关闭终端",
       rwiHeaderTitle: "RWI 原生桌面操控底座",
       rwiRefresh: "刷新",
       rwiRefreshAria: "刷新 RWI 运行状态",
@@ -975,6 +984,9 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       beforeLabel: "变更前（当前策略）",
       afterLabel: "变更后（拟执行动作）",
       beforeFallback: "变更前基线保持不变",
+      titleFileEdit: "批准文件修改",
+      titleShellCommand: "批准执行终端命令",
+      titleGeneric: "敏感操作审批",
       deny: "拒绝",
       approveOnce: "仅批准本次",
       approveSession: "本会话持续允许",
@@ -1377,6 +1389,9 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       terminalRunStatus: "Status",
       terminalClear: "Clear",
       terminalInputAria: "Shared terminal input",
+      terminalTabsAria: "Terminal tabs",
+      terminalNewTab: "New terminal",
+      terminalCloseTab: "Close terminal",
       rwiHeaderTitle: "RWI Native Computer Use",
       rwiRefresh: "Refresh",
       rwiRefreshAria: "Refresh RWI substrate status",
@@ -1554,6 +1569,9 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       beforeLabel: "Before (Current Policy)",
       afterLabel: "After (Proposed Action)",
       beforeFallback: "Current policy baseline remains unchanged",
+      titleFileEdit: "Approve file edit",
+      titleShellCommand: "Approve shell command",
+      titleGeneric: "Approve sensitive action",
       deny: "Deny",
       approveOnce: "Approve Once",
       approveSession: "Approve for Session",

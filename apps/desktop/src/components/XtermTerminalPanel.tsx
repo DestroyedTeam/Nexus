@@ -3,7 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
-import { Play, RotateCcw, TerminalSquare } from "lucide-react";
+import { Play, Plus, RotateCcw, TerminalSquare, X } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
 import { createXtermWkWebViewImeBridge } from "../lib/imeGuard";
@@ -19,6 +19,11 @@ export interface XtermTerminalPanelProps {
   terminalRef: React.Ref<XtermHandle>;
   resolvedTheme: "dark" | "light";
   onPtyStdin: (data: string) => void;
+  tabs: Array<{ ptyId: number; title: string; outputChunks: Uint8Array[] }>;
+  activePtyId: number | null;
+  onSelectPty: (ptyId: number) => void;
+  onCreatePty: () => void;
+  onClosePty: (ptyId: number) => void;
 }
 
 const DARK_XTERM_THEME = {
@@ -52,12 +57,35 @@ export const XtermTerminalPanel: React.FC<XtermTerminalPanelProps> = ({
   terminalRef,
   resolvedTheme,
   onPtyStdin,
+  tabs,
+  activePtyId,
+  onSelectPty,
+  onCreatePty,
+  onClosePty,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const xtermInstanceRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const onPtyStdinRef = useRef(onPtyStdin);
+  const replayedPtyIdRef = useRef<number | null>(null);
   onPtyStdinRef.current = onPtyStdin;
+
+  useEffect(() => {
+    if (activePtyId === null || replayedPtyIdRef.current === activePtyId) return;
+    const tab = tabs.find((item) => item.ptyId === activePtyId);
+    if (!tab || !xtermInstanceRef.current) return;
+    xtermInstanceRef.current.clear();
+    for (const chunk of tab.outputChunks) xtermInstanceRef.current.write(chunk);
+    replayedPtyIdRef.current = activePtyId;
+    requestAnimationFrame(() => {
+      try {
+        fitAddonRef.current?.fit();
+        xtermInstanceRef.current?.focus();
+      } catch {
+        // Ignore a terminal that has not completed layout yet.
+      }
+    });
+  }, [activePtyId, tabs]);
 
   useImperativeHandle(terminalRef, () => ({
     writeRawBytes: (bytes: Uint8Array) => {
@@ -107,6 +135,13 @@ export const XtermTerminalPanel: React.FC<XtermTerminalPanelProps> = ({
     fitAddonRef.current = fitAddon;
     term.loadAddon(fitAddon);
     term.open(container);
+    container.style.flex = "1 1 auto";
+    container.style.minHeight = "180px";
+    container.style.height = "100%";
+    if (term.textarea) {
+      term.textarea.style.minWidth = "1px";
+      term.textarea.style.minHeight = "1px";
+    }
 
     let detachImeListener = () => {};
     if (term.textarea) {
@@ -209,6 +244,28 @@ export const XtermTerminalPanel: React.FC<XtermTerminalPanelProps> = ({
             <span>{dict.inspector.terminalClear}</span>
           </button>
         </div>
+      </div>
+
+      <div className="nx-terminal-tabs" role="tablist" aria-label={dict.inspector.terminalTabsAria}>
+        {tabs.map((tab) => (
+          <div key={tab.ptyId} className={`nx-terminal-tab ${tab.ptyId === activePtyId ? "is-active" : ""}`}>
+            <button type="button" role="tab" aria-selected={tab.ptyId === activePtyId}
+              style={{ border: 0, background: "transparent", color: "inherit", padding: 0 }}
+              onClick={() => onSelectPty(tab.ptyId)} {...axProps(`nx-terminal-tab-${tab.ptyId}`, tab.title)}>
+              {tab.title}
+            </button>
+            {tabs.length > 1 && (
+              <button type="button" className="nx-terminal-tab-close" style={{ border: 0, background: "transparent", color: "inherit", padding: 2 }}
+                onClick={() => onClosePty(tab.ptyId)} {...axProps(`nx-terminal-tab-close-${tab.ptyId}`, dict.inspector.terminalCloseTab)}>
+                <X size={10} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        ))}
+        <button type="button" className="nx-terminal-btn-new-tab" style={{ display: "inline-flex", alignItems: "center", gap: 4, border: 0, background: "transparent", color: "inherit" }}
+          onClick={onCreatePty} {...axProps("nx-terminal-btn-new-tab", dict.inspector.terminalNewTab)}>
+          <Plus size={11} aria-hidden="true" /><span>{dict.inspector.terminalNewTab}</span>
+        </button>
       </div>
 
       <div ref={hostRef} className="nx-xterm-host" />

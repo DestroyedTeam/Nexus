@@ -1815,7 +1815,15 @@ impl TerminalSessionGuard {
         if let Some(sid) = state.active_session_id.clone()
             && let Some(view) = state.views.get(&sid)
         {
-            let target_end = view.messages.len().saturating_sub(KEEP_LIVE_TAIL);
+            let tail_end = view.messages.len().saturating_sub(KEEP_LIVE_TAIL);
+            // Keep the latest user turn renderable so Ctrl+O can re-render its tool
+            // traces instead of freezing their prior disclosure into terminal scrollback.
+            let current_turn_start = view
+                .messages
+                .iter()
+                .rposition(|entry| matches!(entry, state::TranscriptEntry::UserPrompt(_)))
+                .unwrap_or(view.messages.len());
+            let target_end = tail_end.min(current_turn_start);
             let mut cursor = view.flushed_scrollback_count;
             while cursor < target_end {
                 if !view.messages[cursor].is_finalized_for_scrollback() {

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Blocks,
   Play,
@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
+import { nexusBridge } from "../lib/tauriBridge";
 import type { Dictionary } from "../lib/i18n";
 import type {
   ExternalMcpServerConfig,
@@ -68,6 +69,8 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
 }) => {
   const [query, setQuery] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [publicPackages, setPublicPackages] = useState<string[]>([]);
+  const [installedPackages, setInstalledPackages] = useState<string[]>([]);
 
   // Inline External MCP Server Creation Form
   const [addingMcp, setAddingMcp] = useState(false);
@@ -78,6 +81,12 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   const [url, setUrl] = useState("");
   const [envText, setEnvText] = useState("");
   const [description, setDescription] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    const timer = window.setTimeout(() => void nexusBridge.searchPublicMarketplace(query.trim()).then((result) => { if (result.kind === "marketplace_search_results") setPublicPackages(result.package_ids); }).catch(() => setPublicPackages([])), 220);
+    return () => window.clearTimeout(timer);
+  }, [open, query]);
 
   const q = query.trim().toLowerCase();
   const filteredPlugins = useMemo(
@@ -229,11 +238,15 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
         </div>
 
         <div className="nx-sheet-scroll">
+          <section className="nx-settings-group">
+            <h3 className="nx-settings-h3">公开市场 · {publicPackages.length} 个结果</h3>
+            {publicPackages.map((id) => { const installed = installedPackages.includes(id); return <div className="nx-mcp-row" key={id}><span>{id}</span><div className="nx-mcp-badges"><span className={`nx-rwi-pill ${installed ? "is-ok" : "is-muted"}`}>{installed ? "已启用" : "未安装"}</span><button type="button" className={installed ? "nx-secondary-btn" : "nx-primary-btn"} disabled={busyId === id} onClick={() => { setBusyId(id); const action = installed ? nexusBridge.uninstallMarketplacePackage(id) : nexusBridge.installMarketplacePackage(id); void action.then(() => setInstalledPackages((current) => installed ? current.filter((item) => item !== id) : [...new Set([...current, id])])).finally(() => setBusyId(null)); }}>{installed ? "卸载" : "安装"}</button></div></div>; })}
+          </section>
           {/* 1. Live Executable SKILL.md Catalog */}
           <section className="nx-settings-group">
             <h3 className="nx-settings-h3">
               <Sparkles size={13} strokeWidth={1.75} aria-hidden="true" />{" "}
-              {dict.v3.skillsHeading}
+              {dict.v3.skillsHeading} · {filteredSkills.length} 项
             </h3>
             {filteredSkills.length === 0 ? (
               <p className="nx-rwi-muted">{dict.v3.skillsEmpty}</p>

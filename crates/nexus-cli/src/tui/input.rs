@@ -109,12 +109,12 @@ pub fn handle_key_event(state: &mut TuiState, key: KeyEvent) -> TuiAction {
                 // Keep the established reasoning disclosure shortcut behavior while also
                 // cycling the transcript's three-level output detail setting.
                 state.toggle_reasoning_collapsed();
-                let label = match state.output_disclosure {
-                    nexus_types::OutputDisclosureLevel::Compact => "Compact",
-                    nexus_types::OutputDisclosureLevel::Balanced => "Balanced",
-                    nexus_types::OutputDisclosureLevel::Verbose => "Verbose",
+                let label = state.locale.disclosure_label(state.output_disclosure);
+                let toast = match state.locale {
+                    super::i18n::TuiLocale::ZhCn => format!("输出披露：{label}"),
+                    super::i18n::TuiLocale::EnUs => format!("Output disclosure: {label}"),
                 };
-                state.set_toast(format!("Output disclosure: {label}"), ToastTone::Neutral);
+                state.set_toast(toast, ToastTone::Neutral);
                 return TuiAction::None;
             }
             KeyCode::Char('r') if state.active_approval.is_none() => {

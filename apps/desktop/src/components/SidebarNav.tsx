@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Blocks,
   Bot,
@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
+import { nexusBridge } from "../lib/tauriBridge";
 import type { Dictionary, Locale } from "../lib/i18n";
 import type { ThemePreference } from "../lib/useAppearance";
 import type {
@@ -94,6 +95,17 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   const [addingSectionForProject, setAddingSectionForProject] = useState<string | null>(null);
   const [newSectionName, setNewSectionName] = useState("");
   const [openMenuSessionId, setOpenMenuSessionId] = useState<string | null>(null);
+  const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 });
+  const [renameId, setRenameId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+
+  useEffect(() => {
+    if (!openMenuSessionId) return;
+    const outside = (event: PointerEvent) => { if (event.target instanceof Element && !event.target.closest(".nx-thread-context-menu,.nx-thread-action-btn")) setOpenMenuSessionId(null); };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") { setOpenMenuSessionId(null); setRenameId(null); } };
+    document.addEventListener("pointerdown", outside); document.addEventListener("keydown", escape);
+    return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
+  }, [openMenuSessionId]);
 
   const query = searchQuery.trim().toLowerCase();
 
@@ -270,6 +282,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               aria-expanded={menuOpen}
               onClick={(e) => {
                 e.stopPropagation();
+                const rect = e.currentTarget.getBoundingClientRect();
+                setMenuPosition({ top: Math.min(rect.bottom + 4, window.innerHeight - 240), left: Math.min(rect.right + 6, window.innerWidth - 250) });
                 setOpenMenuSessionId((curr) =>
                   curr === session.session_id ? null : session.session_id
                 );
@@ -285,7 +299,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         </div>
 
         {menuOpen && (
-          <div className="nx-thread-context-menu" role="menu">
+          <div className="nx-thread-context-menu" role="menu" style={{ top: menuPosition.top, left: menuPosition.left }}>
             <button
               type="button"
               role="menuitem"
@@ -302,6 +316,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               )}
               <span>{pinned ? dict.sidebar.unpinThread : dict.sidebar.pinThread}</span>
             </button>
+            <button type="button" role="menuitem" className="nx-context-menu-item" onClick={() => { setRenameId(session.session_id); setRenameDraft(session.title); }}><SquarePen size={12} aria-hidden="true" /><span>重命名</span></button>
+            {renameId === session.session_id && <form className="nx-context-rename-form" onSubmit={(event) => { event.preventDefault(); const title = renameDraft.trim(); if (title) void nexusBridge.renameSession(session.session_id, title).then(() => setOpenMenuSessionId(null)); }}><input aria-label="会话名称" value={renameDraft} onChange={(event) => setRenameDraft(event.target.value)} autoFocus /><button type="submit" aria-label="保存名称">保存</button></form>}
             {projectSections.map((sec) => (
               <button
                 key={sec.section_id}

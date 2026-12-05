@@ -16,6 +16,7 @@ use nexus_types::{
 };
 use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
 
 const MAX_FINISHED_SUBAGENT_RUNS: usize = 128;
 const DEFAULT_SEARCH_LIMIT: usize = 10;
@@ -201,11 +202,44 @@ impl NexusEcosystemHub {
                     rows: 24, cols: 100, yield_time_ms: 100, buffer_capacity: None, seatbelt: None, resource_guard: Some(nexus_types::ResourceGuardConfig { max_tree_rss_bytes: 4 * 1024 * 1024 * 1024, sample_interval_ms: 500, max_open_fds: 512, max_child_procs: 64, reap_detached_sessions: true }),
                 }) }).await;
                 match result {
-                    Ok(ShimRpcResponse::Spawned { outcome: PtySpawnOutcome::Running { .. } }) => {
-                        self.session_ptys.lock().insert((session_id.clone(), numeric_id), shim_id);
+                    Ok(ShimRpcResponse::Spawned { outcome: PtySpawnOutcome::Running { initial_output, omitted_bytes, .. } }) => {
+                        self.session_ptys.lock().insert((session_id.clone(), numeric_id), shim_id.clone());
+                        if let Ok(actor) = sessions.get_actor(session_id) {
+                            if !initial_output.is_empty() {
+                                let _ = actor.emit_pty_bytes(numeric_id as u32, initial_output.clone()).await;
+                            }
+                            let output_actor = actor.clone();
+                            let output_client = client.clone();
+                            let output_pty_id = shim_id;
+                            let mut sent = omitted_bytes.saturating_add(initial_output.len() as u64);
+                            tokio::spawn(async move {
+                                loop {
+                                    tokio::time::sleep(Duration::from_millis(40)).await;
+                                    let snapshot = match output_client.call(&ShimRpcRequest::Poll { pty_id: output_pty_id.clone() }).await {
+                                        Ok(ShimRpcResponse::Status { snapshot }) => snapshot,
+                                        _ => break,
+                                    };
+                                    if snapshot.total_bytes_pushed > sent {
+                                        let from = sent.saturating_sub(snapshot.omitted_bytes) as usize;
+                                        if from < snapshot.output.len() {
+                                            let _ = output_actor.emit_pty_bytes(numeric_id as u32, snapshot.output[from..].to_vec()).await;
+                                        }
+                                        sent = snapshot.total_bytes_pushed;
+                                    }
+                                    if snapshot.exited { break; }
+                                }
+                            });
+                        }
                         ServerResponse::SessionPtySpawned { session_id: session_id.clone(), pty_id: numeric_id }
                     }
-                    Ok(ShimRpcResponse::Spawned { outcome: PtySpawnOutcome::ExitedInline { .. } }) => err("ERR_PTY_EXITED", "interactive shell exited during startup"),
+                    Ok(ShimRpcResponse::Spawned { outcome: PtySpawnOutcome::ExitedInline { output, .. } }) => {
+                        if let Ok(actor) = sessions.get_actor(session_id)
+                            && !output.is_empty()
+                        {
+                            let _ = actor.emit_pty_bytes(numeric_id as u32, output).await;
+                        }
+                        err("ERR_PTY_EXITED", "interactive shell exited during startup")
+                    }
                     Ok(ShimRpcResponse::Error { message }) => err("ERR_PTY_SPAWN", message),
                     Ok(other) => err("ERR_PTY_SPAWN", format!("unexpected pty-shim response: {other:?}")),
                     Err(e) => err("ERR_PTY_SPAWN", e.to_string()),

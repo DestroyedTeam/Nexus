@@ -83,6 +83,70 @@ const MAX_SIDEBAR_W = 340;
 const MIN_INSPECTOR_W = 340;
 const MAX_INSPECTOR_W = 720;
 
+function stagedBatchToFileDiffs(batch: StagedDiffBatchSummary): StagedFileDiff[] {
+  return batch.files.map((file) => {
+    const hunks: StagedFileDiff["hunks"] = [];
+    let oldLine = 0;
+    let newLine = 0;
+    let current: StagedFileDiff["hunks"][number] | null = null;
+    file.unified_diff.split("\n").forEach((line, index) => {
+      const header = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      if (header) {
+        oldLine = Number(header[1]);
+        newLine = Number(header[2]);
+        current = { hunkId: `${index}-${file.path}`, header: line, riskNote: "", disposition: "pending", lines: [] };
+        hunks.push(current);
+        return;
+      }
+      if (!current || line.startsWith("diff ") || line.startsWith("index ") || line.startsWith("--- ") || line.startsWith("+++ ")) return;
+      const kind = line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "context";
+      current.lines.push({
+        rowId: `${index}-${kind}`,
+        kind,
+        oldLine: kind === "add" ? null : oldLine++,
+        newLine: kind === "del" ? null : newLine++,
+        hashlineTag: "",
+        content: kind === "context" ? line.replace(/^ /, "") : line.slice(1),
+      });
+    });
+    if (!hunks.length) {
+      hunks.push({
+        hunkId: `summary-${file.path}`,
+        header: `@@ ${file.path} @@`,
+        riskNote: "",
+        disposition: "pending",
+        lines: [{ rowId: `summary-${file.path}`, kind: "context", oldLine: null, newLine: null, hashlineTag: "", content: `${file.added_lines} 行新增，${file.removed_lines} 行删除` }],
+      });
+    }
+    return {
+      fileKey: `${batch.batch_id}:${file.path}`,
+      path: file.path,
+      preBlake3: file.before_sha256 ?? "",
+      postBlake3: file.after_sha256 ?? "",
+      additions: file.added_lines,
+      deletions: file.removed_lines,
+      lspStatus: "pending",
+      hunks,
+    };
+  });
+}
+
+interface SessionPtyTab {
+  ptyId: number;
+  title: string;
+  outputChunks: Uint8Array[];
+}
+
+function appendPtyOutput(chunks: Uint8Array[], next: Uint8Array): Uint8Array[] {
+  const joined = [...chunks, next.slice()];
+  let bytes = joined.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+  while (bytes > 1024 * 1024 && joined.length > 1) {
+    bytes -= joined.shift()?.byteLength ?? 0;
+  }
+  if (bytes > 1024 * 1024) joined[0] = joined[0].slice(bytes - 1024 * 1024);
+  return joined;
+}
+
 export const App: React.FC = () => {
   const {
     themePreference,
@@ -199,7 +263,13 @@ export const App: React.FC = () => {
   >({});
 
   const [stagedDiffs, setStagedDiffs] = useState<StagedFileDiff[]>([]);
-  const [ptyIdsBySession, setPtyIdsBySession] = useState<Record<string, number>>({});
+  const [ptyTabsBySession, setPtyTabsBySession] = useState<Record<string, SessionPtyTab[]>>({});
+  const [activePtyIdsBySession, setActivePtyIdsBySession] = useState<Record<string, number | null>>({});
+  const ptyTabsRef = useRef(ptyTabsBySession);
+  ptyTabsRef.current = ptyTabsBySession;
+  const activePtyIdRef = useRef<number | null>(null);
+  activePtyIdRef.current = activePtyIdsBySession[activeSessionId] ?? null;
+  const pendingPtyOutputRef = useRef<Record<number, Uint8Array[]>>({});
   const ptySpawnPromisesRef = useRef<Record<string, Promise<number>>>({});
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
   const [openApprovalId, setOpenApprovalId] = useState<string | null>(null);
@@ -536,6 +606,7 @@ export const App: React.FC = () => {
             req,
             ...prev.filter((a) => a.approval_id !== req.approval_id),
           ]);
+          setOpenApprovalId(req.approval_id);
           break;
         }
         case "approval_resolved": {
@@ -722,6 +793,11 @@ export const App: React.FC = () => {
             const filtered = list.filter((b) => b.batch_id !== batch.batch_id);
             return { ...prev, [ev.session_id]: [batch, ...filtered] };
           });
+          const converted = stagedBatchToFileDiffs(batch);
+          setStagedDiffs((prev) => [
+            ...converted,
+            ...prev.filter((file) => !converted.some((next) => next.fileKey === file.fileKey)),
+          ]);
           break;
         }
         case "artifact_published": {
@@ -879,7 +955,25 @@ export const App: React.FC = () => {
     (frame: DecodedWireFrame) => {
       setAppliedStreamSeq((prev) => prev + 1);
       if (frame.tag === FrameTag.PtyStream) {
-        terminalRef.current?.writeRawBytes(frame.payload);
+        const ptyId = frame.channelId === 0 ? activePtyIdRef.current : frame.channelId;
+        if (ptyId === null) {
+          pendingPtyOutputRef.current[0] = appendPtyOutput(pendingPtyOutputRef.current[0] ?? [], frame.payload);
+          return;
+        }
+        const owner = Object.entries(ptyTabsRef.current).find(([, tabs]) => tabs.some((tab) => tab.ptyId === ptyId))?.[0];
+        if (!owner) {
+          pendingPtyOutputRef.current[ptyId] = appendPtyOutput(pendingPtyOutputRef.current[ptyId] ?? [], frame.payload);
+          return;
+        }
+        setPtyTabsBySession((prev) => ({
+          ...prev,
+          [owner]: (prev[owner] ?? []).map((tab) => tab.ptyId === ptyId
+            ? { ...tab, outputChunks: appendPtyOutput(tab.outputChunks, frame.payload) }
+            : tab),
+        }));
+        if (owner === activeSessionRef.current.id && activePtyIdRef.current === ptyId) {
+          terminalRef.current?.writeRawBytes(frame.payload);
+        }
         return;
       }
       if (frame.tag === FrameTag.SemanticEvent) {
@@ -2004,7 +2098,7 @@ export const App: React.FC = () => {
     if (!file || hunkIndex < 0 || !activeSessionId) return;
     void nexusBridge.applyDiffHunkDecision({
       session_id: activeSessionId,
-      batch_id: fileKey,
+      batch_id: fileKey.slice(0, fileKey.indexOf(":")),
       file_path: file.path,
       hunk_index: hunkIndex,
       decision: disposition === "accepted" ? "accept" : "reject",
@@ -2019,20 +2113,77 @@ export const App: React.FC = () => {
     }).catch((error) => showToast(String(error)));
   };
 
+  const spawnTerminalPty = async (sessionId: string, title: string): Promise<number> => {
+    const response = await nexusBridge.spawnSessionPty(sessionId);
+    if (response.kind !== "session_pty_spawned") {
+      throw new Error(response.kind === "error" ? response.message : "PTY 创建失败");
+    }
+    const ptyId = response.pty_id;
+    const outputChunks = [
+      ...(pendingPtyOutputRef.current[ptyId] ?? []),
+      ...(pendingPtyOutputRef.current[0] ?? []),
+    ];
+    delete pendingPtyOutputRef.current[ptyId];
+    delete pendingPtyOutputRef.current[0];
+    const tabs = [...(ptyTabsRef.current[sessionId] ?? []), { ptyId, title, outputChunks }];
+    ptyTabsRef.current = { ...ptyTabsRef.current, [sessionId]: tabs };
+    setPtyTabsBySession((prev) => ({ ...prev, [sessionId]: tabs }));
+    activePtyIdRef.current = ptyId;
+    setActivePtyIdsBySession((prev) => ({ ...prev, [sessionId]: ptyId }));
+    return ptyId;
+  };
+
+  const ensureTerminalPty = async (sessionId: string): Promise<number | null> => {
+    const tabs = ptyTabsRef.current[sessionId] ?? [];
+    if (tabs.length) return activePtyIdsBySession[sessionId] ?? tabs[tabs.length - 1].ptyId;
+    if (!sessionId) return null;
+    if (!ptySpawnPromisesRef.current[sessionId]) {
+      ptySpawnPromisesRef.current[sessionId] = spawnTerminalPty(sessionId, "终端 1")
+        .finally(() => { delete ptySpawnPromisesRef.current[sessionId]; });
+    }
+    return ptySpawnPromisesRef.current[sessionId];
+  };
+
   const handleTerminalStdin = async (data: string) => {
     if (!activeSessionId) return;
-    let ptyId = ptyIdsBySession[activeSessionId] ?? null;
-    if (ptyId === null) {
-      if (!ptySpawnPromisesRef.current[activeSessionId]) {
-        ptySpawnPromisesRef.current[activeSessionId] = nexusBridge.spawnSessionPty(activeSessionId).then((response) => {
-          if (response.kind !== "session_pty_spawned") throw new Error("PTY spawn returned an unexpected response");
-          setPtyIdsBySession((current) => ({ ...current, [activeSessionId]: response.pty_id }));
-          return response.pty_id;
-        }).finally(() => { delete ptySpawnPromisesRef.current[activeSessionId]; });
+    try {
+      const ptyId = activePtyIdsBySession[activeSessionId] ?? await ensureTerminalPty(activeSessionId);
+      if (ptyId !== null && ptyId !== undefined) {
+        await nexusBridge.writeSessionPtyStdin(activeSessionId, ptyId, data);
       }
-      ptyId = await ptySpawnPromisesRef.current[activeSessionId];
+    } catch (error) {
+      showToast(`终端输入失败：${String(error)}`);
     }
-    await nexusBridge.writeSessionPtyStdin(activeSessionId, ptyId, data);
+  };
+
+  const handleCreateTerminalPty = () => {
+    if (!activeSessionId) return;
+    const title = `终端 ${(ptyTabsRef.current[activeSessionId]?.length ?? 0) + 1}`;
+    void spawnTerminalPty(activeSessionId, title).catch((error) => showToast(`终端创建失败：${String(error)}`));
+  };
+
+  const handleSelectTerminalPty = (ptyId: number) => {
+    if (!activeSessionId) return;
+    activePtyIdRef.current = ptyId;
+    setActivePtyIdsBySession((prev) => ({ ...prev, [activeSessionId]: ptyId }));
+  };
+
+  const handleCloseTerminalPty = (ptyId: number) => {
+    if (!activeSessionId) return;
+    const tabs = ptyTabsRef.current[activeSessionId] ?? [];
+    if (tabs.length <= 1) return;
+    const index = tabs.findIndex((tab) => tab.ptyId === ptyId);
+    const nextTabs = tabs.filter((tab) => tab.ptyId !== ptyId);
+    const nextActive = activePtyIdsBySession[activeSessionId] === ptyId
+      ? nextTabs[Math.min(index, nextTabs.length - 1)].ptyId
+      : activePtyIdsBySession[activeSessionId];
+    ptyTabsRef.current = { ...ptyTabsRef.current, [activeSessionId]: nextTabs };
+    setPtyTabsBySession((prev) => ({ ...prev, [activeSessionId]: nextTabs }));
+    if (nextActive !== undefined && nextActive !== null) {
+      activePtyIdRef.current = nextActive;
+      setActivePtyIdsBySession((prev) => ({ ...prev, [activeSessionId]: nextActive }));
+    }
+    void nexusBridge.closeSessionPty(activeSessionId, ptyId).catch((error) => showToast(`终端关闭失败：${String(error)}`));
   };
 
   const handleRollbackConfig = async (targetRev: number) => {
@@ -2105,6 +2256,8 @@ export const App: React.FC = () => {
   const activeMessages = sid ? (messagesBySession[sid] ?? []) : [];
   const activeToolTraces = sid ? (toolTracesBySession[sid] ?? []) : [];
   const activeStagedBatches = sid ? (stagedBatchesBySession[sid] ?? []) : [];
+  const activePtyTabs = sid ? (ptyTabsBySession[sid] ?? []) : [];
+  const activePtyId = sid ? (activePtyIdsBySession[sid] ?? activePtyTabs[0]?.ptyId ?? null) : null;
   const activeQuestions = sid ? (questionsBySession[sid] ?? []) : [];
   const activeArtifacts = sid ? (artifactsBySession[sid] ?? []) : [];
   const activeGraphTransitions = sid ? (graphTransitionsBySession[sid] ?? []) : [];
@@ -2118,6 +2271,12 @@ export const App: React.FC = () => {
   const _activeGoal = sid ? (goalBySession[sid] ?? null) : null;
   void _activeGoal;
   const branchLabel = activeSession?.branch ?? activeProject?.git_branch ?? "main";
+
+  useEffect(() => {
+    if (inspectorOpen && inspectorTab === "terminal" && sid) {
+      void ensureTerminalPty(sid).catch((error) => showToast(`终端启动失败：${String(error)}`));
+    }
+  }, [inspectorOpen, inspectorTab, sid]);
 
   return (
     <div className="nx-root">
@@ -2300,6 +2459,8 @@ export const App: React.FC = () => {
               providerHealth={providerHealth}
               totalCostUsd={totalCostUsd}
               terminalRef={terminalRef}
+              terminalTabs={activePtyTabs}
+              activePtyId={activePtyId}
               onSelectTab={(tab) => {
                 setInspectorTab(tab);
                 if (tab === "rwi") refreshRwiStatus();
@@ -2320,6 +2481,9 @@ export const App: React.FC = () => {
               onRollbackDiffBatch={handleRollbackDiffBatch}
               onHunkDecision={handleHunkDecision}
               onPtyStdin={(data) => void handleTerminalStdin(data)}
+              onSelectPty={handleSelectTerminalPty}
+              onCreatePty={handleCreateTerminalPty}
+              onClosePty={handleCloseTerminalPty}
               onRefreshRwi={refreshRwiStatus}
               onEmergencyStopRwi={handleEmergencyStopRwi}
               onRefreshHealth={refreshHealthStatus}

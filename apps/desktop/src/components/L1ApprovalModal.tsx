@@ -15,11 +15,11 @@ function deriveBeforeAfterLines(diffText: string, fallbackBefore: string, fallba
   const rawLines = diffText.split("\n");
   const beforeLines = rawLines
     .filter((ln) => ln.startsWith("-") && !ln.startsWith("---"))
-    .map((ln) => ln.slice(1).trim())
+    .map((ln) => ln.slice(1).replace(/`+/g, "").trim())
     .filter(Boolean);
   const afterLines = rawLines
     .filter((ln) => ln.startsWith("+") && !ln.startsWith("+++"))
-    .map((ln) => ln.slice(1).trim())
+    .map((ln) => ln.slice(1).replace(/`+/g, "").trim())
     .filter(Boolean);
 
   return {
@@ -43,6 +43,13 @@ export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
   }, [request]);
 
   const diffText = useMemo(() => request?.diff_preview ?? "", [request?.diff_preview]);
+  const localizedTitle = useMemo(() => {
+    const title = request?.title ?? "";
+    const normalized = title.toLowerCase();
+    if (normalized.includes("fs_write") || normalized.includes("file edit")) return dict.approval.titleFileEdit;
+    if (normalized.includes("shell") || normalized.includes("command")) return dict.approval.titleShellCommand;
+    return /^approve\b/i.test(title) ? dict.approval.titleGeneric : title;
+  }, [dict.approval, request?.title]);
   const comparison = useMemo(
     () =>
       deriveBeforeAfterLines(
@@ -56,13 +63,14 @@ export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
   if (!request) return null;
 
   return (
-    <div className="nx-modal-scrim">
+    <div className="nx-modal-scrim" style={{ display: "grid", placeItems: "center", padding: 24 }}>
       <dialog
         open
         role="dialog"
         aria-modal="true"
         className="nx-approval-dialog"
-        {...axProps("nx-approval-dialog-card", dict.approval.dialogAria(request.title))}
+        style={{ margin: 0, maxWidth: "min(680px, calc(100vw - 48px))", width: "100%" }}
+        {...axProps("nx-approval-dialog-card", dict.approval.dialogAria(localizedTitle))}
       >
         <header className="nx-dialog-header">
           <div className="nx-dialog-badge-row">
@@ -85,7 +93,7 @@ export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
           </button>
         </header>
 
-        <h2 className="nx-dialog-title">{request.title}</h2>
+        <h2 className="nx-dialog-title">{localizedTitle}</h2>
         <p className="nx-dialog-summary">{request.summary}</p>
 
         <div className="nx-before-after-grid">

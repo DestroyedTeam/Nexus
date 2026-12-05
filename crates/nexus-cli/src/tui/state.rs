@@ -1620,7 +1620,10 @@ impl TuiState {
                     } else {
                         self.provisional_idempotent_pending
                             .insert(target_aid.clone());
-                        let msg = format!("↻ Resolved on {resolved_by} (syncing…)");
+                        let msg = match self.locale {
+                            TuiLocale::ZhCn => format!("↻ 已处理 ({resolved_by}，同步中…)"),
+                            TuiLocale::EnUs => format!("↻ Resolved on {resolved_by} (syncing…)"),
+                        };
                         self.toast = Some(ToastBanner {
                             message: msg.clone(),
                             is_positive: false,

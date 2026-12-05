@@ -32,6 +32,9 @@ pub struct RunCommandOptions<'a> {
     pub json_mode: bool,
     pub wait_approval: bool,
     pub idle_timeout_ms: u64,
+    /// Optional session-scoped reasoning effort, applied via `SetSessionModelOptions`
+    /// after the session is created/attached and before the prompt is submitted.
+    pub reasoning_effort: Option<&'a str>,
 }
 
 pub fn derive_project_id(project: Option<&Path>) -> (ProjectId, String) {
@@ -174,6 +177,7 @@ pub async fn execute_run(
             json_mode,
             wait_approval,
             idle_timeout_ms,
+            reasoning_effort: None,
         },
     )
     .await
@@ -271,6 +275,25 @@ pub async fn execute_run_with_options(
                 .await?;
             (summary.session_id, summary.state_rev, 0)
         };
+
+    if let Some(effort) = opts.reasoning_effort {
+        match client
+            .request(ClientRequest::SetSessionModelOptions {
+                session_id: session_id.clone(),
+                options: nexus_types::ModelRuntimeOptions {
+                    reasoning_effort: Some(effort.to_string()),
+                    ..Default::default()
+                },
+            })
+            .await?
+        {
+            ServerResponse::SessionModelOptionsSet { .. } => {}
+            ServerResponse::Error { code, message } => {
+                return Err(TransportError::ServerError { code, message });
+            }
+            other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+        }
+    }
 
     emit_event(
         &mut out_seq,

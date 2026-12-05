@@ -4,7 +4,7 @@
 //! role label, tool/diff/graph/subagent card, interactive `AskUserQuestion` card, footer strip,
 //! V3 runtime control cards, and local command toast switches atomically when `state.locale` changes.
 
-use nexus_types::{ModelRole, PermissionMode};
+use nexus_types::{ModelRole, OutputDisclosureLevel, PermissionMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TuiLocale {
@@ -161,19 +161,21 @@ impl TuiLocale {
         }
     }
 
-    pub const fn welcome_tips(self) -> [&'static str; 4] {
+    pub const fn welcome_tips(self) -> [&'static str; 5] {
         match self {
             Self::ZhCn => [
-                "• 引用与命令：输入 @ 模糊搜索工作区文件，输入 / 打开命令补全菜单",
+                "• 引用与命令：输入 @ 模糊搜索工作区文件，输入 / 打开命令补全菜单，/status 查看状态",
                 "• 运行态控制：Esc 中断运行回合 · Enter 排队 · Alt+Enter 实时纠偏 · Ctrl+X 急停 RWI",
                 "• 会话与终端：Ctrl+K / Ctrl+S 切换会话 · Ctrl+P 交互终端 · Ctrl+D 变更视图",
                 "• 智能与工作流：/btw 旁路问答 · /context 7桶预算 · /plan · /goal · /skill · /undo",
+                "• 快捷操作：Ctrl+O 切换输出披露 · Ctrl+D 变更分栏",
             ],
             Self::EnUs => [
                 "• Context & commands: Type @ for fuzzy file picker, / for slash commands",
                 "• Mid-turn control: Esc interrupt · Enter queue · Alt+Enter steer · Ctrl+X RWI stop",
                 "• Sessions & shell: Ctrl+K / Ctrl+S sessions · Ctrl+P live PTY · Ctrl+D Diff",
                 "• V3 workflows: /btw side-ask · /context 7-bucket bar · /plan · /goal · /skill · /undo",
+                "• Quick actions: Ctrl+O disclosure · Ctrl+D Diff split",
             ],
         }
     }
@@ -385,23 +387,33 @@ impl TuiLocale {
         }
     }
 
-    pub fn footer_shortcut_hints(self, session_count: usize) -> String {
+    pub fn footer_shortcut_hints(
+        self,
+        session_count: usize,
+        disclosure: OutputDisclosureLevel,
+    ) -> String {
+        let disclosure = self.disclosure_label(disclosure);
         match self {
             Self::ZhCn => format!(
-                "Shift+Tab 切模式 · @文件 · /命令 · Ctrl+O 展开 · ^S 会话({session_count})"
+                "Shift+Tab 切模式 · @文件 · /命令 · Ctrl+O 披露：{disclosure} · ^S 会话({session_count})"
             ),
             Self::EnUs => format!(
-                "Shift+Tab Mode · @file · /cmd · Ctrl+O expand · ^S Sessions({session_count})"
+                "Shift+Tab Mode · @file · /cmd · Ctrl+O: {disclosure} · ^S Sessions({session_count})"
             ),
         }
     }
 
-    pub fn status_bar_hints(self, session_count: usize) -> [String; 6] {
+    pub fn status_bar_hints(
+        self,
+        session_count: usize,
+        disclosure: OutputDisclosureLevel,
+    ) -> [String; 6] {
+        let disclosure = self.disclosure_label(disclosure);
         match self {
             Self::ZhCn => [
                 "Shift+Tab 切模式".to_string(),
                 "@文件 · /命令".to_string(),
-                "Ctrl+O 展开".to_string(),
+                format!("Ctrl+O 披露：{disclosure}"),
                 format!("^S 会话({session_count})"),
                 "^P 终端".to_string(),
                 "^L 中/EN".to_string(),
@@ -409,11 +421,22 @@ impl TuiLocale {
             Self::EnUs => [
                 "Shift+Tab Mode".to_string(),
                 "@file · /cmd".to_string(),
-                "Ctrl+O expand".to_string(),
+                format!("Ctrl+O: {disclosure}"),
                 format!("^S Sessions({session_count})"),
                 "^P Term".to_string(),
                 "^L 中/EN".to_string(),
             ],
+        }
+    }
+
+    pub const fn disclosure_label(self, disclosure: OutputDisclosureLevel) -> &'static str {
+        match (self, disclosure) {
+            (Self::ZhCn, OutputDisclosureLevel::Compact) => "精简",
+            (Self::ZhCn, OutputDisclosureLevel::Balanced) => "标准",
+            (Self::ZhCn, OutputDisclosureLevel::Verbose) => "全量",
+            (Self::EnUs, OutputDisclosureLevel::Compact) => "Compact",
+            (Self::EnUs, OutputDisclosureLevel::Balanced) => "Balanced",
+            (Self::EnUs, OutputDisclosureLevel::Verbose) => "Verbose",
         }
     }
 
@@ -426,8 +449,8 @@ impl TuiLocale {
 
     pub const fn status_bar_approval_hints(self) -> &'static str {
         match self {
-            Self::ZhCn => "[a/y]批准  [s]本会话批准  [d/n/Esc]拒绝  [j/k]滚审",
-            Self::EnUs => "[a/y]Approve  [s]Session  [d/n/Esc]Deny  [j/k]Scroll",
+            Self::ZhCn => "[a/y] 批准 · [s] 本会话批准 · [d/n/Esc] 拒绝 · [j/k] 滚动",
+            Self::EnUs => "[a/y] Approve · [s] Approve this session · [d/n/Esc] Deny · [j/k] Scroll",
         }
     }
 

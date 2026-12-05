@@ -77,6 +77,9 @@ pub enum Commands {
         /// Idle stream settle timeout in milliseconds for headless streaming.
         #[arg(long, env = "NEXUS_RUN_IDLE_TIMEOUT_MS", default_value_t = 15_000)]
         idle_timeout_ms: u64,
+        /// Session-scoped reasoning effort applied before the prompt is submitted (`SetSessionModelOptions`).
+        #[arg(long = "reasoning-effort", env = "NEXUS_RUN_REASONING_EFFORT", value_parser = ["none", "minimal", "low", "medium", "high", "xhigh"])]
+        reasoning_effort: Option<String>,
     },
 
     /// Manage long-lived Nexus sessions (`list | create | attach | fork | delegate | search | rename | export`).

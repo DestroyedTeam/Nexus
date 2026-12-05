@@ -56,6 +56,8 @@ export interface InspectorDrawerProps {
   providerHealth: ProviderHealthEntry[];
   totalCostUsd: number;
   terminalRef: React.Ref<XtermHandle>;
+  terminalTabs: Array<{ ptyId: number; title: string; outputChunks: Uint8Array[] }>;
+  activePtyId: number | null;
   onSelectTab: (tab: InspectorTab) => void;
   onClose: () => void;
   onSelectArtifact: (artifactId: string) => void;
@@ -74,6 +76,9 @@ export interface InspectorDrawerProps {
     disposition: "accepted" | "rejected"
   ) => void;
   onPtyStdin: (data: string) => void;
+  onSelectPty: (ptyId: number) => void;
+  onCreatePty: () => void;
+  onClosePty: (ptyId: number) => void;
   onRefreshRwi: () => void;
   onEmergencyStopRwi: () => void;
   onRefreshHealth: () => void;
@@ -110,6 +115,8 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   providerHealth,
   totalCostUsd,
   terminalRef,
+  terminalTabs,
+  activePtyId,
   onSelectTab,
   onClose,
   onSelectArtifact,
@@ -119,6 +126,9 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   onRollbackDiffBatch,
   onHunkDecision,
   onPtyStdin,
+  onSelectPty,
+  onCreatePty,
+  onClosePty,
   onRefreshRwi,
   onEmergencyStopRwi,
   onRefreshHealth,
@@ -184,6 +194,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
       icon: <Activity size={12} strokeWidth={1.75} aria-hidden="true" />,
     },
   ];
+  const activeTabLabel = tabs.find((tab) => tab.id === activeTab)?.label ?? dict.inspector.tabArtifacts;
 
   return (
     <aside
@@ -192,6 +203,9 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
       {...axProps("nx-inspector-region-drawer", dict.inspector.regionAria)}
     >
       <header className="nx-inspector-header">
+        <h2 className="nx-inspector-title" style={{ margin: 0, flex: 1, minWidth: 0, fontSize: 12, fontWeight: 600 }}>
+          {activeTabLabel}
+        </h2>
         <div
           role="tablist"
           className="nx-inspector-tabs"
@@ -210,7 +224,6 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                 {...axProps(`nx-inspector-tab-${tab.id}`, tab.label)}
               >
                 {tab.icon}
-                <span>{tab.shortLabel}</span>
               </button>
             );
           })}
@@ -343,6 +356,13 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                     </pre>
                   </div>
                 )}
+                {diffs.length > 0 && (
+                  <VirtualizedDiffPanel
+                    dict={dict}
+                    files={diffs.filter((file) => file.fileKey.startsWith(`${activeBatch.batch_id}:`))}
+                    onHunkDecision={onHunkDecision}
+                  />
+                )}
               </>
             ) : (
               <VirtualizedDiffPanel
@@ -360,6 +380,11 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
             terminalRef={terminalRef}
             resolvedTheme={resolvedTheme}
             onPtyStdin={onPtyStdin}
+            tabs={terminalTabs}
+            activePtyId={activePtyId}
+            onSelectPty={onSelectPty}
+            onCreatePty={onCreatePty}
+            onClosePty={onClosePty}
           />
         )}
 

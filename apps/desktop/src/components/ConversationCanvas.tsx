@@ -37,6 +37,7 @@ import {
 import { axProps } from "../lib/axContract";
 import { MODEL_OPTIONS, type Dictionary, type StarterPromptItem } from "../lib/i18n";
 import { useWkWebViewImeGuard } from "../lib/imeGuard";
+import { useAppearance } from "../lib/useAppearance";
 import { nexusBridge } from "../lib/tauriBridge";
 import type {
   ComputerUseSubstrateStatus,
@@ -132,6 +133,12 @@ const PERMISSION_MODES: ReadonlyArray<PermissionMode> = [
   "auto_edit",
   "full_access",
 ];
+const htmlCardsBySession = new Map<string, { id: string; title: string; html: string; height: number }[]>();
+function bridgeHtmlTheme(html: string, theme: "dark" | "light"): string {
+  const dark = theme === "dark";
+  const style = `<style>:root{color-scheme:${theme};--nx-fg-primary:${dark ? "#eceef2" : "#14171f"};--nx-canvas-bg:${dark ? "#111317" : "#ffffff"};--nx-accent:${dark ? "#5c9bff" : "#0066cc"};--nx-border:${dark ? "rgba(255,255,255,.12)" : "rgba(0,0,0,.12)"}}html,body{min-height:100%;margin:0;background:var(--nx-canvas-bg);color:var(--nx-fg-primary);font-family:-apple-system,BlinkMacSystemFont,sans-serif}body{overflow:auto}</style>`;
+  return /<head(?:\s[^>]*)?>/i.test(html) ? html.replace(/<head(?:\s[^>]*)?>/i, (tag) => `${tag}${style}`) : `<!doctype html><html><head>${style}</head><body>${html}</body></html>`;
+}
 
 const TOOL_ICON_COMPONENTS: Record<string, React.ComponentType<{ size?: number; strokeWidth?: number; "aria-hidden"?: boolean }>> = {
   Wrench, Terminal, FileCode2, Compass, Zap, "Search": Compass, Edit3, GitBranch, ClipboardList,
@@ -416,6 +423,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [pinnedMessageIds, setPinnedMessageIds] = useState<Record<string, boolean>>({});
   const [permMenuOpen, setPermMenuOpen] = useState(false);
+  const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [modelCapabilities, setModelCapabilities] = useState<import("../lib/wireProtocol").ModelOptionSchema[]>([]);
   const [modelOptions, setModelOptions] = useState({ reasoning_effort: "medium", service_tier: "default", verbosity: "medium" });
   const [disclosure, setDisclosure] = useState<"compact" | "balanced" | "verbose">("balanced");
@@ -424,7 +432,10 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const [scheduledTasks, setScheduledTasks] = useState<import("../lib/wireProtocol").ScheduledTaskRecord[]>([]);
   const [promptXRayOpen, setPromptXRayOpen] = useState(false);
   const [promptXRay, setPromptXRay] = useState<import("../lib/wireProtocol").PromptXRayReport | null>(null);
-  const [renderedHtmlCards, setRenderedHtmlCards] = useState<{ title: string; html: string }[]>([]);
+  const [renderedHtmlCards, setRenderedHtmlCards] = useState<{ id: string; title: string; html: string; height: number }[]>([]);
+  const [htmlDraftOpen, setHtmlDraftOpen] = useState(false);
+  const [htmlTitleDraft, setHtmlTitleDraft] = useState("HTML 预览");
+  const [htmlSourceDraft, setHtmlSourceDraft] = useState("<main><h1>你好，Nexus</h1><p>HTML 预览内容</p></main>");
   const [toolIcons, setToolIcons] = useState<Record<string, import("../lib/wireProtocol").ToolIconSpec>>({});
 
   // V3 Mid-Turn Queue, Plan Feedback, Todo Strip & Multimodal Attachments
@@ -443,7 +454,9 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
 
   const ime = useWkWebViewImeGuard();
+  const appearance = useAppearance();
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const modelPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const isRunning = sessionStatus === "running";
 
@@ -457,7 +470,6 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const verbosityOptions = activeModelCapabilities?.verbosities ?? [];
 
   useEffect(() => {
-    setRenderedHtmlCards([]);
     setPromptXRay(null);
     setPromptXRayOpen(false);
     void nexusBridge.listModelCapabilities().then(setModelCapabilities).catch(() => setModelCapabilities([]));
@@ -465,16 +477,32 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     const unsubscribe = nexusBridge.listenSemanticEvents((event) => {
       if (event.session_id !== sessionId) return;
       if (event.payload.event === "html_card_rendered") {
-        const card = { title: event.payload.title, html: event.payload.html };
-        setRenderedHtmlCards((cards) => [...cards, card]);
+        const card = { id: `${event.payload.title}:${event.payload.html}`, title: event.payload.title, html: event.payload.html, height: 320 };
+        setRenderedHtmlCards((cards) => {
+          const next = [...(htmlCardsBySession.get(sessionId) ?? cards)];
+          if (!next.some((item) => item.id === card.id)) next.push(card);
+          htmlCardsBySession.set(sessionId, next);
+          return next;
+        });
       }
     });
     return () => { void unsubscribe.then((unlisten) => unlisten()); };
   }, [sessionId]);
 
+  useEffect(() => setRenderedHtmlCards(htmlCardsBySession.get(sessionId) ?? []), [sessionId]);
+
+  useEffect(() => {
+    if (!modelPopoverOpen) return;
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setModelPopoverOpen(false); };
+    const outside = (event: PointerEvent) => { if (event.target instanceof Node && !modelPopoverRef.current?.contains(event.target)) setModelPopoverOpen(false); };
+    window.addEventListener("keydown", close);
+    document.addEventListener("pointerdown", outside);
+    return () => { window.removeEventListener("keydown", close); document.removeEventListener("pointerdown", outside); };
+  }, [modelPopoverOpen]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.ctrlKey && event.key.toLowerCase() === "o" && !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)) {
+      if (event.ctrlKey && event.key.toLowerCase() === "o" && !(event.target instanceof HTMLInputElement) && !event.isComposing) {
         event.preventDefault();
         const levels: Array<typeof disclosure> = ["compact", "balanced", "verbose"];
         const next = levels[(levels.indexOf(disclosure) + 1) % levels.length];
@@ -954,7 +982,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
 
         <textarea
           ref={composerInputRef}
-          rows={1}
+          rows={appearance.composerDensity === "compact" ? 2 : appearance.composerDensity === "spacious" ? 4 : 3}
           value={draft}
           placeholder={dict.canvas.composerPlaceholder}
           className="nx-composer-textarea"
@@ -965,6 +993,28 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
           onKeyDown={handleComposerKeyDown}
           {...axProps("nx-composer-input-prompt", dict.canvas.composerAria)}
         />
+
+        {htmlDraftOpen && <form className="nx-html-card-draft" onSubmit={(event) => {
+          event.preventDefault();
+          const spec = { title: htmlTitleDraft.trim() || "HTML 预览", html: htmlSourceDraft, height_px: 360, sandbox_policy: "scripts" };
+          void nexusBridge.previewHtmlCard(spec).then((preview) => {
+            if (preview.kind !== "html_card_previewed" || !preview.accepted) return;
+            return nexusBridge.renderHtmlCard(sessionId, spec).then(() => {
+              const card = { id: `${spec.title}:${spec.html}`, title: spec.title, html: spec.html, height: spec.height_px };
+              setRenderedHtmlCards((cards) => {
+                const next = [...(htmlCardsBySession.get(sessionId) ?? cards)];
+                if (!next.some((item) => item.id === card.id)) next.push(card);
+                htmlCardsBySession.set(sessionId, next);
+                return next;
+              });
+              setHtmlDraftOpen(false);
+            });
+          });
+        }}>
+          <input aria-label="HTML 卡片标题" value={htmlTitleDraft} onChange={(event) => setHtmlTitleDraft(event.target.value)} />
+          <textarea aria-label="HTML 卡片内容" value={htmlSourceDraft} onChange={(event) => setHtmlSourceDraft(event.target.value)} />
+          <button type="submit">预览并生成</button>
+        </form>}
 
         <div className="nx-composer-toolbar">
           <div className="nx-composer-controls-left">
@@ -1008,55 +1058,25 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
               <Slash size={13} strokeWidth={1.8} aria-hidden="true" />
             </button>
 
-            <div className="nx-model-select-wrap">
-              <select
-                value={selectedModel}
-                onChange={(e) => onSelectModel(e.target.value)}
-                className="nx-model-select"
-                {...axProps("nx-composer-select-model", dict.canvas.modelSelectAria)}
-              >
-                {MODEL_OPTIONS.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown
-                size={12}
-                strokeWidth={1.75}
-                className="nx-model-select-caret"
-                aria-hidden="true"
-                focusable="false"
-              />
+            <div className="nx-model-popover-anchor" ref={modelPopoverRef}>
+              <button type="button" className="nx-model-trigger" aria-expanded={modelPopoverOpen} onClick={() => setModelPopoverOpen((open) => !open)}><span>●</span><span>{MODEL_OPTIONS.find((item) => item.id === selectedModel)?.label ?? selectedModel} · {modelOptions.reasoning_effort}</span><ChevronDown size={11} aria-hidden="true" /></button>
+              <div className={`nx-composer-popover nx-composer-model-popover ${modelPopoverOpen ? "is-open" : ""}`} role="group" aria-label="模型参数">
+                <label className="nx-model-option-control"><span>模型</span><select value={selectedModel} onChange={(e) => onSelectModel(e.target.value)} className="nx-model-select" {...axProps("nx-composer-select-model", dict.canvas.modelSelectAria)}>{MODEL_OPTIONS.map((opt) => <option key={opt.id} value={opt.id}>{opt.label}</option>)}</select></label>
+                <label className="nx-model-option-control"><span>{dict.canvas.reasoningEffort}</span><select aria-label={dict.canvas.reasoningEffort} value={modelOptions.reasoning_effort} onChange={(event) => setModelOptions((current) => ({ ...current, reasoning_effort: event.target.value }))}>{reasoningOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select></label>
+                <label className="nx-model-option-control"><span>{dict.canvas.serviceTier}</span><select aria-label={dict.canvas.serviceTier} value={serviceTierOptions.includes(modelOptions.service_tier) ? modelOptions.service_tier : "default"} onChange={(event) => setModelOptions((current) => ({ ...current, service_tier: event.target.value }))}>{[...new Set(["default", "priority", ...serviceTierOptions])].map((option) => <option key={option} value={option}>{option === "default" ? "标准" : option === "priority" ? "极速" : option}</option>)}</select></label>
+                {verbosityOptions.length > 0 && <label className="nx-model-option-control"><span>{dict.canvas.verbosity}</span><select aria-label={dict.canvas.verbosity} value={verbosityOptions.includes(modelOptions.verbosity) ? modelOptions.verbosity : verbosityOptions[0]} onChange={(event) => setModelOptions((current) => ({ ...current, verbosity: event.target.value }))}>{verbosityOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select></label>}
+              </div>
             </div>
 
-            <label className="nx-model-option-control">
-              <span>{dict.canvas.reasoningEffort}</span>
-              <select aria-label={dict.canvas.reasoningEffort} value={modelOptions.reasoning_effort} onChange={(event) => setModelOptions((current) => ({ ...current, reasoning_effort: event.target.value }))}>
-                {reasoningOptions.map((option) => <option key={option} value={option}>{option}</option>)}
-              </select>
-            </label>
-            <label className="nx-model-option-control">
-              <span>{dict.canvas.serviceTier}</span>
-              <select aria-label={dict.canvas.serviceTier} value={serviceTierOptions.includes(modelOptions.service_tier) ? modelOptions.service_tier : serviceTierOptions[0]} onChange={(event) => setModelOptions((current) => ({ ...current, service_tier: event.target.value }))}>
-                {serviceTierOptions.map((option) => <option key={option} value={option}>{option}</option>)}
-              </select>
-            </label>
-            {verbosityOptions.length > 0 && <label className="nx-model-option-control">
-              <span>{dict.canvas.verbosity}</span>
-              <select aria-label={dict.canvas.verbosity} value={verbosityOptions.includes(modelOptions.verbosity) ? modelOptions.verbosity : verbosityOptions[0]} onChange={(event) => setModelOptions((current) => ({ ...current, verbosity: event.target.value }))}>
-                {verbosityOptions.map((option) => <option key={option} value={option}>{option}</option>)}
-              </select>
-            </label>}
-
             <div className="nx-disclosure-wrap">
-              <button type="button" aria-label={dict.canvas.outputDisclosure} aria-expanded={disclosureOpen} onClick={() => setDisclosureOpen((open) => !open)}>{dict.canvas.outputDisclosure}</button>
+              <button type="button" aria-label={dict.canvas.outputDisclosure} aria-expanded={disclosureOpen} onClick={() => setDisclosureOpen((open) => !open)}>{dict.canvas.outputDisclosure} · {dict.canvas.disclosureLevels[disclosure]} ▾</button>
               {disclosureOpen && <div role="group" aria-label={dict.canvas.outputDisclosure}>
                 {(["compact", "balanced", "verbose"] as const).map((level) => <button key={level} type="button" aria-pressed={disclosure === level} onClick={() => { setDisclosure(level); setDisclosureOpen(false); void nexusBridge.setOutputDisclosure(level); }}>{dict.canvas.disclosureLevels[level]}</button>)}
               </div>}
             </div>
             <button type="button" onClick={() => setScheduledTasksOpen(true)} aria-label={dict.canvas.scheduledTasks}>{dict.canvas.scheduledTasks}</button>
             <button type="button" onClick={() => { void nexusBridge.getPromptXRay(sessionId).then((response) => { if (response.kind === "prompt_x_ray") setPromptXRay(response.report); setPromptXRayOpen(true); }); }} aria-label={dict.canvas.promptXRay}>{dict.canvas.promptXRay}</button>
+            <button type="button" onClick={() => setHtmlDraftOpen((open) => !open)} aria-label="新建 HTML 卡片">HTML 卡片</button>
 
             {/* 4-Mode Permission Pill */}
             <div className="nx-perm-menu-wrap">
@@ -1517,7 +1537,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                             </details>;
                           }
                           const tr = group.trace;
-                          const open = Boolean(expandedToolIds[tr.call_id]);
+                          const open = disclosure === "verbose" || Boolean(expandedToolIds[tr.call_id]);
                           return (
                             <div key={tr.call_id} className="nx-tool-step">
                               <button
@@ -1543,9 +1563,11 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                                 <code className="nx-tool-name">{tr.tool_name}</code>
                                 <span className="nx-tool-summary">{tr.summary}</span>
                                 <span className="nx-tool-meta">
+                                  {disclosure === "verbose" && <code>{tr.call_id}</code>}
                                   {tr.duration_ms !== null ? `${tr.duration_ms}ms` : dict.canvas.toolStatusLabels[tr.status]}
                                 </span>
                               </button>
+                              {disclosure === "balanced" && (tr.arguments_preview || tr.output_preview) && <pre className="nx-tool-balanced-preview">{(tr.arguments_preview || tr.output_preview || "").split("\n").slice(0, 4).join("\n")}</pre>}
                               {open && (tr.arguments_preview || tr.output_preview) && (
                                 <div className="nx-tool-step-body">
                                   {tr.arguments_preview && (
@@ -1633,9 +1655,9 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                   />
                 ))}
 
-                {renderedHtmlCards.map((card, index) => <section key={`${card.title}-${index}`} className="nx-html-card">
+                {renderedHtmlCards.map((card) => <section key={card.id} className="nx-html-card">
                   <h3>{card.title}</h3>
-                  <iframe title={card.title} sandbox="" srcDoc={card.html} referrerPolicy="no-referrer" />
+                  <iframe title={card.title} sandbox="allow-scripts" srcDoc={bridgeHtmlTheme(card.html, appearance.resolvedTheme)} referrerPolicy="no-referrer" style={{ height: `${card.height}px` }} />
                 </section>)}
 
                 {scheduledTasksOpen && <section className="nx-scheduled-tasks-drawer" role="dialog" aria-label={dict.canvas.scheduledTasks}>
