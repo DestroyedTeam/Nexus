@@ -8,18 +8,20 @@ use nexus_types::{
     ArtifactRecord, BackgroundTaskSummary, CommandId, ComputerUseRouteDecision,
     ComputerUseSubstrateStatus, ConfigFieldMeta, ConfigPatchOp, ConfigRevisionSummary,
     ConfigRiskLevel, ContextWindowBreakdown, DiffBatchId, ExternalMcpServerConfig,
-    GitWorkspaceStatus, GoalSpec, GraphNodeStatus, HtmlCardSpec, MarketplaceSearchQuery,
-    McpPromptDescriptor, McpResourceDescriptor, McpServerStatusSummary, ModelOptionSchema,
-    ModelRole, ModelRuntimeOptions, ObserverInterventionEvent, OutputDisclosureLevel,
-    PROTOCOL_VERSION, PermissionMode, PermissionRuleId, PlanDraftRecord, PlanId, PlanStatus,
-    PluginStatusSummary, ProjectId, ProjectInitKind, ProjectRecord, PromptAttachment,
-    PromptXRayReport, ProviderHealthEntry, QuestionId, QueuedPromptId, QueuedPromptRecord,
-    RagHitSummary, RagIndexStats, RewindScope, ScheduledTaskRecord, SecretSidecarSummary,
-    SectionId, SectionRecord, SessionAnnotation, SessionBudget, SessionCostSummary, SessionId,
-    SessionOrganizationMeta, SessionSearchHit, SessionStatus, SessionSummary, SkillSummary,
-    StagedDiffBatchSummary, SubAgentGovernanceConfig, SubAgentRequest, SubAgentRunId,
-    SubAgentRunSummary, SubAgentTreeNode, SupplyChainAuditReport, TodoStepItem, ToolCallTrace,
-    ToolIconRuntimeMeta, ToolIconSource, ToolIconSpec, ToolPermissionRule, TurnUsageSummary,
+    GitHubIssueSummary, GitWorkspaceStatus, GoalSpec, GraphNodeStatus, HtmlCardSpec,
+    IssueWorktreeSessionInfo, MarketplaceSearchQuery, McpPromptDescriptor, McpResourceDescriptor,
+    McpServerStatusSummary, ModelOptionSchema, ModelRole, ModelRuntimeOptions,
+    ObserverInterventionEvent, OutputDisclosureLevel, PROTOCOL_VERSION, PermissionMode,
+    PermissionRuleId, PlanDraftRecord, PlanId, PlanStatus, PluginStatusSummary,
+    PrCheckoutWorktreeInfo, ProjectId, ProjectInitKind, ProjectRecord, ProjectWorkspaceConfig,
+    PromptAttachment, PromptXRayReport, ProviderHealthEntry, PullRequestDetail, PullRequestSummary,
+    QuestionId, QueuedPromptId, QueuedPromptRecord, RagHitSummary, RagIndexStats, RewindScope,
+    ScheduledTaskEnriched, ScheduledTaskRecord, SecretSidecarSummary, SectionId, SectionRecord,
+    SessionAnnotation, SessionBudget, SessionCostSummary, SessionId, SessionOrganizationMeta,
+    SessionSearchHit, SessionStatus, SessionSummary, SkillSummary, StagedDiffBatchSummary,
+    SubAgentGovernanceConfig, SubAgentRequest, SubAgentRunId, SubAgentRunSummary, SubAgentTreeNode,
+    SupplyChainAuditReport, TodoStepItem, ToolCallTrace, ToolIconRuntimeMeta, ToolIconSource,
+    ToolIconSpec, ToolPermissionRule, TurnUsageSummary, UsageLeaderboardSnapshot,
     UserQuestionAnswer, UserQuestionRequest, WebSearchResultItem,
 };
 use schemars::JsonSchema;
@@ -706,6 +708,144 @@ pub enum ClientRequest {
         #[serde(default)]
         init_script: Option<String>,
     },
+    /// Read persisted per-project workspace policy (`worktree_by_default`, `init_script`).
+    GetProjectWorkspaceConfig {
+        project_id: ProjectId,
+    },
+    /// List enriched scheduled tasks (metadata + live runtime status + next_run_at_ms).
+    ListScheduledTasksEx {
+        #[serde(default)]
+        project_id: Option<String>,
+        #[serde(default)]
+        session_id: Option<String>,
+    },
+    /// Create or update a scheduled task with real prompt and project/session binding.
+    UpsertScheduledTaskEx {
+        task: ScheduledTaskRecord,
+        prompt: String,
+        #[serde(default)]
+        project_id: Option<String>,
+        #[serde(default)]
+        session_id: Option<String>,
+    },
+    /// Trigger a scheduled task immediately and return its enriched runtime state.
+    RunScheduledTaskNowEx {
+        task_id: String,
+    },
+    /// Merge a source worktree branch into a target branch with safe conflict detection & abort.
+    GitMergeWorktree {
+        repo_path: String,
+        source_branch: String,
+        target_branch: String,
+        #[serde(default)]
+        delete_source_worktree: bool,
+    },
+    /// Inspect or prune branches (and attached worktrees) already merged into `base_branch`.
+    GitPruneMergedBranches {
+        repo_path: String,
+        #[serde(default)]
+        base_branch: Option<String>,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Push a local branch to `origin` (optionally setting upstream tracking).
+    GitPushBranch {
+        repo_path: String,
+        #[serde(default)]
+        branch: Option<String>,
+        #[serde(default)]
+        set_upstream: bool,
+    },
+    /// List GitHub Pull Requests via `gh` CLI (with linked session metadata).
+    PrList {
+        repo_path: String,
+        #[serde(default)]
+        state: Option<String>,
+        #[serde(default)]
+        limit: Option<u32>,
+    },
+    /// Read full detail, CI checks, review comments, and diff preview for one Pull Request.
+    PrDetail {
+        repo_path: String,
+        number: u64,
+    },
+    /// Create a Pull Request via `gh pr create`.
+    PrCreate {
+        repo_path: String,
+        title: String,
+        body: String,
+        #[serde(default)]
+        base: Option<String>,
+        #[serde(default)]
+        head: Option<String>,
+        #[serde(default)]
+        draft: bool,
+    },
+    /// Post a comment on a Pull Request via `gh pr comment`.
+    PrComment {
+        repo_path: String,
+        number: u64,
+        body: String,
+    },
+    /// Link a Pull Request to an existing Nexus session.
+    PrLinkSession {
+        session_id: String,
+        repo_path: String,
+        pr_number: u64,
+        pr_url: String,
+        pr_title: String,
+    },
+    /// Fetch a PR into an isolated worktree (`.nexus-worktrees/pr-<N>`) and optionally create a Review session.
+    PrCheckoutWorktree {
+        repo_path: String,
+        number: u64,
+        #[serde(default)]
+        project_id: Option<String>,
+    },
+    /// List GitHub Issues via `gh issue list` (with linked session metadata).
+    IssueList {
+        repo_path: String,
+        #[serde(default)]
+        state: Option<String>,
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        limit: Option<u32>,
+    },
+    /// Create a GitHub Issue via `gh issue create`.
+    IssueCreate {
+        repo_path: String,
+        title: String,
+        body: String,
+        #[serde(default)]
+        labels: Vec<String>,
+    },
+    /// Post a comment on a GitHub Issue via `gh issue comment`.
+    IssueComment {
+        repo_path: String,
+        number: u64,
+        body: String,
+    },
+    /// Reopen or close a GitHub Issue via `gh issue close/reopen`.
+    IssueSetState {
+        repo_path: String,
+        number: u64,
+        state: String,
+    },
+    /// Create an isolated worktree (`issue-<N>`) and linked Nexus session for a GitHub Issue.
+    IssueOpenWorktreeSession {
+        repo_path: String,
+        project_id: String,
+        number: u64,
+        title: String,
+        #[serde(default)]
+        body: Option<String>,
+    },
+    /// Aggregate cross-session SQLite token, cache-hit, and cost usage leaderboard by project & day.
+    UsageLeaderboard {
+        #[serde(default)]
+        days: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1052,6 +1192,79 @@ pub enum ServerResponse {
         #[serde(default)]
         branch: Option<String>,
         initialized_git: bool,
+        #[serde(default)]
+        init_script_ok: Option<bool>,
+        #[serde(default)]
+        init_script_output: Option<String>,
+    },
+    ProjectWorkspaceConfigResult {
+        config: Option<ProjectWorkspaceConfig>,
+    },
+    ScheduledTasksExResult {
+        tasks: Vec<ScheduledTaskEnriched>,
+    },
+    ScheduledTaskTriggered {
+        task: ScheduledTaskEnriched,
+    },
+    GitMergeWorktreeResult {
+        merged: bool,
+        source_branch: String,
+        target_branch: String,
+        conflicts: Vec<String>,
+        summary: String,
+        status: GitWorkspaceStatus,
+    },
+    GitPruneMergedResult {
+        base_branch: String,
+        active_branches: Vec<String>,
+        merged_branches: Vec<String>,
+        pruned_branches: Vec<String>,
+        pruned_worktrees: Vec<String>,
+        dry_run: bool,
+        status: GitWorkspaceStatus,
+    },
+    GitActionResult {
+        ok: bool,
+        summary: String,
+        status: GitWorkspaceStatus,
+    },
+    PrListResult {
+        repo_slug: Option<String>,
+        cli_available: bool,
+        prs: Vec<PullRequestSummary>,
+        error: Option<String>,
+    },
+    PrDetailResult {
+        detail: PullRequestDetail,
+    },
+    PrCreatedResult {
+        pr: PullRequestSummary,
+    },
+    PrActionResult {
+        ok: bool,
+        summary: String,
+    },
+    PrCheckoutWorktreeResult {
+        info: PrCheckoutWorktreeInfo,
+    },
+    IssueListResult {
+        repo_slug: Option<String>,
+        cli_available: bool,
+        issues: Vec<GitHubIssueSummary>,
+        error: Option<String>,
+    },
+    IssueCreatedResult {
+        issue: GitHubIssueSummary,
+    },
+    IssueActionResult {
+        ok: bool,
+        summary: String,
+    },
+    IssueWorktreeSessionResult {
+        info: IssueWorktreeSessionInfo,
+    },
+    UsageLeaderboardResult {
+        leaderboard: UsageLeaderboardSnapshot,
     },
     Error {
         code: String,
@@ -2313,6 +2526,7 @@ impl LoopbackDaemon {
                         created_at_ms: 0,
                         finished_at_ms: None,
                         children: Vec::new(),
+                        output_log: None,
                     },
                 );
                 Ok(ServerResponse::SubAgentDispatched {
@@ -2352,9 +2566,51 @@ impl LoopbackDaemon {
                     project,
                     branch,
                     initialized_git: !matches!(kind, ProjectInitKind::AttachLocal),
+                    init_script_ok: None,
+                    init_script_output: None,
                 })
             }
+            ClientRequest::GetProjectWorkspaceConfig { .. } => {
+                Ok(ServerResponse::ProjectWorkspaceConfigResult { config: None })
+            }
+            ClientRequest::ListScheduledTasksEx { .. } => {
+                Ok(ServerResponse::ScheduledTasksExResult { tasks: Vec::new() })
+            }
+            ClientRequest::UsageLeaderboard { days } => {
+                Ok(ServerResponse::UsageLeaderboardResult {
+                    leaderboard: UsageLeaderboardSnapshot {
+                        window_days: days.unwrap_or(30),
+                        ..UsageLeaderboardSnapshot::default()
+                    },
+                })
+            }
+            ClientRequest::PrList { .. } => Ok(ServerResponse::PrListResult {
+                repo_slug: None,
+                cli_available: false,
+                prs: Vec::new(),
+                error: Some("PR Console requires live nexusd".to_string()),
+            }),
+            ClientRequest::IssueList { .. } => Ok(ServerResponse::IssueListResult {
+                repo_slug: None,
+                cli_available: false,
+                issues: Vec::new(),
+                error: Some("Issue Console requires live nexusd".to_string()),
+            }),
             ClientRequest::SteerTurn { .. }
+            | ClientRequest::UpsertScheduledTaskEx { .. }
+            | ClientRequest::RunScheduledTaskNowEx { .. }
+            | ClientRequest::GitMergeWorktree { .. }
+            | ClientRequest::GitPruneMergedBranches { .. }
+            | ClientRequest::GitPushBranch { .. }
+            | ClientRequest::PrDetail { .. }
+            | ClientRequest::PrCreate { .. }
+            | ClientRequest::PrComment { .. }
+            | ClientRequest::PrLinkSession { .. }
+            | ClientRequest::PrCheckoutWorktree { .. }
+            | ClientRequest::IssueCreate { .. }
+            | ClientRequest::IssueComment { .. }
+            | ClientRequest::IssueSetState { .. }
+            | ClientRequest::IssueOpenWorktreeSession { .. }
             | ClientRequest::SetSessionModelOptions { .. }
             | ClientRequest::ListModelCapabilities
             | ClientRequest::SetOutputDisclosure { .. }

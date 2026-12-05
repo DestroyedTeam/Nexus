@@ -59,6 +59,7 @@ pub(crate) struct SubAgentRunEntry {
     pub depth: u8,
     pub token_usage_in: u64,
     pub token_usage_out: u64,
+    pub output_log: Option<String>,
     pub children: Vec<SubAgentRunId>,
     pub token: CancellationToken,
     pub inbox: Vec<String>,
@@ -575,6 +576,7 @@ impl NexusEcosystemHub {
                 depth,
                 token_usage_in: 0,
                 token_usage_out: 0,
+                output_log: None,
                 children: Vec::new(),
                 token: token.clone(),
                 inbox: Vec::new(),
@@ -606,6 +608,7 @@ impl NexusEcosystemHub {
                 created_at_ms: e.summary.started_at_ms,
                 finished_at_ms: e.summary.finished_at_ms,
                 children: e.children.clone(),
+                output_log: e.output_log.clone(),
             })
             .collect();
         nodes.sort_by(|a, b| {
@@ -1058,9 +1061,10 @@ impl NexusEcosystemHub {
 }
 
 fn validate_subagent_governance(config: &SubAgentGovernanceConfig) -> Result<(), String> {
-    if config.max_depth == 0 || config.max_depth > 16 {
+    if config.max_depth == 0 || config.max_depth > nexus_graph::MAX_DYNAMIC_SUBAGENT_DEPTH {
         return Err(format!(
-            "max_depth must be between 1 and 16, got {}",
+            "max_depth must be between 1 and {}, got {}",
+            nexus_graph::MAX_DYNAMIC_SUBAGENT_DEPTH,
             config.max_depth
         ));
     }
@@ -1272,6 +1276,7 @@ mod tests {
             depth,
             token_usage_in: 0,
             token_usage_out: 0,
+            output_log: None,
             children: Vec::new(),
             token: CancellationToken::new(),
             inbox: Vec::new(),

@@ -1842,6 +1842,310 @@ pub async fn rpc_init_workspace_project(
 }
 
 #[tauri::command]
+pub async fn rpc_get_project_workspace_config(
+    project_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GetProjectWorkspaceConfig {
+        project_id: ProjectId(project_id),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_list_scheduled_tasks_ex(
+    project_id: Option<String>,
+    session_id: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListScheduledTasksEx {
+        project_id,
+        session_id,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_upsert_scheduled_task_ex(
+    task: nexus_types::ScheduledTaskRecord,
+    prompt: String,
+    project_id: Option<String>,
+    session_id: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::UpsertScheduledTaskEx {
+        task,
+        prompt,
+        project_id,
+        session_id,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_run_scheduled_task_now(
+    task_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::RunScheduledTaskNowEx { task_id })
+        .await
+}
+
+#[tauri::command]
+pub async fn rpc_git_merge_worktree(
+    repo_path: String,
+    source_branch: String,
+    target_branch: String,
+    delete_source_worktree: Option<bool>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GitMergeWorktree {
+        repo_path,
+        source_branch,
+        target_branch,
+        delete_source_worktree: delete_source_worktree.unwrap_or(false),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_git_prune_merged_branches(
+    repo_path: String,
+    base_branch: Option<String>,
+    dry_run: Option<bool>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GitPruneMergedBranches {
+        repo_path,
+        base_branch,
+        dry_run: dry_run.unwrap_or(true),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_git_push_branch(
+    repo_path: String,
+    branch: Option<String>,
+    set_upstream: Option<bool>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GitPushBranch {
+        repo_path,
+        branch,
+        set_upstream: set_upstream.unwrap_or(false),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_pr_list(
+    repo_path: String,
+    state_filter: Option<String>,
+    limit: Option<u32>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::PrList {
+        repo_path,
+        state: state_filter,
+        limit,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_pr_detail(
+    repo_path: String,
+    number: u64,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::PrDetail { repo_path, number })
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn rpc_pr_create(
+    repo_path: String,
+    title: String,
+    body: String,
+    base: Option<String>,
+    head: Option<String>,
+    draft: Option<bool>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::PrCreate {
+        repo_path,
+        title,
+        body,
+        base,
+        head,
+        draft: draft.unwrap_or(false),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_pr_comment(
+    repo_path: String,
+    number: u64,
+    body: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::PrComment {
+        repo_path,
+        number,
+        body,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_pr_link_session(
+    session_id: String,
+    repo_path: String,
+    pr_number: u64,
+    pr_url: String,
+    pr_title: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::PrLinkSession {
+        session_id,
+        repo_path,
+        pr_number,
+        pr_url,
+        pr_title,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_pr_checkout_worktree(
+    repo_path: String,
+    number: u64,
+    project_id: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::PrCheckoutWorktree {
+        repo_path,
+        number,
+        project_id,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_issue_list(
+    repo_path: String,
+    state_filter: Option<String>,
+    query: Option<String>,
+    limit: Option<u32>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::IssueList {
+        repo_path,
+        state: state_filter,
+        query,
+        limit,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_issue_create(
+    repo_path: String,
+    title: String,
+    body: String,
+    labels: Option<Vec<String>>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::IssueCreate {
+        repo_path,
+        title,
+        body,
+        labels: labels.unwrap_or_default(),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_issue_comment(
+    repo_path: String,
+    number: u64,
+    body: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::IssueComment {
+        repo_path,
+        number,
+        body,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_issue_set_state(
+    repo_path: String,
+    number: u64,
+    target_state: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::IssueSetState {
+        repo_path,
+        number,
+        state: target_state,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_issue_open_worktree_session(
+    repo_path: String,
+    project_id: String,
+    number: u64,
+    title: String,
+    body: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::IssueOpenWorktreeSession {
+        repo_path,
+        project_id,
+        number,
+        title,
+        body,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_usage_leaderboard(
+    days: Option<u32>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::UsageLeaderboard { days })
+        .await
+}
+
+#[tauri::command]
 pub async fn rpc_search_sessions(
     query: String,
     limit: Option<usize>,

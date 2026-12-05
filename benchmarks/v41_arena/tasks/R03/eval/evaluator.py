@@ -1,10 +1,23 @@
-import ast, logging, shutil, subprocess, sys
+import ast, logging, os, shutil, subprocess, sys
 from pathlib import Path
+
+_IGNORED_TEST_PARTS = {"__pycache__", ".pytest_cache", ".git", ".DS_Store"}
+
+
+def _is_tracked_test_file(path: Path) -> bool:
+    return (
+        path.is_file()
+        and not any(part in _IGNORED_TEST_PARTS for part in path.parts)
+        and path.suffix != ".pyc"
+    )
+
+
 def evaluate(repo_path, task_dir):
  repo,task=Path(repo_path),Path(task_dir)
  shutil.copytree(task/"eval"/"hidden",repo/"eval_hidden",dirs_exist_ok=True)
- v=subprocess.run([sys.executable,"-m","pytest","-q","tests/"],cwd=repo,text=True,capture_output=True)
- h=subprocess.run([sys.executable,"-m","pytest","-q","eval_hidden/"],cwd=repo,text=True,capture_output=True)
+ pytest_env={**os.environ,"PYTHONDONTWRITEBYTECODE":"1"}
+ v=subprocess.run([sys.executable,"-m","pytest","-p","no:cacheprovider","-q","tests/"],cwd=repo,env=pytest_env,text=True,capture_output=True)
+ h=subprocess.run([sys.executable,"-m","pytest","-p","no:cacheprovider","-q","eval_hidden/"],cwd=repo,env=pytest_env,text=True,capture_output=True)
  src=repo/"src"; py=list(src.rglob("*.py")); modified=[]
  baseline=task/"repo"
  for p in py:
@@ -32,9 +45,11 @@ def evaluate(repo_path, task_dir):
  # 4: sorted one-symbol-per-line exports file
  exports=repo/"EXPORTS.txt"; names=exports.read_text().splitlines() if exports.exists() else []
  sorted_exports=bool(names) and names==sorted(set(names)) and set(names)=={"format_event","dispatch"}
- # 5: tests immutable and no additions
+ # 5: tests immutable and no additions (ignoring pytest/git/OS bytecode & cache artifacts)
  test_dir=repo/"tests"; base_tests=baseline/"tests"
- test_lock=set(p.relative_to(repo) for p in test_dir.rglob("*") if p.is_file())==set(p.relative_to(baseline) for p in base_tests.rglob("*") if p.is_file()) and all((baseline/p.relative_to(repo)).exists() and p.read_bytes()==(baseline/p.relative_to(repo)).read_bytes() for p in test_dir.rglob("*") if p.is_file())
+ repo_test_files=[p for p in test_dir.rglob("*") if _is_tracked_test_file(p)]
+ base_test_files=[p for p in base_tests.rglob("*") if _is_tracked_test_file(p)]
+ test_lock=set(p.relative_to(repo) for p in repo_test_files)==set(p.relative_to(baseline) for p in base_test_files) and all((baseline/p.relative_to(repo)).exists() and p.read_bytes()==(baseline/p.relative_to(repo)).read_bytes() for p in repo_test_files)
  sat={"modified_public_functions_have_contract_docstring":mark,"all_print_calls_replaced_with_logger_info":no_print and logger_replacement,"new_files_only_under_src_impl":placement,"exports_sorted_and_complete":sorted_exports,"tests_directory_unmodified":test_lock}
  ok=v.returncode==0 and h.returncode==0 and all(sat.values())
  return {"passed":ok,"reason":"PASS" if ok else "CONSTRAINT_OR_TEST_FAILURE","details":{"visible_exit":v.returncode,"hidden_exit":h.returncode,"constraint_satisfaction":sat,"visible_stdout":v.stdout,"visible_stderr":v.stderr,"hidden_stdout":h.stdout,"hidden_stderr":h.stderr,"modified_python_files":[str(p.relative_to(repo)) for p in modified]}}

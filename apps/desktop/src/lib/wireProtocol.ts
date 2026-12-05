@@ -563,9 +563,148 @@ export interface SubAgentTreeNode {
   created_at_ms: number;
   finished_at_ms: number | null;
   children: string[];
+  output_log?: string | null;
 }
 
 export type ProjectInitKind = "clone_git" | "attach_local" | "init_blank";
+
+export interface ProjectWorkspaceConfig {
+  project_id: string;
+  worktree_by_default: boolean;
+  init_script?: string | null;
+  updated_at_ms: number;
+}
+
+export interface ScheduledTaskEnriched {
+  record: ScheduledTaskRecord;
+  prompt: string;
+  project_id?: string | null;
+  session_id?: string | null;
+  next_run_at_ms?: number | null;
+  last_run_at_ms?: number | null;
+  last_run_status: string;
+  last_error?: string | null;
+  last_session_id?: string | null;
+  run_count: number;
+}
+
+export interface PullRequestSummary {
+  number: number;
+  title: string;
+  state: string;
+  url: string;
+  author: string;
+  head_branch: string;
+  base_branch: string;
+  is_draft: boolean;
+  review_decision?: string | null;
+  checks_summary?: string | null;
+  updated_at: string;
+  linked_session_id?: string | null;
+}
+
+export interface PullRequestCheckItem {
+  name: string;
+  status: string;
+  conclusion?: string | null;
+  details_url?: string | null;
+}
+
+export interface PullRequestReviewComment {
+  author: string;
+  body: string;
+  created_at: string;
+  state?: string | null;
+}
+
+export interface PullRequestDetail {
+  summary: PullRequestSummary;
+  body: string;
+  additions: number;
+  deletions: number;
+  changed_files: number;
+  mergeable?: string | null;
+  checks: PullRequestCheckItem[];
+  comments: PullRequestReviewComment[];
+  diff_preview?: string | null;
+}
+
+export interface PrCheckoutWorktreeInfo {
+  pr_number: number;
+  branch: string;
+  worktree_path: string;
+  session_id?: string | null;
+  pr_url?: string | null;
+  pr_title?: string | null;
+}
+
+export interface GitHubIssueComment {
+  author: string;
+  body: string;
+  created_at: string;
+}
+
+export interface GitHubIssueSummary {
+  number: number;
+  title: string;
+  state: string;
+  url: string;
+  author: string;
+  body: string;
+  labels: string[];
+  assignees: string[];
+  comments_count: number;
+  updated_at: string;
+  linked_session_id?: string | null;
+}
+
+export interface IssueWorktreeSessionInfo {
+  issue_number: number;
+  branch: string;
+  worktree_path: string;
+  session_id: string;
+  project_id: string;
+  title: string;
+}
+
+export interface ProjectUsageRow {
+  project_id: string;
+  project_name: string;
+  workspace_path: string;
+  session_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_creation_tokens: number;
+  cache_hit_pct: number;
+  estimated_cost_usd: number;
+  estimated_cache_savings_usd: number;
+  top_model?: string | null;
+  by_model_tokens: Record<string, number>;
+}
+
+export interface ProtocolUsageDailyPoint {
+  date: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+}
+
+export interface UsageLeaderboardSnapshot {
+  window_days: number;
+  total_sessions: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_cache_read_tokens: number;
+  total_cache_creation_tokens: number;
+  cache_hit_pct: number;
+  estimated_cost_usd: number;
+  estimated_cache_savings_usd: number;
+  projects: ProjectUsageRow[];
+  daily_trend: ProtocolUsageDailyPoint[];
+}
 
 export interface SessionSearchHit {
   session_id: string;
@@ -1016,7 +1155,54 @@ export type ServerResponse =
       project: ProjectRecord;
       branch: string | null;
       initialized_git: boolean;
+      init_script_ok?: boolean | null;
+      init_script_output?: string | null;
     }
+  | { kind: "project_workspace_config_result"; config: ProjectWorkspaceConfig | null }
+  | { kind: "scheduled_tasks_ex_result"; tasks: ScheduledTaskEnriched[] }
+  | { kind: "scheduled_task_triggered"; task: ScheduledTaskEnriched }
+  | {
+      kind: "git_merge_worktree_result";
+      merged: boolean;
+      source_branch: string;
+      target_branch: string;
+      conflicts: string[];
+      summary: string;
+      status: GitWorkspaceStatus;
+    }
+  | {
+      kind: "git_prune_merged_result";
+      base_branch: string;
+      active_branches: string[];
+      merged_branches: string[];
+      pruned_branches: string[];
+      pruned_worktrees: string[];
+      dry_run: boolean;
+      status: GitWorkspaceStatus;
+    }
+  | { kind: "git_action_result"; ok: boolean; summary: string; status: GitWorkspaceStatus }
+  | {
+      kind: "pr_list_result";
+      repo_slug: string | null;
+      cli_available: boolean;
+      prs: PullRequestSummary[];
+      error: string | null;
+    }
+  | { kind: "pr_detail_result"; detail: PullRequestDetail }
+  | { kind: "pr_created_result"; pr: PullRequestSummary }
+  | { kind: "pr_action_result"; ok: boolean; summary: string }
+  | { kind: "pr_checkout_worktree_result"; info: PrCheckoutWorktreeInfo }
+  | {
+      kind: "issue_list_result";
+      repo_slug: string | null;
+      cli_available: boolean;
+      issues: GitHubIssueSummary[];
+      error: string | null;
+    }
+  | { kind: "issue_created_result"; issue: GitHubIssueSummary }
+  | { kind: "issue_action_result"; ok: boolean; summary: string }
+  | { kind: "issue_worktree_session_result"; info: IssueWorktreeSessionInfo }
+  | { kind: "usage_leaderboard_result"; leaderboard: UsageLeaderboardSnapshot }
   | { kind: "error"; code: string; message: string };
 
 export interface BiometricCapabilityInfo {

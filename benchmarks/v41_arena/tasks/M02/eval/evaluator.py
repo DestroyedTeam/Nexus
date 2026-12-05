@@ -36,7 +36,15 @@ def evaluate(repo_path: str, task_dir: str) -> dict:
     if task["id"] == "M02":
         baseline={"README.txt","tests/test_client.py"}
         for path in repo.rglob("*"):
-            if not path.is_file() or "eval_hidden" in path.parts or "__pycache__" in path.parts or ".pytest_cache" in path.parts: continue
+            if (
+                not path.is_file()
+                or "eval_hidden" in path.parts
+                or "__pycache__" in path.parts
+                or ".pytest_cache" in path.parts
+                or ".git" in path.parts
+                or ".DS_Store" in path.parts
+            ):
+                continue
             rel=path.relative_to(repo).as_posix()
             if rel in baseline or rel.startswith(("src/","docs/")): continue
             unexpected.append(rel)

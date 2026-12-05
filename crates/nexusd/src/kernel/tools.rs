@@ -53,6 +53,8 @@ pub(crate) struct ToolExecCtx {
 
 #[derive(Clone, Debug)]
 pub(crate) struct SubAgentBoundary {
+    pub run_id: nexus_types::SubAgentRunId,
+    pub depth: u8,
     pub write_paths: Vec<String>,
     pub allowed_tools: Vec<String>,
 }
@@ -860,12 +862,17 @@ impl NexusEcosystemHub {
                 return ok_or_failed(self.execute_ask_user_question(ctx, args).await);
             }
             TOOL_DISPATCH_SUBAGENT => {
-                let parent_run_id = args
-                    .get("parent_run_id")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| nexus_types::SubAgentRunId(s.to_string()));
+                let parent_run_id = ctx
+                    .subagent_boundary
+                    .as_ref()
+                    .map(|b| b.run_id.clone())
+                    .or_else(|| {
+                        args.get("parent_run_id")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| nexus_types::SubAgentRunId(s.to_string()))
+                    });
                 if let Err(err_resp) =
                     self.check_subagent_governance(&ctx.summary.session_id, parent_run_id.as_ref())
                     && let nexus_protocol::ServerResponse::Error { code, message } = *err_resp

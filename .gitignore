@@ -45,6 +45,9 @@ benchmarks/v020_m3_verify/screenshots/
 benchmarks/v020_m3_verify/*.mp4
 benchmarks/v020_m3_verify/*.json
 benchmarks/v020_m3_verify/*.py
+benchmarks/v020_m3_verify/cli_tui_replay/screenshots/
+benchmarks/v020_m3_verify/cli_tui_replay/logs/
+benchmarks/v020_m3_verify/cli_tui_replay/*.py
 benchmarks/v020_m4_verify/screenshots/
 benchmarks/v020_m4_verify/*.mp4
 benchmarks/v020_m4_verify/*.json

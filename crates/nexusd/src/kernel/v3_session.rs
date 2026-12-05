@@ -366,6 +366,7 @@ impl NexusEcosystemHub {
                 depth: 1,
                 token_usage_in: 0,
                 token_usage_out: 0,
+                output_log: None,
                 children: Vec::new(),
                 token: token.clone(),
                 inbox: Vec::new(),
@@ -401,12 +402,28 @@ impl NexusEcosystemHub {
     }
 
     pub(crate) fn finish_subagent_run(&self, run_id: &SubAgentRunId, status: &str, summary: Option<String>) {
+        self.finish_subagent_run_with_metrics(run_id, status, summary, 0, 0, None);
+    }
+
+    pub(crate) fn finish_subagent_run_with_metrics(
+        &self,
+        run_id: &SubAgentRunId,
+        status: &str,
+        summary: Option<String>,
+        token_usage_in: u64,
+        token_usage_out: u64,
+        output_log: Option<String>,
+    ) {
+        const MAX_SUBAGENT_OUTPUT_LOG_CHARS: usize = 32 * 1024;
         if let Some(e) = self.kernel.v3.subagent_runs.lock().get_mut(run_id)
             && e.summary.finished_at_ms.is_none()
         {
             e.summary.status = status.to_string();
             e.summary.finished_at_ms = Some(now_epoch_ms());
             e.summary.summary = summary.map(|s| bounded_preview(&s, 600));
+            e.token_usage_in = token_usage_in;
+            e.token_usage_out = token_usage_out;
+            e.output_log = output_log.map(|s| bounded_preview(&s, MAX_SUBAGENT_OUTPUT_LOG_CHARS));
         }
     }
 
@@ -860,6 +877,121 @@ impl NexusEcosystemHub {
                     Err(e) => err("ERR_GIT_COMMIT", format!("git commit join error: {e}")),
                 }
             }
+            ClientRequest::GitMergeWorktree {
+                repo_path,
+                source_branch,
+                target_branch,
+                delete_source_worktree,
+            } => {
+                if !matches!(
+                    caller_origin,
+                    CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness
+                ) {
+                    return Some(err(
+                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "git merge worktree requires a verified human surface",
+                    ));
+                }
+                let src = match validate_git_ref_name(source_branch, "source_branch") {
+                    Ok(b) => b,
+                    Err(resp) => return Some(resp),
+                };
+                let dst = match validate_git_ref_name(target_branch, "target_branch") {
+                    Ok(b) => b,
+                    Err(resp) => return Some(resp),
+                };
+                let root = match crate::kernel::rpc::expand_tilde_path(repo_path) {
+                    Ok(p) => p,
+                    Err(msg) => return Some(err("ERR_INVALID_REPO_PATH", msg)),
+                };
+                let delete_wt = *delete_source_worktree;
+                match tokio::task::spawn_blocking(move || {
+                    git_merge_worktree_blocking(&root, &src, &dst, delete_wt)
+                })
+                .await
+                {
+                    Ok(resp) => resp,
+                    Err(e) => err("ERR_GIT_MERGE", format!("git merge join error: {e}")),
+                }
+            }
+            ClientRequest::GitPruneMergedBranches {
+                repo_path,
+                base_branch,
+                dry_run,
+            } => {
+                if !matches!(
+                    caller_origin,
+                    CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness
+                ) {
+                    return Some(err(
+                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "git prune merged branches requires a verified human surface",
+                    ));
+                }
+                let base_opt = match base_branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw) => match validate_git_ref_name(raw, "base_branch") {
+                        Ok(b) => Some(b),
+                        Err(resp) => return Some(resp),
+                    },
+                    None => None,
+                };
+                let root = match crate::kernel::rpc::expand_tilde_path(repo_path) {
+                    Ok(p) => p,
+                    Err(msg) => return Some(err("ERR_INVALID_REPO_PATH", msg)),
+                };
+                let dry = *dry_run;
+                match tokio::task::spawn_blocking(move || {
+                    git_prune_merged_branches_blocking(&root, base_opt.as_deref(), dry)
+                })
+                .await
+                {
+                    Ok(resp) => resp,
+                    Err(e) => err("ERR_GIT_PRUNE", format!("git prune join error: {e}")),
+                }
+            }
+            ClientRequest::GitPushBranch {
+                repo_path,
+                branch,
+                set_upstream,
+            } => {
+                if !matches!(
+                    caller_origin,
+                    CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness
+                ) {
+                    return Some(err(
+                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "git push requires a verified human surface",
+                    ));
+                }
+                let branch_opt = match branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(raw) => match validate_git_ref_name(raw, "branch") {
+                        Ok(b) => Some(b),
+                        Err(resp) => return Some(resp),
+                    },
+                    None => None,
+                };
+                let root = match crate::kernel::rpc::expand_tilde_path(repo_path) {
+                    Ok(p) => p,
+                    Err(msg) => return Some(err("ERR_INVALID_REPO_PATH", msg)),
+                };
+                let set_up = *set_upstream;
+                match tokio::time::timeout(
+                    Duration::from_secs(30),
+                    tokio::task::spawn_blocking(move || {
+                        git_push_branch_blocking(&root, branch_opt.as_deref(), set_up)
+                    }),
+                )
+                .await
+                {
+                    Ok(Ok(resp)) => resp,
+                    Ok(Err(e)) => err("ERR_GIT_PUSH", format!("git push join error: {e}")),
+                    Err(_) => err("ERR_GIT_PUSH_TIMEOUT", "git push timed out after 30s"),
+                }
+            }
             ClientRequest::ReadWorkspaceFilePreview {
                 workspace_root,
                 rel_path,
@@ -886,12 +1018,35 @@ impl NexusEcosystemHub {
                 output_preview,
                 workspace_root,
             } => {
-                let meta = self.resolve_tool_icon_auto(
-                    tool_name,
-                    arguments_preview.as_deref(),
-                    output_preview.as_deref(),
-                    workspace_root.as_deref(),
-                );
+                let hub_clone = self.clone();
+                let tool_owned = tool_name.clone();
+                let args_owned = arguments_preview.clone();
+                let out_owned = output_preview.clone();
+                let ws_owned = workspace_root.clone();
+                let fallback_name = tool_name.trim().to_string();
+                let meta = match tokio::time::timeout(
+                    Duration::from_secs(4),
+                    tokio::task::spawn_blocking(move || {
+                        hub_clone.resolve_tool_icon_auto(
+                            &tool_owned,
+                            args_owned.as_deref(),
+                            out_owned.as_deref(),
+                            ws_owned.as_deref(),
+                        )
+                    }),
+                )
+                .await
+                {
+                    Ok(Ok(meta)) => meta,
+                    Ok(Err(_)) | Err(_) => ToolIconRuntimeMeta {
+                        tool_name: fallback_name,
+                        source: ToolIconSource::BuiltinSemantic,
+                        icon_url: None,
+                        semantic_icon: "wrench".into(),
+                        target_label: None,
+                        accent_color: Some("#94a3b8".into()),
+                    },
+                };
                 ServerResponse::ResolvedToolIcon { meta }
             }
             _ => return None,
@@ -1014,6 +1169,331 @@ impl NexusEcosystemHub {
             target_label: None,
             accent_color: Some(accent.into()),
         }
+    }
+}
+
+fn git_branch_exists(repo_root: &Path, branch: &str) -> bool {
+    let ref_name = format!("refs/heads/{branch}");
+    run_git_args(repo_root, &["rev-parse", "--verify", &ref_name]).is_ok()
+}
+
+fn ensure_git_identity_args(repo_root: &Path) -> Vec<&'static str> {
+    let has_name = run_git_args(repo_root, &["config", "--get", "user.name"])
+        .ok()
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_email = run_git_args(repo_root, &["config", "--get", "user.email"])
+        .ok()
+        .is_some_and(|s| !s.trim().is_empty());
+    let mut args = Vec::new();
+    if !has_name {
+        args.extend(["-c", "user.name=Nexus Harness"]);
+    }
+    if !has_email {
+        args.extend(["-c", "user.email=nexus@local"]);
+    }
+    args
+}
+
+pub(crate) fn git_merge_worktree_blocking(
+    repo_path: &Path,
+    source_branch: &str,
+    target_branch: &str,
+    delete_source_worktree: bool,
+) -> ServerResponse {
+    if !repo_path.is_dir() {
+        return err(
+            "ERR_INVALID_REPO_PATH",
+            format!("repository directory does not exist: {}", repo_path.display()),
+        );
+    }
+    if source_branch == target_branch {
+        return err(
+            "ERR_GIT_MERGE_SAME_BRANCH",
+            format!("source_branch and target_branch must differ (`{source_branch}`)"),
+        );
+    }
+    let repo_root = match run_git_args(repo_path, &["rev-parse", "--show-toplevel"]) {
+        Ok(top) => PathBuf::from(top.trim()),
+        Err(e) => return err("ERR_NOT_A_GIT_REPO", e),
+    };
+    if !git_branch_exists(&repo_root, source_branch) {
+        return err(
+            "ERR_GIT_BRANCH_NOT_FOUND",
+            format!("source branch `{source_branch}` does not exist"),
+        );
+    }
+    if !git_branch_exists(&repo_root, target_branch) {
+        return err(
+            "ERR_GIT_BRANCH_NOT_FOUND",
+            format!("target branch `{target_branch}` does not exist"),
+        );
+    }
+
+    let engine = GitWorktreePrEngine::new();
+    let worktrees = engine.list_worktrees(&repo_root).unwrap_or_default();
+    let merge_cwd = worktrees
+        .iter()
+        .find(|wt| wt.branch.as_deref() == Some(target_branch))
+        .map(|wt| wt.path.clone())
+        .unwrap_or_else(|| repo_root.clone());
+
+    let current_in_merge_cwd = run_git_args(&merge_cwd, &["symbolic-ref", "--short", "HEAD"])
+        .ok()
+        .map(|s| s.trim().to_string());
+    if current_in_merge_cwd.as_deref() != Some(target_branch)
+        && let Err(e) = run_git_args(&merge_cwd, &["checkout", target_branch])
+    {
+        return err("ERR_GIT_CHECKOUT", e);
+    }
+
+    let merge_msg = format!("Merge branch '{source_branch}' into {target_branch}");
+    let mut merge_args = ensure_git_identity_args(&merge_cwd);
+    merge_args.extend(["merge", "--no-ff", "-m", &merge_msg, source_branch]);
+    match run_git_args(&merge_cwd, &merge_args) {
+        Ok(out) => {
+            let mut notes = vec![format!(
+                "Merged `{source_branch}` into `{target_branch}` ({})",
+                out.lines().next().unwrap_or("ok").trim()
+            )];
+            if delete_source_worktree {
+                let latest_wts = engine.list_worktrees(&repo_root).unwrap_or_default();
+                let main_wt_canon = latest_wts
+                    .first()
+                    .and_then(|w| std::fs::canonicalize(&w.path).ok())
+                    .or_else(|| std::fs::canonicalize(&repo_root).ok());
+                for wt in latest_wts.iter().skip(1) {
+                    if wt.branch.as_deref() == Some(source_branch) {
+                        let wt_canon = std::fs::canonicalize(&wt.path).ok();
+                        if wt_canon != main_wt_canon
+                            && engine
+                                .remove_worktree(&repo_root, &wt.path, false)
+                                .or_else(|_| engine.remove_worktree(&repo_root, &wt.path, true))
+                                .is_ok()
+                        {
+                            notes.push(format!("removed worktree {}", wt.path.display()));
+                        }
+                    }
+                }
+                if source_branch != "main"
+                    && source_branch != "master"
+                    && run_git_args(&merge_cwd, &["branch", "-d", source_branch]).is_ok()
+                {
+                    notes.push(format!("deleted branch `{source_branch}`"));
+                }
+            }
+            let status = collect_git_workspace_status(&repo_root);
+            ServerResponse::GitMergeWorktreeResult {
+                merged: true,
+                source_branch: source_branch.to_string(),
+                target_branch: target_branch.to_string(),
+                conflicts: Vec::new(),
+                summary: notes.join("; "),
+                status,
+            }
+        }
+        Err(merge_err) => {
+            let conflicts: Vec<String> =
+                run_git_args(&merge_cwd, &["diff", "--name-only", "--diff-filter=U"])
+                    .unwrap_or_default()
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            let _ = run_git_args(&merge_cwd, &["merge", "--abort"]);
+            let status = collect_git_workspace_status(&repo_root);
+            let summary = if conflicts.is_empty() {
+                format!("Merge aborted: {merge_err}")
+            } else {
+                format!(
+                    "Merge aborted cleanly due to {} conflicting file(s): {}",
+                    conflicts.len(),
+                    conflicts.join(", ")
+                )
+            };
+            ServerResponse::GitMergeWorktreeResult {
+                merged: false,
+                source_branch: source_branch.to_string(),
+                target_branch: target_branch.to_string(),
+                conflicts,
+                summary,
+                status,
+            }
+        }
+    }
+}
+
+pub(crate) fn git_prune_merged_branches_blocking(
+    repo_path: &Path,
+    base_branch_opt: Option<&str>,
+    dry_run: bool,
+) -> ServerResponse {
+    if !repo_path.is_dir() {
+        return err(
+            "ERR_INVALID_REPO_PATH",
+            format!("repository directory does not exist: {}", repo_path.display()),
+        );
+    }
+    let repo_root = match run_git_args(repo_path, &["rev-parse", "--show-toplevel"]) {
+        Ok(top) => PathBuf::from(top.trim()),
+        Err(e) => return err("ERR_NOT_A_GIT_REPO", e),
+    };
+    let head_branch = run_git_args(&repo_root, &["symbolic-ref", "--short", "HEAD"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let base_branch = match base_branch_opt {
+        Some(b) => {
+            if !git_branch_exists(&repo_root, b) {
+                return err(
+                    "ERR_GIT_BRANCH_NOT_FOUND",
+                    format!("base branch `{b}` does not exist"),
+                );
+            }
+            b.to_string()
+        }
+        None => {
+            if git_branch_exists(&repo_root, "main") {
+                "main".to_string()
+            } else if git_branch_exists(&repo_root, "master") {
+                "master".to_string()
+            } else if let Some(h) = head_branch.clone() {
+                h
+            } else {
+                return err("ERR_GIT_NO_BASE_BRANCH", "unable to determine base branch");
+            }
+        }
+    };
+
+    let mut protected: HashSet<String> = HashSet::from([
+        "main".to_string(),
+        "master".to_string(),
+        base_branch.clone(),
+    ]);
+    if let Some(ref h) = head_branch {
+        protected.insert(h.clone());
+    }
+
+    let merged_raw = run_git_args(
+        &repo_root,
+        &["branch", "--merged", &base_branch, "--format=%(refname:short)"],
+    )
+    .unwrap_or_default();
+    let merged_branches: Vec<String> = merged_raw
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !protected.contains(*s))
+        .map(str::to_string)
+        .collect();
+
+    let active_raw = run_git_args(
+        &repo_root,
+        &[
+            "branch",
+            "--no-merged",
+            &base_branch,
+            "--format=%(refname:short)",
+        ],
+    )
+    .unwrap_or_default();
+    let active_branches: Vec<String> = active_raw
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    let mut pruned_branches = Vec::new();
+    let mut pruned_worktrees = Vec::new();
+    if !dry_run && !merged_branches.is_empty() {
+        let merged_set: HashSet<&str> = merged_branches.iter().map(String::as_str).collect();
+        let engine = GitWorktreePrEngine::new();
+        let worktrees = engine.list_worktrees(&repo_root).unwrap_or_default();
+        let main_wt_canon = worktrees
+            .first()
+            .and_then(|w| std::fs::canonicalize(&w.path).ok())
+            .or_else(|| std::fs::canonicalize(&repo_root).ok());
+        for wt in worktrees.iter().skip(1) {
+            if let Some(ref br) = wt.branch
+                && merged_set.contains(br.as_str())
+            {
+                let wt_canon = std::fs::canonicalize(&wt.path).ok();
+                if wt_canon != main_wt_canon
+                    && engine
+                        .remove_worktree(&repo_root, &wt.path, false)
+                        .or_else(|_| engine.remove_worktree(&repo_root, &wt.path, true))
+                        .is_ok()
+                {
+                    pruned_worktrees.push(wt.path.to_string_lossy().into_owned());
+                }
+            }
+        }
+        for br in &merged_branches {
+            if run_git_args(&repo_root, &["branch", "-d", br]).is_ok() {
+                pruned_branches.push(br.clone());
+            }
+        }
+        let _ = run_git_args(&repo_root, &["worktree", "prune"]);
+    }
+
+    let status = collect_git_workspace_status(&repo_root);
+    ServerResponse::GitPruneMergedResult {
+        base_branch,
+        active_branches,
+        merged_branches,
+        pruned_branches,
+        pruned_worktrees,
+        dry_run,
+        status,
+    }
+}
+
+pub(crate) fn git_push_branch_blocking(
+    repo_path: &Path,
+    branch_opt: Option<&str>,
+    set_upstream: bool,
+) -> ServerResponse {
+    if !repo_path.is_dir() {
+        return err(
+            "ERR_INVALID_REPO_PATH",
+            format!("repository directory does not exist: {}", repo_path.display()),
+        );
+    }
+    let repo_root = match run_git_args(repo_path, &["rev-parse", "--show-toplevel"]) {
+        Ok(top) => PathBuf::from(top.trim()),
+        Err(e) => return err("ERR_NOT_A_GIT_REPO", e),
+    };
+    let branch = match branch_opt {
+        Some(b) => b.to_string(),
+        None => match run_git_args(&repo_root, &["symbolic-ref", "--short", "HEAD"]) {
+            Ok(b) if !b.trim().is_empty() => b.trim().to_string(),
+            _ => return err("ERR_GIT_DETACHED_HEAD", "cannot push detached HEAD without explicit branch"),
+        },
+    };
+    let res = if set_upstream {
+        run_git_args(&repo_root, &["push", "-u", "origin", &branch])
+    } else {
+        run_git_args(&repo_root, &["push", "origin", &branch])
+    };
+    let status = collect_git_workspace_status(&repo_root);
+    match res {
+        Ok(out) => {
+            let detail = out.trim();
+            ServerResponse::GitActionResult {
+                ok: true,
+                summary: if detail.is_empty() {
+                    format!("Pushed `{branch}` to origin")
+                } else {
+                    format!("Pushed `{branch}` to origin: {detail}")
+                },
+                status,
+            }
+        }
+        Err(e) => ServerResponse::GitActionResult {
+            ok: false,
+            summary: e,
+            status,
+        },
     }
 }
 

@@ -6,7 +6,9 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
   Cpu,
+  FileText,
   GitFork,
   MessageSquare,
   RefreshCw,
@@ -34,8 +36,14 @@ export interface SubAgentTreeNodeView {
   role: string;
   status: SubAgentNodeStatus;
   summary?: string | null;
+  output_log?: string | null;
+  outputLog?: string | null;
+  error?: string | null;
+  model_id?: string | null;
   token_usage_in: number;
   token_usage_out: number;
+  tokenUsageIn?: number;
+  tokenUsageOut?: number;
   created_at_ms: number;
   finished_at_ms: number | null;
   children: SubAgentTreeNodeView[];
@@ -115,14 +123,19 @@ function resolveStatusLabel(status: SubAgentNodeStatus, dict: Dictionary): strin
 interface SubAgentNodeBranchProps {
   node: SubAgentTreeNodeView;
   dict: Dictionary;
+  isEn: boolean;
   nowMs: number;
   collapsedMap: Record<string, boolean>;
   killingMap: Record<string, boolean>;
   openMessageMap: Record<string, boolean>;
+  openLogMap: Record<string, boolean>;
+  copiedLogMap: Record<string, boolean>;
   messageDrafts: Record<string, string>;
   onToggleCollapse: (runId: string) => void;
   onKill: (runId: string, cascade: boolean) => Promise<void>;
   onToggleMessage: (runId: string) => void;
+  onToggleLog: (runId: string) => void;
+  onCopyLog: (runId: string, text: string) => void;
   onChangeDraft: (runId: string, text: string) => void;
   onSendMessage?: (runId: string) => Promise<void>;
   canMessage: boolean;
@@ -131,14 +144,19 @@ interface SubAgentNodeBranchProps {
 const SubAgentNodeBranch: React.FC<SubAgentNodeBranchProps> = ({
   node,
   dict,
+  isEn,
   nowMs,
   collapsedMap,
   killingMap,
   openMessageMap,
+  openLogMap,
+  copiedLogMap,
   messageDrafts,
   onToggleCollapse,
   onKill,
   onToggleMessage,
+  onToggleLog,
+  onCopyLog,
   onChangeDraft,
   onSendMessage,
   canMessage,
@@ -154,7 +172,33 @@ const SubAgentNodeBranch: React.FC<SubAgentNodeBranchProps> = ({
   const statusLabel = resolveStatusLabel(node.status, dict);
   const isKilling = Boolean(killingMap[node.run_id]);
   const isMessageOpen = Boolean(openMessageMap[node.run_id]);
+  const isLogOpen = Boolean(openLogMap[node.run_id]);
+  const isLogCopied = Boolean(copiedLogMap[node.run_id]);
   const draft = messageDrafts[node.run_id] ?? "";
+
+  const tokensIn =
+    Number.isFinite(node.token_usage_in) && node.token_usage_in > 0
+      ? node.token_usage_in
+      : Number.isFinite(node.tokenUsageIn) && (node.tokenUsageIn ?? 0) > 0
+        ? (node.tokenUsageIn ?? 0)
+        : 0;
+  const tokensOut =
+    Number.isFinite(node.token_usage_out) && node.token_usage_out > 0
+      ? node.token_usage_out
+      : Number.isFinite(node.tokenUsageOut) && (node.tokenUsageOut ?? 0) > 0
+        ? (node.tokenUsageOut ?? 0)
+        : 0;
+  const totalTokens = tokensIn + tokensOut;
+
+  const rawOutputLog = (node.output_log ?? node.outputLog ?? "").trim();
+  const rawSummary = (node.summary ?? "").trim();
+  const rawError = (node.error ?? "").trim();
+  const fullLogContent = [
+    rawOutputLog || rawSummary,
+    rawError ? `${isEn ? "Error" : "错误"}: ${rawError}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
   const durationMs =
     node.finished_at_ms !== null && node.finished_at_ms >= node.created_at_ms
@@ -173,7 +217,9 @@ const SubAgentNodeBranch: React.FC<SubAgentNodeBranchProps> = ({
       aria-expanded={hasChildren ? !isCollapsed : undefined}
     >
       <article
-        className={`nx-subagent-tree-node is-status-${statusTone} is-depth-${depthTone}`}
+        className={`nx-subagent-tree-node is-status-${statusTone} is-depth-${depthTone} ${
+          isLogOpen ? "is-log-open" : ""
+        }`}
         data-run-id={node.run_id}
       >
         <div className="nx-subagent-node-header">
@@ -220,13 +266,12 @@ const SubAgentNodeBranch: React.FC<SubAgentNodeBranchProps> = ({
 
         <div className="nx-subagent-metrics-row">
           <span
-            className="nx-subagent-metric-chip"
-            title={dict.subagents.tokensLabel(node.token_usage_in, node.token_usage_out)}
+            className={`nx-subagent-metric-chip ${totalTokens > 0 ? "has-usage" : ""}`}
+            title={dict.subagents.tokensLabel(tokensIn, tokensOut)}
           >
             <Cpu size={11} strokeWidth={1.8} aria-hidden="true" />
             <span>
-              {formatCompactTokens(node.token_usage_in)}↑ /{" "}
-              {formatCompactTokens(node.token_usage_out)}↓
+              {formatCompactTokens(tokensIn)}↑ / {formatCompactTokens(tokensOut)}↓
             </span>
           </span>
 
@@ -245,25 +290,57 @@ const SubAgentNodeBranch: React.FC<SubAgentNodeBranchProps> = ({
               <span>{dict.subagents.childrenCountBadge(descendantCount)}</span>
             </span>
           )}
+
+          {node.model_id && (
+            <span className="nx-subagent-metric-chip is-model" title={node.model_id}>
+              <span>{node.model_id}</span>
+            </span>
+          )}
         </div>
 
-        <p className={`nx-subagent-summary ${node.summary ? "" : "is-placeholder"}`}>
-          {node.summary?.trim() || dict.subagents.noSummaryFallback}
+        <p
+          className={`nx-subagent-summary is-clickable ${rawSummary ? "" : "is-placeholder"}`}
+          onClick={() => onToggleLog(node.run_id)}
+          title={isEn ? "Click to expand full output log" : "点击展开完整子代理输出与日志"}
+        >
+          {rawSummary || dict.subagents.noSummaryFallback}
         </p>
 
-        {(active || subtreeActive || (canMessage && active)) && (
-          <div className="nx-subagent-node-actions">
-            {canMessage && active && (
-              <button
-                type="button"
-                className={`nx-mini-btn ${isMessageOpen ? "is-active" : ""}`}
-                onClick={() => onToggleMessage(node.run_id)}
-              >
-                <MessageSquare size={11} strokeWidth={1.8} aria-hidden="true" />
-                <span>{dict.subagents.messageToggleBtn}</span>
-              </button>
+        <div className="nx-subagent-node-actions">
+          <button
+            type="button"
+            className={`nx-mini-btn ${isLogOpen ? "is-active" : ""}`}
+            aria-expanded={isLogOpen}
+            onClick={() => onToggleLog(node.run_id)}
+            {...axProps(
+              `nx-subagent-btn-log-${node.run_id}`,
+              isEn ? "View subagent output log" : "查看子代理日志"
             )}
+          >
+            <FileText size={11} strokeWidth={1.85} aria-hidden="true" />
+            <span>
+              {isLogOpen
+                ? isEn
+                  ? "Hide Log"
+                  : "收起日志"
+                : isEn
+                  ? "View Log"
+                  : "查看日志"}
+            </span>
+          </button>
 
+          {canMessage && active && (
+            <button
+              type="button"
+              className={`nx-mini-btn ${isMessageOpen ? "is-active" : ""}`}
+              onClick={() => onToggleMessage(node.run_id)}
+            >
+              <MessageSquare size={11} strokeWidth={1.8} aria-hidden="true" />
+              <span>{dict.subagents.messageToggleBtn}</span>
+            </button>
+          )}
+
+          {(active || subtreeActive) && (
             <button
               type="button"
               className="nx-mini-btn is-danger"
@@ -274,19 +351,75 @@ const SubAgentNodeBranch: React.FC<SubAgentNodeBranchProps> = ({
               <Square size={10} strokeWidth={2} aria-hidden="true" />
               <span>{dict.subagents.killCurrentBtn}</span>
             </button>
+          )}
 
-            {hasChildren && (
-              <button
-                type="button"
-                className="nx-subagent-cascade-btn"
-                disabled={isKilling || !subtreeActive}
-                onClick={() => void onKill(node.run_id, true)}
-                aria-label={dict.subagents.killCascadeAria(descendantCount)}
-              >
-                <ShieldAlert size={11} strokeWidth={2} aria-hidden="true" />
-                <span>{dict.subagents.killCascadeBtn(descendantCount)}</span>
-              </button>
-            )}
+          {hasChildren && (active || subtreeActive) && (
+            <button
+              type="button"
+              className="nx-subagent-cascade-btn"
+              disabled={isKilling || !subtreeActive}
+              onClick={() => void onKill(node.run_id, true)}
+              aria-label={dict.subagents.killCascadeAria(descendantCount)}
+            >
+              <ShieldAlert size={11} strokeWidth={2} aria-hidden="true" />
+              <span>{dict.subagents.killCascadeBtn(descendantCount)}</span>
+            </button>
+          )}
+        </div>
+
+        {isLogOpen && (
+          <div
+            className="nx-subagent-log-drawer"
+            role="region"
+            aria-label={isEn ? "Subagent output details" : "子代理日志与输出详情"}
+          >
+            <div className="nx-subagent-log-head">
+              <div className="nx-subagent-log-meta">
+                <span className="nx-subagent-log-title">
+                  {isEn ? "Output & Telemetry" : "输出与日志详情"}
+                </span>
+                <span className="nx-subagent-log-tokens">
+                  {tokensIn.toLocaleString()} in · {tokensOut.toLocaleString()} out
+                </span>
+              </div>
+              <div className="nx-subagent-log-tools">
+                <button
+                  type="button"
+                  className="nx-mini-btn"
+                  disabled={!fullLogContent}
+                  onClick={() => onCopyLog(node.run_id, fullLogContent)}
+                >
+                  {isLogCopied ? (
+                    <Check size={11} strokeWidth={2.1} aria-hidden="true" />
+                  ) : (
+                    <Copy size={11} strokeWidth={1.85} aria-hidden="true" />
+                  )}
+                  <span>
+                    {isLogCopied
+                      ? isEn
+                        ? "Copied"
+                        : "已复制"
+                      : isEn
+                        ? "Copy"
+                        : "复制输出"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="nx-mini-btn"
+                  onClick={() => onToggleLog(node.run_id)}
+                  aria-label={isEn ? "Close output drawer" : "关闭日志详情"}
+                >
+                  <X size={11} strokeWidth={2} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+            <pre className="nx-subagent-log-pre">
+              {fullLogContent ||
+                (isEn
+                  ? "No detailed output captured for this subagent run yet."
+                  : "该子代理暂无可展示的详细输出日志。")}
+            </pre>
           </div>
         )}
 
@@ -324,14 +457,19 @@ const SubAgentNodeBranch: React.FC<SubAgentNodeBranchProps> = ({
               key={child.run_id}
               node={child}
               dict={dict}
+              isEn={isEn}
               nowMs={nowMs}
               collapsedMap={collapsedMap}
               killingMap={killingMap}
               openMessageMap={openMessageMap}
+              openLogMap={openLogMap}
+              copiedLogMap={copiedLogMap}
               messageDrafts={messageDrafts}
               onToggleCollapse={onToggleCollapse}
               onKill={onKill}
               onToggleMessage={onToggleMessage}
+              onToggleLog={onToggleLog}
+              onCopyLog={onCopyLog}
               onChangeDraft={onChangeDraft}
               onSendMessage={onSendMessage}
               canMessage={canMessage}
@@ -366,8 +504,12 @@ export const SubAgentTreePanel: React.FC<SubAgentTreePanelProps> = ({
   const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
   const [killingMap, setKillingMap] = useState<Record<string, boolean>>({});
   const [openMessageMap, setOpenMessageMap] = useState<Record<string, boolean>>({});
+  const [openLogMap, setOpenLogMap] = useState<Record<string, boolean>>({});
+  const [copiedLogMap, setCopiedLogMap] = useState<Record<string, boolean>>({});
   const [messageDrafts, setMessageDrafts] = useState<Record<string, string>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const isEn = dict.language.toggleShort === "EN" || dict.subagents.quotaBarLabel === "SubAgent Quota";
 
   useEffect(() => {
     setDraftGov({
@@ -458,6 +600,21 @@ export const SubAgentTreePanel: React.FC<SubAgentTreePanelProps> = ({
     await onMessageNode(runId, text);
   };
 
+  const handleCopyLog = (runId: string, text: string) => {
+    if (!text) return;
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).catch(() => {});
+    }
+    setCopiedLogMap((prev) => ({ ...prev, [runId]: true }));
+    window.setTimeout(() => {
+      setCopiedLogMap((prev) => {
+        const next = { ...prev };
+        delete next[runId];
+        return next;
+      });
+    }, 1500);
+  };
+
   return (
     <section
       className="nx-subagent-panel"
@@ -484,15 +641,41 @@ export const SubAgentTreePanel: React.FC<SubAgentTreePanelProps> = ({
                   </span>
                 )}
               </div>
-              <p className="nx-subagent-quota-summary">
-                {dict.subagents.quotaSummary(
+              <div
+                className="nx-subagent-quota-chips"
+                aria-label={dict.subagents.quotaSummary(
                   activeCount,
                   governance.max_concurrent_per_session,
                   totalCount,
                   governance.max_total_per_session,
                   governance.max_depth
                 )}
-              </p>
+              >
+                <span className="nx-subagent-quota-chip">
+                  <span className="nx-subagent-quota-chip-key">
+                    {isEn ? "Active" : "并发"}
+                  </span>
+                  <strong className="nx-subagent-quota-chip-val">
+                    {activeCount}/{governance.max_concurrent_per_session}
+                  </strong>
+                </span>
+                <span className="nx-subagent-quota-chip">
+                  <span className="nx-subagent-quota-chip-key">
+                    {isEn ? "Total" : "累计"}
+                  </span>
+                  <strong className="nx-subagent-quota-chip-val">
+                    {totalCount}/{governance.max_total_per_session}
+                  </strong>
+                </span>
+                <span className="nx-subagent-quota-chip">
+                  <span className="nx-subagent-quota-chip-key">
+                    {isEn ? "Max Depth" : "最大深度"}
+                  </span>
+                  <strong className="nx-subagent-quota-chip-val">
+                    L{governance.max_depth}
+                  </strong>
+                </span>
+              </div>
             </div>
           </div>
 
@@ -676,10 +859,13 @@ export const SubAgentTreePanel: React.FC<SubAgentTreePanelProps> = ({
                 key={rootNode.run_id}
                 node={rootNode}
                 dict={dict}
+                isEn={isEn}
                 nowMs={nowMs}
                 collapsedMap={collapsedMap}
                 killingMap={killingMap}
                 openMessageMap={openMessageMap}
+                openLogMap={openLogMap}
+                copiedLogMap={copiedLogMap}
                 messageDrafts={messageDrafts}
                 onToggleCollapse={(runId) =>
                   setCollapsedMap((prev) => ({ ...prev, [runId]: !prev[runId] }))
@@ -688,6 +874,10 @@ export const SubAgentTreePanel: React.FC<SubAgentTreePanelProps> = ({
                 onToggleMessage={(runId) =>
                   setOpenMessageMap((prev) => ({ ...prev, [runId]: !prev[runId] }))
                 }
+                onToggleLog={(runId) =>
+                  setOpenLogMap((prev) => ({ ...prev, [runId]: !prev[runId] }))
+                }
+                onCopyLog={handleCopyLog}
                 onChangeDraft={(runId, text) =>
                   setMessageDrafts((prev) => ({ ...prev, [runId]: text }))
                 }

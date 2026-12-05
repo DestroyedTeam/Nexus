@@ -1,13 +1,23 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
+  ArrowUpFromLine,
   Check,
+  ChevronDown,
+  ChevronRight,
+  CircleDot,
   FileDiff,
   FolderGit2,
   GitBranch,
   GitCommitHorizontal,
+  GitMerge,
+  GitPullRequest,
+  Loader2,
   MessageSquarePlus,
   Plus,
   RefreshCw,
+  ShieldCheck,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
@@ -15,6 +25,38 @@ import type { Dictionary } from "../lib/i18n";
 import { useWkWebViewImeGuard } from "../lib/imeGuard";
 import type { GitChangedFile, GitWorkspaceStatus } from "../lib/wireProtocol";
 import { GlassSelect } from "./GlassSelect";
+
+export interface GitMergeWorktreeOptions {
+  targetBranch?: string;
+  deleteAfterMerge?: boolean;
+}
+
+export interface GitMergeWorktreeResult {
+  merged: boolean;
+  targetBranch?: string;
+  sourceBranch?: string;
+  conflicts: string[];
+  rolledBack?: boolean;
+  worktreeRemoved?: boolean;
+  branchDeleted?: boolean;
+  message?: string;
+}
+
+export interface GitPruneBranchesResult {
+  dryRun: boolean;
+  mergedBranches: string[];
+  activeUnmergedBranches?: string[];
+  prunedBranches?: string[];
+  prunedWorktrees?: string[];
+  message?: string;
+}
+
+export interface GitPushBranchResult {
+  pushed: boolean;
+  branch?: string;
+  remote?: string;
+  message?: string;
+}
 
 export interface GitWorktreePanelProps {
   dict: Dictionary;
@@ -32,6 +74,19 @@ export interface GitWorktreePanelProps {
   onStageAndCommit: (paths: string[], message: string) => Promise<void>;
   onCreateSessionInWorktree: (worktreePath: string, branch: string | null) => Promise<void>;
   onOpenDiffTab: () => void;
+  onMergeWorktree?: (
+    worktreePath: string,
+    sourceBranch: string,
+    options?: GitMergeWorktreeOptions
+  ) => Promise<GitMergeWorktreeResult | void> | GitMergeWorktreeResult | void;
+  onPruneMergedBranches?: (
+    dryRun: boolean
+  ) => Promise<GitPruneBranchesResult | void> | GitPruneBranchesResult | void;
+  onPushBranch?: (
+    branch?: string
+  ) => Promise<GitPushBranchResult | void> | GitPushBranchResult | void;
+  onOpenPrConsole?: () => void;
+  onOpenIssueConsole?: () => void;
 }
 
 function classifyStatusBadge(file: GitChangedFile): {
@@ -86,7 +141,14 @@ export const GitWorktreePanel: React.FC<GitWorktreePanelProps> = ({
   onStageAndCommit,
   onCreateSessionInWorktree,
   onOpenDiffTab,
+  onMergeWorktree,
+  onPruneMergedBranches,
+  onPushBranch,
+  onOpenPrConsole,
+  onOpenIssueConsole,
 }) => {
+  const isEn = dict.language.toggleShort === "EN" || dict.git.refreshBtn === "Refresh";
+
   const [newBranchOpen, setNewBranchOpen] = useState(false);
   const [newBranchName, setNewBranchName] = useState("");
 
@@ -94,6 +156,30 @@ export const GitWorktreePanel: React.FC<GitWorktreePanelProps> = ({
   const [newWtBranch, setNewWtBranch] = useState("");
   const [newWtPath, setNewWtPath] = useState("");
   const [openSessionAfterWt, setOpenSessionAfterWt] = useState(true);
+
+  // Phase 3 Worktree merge state
+  const [mergeConfirmPath, setMergeConfirmPath] = useState<string | null>(null);
+  const [deleteAfterMerge, setDeleteAfterMerge] = useState(true);
+  const [mergingPath, setMergingPath] = useState<string | null>(null);
+  const [mergeFeedbackMap, setMergeFeedbackMap] = useState<
+    Record<string, GitMergeWorktreeResult>
+  >({});
+
+  // Phase 3 Push & Governance state
+  const [pushingBranch, setPushingBranch] = useState(false);
+  const [pushFeedback, setPushFeedback] = useState<{
+    tone: "ok" | "error";
+    text: string;
+  } | null>(null);
+
+  const [govExpanded, setGovExpanded] = useState(false);
+  const [govScanning, setGovScanning] = useState(false);
+  const [govPruning, setGovPruning] = useState(false);
+  const [prunePreview, setPrunePreview] = useState<GitPruneBranchesResult | null>(null);
+  const [pruneFeedback, setPruneFeedback] = useState<{
+    tone: "ok" | "error";
+    text: string;
+  } | null>(null);
 
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [commitMessage, setCommitMessage] = useState("");
@@ -146,6 +232,156 @@ export const GitWorktreePanel: React.FC<GitWorktreePanelProps> = ({
     setSelectedPaths((prev) =>
       prev.includes(path) ? prev.filter((item) => item !== path) : [...prev, path]
     );
+  };
+
+  const primaryMainBranch = useMemo(() => {
+    const mainWt = status?.worktrees.find((wt) => wt.is_main && wt.branch);
+    if (mainWt?.branch) return mainWt.branch;
+    const namedMain = status?.branches.find((b) => b.name === "main" || b.name === "master");
+    if (namedMain) return namedMain.name;
+    return status?.branch || "main";
+  }, [status]);
+
+  const handleConfirmMergeWorktree = async (worktreePath: string, sourceBranch: string) => {
+    if (!onMergeWorktree || mergingPath) return;
+    setMergingPath(worktreePath);
+    try {
+      const res = await onMergeWorktree(worktreePath, sourceBranch, {
+        targetBranch: primaryMainBranch,
+        deleteAfterMerge,
+      });
+      if (res) {
+        setMergeFeedbackMap((prev) => ({ ...prev, [worktreePath]: res }));
+        if (res.merged && res.conflicts.length === 0) {
+          setMergeConfirmPath(null);
+        }
+      } else {
+        setMergeFeedbackMap((prev) => ({
+          ...prev,
+          [worktreePath]: {
+            merged: true,
+            sourceBranch,
+            targetBranch: primaryMainBranch,
+            conflicts: [],
+            message: isEn
+              ? `Merged ${sourceBranch} into ${primaryMainBranch}.`
+              : `已将 ${sourceBranch} 合并至 ${primaryMainBranch}。`,
+          },
+        }));
+        setMergeConfirmPath(null);
+      }
+    } catch (err) {
+      setMergeFeedbackMap((prev) => ({
+        ...prev,
+        [worktreePath]: {
+          merged: false,
+          sourceBranch,
+          targetBranch: primaryMainBranch,
+          conflicts: [],
+          rolledBack: true,
+          message: err instanceof Error ? err.message : String(err),
+        },
+      }));
+    } finally {
+      setMergingPath(null);
+    }
+  };
+
+  const handlePushCurrentBranch = async () => {
+    if (!onPushBranch || pushingBranch || !status?.branch) return;
+    setPushingBranch(true);
+    setPushFeedback(null);
+    try {
+      const res = await onPushBranch(status.branch);
+      if (res && !res.pushed) {
+        setPushFeedback({
+          tone: "error",
+          text:
+            res.message ||
+            (isEn ? "Failed to push branch." : "推送当前分支失败。"),
+        });
+      } else {
+        setPushFeedback({
+          tone: "ok",
+          text:
+            res?.message ||
+            (isEn
+              ? `Pushed ${res?.branch ?? status.branch}`
+              : `已推送分支 ${res?.branch ?? status.branch}`),
+        });
+      }
+    } catch (err) {
+      setPushFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setPushingBranch(false);
+    }
+  };
+
+  const handleScanMergedBranches = async () => {
+    if (!onPruneMergedBranches || govScanning) return;
+    setGovScanning(true);
+    setPruneFeedback(null);
+    try {
+      const res = await onPruneMergedBranches(true);
+      if (res) {
+        setPrunePreview(res);
+      }
+    } catch (err) {
+      setPruneFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setGovScanning(false);
+    }
+  };
+
+  const handleToggleGovernance = () => {
+    const nextOpen = !govExpanded;
+    setGovExpanded(nextOpen);
+    if (nextOpen && !prunePreview && onPruneMergedBranches) {
+      void handleScanMergedBranches();
+    }
+  };
+
+  const handlePruneExecute = async () => {
+    if (!onPruneMergedBranches || govPruning) return;
+    setGovPruning(true);
+    setPruneFeedback(null);
+    try {
+      const res = await onPruneMergedBranches(false);
+      if (res) {
+        setPrunePreview({
+          ...res,
+          dryRun: true,
+          mergedBranches: [],
+        });
+        const prunedCount = (res.prunedBranches?.length ?? 0) + (res.prunedWorktrees?.length ?? 0);
+        setPruneFeedback({
+          tone: "ok",
+          text:
+            res.message ||
+            (isEn
+              ? `Cleaned ${prunedCount} merged branch/worktree items.`
+              : `已完成清理，共移除 ${prunedCount} 项已合并分支/工作树。`),
+        });
+      } else {
+        setPruneFeedback({
+          tone: "ok",
+          text: isEn ? "Merged branches cleaned." : "已清理已合并分支与 Worktree。",
+        });
+      }
+    } catch (err) {
+      setPruneFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setGovPruning(false);
+    }
   };
 
   if (!status) {
@@ -204,6 +440,14 @@ export const GitWorktreePanel: React.FC<GitWorktreePanelProps> = ({
   const allSelected = totalChanges > 0 && selectedPaths.length === totalChanges;
   const effectiveActiveRoot = activeWorkspaceRoot || status.workspace_root;
 
+  const mergedBranchSet = new Set(prunePreview?.mergedBranches ?? []);
+  const activeUnmergedBranches =
+    prunePreview?.activeUnmergedBranches ??
+    status.branches
+      .map((b) => b.name)
+      .filter((name) => !mergedBranchSet.has(name));
+  const mergedPrunableBranches = prunePreview?.mergedBranches ?? [];
+
   return (
     <div
       className="nx-git-panel"
@@ -220,17 +464,40 @@ export const GitWorktreePanel: React.FC<GitWorktreePanelProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            className={`nx-mini-btn ${busy ? "is-busy" : ""}`}
-            disabled={busy}
-            onClick={onRefresh}
-            title={dict.git.refreshAria}
-            {...axProps("nx-git-btn-refresh", dict.git.refreshAria)}
-          >
-            <RefreshCw size={11} strokeWidth={1.85} aria-hidden="true" />
-            <span>{dict.git.refreshBtn}</span>
-          </button>
+          <div className="nx-git-header-actions">
+            {onPushBranch && (
+              <button
+                type="button"
+                className="nx-mini-btn"
+                disabled={busy || pushingBranch || !status.branch}
+                onClick={() => void handlePushCurrentBranch()}
+                title={isEn ? "Push current branch to remote" : "推送当前分支到远程"}
+                {...axProps(
+                  "nx-git-btn-push-branch",
+                  isEn ? "Push current branch" : "推送当前分支"
+                )}
+              >
+                {pushingBranch ? (
+                  <Loader2 size={11} className="nx-spin" aria-hidden="true" />
+                ) : (
+                  <ArrowUpFromLine size={11} strokeWidth={1.85} aria-hidden="true" />
+                )}
+                <span>{isEn ? "Push" : "推送当前分支"}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              className={`nx-mini-btn ${busy ? "is-busy" : ""}`}
+              disabled={busy}
+              onClick={onRefresh}
+              title={dict.git.refreshAria}
+              {...axProps("nx-git-btn-refresh", dict.git.refreshAria)}
+            >
+              <RefreshCw size={11} strokeWidth={1.85} aria-hidden="true" />
+              <span>{dict.git.refreshBtn}</span>
+            </button>
+          </div>
         </div>
 
         <div className="nx-git-sync-badges">
@@ -249,6 +516,52 @@ export const GitWorktreePanel: React.FC<GitWorktreePanelProps> = ({
             </span>
           )}
         </div>
+
+        {pushFeedback && (
+          <div
+            className={`nx-git-feedback-banner ${
+              pushFeedback.tone === "error" ? "is-error" : "is-ok"
+            }`}
+            role="status"
+          >
+            {pushFeedback.tone === "error" ? (
+              <AlertTriangle size={12} strokeWidth={2} aria-hidden="true" />
+            ) : (
+              <Check size={12} strokeWidth={2.2} aria-hidden="true" />
+            )}
+            <span>{pushFeedback.text}</span>
+          </div>
+        )}
+
+        {(onOpenPrConsole || onOpenIssueConsole) && (
+          <div className="nx-git-quick-links">
+            {onOpenPrConsole && (
+              <button
+                type="button"
+                className="nx-git-quick-pill"
+                onClick={onOpenPrConsole}
+                {...axProps("nx-git-btn-open-pr-console", isEn ? "PR Console" : "PR 控制台")}
+              >
+                <GitPullRequest size={11} strokeWidth={1.9} aria-hidden="true" />
+                <span>{isEn ? "PR Console" : "PR 控制台"}</span>
+              </button>
+            )}
+            {onOpenIssueConsole && (
+              <button
+                type="button"
+                className="nx-git-quick-pill"
+                onClick={onOpenIssueConsole}
+                {...axProps(
+                  "nx-git-btn-open-issue-console",
+                  isEn ? "Issue Console" : "Issue 控制台"
+                )}
+              >
+                <CircleDot size={11} strokeWidth={1.9} aria-hidden="true" />
+                <span>{isEn ? "Issue Console" : "Issue 控制台"}</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* 2. Branch Switcher & New Branch Section */}
@@ -424,6 +737,11 @@ export const GitWorktreePanel: React.FC<GitWorktreePanelProps> = ({
                 const isActive = wt.path === effectiveActiveRoot;
                 const wtLabel = wt.branch || dict.git.detachedHead;
                 const slug = (wt.branch || wt.path).toLowerCase().replace(/[^a-z0-9-]/g, "-");
+                const isMergeConfirmOpen = mergeConfirmPath === wt.path;
+                const isMergingThis = mergingPath === wt.path;
+                const mergeResult = mergeFeedbackMap[wt.path] ?? null;
+                const canMergeThis = !wt.is_main && Boolean(wt.branch) && Boolean(onMergeWorktree);
+
                 return (
                   <div
                     key={wt.path}
@@ -469,6 +787,26 @@ export const GitWorktreePanel: React.FC<GitWorktreePanelProps> = ({
                         <span>{dict.git.worktreeNewSessionBtn}</span>
                       </button>
 
+                      {canMergeThis && (
+                        <button
+                          type="button"
+                          className={`nx-mini-btn ${isMergeConfirmOpen ? "is-active" : ""}`}
+                          disabled={busy || isMergingThis}
+                          onClick={() => {
+                            setMergeConfirmPath(isMergeConfirmOpen ? null : wt.path);
+                          }}
+                          {...axProps(
+                            `nx-git-btn-wt-merge-${slug}`,
+                            isEn
+                              ? `Merge ${wtLabel} to ${primaryMainBranch}`
+                              : `将 ${wtLabel} 合并回主分支`
+                          )}
+                        >
+                          <GitMerge size={11} strokeWidth={1.9} aria-hidden="true" />
+                          <span>{isEn ? "Merge to Main" : "合并回主分支"}</span>
+                        </button>
+                      )}
+
                       {!wt.is_main && (
                         <button
                           type="button"
@@ -486,12 +824,264 @@ export const GitWorktreePanel: React.FC<GitWorktreePanelProps> = ({
                         </button>
                       )}
                     </div>
+
+                    {isMergeConfirmOpen && wt.branch && (
+                      <div className="nx-git-merge-confirm" role="region">
+                        <div className="nx-git-merge-flow">
+                          <GitMerge size={12} strokeWidth={1.9} aria-hidden="true" />
+                          <code>{wt.branch}</code>
+                          <span aria-hidden="true">→</span>
+                          <code>{primaryMainBranch}</code>
+                        </div>
+                        <label className="nx-git-checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={deleteAfterMerge}
+                            onChange={(e) => setDeleteAfterMerge(e.target.checked)}
+                          />
+                          <span>
+                            {isEn
+                              ? "Delete this worktree and branch after merge"
+                              : "合并后删除此 Worktree 及分支"}
+                          </span>
+                        </label>
+                        <div className="nx-git-inline-actions">
+                          <button
+                            type="button"
+                            className="nx-primary-mini-btn"
+                            disabled={busy || isMergingThis}
+                            onClick={() => void handleConfirmMergeWorktree(wt.path, wt.branch!)}
+                          >
+                            {isMergingThis ? (
+                              <Loader2 size={11} className="nx-spin" aria-hidden="true" />
+                            ) : (
+                              <GitMerge size={11} strokeWidth={2} aria-hidden="true" />
+                            )}
+                            <span>{isEn ? "Confirm Merge" : "确认合并"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="nx-mini-btn"
+                            disabled={isMergingThis}
+                            onClick={() => setMergeConfirmPath(null)}
+                          >
+                            {dict.git.cancelBtn}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {mergeResult && mergeResult.conflicts.length > 0 && (
+                      <div className="nx-git-conflict-box" role="alert">
+                        <div className="nx-git-conflict-head">
+                          <AlertTriangle size={12} strokeWidth={2} aria-hidden="true" />
+                          <strong>
+                            {isEn
+                              ? `Merge conflict detected (${mergeResult.conflicts.length} files)`
+                              : `检测到合并冲突（${mergeResult.conflicts.length} 个文件）`}
+                          </strong>
+                        </div>
+                        <p className="nx-git-conflict-rollback">
+                          <ShieldCheck size={11} strokeWidth={2} aria-hidden="true" />
+                          <span>
+                            {isEn
+                              ? "Workspace automatically rolled back to protect clean state."
+                              : "已自动回滚保护工作区，未产生半合并脏状态。"}
+                          </span>
+                        </p>
+                        <ul className="nx-git-conflict-files">
+                          {mergeResult.conflicts.map((file) => (
+                            <li key={file} title={file}>
+                              <code>{file}</code>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {mergeResult && mergeResult.conflicts.length === 0 && mergeResult.message && (
+                      <div
+                        className={`nx-git-feedback-banner ${
+                          mergeResult.merged ? "is-ok" : "is-error"
+                        }`}
+                        role="status"
+                      >
+                        {mergeResult.merged ? (
+                          <Check size={12} strokeWidth={2.2} aria-hidden="true" />
+                        ) : (
+                          <AlertTriangle size={12} strokeWidth={2} aria-hidden="true" />
+                        )}
+                        <span>{mergeResult.message}</span>
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
           )}
         </div>
+      </section>
+
+      {/* 3.5 Branch Governance & Cleanup Collapsible Section */}
+      <section className="nx-git-section nx-git-gov-section">
+        <button
+          type="button"
+          className="nx-git-gov-toggle"
+          aria-expanded={govExpanded}
+          onClick={handleToggleGovernance}
+          {...axProps(
+            "nx-git-btn-toggle-governance",
+            isEn ? "Branch Governance & Cleanup" : "分支治理与清理"
+          )}
+        >
+          <span className="nx-git-section-title">
+            {govExpanded ? (
+              <ChevronDown size={12} strokeWidth={2} aria-hidden="true" />
+            ) : (
+              <ChevronRight size={12} strokeWidth={2} aria-hidden="true" />
+            )}
+            <Sparkles size={12} strokeWidth={1.85} aria-hidden="true" />
+            <span>{isEn ? "Branch Governance & Cleanup" : "分支治理与清理"}</span>
+          </span>
+          <span className="nx-git-gov-counts">
+            {isEn
+              ? `${activeUnmergedBranches.length} active · ${mergedPrunableBranches.length} merged`
+              : `活跃 ${activeUnmergedBranches.length} · 可清理 ${mergedPrunableBranches.length}`}
+          </span>
+        </button>
+
+        {govExpanded && (
+          <div className="nx-git-gov-card">
+            <div className="nx-git-gov-toolbar">
+              <button
+                type="button"
+                className="nx-mini-btn"
+                disabled={busy || govScanning || !onPruneMergedBranches}
+                onClick={() => void handleScanMergedBranches()}
+              >
+                {govScanning ? (
+                  <Loader2 size={11} className="nx-spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw size={11} strokeWidth={1.85} aria-hidden="true" />
+                )}
+                <span>{isEn ? "Scan Merged" : "预览可清理分支"}</span>
+              </button>
+
+              <button
+                type="button"
+                className="nx-mini-btn is-danger"
+                disabled={
+                  busy ||
+                  govPruning ||
+                  !onPruneMergedBranches ||
+                  mergedPrunableBranches.length === 0
+                }
+                onClick={() => void handlePruneExecute()}
+                {...axProps(
+                  "nx-git-btn-prune-merged",
+                  isEn
+                    ? "Clean Merged Branches & Worktrees"
+                    : "一键清理已合并分支与 Worktree"
+                )}
+              >
+                {govPruning ? (
+                  <Loader2 size={11} className="nx-spin" aria-hidden="true" />
+                ) : (
+                  <Trash2 size={11} strokeWidth={1.85} aria-hidden="true" />
+                )}
+                <span>
+                  {isEn
+                    ? "Prune Merged Branches & Worktrees"
+                    : "一键清理已合并分支与 Worktree"}
+                </span>
+              </button>
+            </div>
+
+            {pruneFeedback && (
+              <div
+                className={`nx-git-feedback-banner ${
+                  pruneFeedback.tone === "error" ? "is-error" : "is-ok"
+                }`}
+                role="status"
+              >
+                {pruneFeedback.tone === "error" ? (
+                  <AlertTriangle size={12} strokeWidth={2} aria-hidden="true" />
+                ) : (
+                  <Check size={12} strokeWidth={2.2} aria-hidden="true" />
+                )}
+                <span>{pruneFeedback.text}</span>
+              </div>
+            )}
+
+            <div className="nx-git-gov-group">
+              <div className="nx-git-gov-group-head">
+                <span>{isEn ? "Active Unmerged Branches" : "活跃未合并分支"}</span>
+                <span className="nx-git-gov-pill">{activeUnmergedBranches.length}</span>
+              </div>
+              {activeUnmergedBranches.length === 0 ? (
+                <p className="nx-git-empty-sub">
+                  {isEn ? "No active unmerged branches." : "暂无活跃未合并分支"}
+                </p>
+              ) : (
+                <div className="nx-git-gov-list">
+                  {activeUnmergedBranches.map((branchName) => {
+                    const info = status.branches.find((b) => b.name === branchName);
+                    return (
+                      <div key={branchName} className="nx-git-gov-branch-row">
+                        <span className="nx-git-gov-branch-name" title={branchName}>
+                          <GitBranch size={11} strokeWidth={1.8} aria-hidden="true" />
+                          <code>{branchName}</code>
+                        </span>
+                        <span className="nx-git-gov-branch-meta">
+                          {info?.is_current && (
+                            <span className="nx-git-role-chip is-main">
+                              {isEn ? "HEAD" : "当前"}
+                            </span>
+                          )}
+                          {info && (info.ahead > 0 || info.behind > 0) && (
+                            <span className="nx-git-head-chip">
+                              ↑{info.ahead} ↓{info.behind}
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="nx-git-gov-group">
+              <div className="nx-git-gov-group-head">
+                <span>{isEn ? "Merged Prunable Branches" : "已合并可清理分支"}</span>
+                <span className="nx-git-gov-pill is-prunable">
+                  {mergedPrunableBranches.length}
+                </span>
+              </div>
+              {mergedPrunableBranches.length === 0 ? (
+                <p className="nx-git-empty-sub">
+                  {isEn
+                    ? "No merged branches pending cleanup."
+                    : "暂无已合并待清理分支"}
+                </p>
+              ) : (
+                <div className="nx-git-gov-list">
+                  {mergedPrunableBranches.map((branchName) => (
+                    <div key={branchName} className="nx-git-gov-branch-row is-merged">
+                      <span className="nx-git-gov-branch-name" title={branchName}>
+                        <GitMerge size={11} strokeWidth={1.85} aria-hidden="true" />
+                        <code>{branchName}</code>
+                      </span>
+                      <span className="nx-git-gov-merged-badge">
+                        {isEn ? "Merged" : "已合并"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* 4. Changed Files & One-Click Stage & Commit Section */}

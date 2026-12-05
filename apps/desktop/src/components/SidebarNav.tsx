@@ -3,12 +3,14 @@ import { createPortal } from "react-dom";
 import {
   Archive,
   ArchiveRestore,
+  BarChart3,
   Blocks,
   Bot,
   CalendarClock,
   Check,
   ChevronDown,
   ChevronRight,
+  CircleDot,
   Copy,
   Database,
   FolderGit2,
@@ -17,6 +19,7 @@ import {
   FolderPlus,
   GitBranch,
   GitFork,
+  GitPullRequest,
   Languages,
   Monitor,
   Moon,
@@ -86,6 +89,10 @@ export interface SidebarNavProps {
   onCopySessionId?: (sessionId: string) => void;
   onOpenScheduledTasksView?: () => void;
   onOpenProjectWizard?: () => void;
+  activeMainView?: "chat" | "prs" | "issues" | "usage";
+  onOpenPrConsole?: () => void;
+  onOpenIssueConsole?: () => void;
+  onOpenUsageLeaderboard?: () => void;
   onArchiveSession?: (sessionId: string, archived: boolean) => Promise<void> | void;
   onDeleteSession?: (sessionId: string) => Promise<void> | void;
 }
@@ -128,6 +135,10 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   onCopySessionId,
   onOpenScheduledTasksView,
   onOpenProjectWizard,
+  activeMainView = "chat",
+  onOpenPrConsole,
+  onOpenIssueConsole,
+  onOpenUsageLeaderboard,
   onArchiveSession,
   onDeleteSession,
 }) => {
@@ -1228,6 +1239,48 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             <Database size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
             <span>{dict.sidebar.rag}</span>
           </button>
+
+          {onOpenPrConsole && (
+            <button
+              type="button"
+              className={`nx-rail-btn ${activeMainView === "prs" ? "is-active" : ""}`}
+              aria-current={activeMainView === "prs" ? "page" : undefined}
+              onClick={onOpenPrConsole}
+              {...axProps("nx-sidebar-btn-pr-console", dict.sidebar.prConsoleNavAria)}
+            >
+              <GitPullRequest size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+              <span>{dict.sidebar.prConsoleNav}</span>
+            </button>
+          )}
+
+          {onOpenIssueConsole && (
+            <button
+              type="button"
+              className={`nx-rail-btn ${activeMainView === "issues" ? "is-active" : ""}`}
+              aria-current={activeMainView === "issues" ? "page" : undefined}
+              onClick={onOpenIssueConsole}
+              {...axProps("nx-sidebar-btn-issue-console", dict.sidebar.issueConsoleNavAria)}
+            >
+              <CircleDot size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+              <span>{dict.sidebar.issueConsoleNav}</span>
+            </button>
+          )}
+
+          {onOpenUsageLeaderboard && (
+            <button
+              type="button"
+              className={`nx-rail-btn ${activeMainView === "usage" ? "is-active" : ""}`}
+              aria-current={activeMainView === "usage" ? "page" : undefined}
+              onClick={onOpenUsageLeaderboard}
+              {...axProps(
+                "nx-sidebar-btn-usage-leaderboard",
+                dict.sidebar.usageLeaderboardNavAria
+              )}
+            >
+              <BarChart3 size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+              <span>{dict.sidebar.usageLeaderboardNav}</span>
+            </button>
+          )}
 
           {onOpenScheduledTasksView && (
             <button

@@ -115,6 +115,12 @@ export interface Dictionary {
     subagentsBadge: (count: number) => string;
     scheduledTasksNav: string;
     scheduledTasksNavAria: string;
+    prConsoleNav: string;
+    prConsoleNavAria: string;
+    issueConsoleNav: string;
+    issueConsoleNavAria: string;
+    usageLeaderboardNav: string;
+    usageLeaderboardNavAria: string;
     newProjectWizard: string;
     newProjectWizardAria: string;
     marketplace: string;
@@ -999,6 +1005,12 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       subagentsBadge: (count) => `${count} 子代理`,
       scheduledTasksNav: "定时任务",
       scheduledTasksNavAria: "打开定时任务调度台",
+      prConsoleNav: "PR 控制台",
+      prConsoleNavAria: "打开 PR 控制台",
+      issueConsoleNav: "Issue 控制台",
+      issueConsoleNavAria: "打开 Issue 控制台",
+      usageLeaderboardNav: "消耗排行",
+      usageLeaderboardNavAria: "打开项目消耗排行与 FinOps 面板",
       newProjectWizard: "新建项目",
       newProjectWizardAria: "打开新建项目向导",
       marketplace: "扩展市场",
@@ -1949,6 +1961,12 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       subagentsBadge: (count) => `${count} subagent${count > 1 ? "s" : ""}`,
       scheduledTasksNav: "Scheduled Tasks",
       scheduledTasksNavAria: "Open Scheduled Tasks Scheduler",
+      prConsoleNav: "PR Console",
+      prConsoleNavAria: "Open PR Console",
+      issueConsoleNav: "Issue Console",
+      issueConsoleNavAria: "Open Issue Console",
+      usageLeaderboardNav: "Usage & FinOps",
+      usageLeaderboardNavAria: "Open Usage & FinOps Leaderboard",
       newProjectWizard: "New Project",
       newProjectWizardAria: "Open New Project Wizard",
       marketplace: "Marketplace",

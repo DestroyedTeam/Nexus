@@ -24,8 +24,9 @@ pub use runtime::{
 pub use state::{CowSequence, GraphState, GraphTurnItem};
 pub use tokio_util::sync::CancellationToken;
 pub use subagent::{
-    CleanRoomSubAgentScheduler, MAX_CONTEXT_SLICE_TOKENS, MAX_SUBAGENT_DEPTH,
-    MAX_SUBAGENT_INLINE_OUTPUT_TOKENS, estimate_context_slice_tokens, validate_minimal_json_schema,
+    CleanRoomSubAgentScheduler, MAX_CONTEXT_SLICE_TOKENS, MAX_DYNAMIC_SUBAGENT_DEPTH,
+    MAX_SUBAGENT_DEPTH, MAX_SUBAGENT_INLINE_OUTPUT_TOKENS, estimate_context_slice_tokens,
+    validate_minimal_json_schema, validate_subagent_depth,
 };
 
 use nexus_storage::StorageError;

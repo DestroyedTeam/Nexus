@@ -5,15 +5,49 @@ use crate::kernel::{is_human_origin, sha256_hex};
 use nexus_protocol::{ClientRequest, SemanticEventPayload, ServerResponse};
 use nexus_pty_shim::{PtyShimClient, ShimRpcRequest};
 use nexus_session::SessionManager;
-use nexus_storage::SqliteStorage;
-use nexus_tools::resolve_confined_path;
+use nexus_storage::{SessionDocKind, SqliteStorage};
+use nexus_tools::{GitWorktreePrEngine, resolve_confined_path};
 use nexus_types::{
-    ArtifactId, ArtifactRecord, CallerOrigin, ProjectInitKind, ProjectRecord, SectionId,
-    SectionRecord, SessionId, SessionOrganizationMeta, SessionStatus, SubAgentRequest,
-    SubAgentRunId,
+    ArtifactId, ArtifactRecord, CallerOrigin, ProjectId, ProjectInitKind, ProjectRecord,
+    ProjectWorkspaceConfig, SectionId, SectionRecord, SessionId, SessionOrganizationMeta,
+    SessionStatus, SubAgentRequest, SubAgentRunId,
 };
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const PROJECT_CFG_SESSION_ID: &str = "__project_cfg__";
+
+/// Expands a leading `~` or `~/...` into an absolute path under `$HOME`.
+/// Prevents ever creating literal `~` directories on disk.
+pub(crate) fn expand_tilde_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("path must be non-empty and must not contain NUL bytes".into());
+    }
+    if trimmed == "~" {
+        let home = std::env::var("HOME")
+            .map_err(|_| "HOME environment variable is not set for `~` expansion".to_string())?;
+        if home.trim().is_empty() {
+            return Err("HOME environment variable is empty".into());
+        }
+        return Ok(PathBuf::from(home));
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        let home = std::env::var("HOME")
+            .map_err(|_| "HOME environment variable is not set for `~/` expansion".to_string())?;
+        if home.trim().is_empty() {
+            return Err("HOME environment variable is empty".into());
+        }
+        return Ok(PathBuf::from(home).join(rest));
+    }
+    if trimmed.starts_with('~') {
+        return Err(format!(
+            "unsupported tilde user prefix in path: `{trimmed}` (use `~/...` or an absolute path)"
+        ));
+    }
+    Ok(PathBuf::from(trimmed))
+}
 
 fn err(code: &str, message: impl Into<String>) -> ServerResponse {
     ServerResponse::Error {
@@ -81,6 +115,7 @@ impl NexusEcosystemHub {
         if let Some(resp) = super::v4_control_plane::handle(self, sessions, caller_origin, req).await { return Some(resp); }
         if let Some(resp) = super::v4_marketplace::handle(self, caller_origin, req).await { return Some(resp); }
         if let Some(resp) = super::v4_scheduler::handle(self, sessions, caller_origin, req).await { return Some(resp); }
+        if let Some(resp) = super::v4_github::handle(self, sessions, caller_origin, req).await { return Some(resp); }
         if let Some(resp) = self
             .handle_v2_kernel_request(sessions, caller_origin, client_label, req)
             .await
@@ -135,6 +170,39 @@ impl NexusEcosystemHub {
             .ok()
     }
 
+    pub(crate) fn load_project_workspace_config(
+        &self,
+        project_id: &ProjectId,
+    ) -> Option<ProjectWorkspaceConfig> {
+        let storage = self.storage.as_ref()?;
+        let key = format!("project_cfg:{}", project_id.as_str());
+        let val = storage
+            .get_session_doc(
+                SessionDocKind::RuntimeState,
+                &SessionId(PROJECT_CFG_SESSION_ID.into()),
+                &key,
+            )
+            .ok()??;
+        serde_json::from_value(val).ok()
+    }
+
+    pub(crate) async fn save_project_workspace_config(&self, cfg: &ProjectWorkspaceConfig) {
+        if let Some(storage) = self.storage.as_ref()
+            && let Ok(val) = serde_json::to_value(cfg)
+        {
+            let key = format!("project_cfg:{}", cfg.project_id);
+            let _ = storage
+                .upsert_session_doc(
+                    SessionDocKind::RuntimeState,
+                    &SessionId(PROJECT_CFG_SESSION_ID.into()),
+                    &key,
+                    &val,
+                    cfg.updated_at_ms,
+                )
+                .await;
+        }
+    }
+
     async fn register_project_record(
         &self,
         name: Option<&str>,
@@ -144,13 +212,8 @@ impl NexusEcosystemHub {
             .storage
             .as_ref()
             .ok_or_else(|| Box::new(storage_unavailable()))?;
-        let root = PathBuf::from(root_path.trim());
-        if root_path.trim().is_empty() {
-            return Err(Box::new(err(
-                "ERR_INVALID_PROJECT",
-                "root_path must not be empty",
-            )));
-        }
+        let root = expand_tilde_path(root_path)
+            .map_err(|msg| Box::new(err("ERR_INVALID_PROJECT", msg)))?;
         let canonical = std::fs::canonicalize(&root).unwrap_or(root);
         let root_str = canonical.to_string_lossy().into_owned();
         let display_name = name
@@ -283,7 +346,7 @@ impl NexusEcosystemHub {
                 workspace_root,
                 permission_mode,
             } => {
-                let canonical_root = match workspace_root {
+                let mut canonical_root = match workspace_root {
                     Some(root) => match std::fs::canonicalize(root) {
                         Ok(path) if path.is_dir() => Some(path),
                         _ => {
@@ -298,6 +361,77 @@ impl NexusEcosystemHub {
                     },
                     None => None,
                 };
+                if canonical_root.is_none()
+                    && let Some(cfg) = self.load_project_workspace_config(project_id)
+                    && cfg.worktree_by_default
+                    && let Some(st) = storage
+                    && let Ok(Some(proj)) = st.get_workspace_project(project_id)
+                {
+                    let proj_root = PathBuf::from(&proj.root_path);
+                    if proj_root.is_dir() && detect_git_branch(&proj_root).is_some() {
+                        tracing::info!(
+                            project_id = %project_id,
+                            root = %proj_root.display(),
+                            "worktree_by_default enabled; provisioning isolated session worktree"
+                        );
+                        let short_id: String = ulid::Ulid::new()
+                            .to_string()
+                            .chars()
+                            .take(10)
+                            .collect::<String>()
+                            .to_ascii_lowercase();
+                        let wt_dir = proj_root
+                            .join(".nexus-worktrees")
+                            .join(format!("ses-{short_id}"));
+                        let branch_name = format!("nexus/ses-{short_id}");
+                        let root_clone = proj_root.clone();
+                        let wt_clone = wt_dir.clone();
+                        let created = tokio::task::spawn_blocking(move || {
+                            let git_bin = if Path::new("/usr/bin/git").exists() {
+                                PathBuf::from("/usr/bin/git")
+                            } else {
+                                PathBuf::from("git")
+                            };
+                            let has_head = std::process::Command::new(&git_bin)
+                                .current_dir(&root_clone)
+                                .args(["rev-parse", "--verify", "HEAD"])
+                                .env("GIT_TERMINAL_PROMPT", "0")
+                                .output()
+                                .map(|o| o.status.success())
+                                .unwrap_or(false);
+                            if !has_head {
+                                return Err("repository has no commits yet".to_string());
+                            }
+                            if let Some(parent) = wt_clone.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            GitWorktreePrEngine::new()
+                                .create_worktree(&root_clone, &wt_clone, &branch_name, None)
+                                .map(|_| wt_clone)
+                                .map_err(|e| e.to_string())
+                        })
+                        .await;
+                        match created {
+                            Ok(Ok(wt_path)) => {
+                                canonical_root = std::fs::canonicalize(&wt_path).ok().or(Some(wt_path));
+                            }
+                            Ok(Err(reason)) => {
+                                tracing::info!(
+                                    project_id = %project_id,
+                                    reason = %reason,
+                                    "worktree_by_default fallback to project root"
+                                );
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    project_id = %project_id,
+                                    error = %e,
+                                    "worktree_by_default spawn_blocking join error"
+                                );
+                            }
+                        }
+                    }
+                }
                 match sessions
                     .create_session_with_workspace(
                         command_id.clone(),
@@ -373,6 +507,14 @@ impl NexusEcosystemHub {
                     init_script.as_deref(),
                 )
                 .await
+            }
+            ClientRequest::GetProjectWorkspaceConfig { project_id } => {
+                if storage.is_none() {
+                    return Some(storage_unavailable());
+                }
+                ServerResponse::ProjectWorkspaceConfigResult {
+                    config: self.load_project_workspace_config(project_id),
+                }
             }
             ClientRequest::ListSections { project_id } => match storage {
                 None => storage_unavailable(),
@@ -867,6 +1009,11 @@ impl NexusEcosystemHub {
         if self.storage.is_none() {
             return storage_unavailable();
         }
+        let expanded_path = match expand_tilde_path(&local_path.to_string_lossy()) {
+            Ok(p) => p,
+            Err(msg) => return err("ERR_INVALID_PROJECT_PATH", msg),
+        };
+        let local_path = expanded_path.as_path();
         if let Err(resp) = validate_project_local_path(local_path) {
             return *resp;
         }
@@ -1029,27 +1176,84 @@ impl NexusEcosystemHub {
             }
         };
 
-        let _ = (worktree_by_default, init_script);
+        let clean_script = init_script
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         let root_str = local_path.to_string_lossy().into_owned();
-        match self
+        let project = match self
             .register_project_record(Some(&effective_name), &root_str)
             .await
         {
-            Ok(project) => {
-                let branch = project.git_branch.clone().or_else(|| {
-                    if initialized_git {
-                        Some(branch_clean.unwrap_or_else(|| "main".to_string()))
-                    } else {
-                        None
+            Ok(p) => p,
+            Err(e) => return *e,
+        };
+
+        let cfg = ProjectWorkspaceConfig {
+            project_id: project.project_id.as_str().to_string(),
+            worktree_by_default,
+            init_script: clean_script.clone(),
+            updated_at_ms: now_epoch_ms(),
+        };
+        self.save_project_workspace_config(&cfg).await;
+
+        let (init_script_ok, init_script_output) = match clean_script {
+            Some(script) => {
+                if script.contains('\0') || script.len() > 16 * 1024 {
+                    (
+                        Some(false),
+                        Some("init_script rejected: invalid NUL byte or exceeds 16KB limit".into()),
+                    )
+                } else {
+                    let cwd = PathBuf::from(&project.root_path);
+                    let run_res = tokio::time::timeout(
+                        Duration::from_secs(15),
+                        tokio::process::Command::new("/bin/sh")
+                            .args(["-lc", &script])
+                            .current_dir(&cwd)
+                            .kill_on_drop(true)
+                            .output(),
+                    )
+                    .await;
+                    match run_res {
+                        Ok(Ok(out)) => {
+                            let stdout = String::from_utf8_lossy(&out.stdout);
+                            let stderr = String::from_utf8_lossy(&out.stderr);
+                            let combined = match (stdout.trim(), stderr.trim()) {
+                                ("", "") => String::new(),
+                                (o, "") => o.to_string(),
+                                ("", e) => e.to_string(),
+                                (o, e) => format!("{o}\n{e}"),
+                            };
+                            (
+                                Some(out.status.success()),
+                                Some(crate::kernel::bounded_preview(&combined, 4096)),
+                            )
+                        }
+                        Ok(Err(e)) => (Some(false), Some(format!("failed to spawn init_script: {e}"))),
+                        Err(_) => (
+                            Some(false),
+                            Some("init_script timed out after 15s".to_string()),
+                        ),
                     }
-                });
-                ServerResponse::WorkspaceProjectInitialized {
-                    project,
-                    branch,
-                    initialized_git,
                 }
             }
-            Err(e) => *e,
+            None => (None, None),
+        };
+
+        let branch = project.git_branch.clone().or_else(|| {
+            if initialized_git {
+                Some(branch_clean.unwrap_or_else(|| "main".to_string()))
+            } else {
+                None
+            }
+        });
+        ServerResponse::WorkspaceProjectInitialized {
+            project,
+            branch,
+            initialized_git,
+            init_script_ok,
+            init_script_output,
         }
     }
 
@@ -1068,14 +1272,16 @@ impl NexusEcosystemHub {
                 format!("parent session not found: {}", request.parent_session_id),
             );
         }
-        if let Err(rejection) = self.reserve_subagent_tree_slot(&request, parent_run_id) {
-            return *rejection;
-        }
+        let reserved_depth = match self.reserve_subagent_tree_slot(&request, parent_run_id) {
+            Ok((depth, _token)) => depth,
+            Err(rejection) => return *rejection,
+        };
         let run_id = request.run_id.clone();
+        let caller_depth = reserved_depth.saturating_sub(1);
         let hub = self.clone();
         let sessions = sessions.clone();
         tokio::spawn(async move {
-            let _ = hub.run_subagent(&sessions, request, 0).await;
+            let _ = hub.run_subagent(&sessions, request, caller_depth).await;
         });
         ServerResponse::SubAgentDispatched {
             run_id,

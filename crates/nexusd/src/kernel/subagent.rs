@@ -8,9 +8,11 @@
 
 use crate::ecosystem::NexusEcosystemHub;
 use crate::kernel::bounded_preview;
-use crate::kernel::tools::{SubAgentBoundary, ToolExecCtx};
+use crate::kernel::tools::{
+    SubAgentBoundary, TOOL_DISPATCH_SUBAGENT, ToolExecCtx, tier0_kernel_tool_specs,
+};
 use nexus_graph::GraphError;
-use nexus_protocol::SemanticEventPayload;
+use nexus_protocol::{SemanticEventPayload, ServerResponse};
 use nexus_providers::{
     CanonicalContentPart, CanonicalMessageIR, CanonicalRequest, CanonicalRole, CanonicalToolSpec,
     StreamAccumulator,
@@ -51,14 +53,28 @@ fn extract_json_payload(text: &str) -> Option<Value> {
 }
 
 impl NexusEcosystemHub {
-    /// Resolves the tool allow-list for a request (read-only unless `write_paths` is non-empty).
-    fn subagent_tools(req: &SubAgentRequest) -> Vec<String> {
+    /// Resolves the tool allow-list for a request (read-only unless `write_paths` is non-empty;
+    /// retains `dispatch_subagent` while `current_depth < max_depth`, stripping it at `max_depth`).
+    pub(crate) fn subagent_tools(
+        req: &SubAgentRequest,
+        current_depth: u8,
+        max_depth: u8,
+    ) -> Vec<String> {
+        let can_recurse = current_depth < max_depth;
         let mut base: Vec<String> = if req.allowed_tools.is_empty() {
-            READ_TOOLS.iter().map(|s| s.to_string()).collect()
+            let mut defaults: Vec<String> = READ_TOOLS.iter().map(|s| s.to_string()).collect();
+            if can_recurse {
+                defaults.push(TOOL_DISPATCH_SUBAGENT.into());
+            }
+            defaults
         } else {
             req.allowed_tools
                 .iter()
-                .filter(|t| READ_TOOLS.contains(&t.as_str()) || t.as_str() == "fs_edit_cas")
+                .filter(|t| {
+                    READ_TOOLS.contains(&t.as_str())
+                        || t.as_str() == "fs_edit_cas"
+                        || (can_recurse && t.as_str() == TOOL_DISPATCH_SUBAGENT)
+                })
                 .cloned()
                 .collect()
         };
@@ -66,6 +82,9 @@ impl NexusEcosystemHub {
             base.retain(|t| t != "fs_edit_cas");
         } else if req.allowed_tools.is_empty() {
             base.push("fs_edit_cas".into());
+        }
+        if !can_recurse {
+            base.retain(|t| t != TOOL_DISPATCH_SUBAGENT);
         }
         base
     }
@@ -83,6 +102,10 @@ impl NexusEcosystemHub {
                 "SubAgent scheduler requires durable storage".into(),
             ));
         };
+        let governance = self.load_subagent_governance();
+        let max_depth = governance
+            .max_depth
+            .clamp(1, nexus_graph::MAX_DYNAMIC_SUBAGENT_DEPTH);
         let parent_actor = sessions.get_actor(&req.parent_session_id).ok();
         let run_id = req.run_id.clone();
         let parent_id = req.parent_session_id.clone();
@@ -108,12 +131,22 @@ impl NexusEcosystemHub {
 
         // Tracked + cooperatively cancellable (`ListSubAgents` / `MessageSubAgent` / `KillSubAgent`).
         let cancel = self.register_subagent_run(&req);
-        let dispatch = self
+        let current_depth = self
             .kernel
-            .subagents
-            .dispatch(caller_depth, req, &storage, |r| {
-                self.subagent_executor(sessions, r)
-            });
+            .v3
+            .subagent_runs
+            .lock()
+            .get(&run_id)
+            .map(|e| e.depth)
+            .unwrap_or_else(|| caller_depth.saturating_add(1));
+        let effective_caller_depth = current_depth.saturating_sub(1);
+        let dispatch = self.kernel.subagents.dispatch_with_max_depth(
+            effective_caller_depth,
+            max_depth,
+            req,
+            &storage,
+            |r| self.subagent_executor(sessions, r, current_depth, max_depth),
+        );
         let res = tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(GraphError::JoinFailure(
@@ -122,21 +155,42 @@ impl NexusEcosystemHub {
             r = dispatch => r,
         };
         match &res {
-            Ok(r) => self.finish_subagent_run(
-                &run_id,
-                if r.succeeded { "completed" } else { "failed" },
-                Some(
-                    r.structured_output
-                        .get("summary")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .unwrap_or_else(|| r.structured_output.to_string()),
-                ),
-            ),
-            Err(e) if cancel.is_cancelled() => {
-                self.finish_subagent_run(&run_id, "cancelled", Some(e.to_string()))
+            Ok(r) => {
+                let full_text = r
+                    .structured_output
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| r.structured_output.to_string());
+                self.finish_subagent_run_with_metrics(
+                    &run_id,
+                    if r.succeeded { "completed" } else { "failed" },
+                    Some(full_text.clone()),
+                    r.input_tokens,
+                    r.output_tokens,
+                    Some(full_text),
+                );
             }
-            Err(e) => self.finish_subagent_run(&run_id, "failed", Some(e.to_string())),
+            Err(e) if cancel.is_cancelled() => {
+                self.finish_subagent_run_with_metrics(
+                    &run_id,
+                    "cancelled",
+                    Some(e.to_string()),
+                    0,
+                    0,
+                    Some(e.to_string()),
+                );
+            }
+            Err(e) => {
+                self.finish_subagent_run_with_metrics(
+                    &run_id,
+                    "failed",
+                    Some(e.to_string()),
+                    0,
+                    0,
+                    Some(e.to_string()),
+                );
+            }
         }
         {
             let mut guard = self.kernel.active_subagents.lock();
@@ -186,6 +240,8 @@ impl NexusEcosystemHub {
         &self,
         sessions: &SessionManager,
         req: SubAgentRequest,
+        current_depth: u8,
+        max_depth: u8,
     ) -> Result<SubAgentResult, GraphError> {
         let actor = sessions
             .get_actor(&req.parent_session_id)
@@ -204,8 +260,8 @@ impl NexusEcosystemHub {
         };
         let _ = self.refresh_router_pools(&cfg_view);
 
-        let allowed = Self::subagent_tools(&req);
-        let tool_specs: Vec<CanonicalToolSpec> = {
+        let allowed = Self::subagent_tools(&req, current_depth, max_depth);
+        let mut tool_specs: Vec<CanonicalToolSpec> = {
             let guard = self.lazy_tools.lock();
             guard
                 .active_tools()
@@ -226,6 +282,14 @@ impl NexusEcosystemHub {
                 })
                 .collect()
         };
+        if allowed.iter().any(|a| a == TOOL_DISPATCH_SUBAGENT)
+            && !tool_specs.iter().any(|t| t.name == TOOL_DISPATCH_SUBAGENT)
+            && let Some(spec) = tier0_kernel_tool_specs()
+                .into_iter()
+                .find(|s| s.name == TOOL_DISPATCH_SUBAGENT)
+        {
+            tool_specs.push(spec);
+        }
 
         let mut system = format!(
             "You are a Nexus Clean-Room SubAgent (role: {:?}). You have NO access to any parent conversation; rely only on the objective, facts and file excerpts provided.\nWorkspace root: {}\nTools: {}.",
@@ -269,6 +333,8 @@ impl NexusEcosystemHub {
             cfg_view: cfg_view.clone(),
             superstep: 0,
             subagent_boundary: Some(SubAgentBoundary {
+                run_id: req.run_id.clone(),
+                depth: current_depth,
                 write_paths: req.write_paths.clone(),
                 allowed_tools: allowed.clone(),
             }),
@@ -314,6 +380,13 @@ impl NexusEcosystemHub {
             let (assistant, usage, _finish) = acc.finish();
             input_tokens += usage.input_tokens;
             output_tokens += usage.output_tokens;
+            self.record_provider_usage(
+                &req.parent_session_id,
+                &routed.model_id,
+                &routed.model_family,
+                &usage,
+            )
+            .await;
 
             let calls: Vec<(String, String, String)> = assistant
                 .parts
@@ -381,11 +454,18 @@ impl NexusEcosystemHub {
     ) -> nexus_graph::BoxFuture<'a, (String, bool)> {
         // Boxed: breaks the async recursion cycle (gated tool -> SubAgent -> gated tool).
         Box::pin(async move {
-            let depth: u8 = if ctx.subagent_boundary.is_some() {
-                1
-            } else {
-                0
-            };
+            let (parent_run_id, caller_depth_hint): (Option<SubAgentRunId>, u8) =
+                if let Some(b) = ctx.subagent_boundary.as_ref() {
+                    (Some(b.run_id.clone()), b.depth)
+                } else {
+                    let arg_parent = args
+                        .get("parent_run_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| SubAgentRunId(s.to_string()));
+                    (arg_parent, 0)
+                };
             let role = args
                 .get("role")
                 .and_then(Value::as_str)
@@ -398,10 +478,10 @@ impl NexusEcosystemHub {
                 .to_string();
             if objective.trim().is_empty() {
                 return (
-                json!({ "ok": false, "error": "dispatch_subagent requires a non-empty objective" })
-                    .to_string(),
-                true,
-            );
+                    json!({ "ok": false, "error": "dispatch_subagent requires a non-empty objective" })
+                        .to_string(),
+                    true,
+                );
             }
             let strings = |key: &str| -> Vec<String> {
                 args.get(key)
@@ -458,11 +538,34 @@ impl NexusEcosystemHub {
             };
             let run_id = request.run_id.clone();
             let _ = call_id;
-            match self.run_subagent(&ctx.sessions, request, depth).await {
+            let reserved_depth = match self.reserve_subagent_tree_slot(&request, parent_run_id) {
+                Ok((depth, _token)) => depth,
+                Err(rejection) => {
+                    let (code, message) = match *rejection {
+                        ServerResponse::Error { code, message } => (code, message),
+                        other => ("ERR_SUBAGENT_GOVERNANCE".into(), format!("{other:?}")),
+                    };
+                    return (
+                        json!({
+                            "ok": false,
+                            "run_id": run_id,
+                            "code": code,
+                            "error": message,
+                        })
+                        .to_string(),
+                        true,
+                    );
+                }
+            };
+            let caller_depth = reserved_depth
+                .saturating_sub(1)
+                .max(caller_depth_hint);
+            match self.run_subagent(&ctx.sessions, request, caller_depth).await {
                 Ok(r) => (
                     json!({
                         "ok": r.succeeded,
                         "run_id": run_id,
+                        "depth": reserved_depth,
                         "output": r.structured_output,
                         "artifact_blobs": r.artifact_blobs,
                         "input_tokens": r.input_tokens,

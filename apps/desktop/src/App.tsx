@@ -22,6 +22,7 @@ import {
   type DecodedWireFrame,
   type ExternalMcpServerConfig,
   FrameTag,
+  type GitHubIssueSummary,
   type GitWorkspaceStatus,
   type GoalSpec,
   type L2SecurityPolicyState,
@@ -36,9 +37,12 @@ import {
   type ProjectRecord,
   type PromptAttachment,
   type ProviderHealthEntry,
+  type PullRequestDetail,
+  type PullRequestSummary,
   type QueuedPromptRecord,
   type RagHitSummary,
   type RagIndexStats,
+  type ScheduledTaskEnriched,
   type ScheduledTaskRecord,
   type SecretSidecarSummary,
   type SectionRecord,
@@ -58,6 +62,7 @@ import {
   type ToolCallTrace,
   type ToolPermissionRule,
   type TouchIdUnlockReceipt,
+  type UsageLeaderboardSnapshot,
   type UserQuestionAnswer,
   type UserQuestionRequest,
   decodeUtf8Payload,
@@ -94,6 +99,32 @@ import {
   ProjectWizardModal,
   type ProjectWizardSubmitPayload,
 } from "./components/ProjectWizardModal";
+import type {
+  GitMergeWorktreeOptions,
+  GitMergeWorktreeResult,
+  GitPruneBranchesResult,
+  GitPushBranchResult,
+} from "./components/GitWorktreePanel";
+import {
+  PrConsoleView,
+  type PrCheckItem,
+  type PrCreatePayload,
+  type PrStateFilter,
+  type PrSummaryItem,
+} from "./components/PrConsoleView";
+import {
+  IssueConsoleView,
+  type IssueCreatePayload,
+  type IssueStateFilter,
+  type IssueSummaryItem,
+} from "./components/IssueConsoleView";
+import {
+  UsageLeaderboardView,
+  type UsageLeaderboardData,
+  type UsageTimeRange,
+} from "./components/UsageLeaderboardView";
+
+type MainConsoleView = "chat" | "prs" | "issues" | "usage";
 
 const DEFAULT_PROJECT_ID = "prj_01JNXS0000COREHARNESS00001";
 const MIN_SIDEBAR_W = 210;
@@ -104,35 +135,6 @@ const TERMINAL_DOCK_STORAGE_KEY = "nexus.terminal.dock";
 const MIN_BOTTOM_TERMINAL_H = 160;
 const MAX_BOTTOM_TERMINAL_H = 520;
 const DEFAULT_BOTTOM_TERMINAL_H = 260;
-const SCHEDULED_TASK_META_STORAGE_KEY = "nexus.scheduled_tasks.meta.v1";
-
-interface ScheduledTaskUiMeta {
-  prompt: string;
-  project_id: string | null;
-  session_id: string | null;
-  next_run_at_ms?: number | null;
-  last_run_at_ms?: number | null;
-  last_run_status?: ScheduledTaskRunStatus | null;
-  last_error?: string | null;
-  last_session_id?: string | null;
-}
-
-function readInitialScheduledTaskMeta(): Record<string, ScheduledTaskUiMeta> {
-  try {
-    if (typeof window !== "undefined" && typeof window.localStorage?.getItem === "function") {
-      const raw = window.localStorage.getItem(SCHEDULED_TASK_META_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as unknown;
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          return parsed as Record<string, ScheduledTaskUiMeta>;
-        }
-      }
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return {};
-}
 
 function toScheduledTriggerSpec(trigger: ScheduledTaskRecord["trigger"]): ScheduledTriggerSpec {
   if (trigger.kind === "cron" || trigger.kind === "interval" || trigger.kind === "once") {
@@ -141,16 +143,162 @@ function toScheduledTriggerSpec(trigger: ScheduledTaskRecord["trigger"]): Schedu
   return { kind: "cron", expr: `file:${trigger.glob}` };
 }
 
-function estimateNextRunAtMs(trigger: ScheduledTriggerSpec, enabled: boolean): number | null {
-  if (!enabled) return null;
-  const now = Date.now();
-  if (trigger.kind === "interval") {
-    return now + Math.max(10_000, trigger.every_ms);
+function normalizeScheduledTaskStatus(raw?: string | null): ScheduledTaskRunStatus {
+  const lower = (raw ?? "").toLowerCase();
+  if (lower === "running" || lower === "succeeded" || lower === "failed") {
+    return lower;
   }
-  if (trigger.kind === "once") {
-    return trigger.run_at_ms;
+  return "idle";
+}
+
+function parseChecksSummary(summary?: string | null): {
+  checksPassed?: number;
+  checksFailed?: number;
+  checksPending?: number;
+} {
+  if (!summary) return {};
+  const passedMatch = /(\d+)\s+passed/i.exec(summary);
+  const failedMatch = /(\d+)\s+failed/i.exec(summary);
+  const pendingMatch = /(\d+)\s+pending/i.exec(summary);
+  if (!passedMatch && !failedMatch && !pendingMatch) return {};
+  return {
+    checksPassed: passedMatch ? Number(passedMatch[1]) : 0,
+    checksFailed: failedMatch ? Number(failedMatch[1]) : 0,
+    checksPending: pendingMatch ? Number(pendingMatch[1]) : 0,
+  };
+}
+
+function normalizePrCheckStatus(status: string, conclusion?: string | null): PrCheckItem["status"] {
+  const verdict = (conclusion || status || "").toUpperCase();
+  if (verdict === "SUCCESS" || verdict === "PASSED" || verdict === "NEUTRAL" || verdict === "SKIPPED") {
+    return "passed";
   }
-  return now + 60 * 60 * 1000;
+  if (
+    verdict === "FAILURE" ||
+    verdict === "FAILED" ||
+    verdict === "ERROR" ||
+    verdict === "TIMED_OUT" ||
+    verdict === "CANCELLED" ||
+    verdict === "ACTION_REQUIRED"
+  ) {
+    return "failed";
+  }
+  return "pending";
+}
+
+function mapPrSummaryToItem(pr: PullRequestSummary, activeSessionId: string): PrSummaryItem {
+  const parsedChecks = parseChecksSummary(pr.checks_summary);
+  return {
+    number: pr.number,
+    title: pr.title,
+    state: pr.state.toLowerCase(),
+    draft: pr.is_draft,
+    author: pr.author,
+    headRef: pr.head_branch,
+    baseRef: pr.base_branch,
+    url: pr.url || undefined,
+    updatedAt: pr.updated_at || undefined,
+    reviewDecision: pr.review_decision ?? null,
+    checksPassed: parsedChecks.checksPassed,
+    checksFailed: parsedChecks.checksFailed,
+    checksPending: parsedChecks.checksPending,
+    linkedSessionId: pr.linked_session_id ?? null,
+    isLinkedToActiveSession: Boolean(activeSessionId && pr.linked_session_id === activeSessionId),
+  };
+}
+
+function mapPrDetailToItem(detail: PullRequestDetail, activeSessionId: string): PrSummaryItem {
+  const base = mapPrSummaryToItem(detail.summary, activeSessionId);
+  const checks: PrCheckItem[] = detail.checks.map((chk) => ({
+    name: chk.name,
+    status: normalizePrCheckStatus(chk.status, chk.conclusion),
+    conclusion: chk.conclusion ?? null,
+    url: chk.details_url ?? null,
+  }));
+  let checksPassed = base.checksPassed;
+  let checksFailed = base.checksFailed;
+  let checksPending = base.checksPending;
+  if (checks.length > 0) {
+    checksPassed = checks.filter((c) => c.status === "passed").length;
+    checksFailed = checks.filter((c) => c.status === "failed").length;
+    checksPending = checks.filter((c) => c.status === "pending").length;
+  }
+  return {
+    ...base,
+    body: detail.body,
+    additions: detail.additions,
+    deletions: detail.deletions,
+    changedFiles: detail.changed_files,
+    checks,
+    checksPassed,
+    checksFailed,
+    checksPending,
+    comments: detail.comments.map((c, idx) => ({
+      id: `pr-comment-${detail.summary.number}-${idx}`,
+      author: c.author,
+      body: c.body,
+      createdAt: c.created_at,
+      state: c.state ?? null,
+    })),
+  };
+}
+
+function mapIssueSummaryToItem(issue: GitHubIssueSummary): IssueSummaryItem {
+  return {
+    number: issue.number,
+    title: issue.title,
+    state: issue.state.toLowerCase(),
+    author: issue.author,
+    url: issue.url || undefined,
+    body: issue.body,
+    labels: issue.labels.map((name) => ({ name })),
+    assignees: issue.assignees,
+    commentCount: issue.comments_count,
+    updatedAt: issue.updated_at || undefined,
+    linkedSessionId: issue.linked_session_id ?? null,
+  };
+}
+
+function usageRangeToDays(range: UsageTimeRange): number {
+  if (range === "7d") return 7;
+  if (range === "30d") return 30;
+  return 365;
+}
+
+function mapUsageSnapshotToData(
+  snapshot: UsageLeaderboardSnapshot,
+  range: UsageTimeRange
+): UsageLeaderboardData {
+  return {
+    range,
+    totalEstimatedCostUsd: snapshot.estimated_cost_usd,
+    totalInputTokens: snapshot.total_input_tokens,
+    totalOutputTokens: snapshot.total_output_tokens,
+    totalCachedTokens: snapshot.total_cache_read_tokens,
+    cacheHitRatePct: snapshot.cache_hit_pct,
+    totalCacheSavedUsd: snapshot.estimated_cache_savings_usd,
+    dailySeries: snapshot.daily_trend.map((pt) => ({
+      date: pt.date,
+      inputTokens: pt.input_tokens,
+      outputTokens: pt.output_tokens,
+      cachedTokens: pt.cache_read_tokens,
+      estimatedCostUsd: pt.estimated_cost_usd,
+    })),
+    projects: snapshot.projects.map((p) => ({
+      projectId: p.project_id,
+      projectName: p.project_name,
+      rootPath: p.workspace_path,
+      sessionCount: p.session_count,
+      inputTokens: p.input_tokens,
+      outputTokens: p.output_tokens,
+      cachedTokens: p.cache_read_tokens,
+      cacheHitRatePct: p.cache_hit_pct,
+      estimatedCostUsd: p.estimated_cost_usd,
+      cacheSavedUsd: p.estimated_cache_savings_usd,
+      primaryModel: p.top_model ?? null,
+      byModelTokens: p.by_model_tokens ?? {},
+    })),
+  };
 }
 
 function buildSubAgentTreeViews(flatNodes: SubAgentTreeNode[]): SubAgentTreeNodeView[] {
@@ -193,6 +341,7 @@ function buildSubAgentTreeViews(flatNodes: SubAgentTreeNode[]): SubAgentTreeNode
       role: raw.role,
       status: raw.status,
       summary: raw.summary,
+      output_log: raw.output_log ?? null,
       token_usage_in: raw.token_usage_in,
       token_usage_out: raw.token_usage_out,
       created_at_ms: raw.created_at_ms,
@@ -371,6 +520,27 @@ export const App: React.FC = () => {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [scheduledTasksViewOpen, setScheduledTasksViewOpen] = useState(false);
   const [projectWizardOpen, setProjectWizardOpen] = useState(false);
+  const [activeMainView, setActiveMainView] = useState<MainConsoleView>("chat");
+
+  // Phase 3 First-Class Console States (PR / Issue / Usage & FinOps)
+  const [consoleProjectId, setConsoleProjectId] = useState<string | null>(null);
+  const [prStateFilter, setPrStateFilter] = useState<PrStateFilter>("open");
+  const [prItems, setPrItems] = useState<PrSummaryItem[]>([]);
+  const [prRepoSlug, setPrRepoSlug] = useState<string | null>(null);
+  const [prCliAvailable, setPrCliAvailable] = useState(true);
+  const [prLoading, setPrLoading] = useState(false);
+  const [prError, setPrError] = useState<string | null>(null);
+
+  const [issueStateFilter, setIssueStateFilter] = useState<IssueStateFilter>("open");
+  const [issueItems, setIssueItems] = useState<IssueSummaryItem[]>([]);
+  const [issueRepoSlug, setIssueRepoSlug] = useState<string | null>(null);
+  const [issueCliAvailable, setIssueCliAvailable] = useState(true);
+  const [issueLoading, setIssueLoading] = useState(false);
+  const [issueError, setIssueError] = useState<string | null>(null);
+
+  const [usageRange, setUsageRange] = useState<UsageTimeRange>("30d");
+  const [usageData, setUsageData] = useState<UsageLeaderboardData | null>(null);
+  const [usageLoading, setUsageLoading] = useState(false);
 
   // V2 Hierarchical Organization State
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
@@ -492,10 +662,7 @@ export const App: React.FC = () => {
     max_concurrent_per_session: 4,
     max_total_per_session: 16,
   });
-  const [scheduledTasks, setScheduledTasks] = useState<ScheduledTaskRecord[]>([]);
-  const [scheduledTaskMetaById, setScheduledTaskMetaById] = useState<
-    Record<string, ScheduledTaskUiMeta>
-  >(readInitialScheduledTaskMeta);
+  const [scheduledTasks, setScheduledTasks] = useState<ScheduledTaskEnriched[]>([]);
 
   const [unlockReceipt, setUnlockReceipt] = useState<TouchIdUnlockReceipt | null>(null);
   const [policyState, setPolicyState] = useState<L2SecurityPolicyState>({
@@ -673,19 +840,6 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  useEffect(() => {
-    try {
-      if (typeof window !== "undefined" && typeof window.localStorage?.setItem === "function") {
-        window.localStorage.setItem(
-          SCHEDULED_TASK_META_STORAGE_KEY,
-          JSON.stringify(scheduledTaskMetaById)
-        );
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, [scheduledTaskMetaById]);
-
   const refreshSubAgentTree = useCallback(async (sessionIdOverride?: string) => {
     const targetSid = sessionIdOverride ?? activeSessionRef.current.id;
     const [govResp, treeResp] = await Promise.all([
@@ -713,8 +867,10 @@ export const App: React.FC = () => {
 
   const refreshScheduledTasks = useCallback(async () => {
     try {
-      const items = await nexusBridge.listScheduledTasks();
-      setScheduledTasks(items);
+      const resp = await nexusBridge.listScheduledTasksEx();
+      if (resp.kind === "scheduled_tasks_ex_result") {
+        setScheduledTasks(resp.tasks);
+      }
     } catch {
       // Retain last known scheduled tasks snapshot on transient read failure
     }
@@ -1430,6 +1586,7 @@ export const App: React.FC = () => {
           setPaletteOpen(false);
           setScheduledTasksViewOpen(false);
           setProjectWizardOpen(false);
+          setActiveMainView("chat");
           composerInputRef.current?.focus();
         } else if (action === "jump_approval") {
           setPendingApprovals((curr) => {
@@ -1578,6 +1735,9 @@ export const App: React.FC = () => {
         } else if (openApprovalId) {
           e.preventDefault();
           setOpenApprovalId(null);
+        } else if (activeMainView !== "chat") {
+          e.preventDefault();
+          setActiveMainView("chat");
         }
       }
     };
@@ -1604,6 +1764,7 @@ export const App: React.FC = () => {
     scheduledTasksViewOpen,
     contextPopoverOpen,
     btwOpen,
+    activeMainView,
     terminalDock,
     inspectorOpen,
     inspectorTab,
@@ -2151,21 +2312,16 @@ export const App: React.FC = () => {
         trigger: payload.trigger,
         enabled: payload.enabled,
       };
-      const resp = await nexusBridge.upsertScheduledTask(record);
+      const resp = await nexusBridge.upsertScheduledTaskEx(
+        record,
+        payload.prompt,
+        payload.project_id,
+        payload.session_id
+      );
       if (resp.kind === "error") {
         throw new Error(`${resp.code}: ${resp.message}`);
       }
-      setScheduledTaskMetaById((prev) => ({
-        ...prev,
-        [taskId]: {
-          ...(prev[taskId] ?? {}),
-          prompt: payload.prompt,
-          project_id: payload.project_id,
-          session_id: payload.session_id,
-          next_run_at_ms: estimateNextRunAtMs(payload.trigger, payload.enabled),
-        },
-      }));
-      if (resp.kind === "scheduled_tasks") {
+      if (resp.kind === "scheduled_tasks_ex_result") {
         setScheduledTasks(resp.tasks);
       } else {
         await refreshScheduledTasks();
@@ -2177,89 +2333,69 @@ export const App: React.FC = () => {
 
   const handleToggleScheduledTask = useCallback(
     async (taskId: string, enabled: boolean) => {
-      const existing = scheduledTasks.find((t) => t.task_id === taskId);
+      const existing = scheduledTasks.find((t) => t.record.task_id === taskId);
       if (!existing) return;
-      const nextRec: ScheduledTaskRecord = { ...existing, enabled };
-      const resp = await nexusBridge.upsertScheduledTask(nextRec);
+      const nextRec: ScheduledTaskRecord = { ...existing.record, enabled };
+      const resp = await nexusBridge.upsertScheduledTaskEx(
+        nextRec,
+        existing.prompt,
+        existing.project_id ?? null,
+        existing.session_id ?? null
+      );
       if (resp.kind === "error") {
         showToast(`${resp.code}: ${resp.message}`);
         return;
       }
-      setScheduledTaskMetaById((prev) => {
-        const cur = prev[taskId];
-        return {
-          ...prev,
-          [taskId]: {
-            ...cur,
-            prompt: cur?.prompt ?? existing.title,
-            project_id: cur?.project_id ?? null,
-            session_id: cur?.session_id ?? null,
-            next_run_at_ms: estimateNextRunAtMs(toScheduledTriggerSpec(existing.trigger), enabled),
-          },
-        };
-      });
-      if (resp.kind === "scheduled_tasks") {
+      if (resp.kind === "scheduled_tasks_ex_result") {
         setScheduledTasks(resp.tasks);
       } else {
         await refreshScheduledTasks();
       }
-      showToast(dictRef.current.toasts.scheduledTaskToggled(existing.title, enabled));
+      showToast(dictRef.current.toasts.scheduledTaskToggled(existing.record.title, enabled));
     },
     [scheduledTasks, refreshScheduledTasks, showToast]
   );
 
   const handleRunScheduledTaskNow = useCallback(
     async (taskId: string) => {
-      const existing = scheduledTasks.find((t) => t.task_id === taskId);
+      const existing = scheduledTasks.find((t) => t.record.task_id === taskId);
       const resp = await nexusBridge.runScheduledTaskNow(taskId);
-      const now = Date.now();
-      const failed = resp.kind === "error";
-      setScheduledTaskMetaById((prev) => {
-        const cur = prev[taskId];
-        return {
-          ...prev,
-          [taskId]: {
-            ...cur,
-            prompt: cur?.prompt ?? existing?.title ?? "",
-            project_id: cur?.project_id ?? null,
-            session_id: cur?.session_id ?? null,
-            last_run_at_ms: now,
-            last_run_status: failed ? "failed" : "succeeded",
-            last_error: failed ? `${resp.code}: ${resp.message}` : null,
-            last_session_id: cur?.session_id ?? activeSessionRef.current.id ?? null,
-          },
-        };
-      });
-      if (failed) {
+      if (resp.kind === "error") {
         showToast(`${resp.code}: ${resp.message}`);
-      } else {
-        showToast(dictRef.current.toasts.scheduledTaskRan(existing?.title ?? taskId));
+        return;
       }
+      if (resp.kind === "scheduled_task_triggered") {
+        setScheduledTasks((prev) => {
+          const exists = prev.some((t) => t.record.task_id === resp.task.record.task_id);
+          return exists
+            ? prev.map((t) => (t.record.task_id === resp.task.record.task_id ? resp.task : t))
+            : [resp.task, ...prev];
+        });
+      } else {
+        await refreshScheduledTasks();
+      }
+      showToast(dictRef.current.toasts.scheduledTaskRan(existing?.record.title ?? taskId));
     },
-    [scheduledTasks, showToast]
+    [scheduledTasks, refreshScheduledTasks, showToast]
   );
 
   const handleDeleteScheduledTask = useCallback(
     async (taskId: string) => {
-      const existing = scheduledTasks.find((t) => t.task_id === taskId);
+      const existing = scheduledTasks.find((t) => t.record.task_id === taskId);
       const resp = await nexusBridge.deleteScheduledTask(taskId);
       if (resp.kind === "error") {
         showToast(`${resp.code}: ${resp.message}`);
         return;
       }
-      setScheduledTasks((prev) => prev.filter((t) => t.task_id !== taskId));
-      setScheduledTaskMetaById((prev) => {
-        const next = { ...prev };
-        delete next[taskId];
-        return next;
-      });
-      showToast(dictRef.current.toasts.scheduledTaskDeleted(existing?.title ?? taskId));
+      setScheduledTasks((prev) => prev.filter((t) => t.record.task_id !== taskId));
+      showToast(dictRef.current.toasts.scheduledTaskDeleted(existing?.record.title ?? taskId));
     },
     [scheduledTasks, showToast]
   );
 
   const handleOpenScheduledTaskSession = useCallback((targetSessionId: string) => {
     setActiveSessionId(targetSessionId);
+    setActiveMainView("chat");
     setScheduledTasksViewOpen(false);
   }, []);
 
@@ -2434,6 +2570,565 @@ export const App: React.FC = () => {
       }
     },
     [activeWorkspaceRoot, refreshGitStatus, showToast]
+  );
+
+  const refreshSessionsAndMeta = useCallback(async () => {
+    const [listResp, metaResp] = await Promise.all([
+      nexusBridge.listSessions().catch(() => null),
+      nexusBridge.listSessionMeta().catch(() => null),
+    ]);
+    if (listResp?.kind === "session_list") {
+      setSessions(listResp.sessions);
+    }
+    if (metaResp?.kind === "session_meta_list") {
+      const map: Record<string, SessionOrganizationMeta> = {};
+      for (const item of metaResp.items) {
+        map[item.session_id] = item;
+      }
+      setSessionMetaById(map);
+    }
+  }, []);
+
+  const handleGitMergeWorktree = useCallback(
+    async (
+      _worktreePath: string,
+      sourceBranch: string,
+      options?: GitMergeWorktreeOptions
+    ): Promise<GitMergeWorktreeResult> => {
+      const repoPath = activeProject?.root_path || activeWorkspaceRoot;
+      const targetBranch = options?.targetBranch || "main";
+      const deleteAfter = Boolean(options?.deleteAfterMerge);
+      setGitBusy(true);
+      try {
+        const resp = await nexusBridge.gitMergeWorktree(
+          repoPath,
+          sourceBranch,
+          targetBranch,
+          deleteAfter
+        );
+        if (resp.kind === "git_merge_worktree_result") {
+          setGitStatus(resp.status);
+          if (resp.merged) {
+            void refreshSessionsAndMeta();
+          }
+          showToast(resp.summary);
+          return {
+            merged: resp.merged,
+            sourceBranch: resp.source_branch,
+            targetBranch: resp.target_branch,
+            conflicts: resp.conflicts,
+            rolledBack: !resp.merged && resp.conflicts.length > 0,
+            worktreeRemoved: resp.merged && deleteAfter,
+            branchDeleted: resp.merged && deleteAfter,
+            message: resp.summary,
+          };
+        }
+        const msg = resp.kind === "error" ? `${resp.code}: ${resp.message}` : "Merge failed";
+        showToast(msg);
+        return {
+          merged: false,
+          sourceBranch,
+          targetBranch,
+          conflicts: [],
+          rolledBack: true,
+          message: msg,
+        };
+      } finally {
+        setGitBusy(false);
+      }
+    },
+    [activeProject?.root_path, activeWorkspaceRoot, refreshSessionsAndMeta, showToast]
+  );
+
+  const handleGitPruneMergedBranches = useCallback(
+    async (dryRun: boolean): Promise<GitPruneBranchesResult> => {
+      const repoPath = activeProject?.root_path || activeWorkspaceRoot;
+      setGitBusy(true);
+      try {
+        const resp = await nexusBridge.gitPruneMergedBranches(repoPath, null, dryRun);
+        if (resp.kind === "git_prune_merged_result") {
+          setGitStatus(resp.status);
+          if (!resp.dry_run) {
+            showToast(
+              locale === "en-US"
+                ? `Pruned ${resp.pruned_branches.length} branches and ${resp.pruned_worktrees.length} worktrees.`
+                : `已清理 ${resp.pruned_branches.length} 个已合并分支与 ${resp.pruned_worktrees.length} 个工作树。`
+            );
+          }
+          return {
+            dryRun: resp.dry_run,
+            mergedBranches: resp.merged_branches,
+            activeUnmergedBranches: resp.active_branches,
+            prunedBranches: resp.pruned_branches,
+            prunedWorktrees: resp.pruned_worktrees,
+          };
+        }
+        const msg = resp.kind === "error" ? `${resp.code}: ${resp.message}` : "Prune failed";
+        showToast(msg);
+        return {
+          dryRun,
+          mergedBranches: [],
+          message: msg,
+        };
+      } finally {
+        setGitBusy(false);
+      }
+    },
+    [activeProject?.root_path, activeWorkspaceRoot, locale, showToast]
+  );
+
+  const handleGitPushBranch = useCallback(
+    async (branch?: string): Promise<GitPushBranchResult> => {
+      const repoPath = activeProject?.root_path || activeWorkspaceRoot;
+      setGitBusy(true);
+      try {
+        const resp = await nexusBridge.gitPushBranch(repoPath, branch ?? null, true);
+        if (resp.kind === "git_action_result") {
+          setGitStatus(resp.status);
+          showToast(resp.summary);
+          return {
+            pushed: resp.ok,
+            branch: branch ?? resp.status.branch ?? undefined,
+            message: resp.summary,
+          };
+        }
+        const msg = resp.kind === "error" ? `${resp.code}: ${resp.message}` : "Push failed";
+        showToast(msg);
+        return {
+          pushed: false,
+          branch,
+          message: msg,
+        };
+      } finally {
+        setGitBusy(false);
+      }
+    },
+    [activeProject?.root_path, activeWorkspaceRoot, showToast]
+  );
+
+  // --- Phase 3 Console Data Loaders & Action Handlers (PR / Issue / Usage & FinOps) ---
+
+  const effectiveConsoleProject = useMemo(() => {
+    if (consoleProjectId) {
+      const found = projects.find((p) => p.project_id === consoleProjectId);
+      if (found) return found;
+    }
+    return activeProject ?? projects[0] ?? null;
+  }, [consoleProjectId, projects, activeProject]);
+
+  const effectiveConsoleRepoPath = effectiveConsoleProject?.root_path || activeWorkspaceRoot;
+
+  const loadPrList = useCallback(
+    async (repoPathOverride?: string, stateOverride?: PrStateFilter) => {
+      const targetRepo = repoPathOverride || effectiveConsoleRepoPath;
+      const targetState = stateOverride ?? prStateFilter;
+      if (!targetRepo) return;
+      setPrLoading(true);
+      setPrError(null);
+      try {
+        const resp = await nexusBridge.prList(targetRepo, targetState, 50);
+        if (resp.kind === "pr_list_result") {
+          setPrRepoSlug(resp.repo_slug);
+          setPrCliAvailable(resp.cli_available);
+          setPrError(resp.error);
+          setPrItems(
+            resp.prs.map((pr) => mapPrSummaryToItem(pr, activeSessionRef.current.id))
+          );
+        } else if (resp.kind === "error") {
+          setPrError(`${resp.code}: ${resp.message}`);
+        }
+      } catch (err) {
+        setPrError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setPrLoading(false);
+      }
+    },
+    [effectiveConsoleRepoPath, prStateFilter]
+  );
+
+  const handleSelectPrDetail = useCallback(
+    async (prNumber: number): Promise<PrSummaryItem | void> => {
+      const resp = await nexusBridge.prDetail(effectiveConsoleRepoPath, prNumber);
+      if (resp.kind === "pr_detail_result") {
+        const mapped = mapPrDetailToItem(resp.detail, activeSessionRef.current.id);
+        setPrItems((prev) =>
+          prev.map((item) => (item.number === prNumber ? { ...item, ...mapped } : item))
+        );
+        return mapped;
+      }
+    },
+    [effectiveConsoleRepoPath]
+  );
+
+  const handleCreatePr = useCallback(
+    async (payload: PrCreatePayload) => {
+      const targetProj = payload.projectId
+        ? projects.find((p) => p.project_id === payload.projectId)
+        : effectiveConsoleProject;
+      const repoPath = targetProj?.root_path || effectiveConsoleRepoPath;
+      const resp = await nexusBridge.prCreate(
+        repoPath,
+        payload.title,
+        payload.body,
+        payload.baseRef || null,
+        payload.headRef || null,
+        payload.draft
+      );
+      if (resp.kind === "error") {
+        throw new Error(`${resp.code}: ${resp.message}`);
+      }
+      if (resp.kind === "pr_created_result") {
+        const mapped = mapPrSummaryToItem(resp.pr, activeSessionRef.current.id);
+        setPrItems((prev) => [mapped, ...prev.filter((p) => p.number !== mapped.number)]);
+        showToast(
+          locale === "en-US"
+            ? `Created PR #${resp.pr.number}: ${resp.pr.title}`
+            : `已创建 PR #${resp.pr.number}：${resp.pr.title}`
+        );
+      } else {
+        await loadPrList(repoPath);
+      }
+    },
+    [projects, effectiveConsoleProject, effectiveConsoleRepoPath, locale, showToast, loadPrList]
+  );
+
+  const handleCommentPr = useCallback(
+    async (prNumber: number, body: string) => {
+      const resp = await nexusBridge.prComment(effectiveConsoleRepoPath, prNumber, body);
+      if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+        return;
+      }
+      await handleSelectPrDetail(prNumber);
+    },
+    [effectiveConsoleRepoPath, handleSelectPrDetail, showToast]
+  );
+
+  const handleLinkPrToSession = useCallback(
+    async (prNumber: number) => {
+      const target = await ensureActiveSession(`PR #${prNumber}`);
+      if (!target) return;
+      const pr = prItems.find((p) => p.number === prNumber);
+      const resp = await nexusBridge.prLinkSession(
+        target.session_id,
+        effectiveConsoleRepoPath,
+        prNumber,
+        pr?.url || "",
+        pr?.title || `PR #${prNumber}`
+      );
+      if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+        return;
+      }
+      setPrItems((prev) =>
+        prev.map((item) =>
+          item.number === prNumber
+            ? {
+                ...item,
+                linkedSessionId: target.session_id,
+                isLinkedToActiveSession: true,
+              }
+            : item
+        )
+      );
+      showToast(
+        locale === "en-US"
+          ? `Linked PR #${prNumber} to active session`
+          : `已关联 PR #${prNumber} 到当前会话`
+      );
+    },
+    [ensureActiveSession, prItems, effectiveConsoleRepoPath, locale, showToast]
+  );
+
+  const handleCheckoutPrToWorktree = useCallback(
+    async (pr: PrSummaryItem) => {
+      const targetProjId = effectiveConsoleProject?.project_id ?? activeProject?.project_id ?? DEFAULT_PROJECT_ID;
+      const resp = await nexusBridge.prCheckoutWorktree(
+        effectiveConsoleRepoPath,
+        pr.number,
+        targetProjId
+      );
+      if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+        return;
+      }
+      if (resp.kind === "pr_checkout_worktree_result") {
+        const info = resp.info;
+        await refreshSessionsAndMeta();
+        if (info.session_id) {
+          setSessions((prev) => {
+            if (prev.some((s) => s.session_id === info.session_id)) return prev;
+            return [
+              {
+                session_id: info.session_id!,
+                project_id: targetProjId,
+                title: `Review PR #${info.pr_number}: ${info.pr_title ?? pr.title}`,
+                worktree_path: info.worktree_path,
+                branch: info.branch,
+                status: "idle",
+                state_rev: 1,
+                last_ledger_seq: 1,
+                last_stream_seq: 0,
+                updated_at_ms: Date.now(),
+              },
+              ...prev,
+            ];
+          });
+          setActiveSessionId(info.session_id);
+          void nexusBridge.attachSession(info.session_id, 0, 0).catch(() => {});
+        } else {
+          await handleCreateSessionInWorktree(info.worktree_path, info.branch);
+        }
+        setActiveMainView("chat");
+        void refreshGitStatus(info.worktree_path);
+        showToast(
+          locale === "en-US"
+            ? `Checked out PR #${info.pr_number} into ${info.branch} review worktree`
+            : `已将 PR #${info.pr_number} 拉取至隔离 Worktree (${info.branch}) 并切入 Review 会话`
+        );
+      }
+    },
+    [
+      effectiveConsoleProject?.project_id,
+      activeProject?.project_id,
+      effectiveConsoleRepoPath,
+      refreshSessionsAndMeta,
+      handleCreateSessionInWorktree,
+      refreshGitStatus,
+      locale,
+      showToast,
+    ]
+  );
+
+  const loadIssueList = useCallback(
+    async (repoPathOverride?: string, stateOverride?: IssueStateFilter, queryOverride?: string) => {
+      const targetRepo = repoPathOverride || effectiveConsoleRepoPath;
+      const targetState = stateOverride ?? issueStateFilter;
+      if (!targetRepo) return;
+      setIssueLoading(true);
+      setIssueError(null);
+      try {
+        const resp = await nexusBridge.issueList(
+          targetRepo,
+          targetState,
+          queryOverride ?? null,
+          50
+        );
+        if (resp.kind === "issue_list_result") {
+          setIssueRepoSlug(resp.repo_slug);
+          setIssueCliAvailable(resp.cli_available);
+          setIssueError(resp.error);
+          setIssueItems(resp.issues.map(mapIssueSummaryToItem));
+        } else if (resp.kind === "error") {
+          setIssueError(`${resp.code}: ${resp.message}`);
+        }
+      } catch (err) {
+        setIssueError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setIssueLoading(false);
+      }
+    },
+    [effectiveConsoleRepoPath, issueStateFilter]
+  );
+
+  const handleCreateIssue = useCallback(
+    async (payload: IssueCreatePayload) => {
+      const targetProj = payload.projectId
+        ? projects.find((p) => p.project_id === payload.projectId)
+        : effectiveConsoleProject;
+      const repoPath = targetProj?.root_path || effectiveConsoleRepoPath;
+      const resp = await nexusBridge.issueCreate(
+        repoPath,
+        payload.title,
+        payload.body,
+        payload.labels
+      );
+      if (resp.kind === "error") {
+        throw new Error(`${resp.code}: ${resp.message}`);
+      }
+      if (resp.kind === "issue_created_result") {
+        const mapped = mapIssueSummaryToItem(resp.issue);
+        setIssueItems((prev) => [mapped, ...prev.filter((i) => i.number !== mapped.number)]);
+        showToast(
+          locale === "en-US"
+            ? `Created Issue #${resp.issue.number}: ${resp.issue.title}`
+            : `已创建 Issue #${resp.issue.number}：${resp.issue.title}`
+        );
+      } else {
+        await loadIssueList(repoPath);
+      }
+    },
+    [projects, effectiveConsoleProject, effectiveConsoleRepoPath, locale, showToast, loadIssueList]
+  );
+
+  const handleCommentIssue = useCallback(
+    async (issueNumber: number, body: string) => {
+      const resp = await nexusBridge.issueComment(effectiveConsoleRepoPath, issueNumber, body);
+      if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+        return;
+      }
+      setIssueItems((prev) =>
+        prev.map((item) =>
+          item.number === issueNumber
+            ? {
+                ...item,
+                commentCount: (item.commentCount ?? item.comments?.length ?? 0) + 1,
+                comments: [
+                  ...(item.comments ?? []),
+                  {
+                    id: `iss-cmt-${issueNumber}-${Date.now()}`,
+                    author: "you",
+                    body,
+                    createdAt: new Date().toISOString(),
+                  },
+                ],
+              }
+            : item
+        )
+      );
+    },
+    [effectiveConsoleRepoPath, showToast]
+  );
+
+  const handleToggleIssueState = useCallback(
+    async (issueNumber: number, nextState: "open" | "closed") => {
+      const resp = await nexusBridge.issueSetState(
+        effectiveConsoleRepoPath,
+        issueNumber,
+        nextState
+      );
+      if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+        return;
+      }
+      setIssueItems((prev) =>
+        prev.map((item) =>
+          item.number === issueNumber ? { ...item, state: nextState } : item
+        )
+      );
+    },
+    [effectiveConsoleRepoPath, showToast]
+  );
+
+  const handleSolveIssueInWorktree = useCallback(
+    async (issue: IssueSummaryItem) => {
+      const targetProjId = effectiveConsoleProject?.project_id ?? activeProject?.project_id ?? DEFAULT_PROJECT_ID;
+      const resp = await nexusBridge.issueOpenWorktreeSession(
+        effectiveConsoleRepoPath,
+        targetProjId,
+        issue.number,
+        issue.title,
+        issue.body ?? null
+      );
+      if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+        return;
+      }
+      if (resp.kind === "issue_worktree_session_result") {
+        const info = resp.info;
+        await refreshSessionsAndMeta();
+        setSessions((prev) => {
+          if (prev.some((s) => s.session_id === info.session_id)) return prev;
+          return [
+            {
+              session_id: info.session_id,
+              project_id: info.project_id,
+              title: info.title,
+              worktree_path: info.worktree_path,
+              branch: info.branch,
+              status: "idle",
+              state_rev: 1,
+              last_ledger_seq: 1,
+              last_stream_seq: 0,
+              updated_at_ms: Date.now(),
+            },
+            ...prev,
+          ];
+        });
+        setActiveSessionId(info.session_id);
+        void nexusBridge.attachSession(info.session_id, 0, 0).catch(() => {});
+        setActiveMainView("chat");
+        void refreshGitStatus(info.worktree_path);
+        showToast(
+          locale === "en-US"
+            ? `Created ${info.branch} worktree & opened session for Issue #${info.issue_number}`
+            : `已在独立 Worktree (${info.branch}) 创建会话解决 Issue #${info.issue_number}`
+        );
+        requestAnimationFrame(() => composerInputRef.current?.focus());
+      }
+    },
+    [
+      effectiveConsoleProject?.project_id,
+      activeProject?.project_id,
+      effectiveConsoleRepoPath,
+      refreshSessionsAndMeta,
+      refreshGitStatus,
+      locale,
+      showToast,
+    ]
+  );
+
+  const loadUsageLeaderboard = useCallback(
+    async (rangeOverride?: UsageTimeRange) => {
+      const targetRange = rangeOverride ?? usageRange;
+      setUsageLoading(true);
+      try {
+        const resp = await nexusBridge.usageLeaderboard(usageRangeToDays(targetRange));
+        if (resp.kind === "usage_leaderboard_result") {
+          setUsageData(mapUsageSnapshotToData(resp.leaderboard, targetRange));
+        } else if (resp.kind === "error") {
+          showToast(`${resp.code}: ${resp.message}`);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err));
+      } finally {
+        setUsageLoading(false);
+      }
+    },
+    [usageRange, showToast]
+  );
+
+  const handleOpenPrConsole = useCallback(() => {
+    const pid = activeProject?.project_id ?? projects[0]?.project_id ?? null;
+    if (pid) setConsoleProjectId(pid);
+    setActiveMainView("prs");
+    const repo =
+      (pid ? projects.find((p) => p.project_id === pid)?.root_path : null) ||
+      activeWorkspaceRoot;
+    void loadPrList(repo, prStateFilter);
+  }, [activeProject?.project_id, projects, activeWorkspaceRoot, loadPrList, prStateFilter]);
+
+  const handleOpenIssueConsole = useCallback(() => {
+    const pid = activeProject?.project_id ?? projects[0]?.project_id ?? null;
+    if (pid) setConsoleProjectId(pid);
+    setActiveMainView("issues");
+    const repo =
+      (pid ? projects.find((p) => p.project_id === pid)?.root_path : null) ||
+      activeWorkspaceRoot;
+    void loadIssueList(repo, issueStateFilter);
+  }, [activeProject?.project_id, projects, activeWorkspaceRoot, loadIssueList, issueStateFilter]);
+
+  const handleOpenUsageLeaderboard = useCallback(() => {
+    setActiveMainView("usage");
+    void loadUsageLeaderboard(usageRange);
+  }, [loadUsageLeaderboard, usageRange]);
+
+  const handleSelectUsageProject = useCallback(
+    (projectId: string) => {
+      const existing = sessions.find(
+        (s) =>
+          s.project_id === projectId &&
+          !(s.archived || sessionMetaById[s.session_id]?.archived)
+      );
+      setActiveMainView("chat");
+      if (existing) {
+        setActiveSessionId(existing.session_id);
+      } else {
+        void handleCreateSession(projectId);
+      }
+    },
+    [sessions, sessionMetaById, handleCreateSession]
   );
 
   const handleTogglePinSession = useCallback(
@@ -3449,25 +4144,22 @@ export const App: React.FC = () => {
     : { activeCount: 0, totalCount: 0 };
   const scheduledTaskViewItems = useMemo<ScheduledTaskViewItem[]>(
     () =>
-      scheduledTasks.map((rec) => {
-        const meta = scheduledTaskMetaById[rec.task_id];
-        const trigger = toScheduledTriggerSpec(rec.trigger);
-        return {
-          task_id: rec.task_id,
-          title: rec.title,
-          prompt: meta?.prompt ?? rec.title,
-          project_id: meta?.project_id ?? projects[0]?.project_id ?? null,
-          session_id: meta?.session_id ?? null,
-          trigger,
-          enabled: rec.enabled,
-          next_run_at_ms: meta?.next_run_at_ms ?? estimateNextRunAtMs(trigger, rec.enabled),
-          last_run_at_ms: meta?.last_run_at_ms ?? null,
-          last_run_status: meta?.last_run_status ?? "idle",
-          last_error: meta?.last_error ?? null,
-          last_session_id: meta?.last_session_id ?? null,
-        };
-      }),
-    [scheduledTasks, scheduledTaskMetaById, projects]
+      scheduledTasks.map((item) => ({
+        task_id: item.record.task_id,
+        title: item.record.title,
+        prompt: item.prompt,
+        project_id: item.project_id ?? null,
+        session_id: item.session_id ?? null,
+        trigger: toScheduledTriggerSpec(item.record.trigger),
+        enabled: item.record.enabled,
+        run_count: item.run_count,
+        next_run_at_ms: item.next_run_at_ms ?? null,
+        last_run_at_ms: item.last_run_at_ms ?? null,
+        last_run_status: normalizeScheduledTaskStatus(item.last_run_status),
+        last_error: item.last_error ?? null,
+        last_session_id: item.last_session_id ?? null,
+      })),
+    [scheduledTasks]
   );
   const activeQueuedPrompts = sid ? (queuedBySession[sid] ?? []) : [];
   const activeAnnotations = sid ? (annotationsBySession[sid] ?? []) : [];
@@ -3524,12 +4216,22 @@ export const App: React.FC = () => {
           archivedSessionIds={archivedSessionIds}
           searchInputRef={sidebarSearchInputRef}
           onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
-          onSelectSession={(id) => setActiveSessionId(id)}
-          onCreateSession={(prjId) => void handleCreateSession(prjId)}
-          onForkSession={(s) => void handleForkSession(s)}
-          onForkSessionToTarget={(s, targetProjectId, targetSectionId) =>
-            handleForkSession(s, undefined, { targetProjectId, targetSectionId })
-          }
+          onSelectSession={(id) => {
+            setActiveSessionId(id);
+            setActiveMainView("chat");
+          }}
+          onCreateSession={(prjId) => {
+            setActiveMainView("chat");
+            void handleCreateSession(prjId);
+          }}
+          onForkSession={(s) => {
+            setActiveMainView("chat");
+            void handleForkSession(s);
+          }}
+          onForkSessionToTarget={(s, targetProjectId, targetSectionId) => {
+            setActiveMainView("chat");
+            return handleForkSession(s, undefined, { targetProjectId, targetSectionId });
+          }}
           onRenameSession={handleRenameSession}
           onDeleteSession={handleDeleteSession}
           onArchiveSession={handleArchiveSession}
@@ -3538,6 +4240,10 @@ export const App: React.FC = () => {
           onCopySessionId={handleCopySessionId}
           onOpenScheduledTasksView={() => setScheduledTasksViewOpen(true)}
           onOpenProjectWizard={() => setProjectWizardOpen(true)}
+          activeMainView={activeMainView}
+          onOpenPrConsole={handleOpenPrConsole}
+          onOpenIssueConsole={handleOpenIssueConsole}
+          onOpenUsageLeaderboard={handleOpenUsageLeaderboard}
           onTogglePinSession={handleTogglePinSession}
           onMoveSessionToSection={handleMoveSessionToSection}
           onCreateSection={handleCreateSection}
@@ -3611,80 +4317,170 @@ export const App: React.FC = () => {
 
           <div className="nx-workspace-body">
             <div className="nx-canvas-column">
-              <ConversationCanvas
-                dict={dict}
-                sessionId={sid}
-                sessionStatus={activeSession?.status ?? "idle"}
-                projectName={activeProject?.name ?? "nexus"}
-                projectRootPath={activeProject?.root_path ?? null}
-                worktreePath={activeSession?.worktree_path || activeProject?.root_path || null}
-                branchLabel={branchLabel}
-                messages={activeMessages}
-                toolTraces={activeToolTraces}
-                stagedBatches={activeStagedBatches}
-                pendingQuestions={activeQuestions}
-                answeredQuestionIds={answeredQuestionIds}
-                plugins={plugins}
-                skills={skills}
-                queuedPrompts={activeQueuedPrompts}
-                activePlan={activePlan}
-                todoSteps={activeTodos}
-                selectedModel={modelRoles.session_primary}
-                permissionMode={activePermissionMode}
-                fontSizePx={fontSizePx}
-                rwiModeEnabled={rwiModeEnabled}
-                rwiStatus={rwiStatus}
-                composerInputRef={composerInputRef}
-                onSelectModel={(m) => handleSelectRoleModel("session_primary", m)}
-                onSelectPermissionMode={(m) => void handleSelectPermissionMode(m)}
-                onToggleRwiMode={() => {
-                  setRwiModeEnabled((prev) => {
-                    const next = !prev;
-                    if (next) refreshRwiStatus();
-                    return next;
-                  });
-                }}
-                onSubmitPrompt={handleSubmitPrompt}
-                onCancelTurn={handleCancelTurn}
-                onSteerTurn={handleSteerTurn}
-                onQueuePrompt={handleQueuePrompt}
-                onEditQueuedPrompt={handleEditQueuedPrompt}
-                onCancelQueuedPrompt={handleCancelQueuedPrompt}
-                onReorderQueuedPrompt={handleReorderQueuedPrompt}
-                onPromoteQueuedPrompt={handlePromoteQueuedPrompt}
-                onApprovePlan={handleApprovePlan}
-                onRejectPlan={handleRejectPlan}
-                onPinAnnotation={(text) => handleUpsertAnnotation(text, 2.5, true, null)}
-                onUndoLastTurn={handleUndoLastTurn}
-                onForkAtMessage={(seq) => {
-                  if (activeSession) void handleForkSession(activeSession, seq);
-                }}
-                onSaveMessageAsArtifact={handleSaveMessageAsArtifact}
-                onCopyCliRelay={() => {
-                  if (sid) handleCopyCliRelay(sid);
-                }}
-                onInspectDiffBatch={() => handleOpenInspectorTab("diff")}
-                onRollbackDiffBatch={handleRollbackDiffBatch}
-                onAnswerUserQuestion={handleAnswerUserQuestion}
-                onOpenFilePreview={(filePath, line) => void handleOpenFilePreview(filePath, line)}
-                onOpenUrlPreview={handleOpenUrlPreview}
-                onOpenGitPanel={() => {
-                  setInspectorTab("git");
-                  setInspectorOpen(true);
-                  void refreshGitStatus();
-                }}
-                onOpenBottomTerminal={() => {
-                  if (terminalDock === "bottom") {
-                    setBottomTerminalOpen(true);
-                  } else {
-                    setInspectorTab("terminal");
+              {activeMainView === "prs" ? (
+                <PrConsoleView
+                  open
+                  variant="page"
+                  locale={locale}
+                  repoSlug={prRepoSlug}
+                  projects={projects.map((p) => ({
+                    project_id: p.project_id,
+                    name: p.name,
+                    root_path: p.root_path,
+                  }))}
+                  selectedProjectId={effectiveConsoleProject?.project_id ?? null}
+                  onSelectProject={(pid) => {
+                    setConsoleProjectId(pid);
+                    const nextProj = projects.find((p) => p.project_id === pid);
+                    if (nextProj) void loadPrList(nextProj.root_path, prStateFilter);
+                  }}
+                  pullRequests={prItems}
+                  loading={prLoading}
+                  errorMessage={prError}
+                  ghAvailable={prCliAvailable}
+                  hasGitHubRemote={Boolean(prRepoSlug || prCliAvailable)}
+                  stateFilter={prStateFilter}
+                  onChangeStateFilter={(nextState) => {
+                    setPrStateFilter(nextState);
+                    void loadPrList(effectiveConsoleRepoPath, nextState);
+                  }}
+                  activeSessionId={sid || null}
+                  defaultHeadBranch={branchLabel}
+                  defaultBaseBranch={effectiveConsoleProject?.git_branch || "main"}
+                  onRefresh={() => loadPrList(effectiveConsoleRepoPath, prStateFilter)}
+                  onSelectPr={handleSelectPrDetail}
+                  onCreatePr={handleCreatePr}
+                  onCommentPr={handleCommentPr}
+                  onLinkPrToSession={handleLinkPrToSession}
+                  onCheckoutPrToWorktree={handleCheckoutPrToWorktree}
+                  onClose={() => setActiveMainView("chat")}
+                />
+              ) : activeMainView === "issues" ? (
+                <IssueConsoleView
+                  open
+                  variant="page"
+                  locale={locale}
+                  repoSlug={issueRepoSlug}
+                  projects={projects.map((p) => ({
+                    project_id: p.project_id,
+                    name: p.name,
+                    root_path: p.root_path,
+                  }))}
+                  selectedProjectId={effectiveConsoleProject?.project_id ?? null}
+                  onSelectProject={(pid) => {
+                    setConsoleProjectId(pid);
+                    const nextProj = projects.find((p) => p.project_id === pid);
+                    if (nextProj) void loadIssueList(nextProj.root_path, issueStateFilter);
+                  }}
+                  issues={issueItems}
+                  loading={issueLoading}
+                  errorMessage={issueError}
+                  ghAvailable={issueCliAvailable}
+                  hasGitHubRemote={Boolean(issueRepoSlug || issueCliAvailable)}
+                  stateFilter={issueStateFilter}
+                  onChangeStateFilter={(nextState) => {
+                    setIssueStateFilter(nextState);
+                    void loadIssueList(effectiveConsoleRepoPath, nextState);
+                  }}
+                  onRefresh={() => loadIssueList(effectiveConsoleRepoPath, issueStateFilter)}
+                  onCreateIssue={handleCreateIssue}
+                  onCommentIssue={handleCommentIssue}
+                  onToggleIssueState={handleToggleIssueState}
+                  onSolveIssueInWorktree={handleSolveIssueInWorktree}
+                  onClose={() => setActiveMainView("chat")}
+                />
+              ) : activeMainView === "usage" ? (
+                <UsageLeaderboardView
+                  open
+                  variant="page"
+                  locale={locale}
+                  data={usageData}
+                  range={usageRange}
+                  loading={usageLoading}
+                  onChangeRange={(nextRange) => {
+                    setUsageRange(nextRange);
+                    void loadUsageLeaderboard(nextRange);
+                  }}
+                  onRefresh={() => loadUsageLeaderboard(usageRange)}
+                  onSelectProject={handleSelectUsageProject}
+                  onClose={() => setActiveMainView("chat")}
+                />
+              ) : (
+                <ConversationCanvas
+                  dict={dict}
+                  sessionId={sid}
+                  sessionStatus={activeSession?.status ?? "idle"}
+                  projectName={activeProject?.name ?? "nexus"}
+                  projectRootPath={activeProject?.root_path ?? null}
+                  worktreePath={activeSession?.worktree_path ?? null}
+                  branchLabel={branchLabel}
+                  messages={activeMessages}
+                  toolTraces={activeToolTraces}
+                  stagedBatches={activeStagedBatches}
+                  pendingQuestions={activeQuestions}
+                  answeredQuestionIds={answeredQuestionIds}
+                  plugins={plugins}
+                  skills={skills}
+                  queuedPrompts={activeQueuedPrompts}
+                  activePlan={activePlan}
+                  todoSteps={activeTodos}
+                  selectedModel={modelRoles.session_primary}
+                  permissionMode={activePermissionMode}
+                  fontSizePx={fontSizePx}
+                  rwiModeEnabled={rwiModeEnabled}
+                  rwiStatus={rwiStatus}
+                  composerInputRef={composerInputRef}
+                  onSelectModel={(m) => handleSelectRoleModel("session_primary", m)}
+                  onSelectPermissionMode={(m) => void handleSelectPermissionMode(m)}
+                  onToggleRwiMode={() => {
+                    setRwiModeEnabled((prev) => {
+                      const next = !prev;
+                      if (next) refreshRwiStatus();
+                      return next;
+                    });
+                  }}
+                  onSubmitPrompt={handleSubmitPrompt}
+                  onCancelTurn={handleCancelTurn}
+                  onSteerTurn={handleSteerTurn}
+                  onQueuePrompt={handleQueuePrompt}
+                  onEditQueuedPrompt={handleEditQueuedPrompt}
+                  onCancelQueuedPrompt={handleCancelQueuedPrompt}
+                  onReorderQueuedPrompt={handleReorderQueuedPrompt}
+                  onPromoteQueuedPrompt={handlePromoteQueuedPrompt}
+                  onApprovePlan={handleApprovePlan}
+                  onRejectPlan={handleRejectPlan}
+                  onPinAnnotation={(text) => handleUpsertAnnotation(text, 2.5, true, null)}
+                  onUndoLastTurn={handleUndoLastTurn}
+                  onForkAtMessage={(seq) => {
+                    if (activeSession) void handleForkSession(activeSession, seq);
+                  }}
+                  onSaveMessageAsArtifact={handleSaveMessageAsArtifact}
+                  onCopyCliRelay={() => {
+                    if (sid) handleCopyCliRelay(sid);
+                  }}
+                  onInspectDiffBatch={() => handleOpenInspectorTab("diff")}
+                  onRollbackDiffBatch={handleRollbackDiffBatch}
+                  onAnswerUserQuestion={handleAnswerUserQuestion}
+                  onOpenFilePreview={(filePath, line) => void handleOpenFilePreview(filePath, line)}
+                  onOpenUrlPreview={handleOpenUrlPreview}
+                  onOpenGitPanel={() => {
+                    setInspectorTab("git");
                     setInspectorOpen(true);
-                  }
-                }}
-                onCopySessionId={handleCopySessionId}
-                contextBudget={activeContextBreakdown}
-                sessionCost={activeSessionCost}
-              />
+                    void refreshGitStatus();
+                  }}
+                  onOpenBottomTerminal={() => {
+                    if (terminalDock === "bottom") {
+                      setBottomTerminalOpen(true);
+                    } else {
+                      setInspectorTab("terminal");
+                      setInspectorOpen(true);
+                    }
+                  }}
+                  onCopySessionId={handleCopySessionId}
+                  contextBudget={activeContextBreakdown}
+                  sessionCost={activeSessionCost}
+                />
+              )}
 
               {terminalDock === "bottom" && bottomTerminalOpen && (
                 <section
@@ -3775,6 +4571,11 @@ export const App: React.FC = () => {
               onRemoveWorktree={handleGitRemoveWorktree}
               onStageAndCommit={handleGitStageAndCommit}
               onCreateSessionInWorktree={handleCreateSessionInWorktree}
+              onMergeWorktree={handleGitMergeWorktree}
+              onPruneMergedBranches={handleGitPruneMergedBranches}
+              onPushBranch={handleGitPushBranch}
+              onOpenPrConsole={handleOpenPrConsole}
+              onOpenIssueConsole={handleOpenIssueConsole}
               onSelectTab={(tab) => {
                 if (tab === "terminal" && terminalDock === "bottom") {
                   setTerminalDock("right");

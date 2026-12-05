@@ -1,14 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import {
+  Activity,
   AlertCircle,
   ArrowLeft,
   CalendarClock,
-  Check,
-  ChevronDown,
+  CheckCircle2,
   Clock,
   ExternalLink,
   FolderGit2,
+  Hash,
   Loader2,
   MessageSquare,
   Pencil,
@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
+import { GlassSelect, type GlassSelectOption } from "./GlassSelect";
 
 /**
  * Supported M2 scheduled trigger kinds (strictly real runtime triggers:
@@ -40,12 +41,20 @@ export interface ScheduledTaskViewItem {
   prompt: string;
   project_id: string | null;
   session_id: string | null;
+  projectId?: string | null;
+  sessionId?: string | null;
   trigger: ScheduledTriggerSpec;
   enabled: boolean;
+  run_count?: number;
+  runCount?: number;
   next_run_at_ms?: number | null;
+  nextRunAtMs?: number | null;
   last_run_at_ms?: number | null;
+  lastRunAtMs?: number | null;
   last_run_status?: ScheduledTaskRunStatus | null;
+  lastRunStatus?: ScheduledTaskRunStatus | null;
   last_error?: string | null;
+  lastError?: string | null;
   last_session_id?: string | null;
 }
 
@@ -82,156 +91,42 @@ export interface ScheduledTasksViewProps {
   onClose: () => void;
   onSaveTask: (payload: ScheduledTaskDraftPayload) => Promise<void> | void;
   onToggleTask: (taskId: string, enabled: boolean) => Promise<void> | void;
-  onRunTaskNow: (taskId: string) => Promise<void> | void;
+  onRunTaskNow?: (taskId: string) => Promise<void> | void;
+  onRunNow?: (taskId: string) => Promise<void> | void;
   onDeleteTask: (taskId: string) => Promise<void> | void;
   onOpenSession?: (sessionId: string) => void;
 }
 
 type StatusFilterKind = "all" | "enabled" | "paused" | "failed";
 
-interface InlineSelectOption {
-  value: string;
-  label: string;
-  desc?: string;
+function resolveTaskProjectId(task: ScheduledTaskViewItem): string | null {
+  return task.project_id ?? task.projectId ?? null;
 }
 
-interface InlineGlassSelectProps {
-  value: string;
-  options: InlineSelectOption[];
-  ariaLabel: string;
-  compact?: boolean;
-  onChange: (value: string) => void;
+function resolveTaskSessionId(task: ScheduledTaskViewItem): string | null {
+  return task.session_id ?? task.sessionId ?? null;
 }
 
-const InlineGlassSelect: React.FC<InlineGlassSelectProps> = ({
-  value,
-  options,
-  ariaLabel,
-  compact = false,
-  onChange,
-}) => {
-  const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  const [menuPos, setMenuPos] = useState<{ top: number; left: number; width: number }>({
-    top: 0,
-    left: 0,
-    width: 220,
-  });
+function resolveTaskRunStatus(task: ScheduledTaskViewItem): ScheduledTaskRunStatus {
+  return task.last_run_status ?? task.lastRunStatus ?? "idle";
+}
 
-  const selected = options.find((opt) => opt.value === value) ?? options[0];
+function resolveTaskLastError(task: ScheduledTaskViewItem): string | null {
+  return task.last_error ?? task.lastError ?? null;
+}
 
-  useEffect(() => {
-    if (!open) return;
-    const updatePosition = () => {
-      const rect = triggerRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const maxWidth = Math.max(rect.width, 200);
-      const left = Math.min(rect.left, Math.max(8, window.innerWidth - maxWidth - 12));
-      const estimatedH = Math.min(260, options.length * 36 + 12);
-      const fitsBelow = rect.bottom + 6 + estimatedH < window.innerHeight - 12;
-      const top = fitsBelow ? rect.bottom + 6 : Math.max(12, rect.top - estimatedH - 6);
-      setMenuPos({ top, left, width: maxWidth });
-    };
-    updatePosition();
+function resolveTaskNextRunAtMs(task: ScheduledTaskViewItem): number | null {
+  return task.next_run_at_ms ?? task.nextRunAtMs ?? null;
+}
 
-    const onPointerDown = (ev: MouseEvent) => {
-      const target = ev.target as Node | null;
-      if (
-        target &&
-        !triggerRef.current?.contains(target) &&
-        !menuRef.current?.contains(target)
-      ) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") setOpen(false);
-    };
+function resolveTaskLastRunAtMs(task: ScheduledTaskViewItem): number | null {
+  return task.last_run_at_ms ?? task.lastRunAtMs ?? null;
+}
 
-    window.addEventListener("resize", updatePosition);
-    window.addEventListener("scroll", updatePosition, true);
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("resize", updatePosition);
-      window.removeEventListener("scroll", updatePosition, true);
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open, options.length]);
-
-  const menuEl =
-    open && typeof document !== "undefined"
-      ? createPortal(
-          <div
-            ref={menuRef}
-            className="nx-glass-select-menu"
-            role="listbox"
-            aria-label={ariaLabel}
-            style={{
-              top: `${menuPos.top}px`,
-              left: `${menuPos.left}px`,
-              minWidth: `${menuPos.width}px`,
-            }}
-          >
-            {options.map((opt) => {
-              const isSelected = opt.value === value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected}
-                  className={`nx-glass-select-option ${isSelected ? "is-selected" : ""}`}
-                  onClick={() => {
-                    onChange(opt.value);
-                    setOpen(false);
-                  }}
-                >
-                  <span className="nx-glass-select-option-body">
-                    <span className="nx-glass-select-option-label">{opt.label}</span>
-                    {opt.desc && <span className="nx-glass-select-option-desc">{opt.desc}</span>}
-                  </span>
-                  {isSelected && (
-                    <Check
-                      size={13}
-                      strokeWidth={2.2}
-                      className="nx-glass-select-option-check"
-                      aria-hidden="true"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </div>,
-          document.body
-        )
-      : null;
-
-  return (
-    <div className={`nx-glass-select-wrap is-full ${compact ? "is-compact" : ""}`}>
-      <button
-        ref={triggerRef}
-        type="button"
-        className={`nx-glass-select-trigger ${open ? "is-open" : ""}`}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-label={ariaLabel}
-        onClick={() => setOpen((prev) => !prev)}
-      >
-        <span className="nx-glass-select-label">{selected?.label ?? "—"}</span>
-        <ChevronDown
-          size={14}
-          strokeWidth={2}
-          className={`nx-glass-select-chevron ${open ? "is-open" : ""}`}
-          aria-hidden="true"
-        />
-      </button>
-      {menuEl}
-    </div>
-  );
-};
+function resolveTaskRunCount(task: ScheduledTaskViewItem): number {
+  const raw = task.run_count ?? task.runCount ?? 0;
+  return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0;
+}
 
 function formatDateTime(ms: number | null | undefined): string {
   if (!ms || !Number.isFinite(ms)) return "—";
@@ -274,9 +169,13 @@ export const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
   onSaveTask,
   onToggleTask,
   onRunTaskNow,
+  onRunNow,
   onDeleteTask,
   onOpenSession,
 }) => {
+  const sessionFilterWrapRef = useRef<HTMLDivElement | null>(null);
+  const isEn = dict.language.toggleShort === "EN" || dict.scheduledTasksView.title === "Scheduled Tasks";
+  const effectiveRunNow = onRunTaskNow ?? onRunNow;
   const [selectedProjectId, setSelectedProjectId] = useState<string>(initialProjectId ?? "all");
   const [selectedSessionId, setSelectedSessionId] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilterKind>("all");
@@ -337,8 +236,9 @@ export const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
   const projectTaskCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const t of tasks) {
-      if (t.project_id) {
-        counts.set(t.project_id, (counts.get(t.project_id) ?? 0) + 1);
+      const pid = resolveTaskProjectId(t);
+      if (pid) {
+        counts.set(pid, (counts.get(pid) ?? 0) + 1);
       }
     }
     return counts;
@@ -357,23 +257,23 @@ export const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
   const filteredTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return tasks.filter((task) => {
-      if (selectedProjectId !== "all" && task.project_id !== selectedProjectId) {
+      const pid = resolveTaskProjectId(task);
+      const sid = resolveTaskSessionId(task);
+      const status = resolveTaskRunStatus(task);
+      const err = resolveTaskLastError(task);
+      if (selectedProjectId !== "all" && pid !== selectedProjectId) {
         return false;
       }
-      if (selectedSessionId !== "all" && task.session_id !== selectedSessionId) {
+      if (selectedSessionId !== "all" && sid !== selectedSessionId) {
         return false;
       }
       if (statusFilter === "enabled" && !task.enabled) return false;
       if (statusFilter === "paused" && task.enabled) return false;
-      if (
-        statusFilter === "failed" &&
-        task.last_run_status !== "failed" &&
-        !task.last_error
-      ) {
+      if (statusFilter === "failed" && status !== "failed" && !err) {
         return false;
       }
       if (q) {
-        const hay = `${task.title} ${task.prompt}`.toLowerCase();
+        const hay = `${task.title} ${task.prompt} ${pid ?? ""} ${sid ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -382,7 +282,10 @@ export const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
 
   const enabledCount = useMemo(() => tasks.filter((t) => t.enabled).length, [tasks]);
   const failedCount = useMemo(
-    () => tasks.filter((t) => t.last_run_status === "failed" || Boolean(t.last_error)).length,
+    () =>
+      tasks.filter(
+        (t) => resolveTaskRunStatus(t) === "failed" || Boolean(resolveTaskLastError(t))
+      ).length,
     [tasks]
   );
 
@@ -422,8 +325,8 @@ export const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
   const openEditForm = (task: ScheduledTaskViewItem) => {
     setEditingTaskId(task.task_id);
     setDraftTitle(task.title);
-    setDraftProjectId(task.project_id ?? projects[0]?.project_id ?? "");
-    setDraftSessionId(task.session_id ?? "");
+    setDraftProjectId(resolveTaskProjectId(task) ?? projects[0]?.project_id ?? "");
+    setDraftSessionId(resolveTaskSessionId(task) ?? "");
     setDraftTriggerKind(task.trigger.kind);
     if (task.trigger.kind === "cron") {
       setDraftCronExpr(task.trigger.expr);
@@ -497,10 +400,10 @@ export const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
   };
 
   const handleRunNow = async (taskId: string) => {
-    if (runningTaskIds[taskId]) return;
+    if (!effectiveRunNow || runningTaskIds[taskId]) return;
     setRunningTaskIds((prev) => ({ ...prev, [taskId]: true }));
     try {
-      await onRunTaskNow(taskId);
+      await effectiveRunNow(taskId);
     } finally {
       setRunningTaskIds((prev) => {
         const next = { ...prev };
@@ -516,7 +419,7 @@ export const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
     statusFilter !== "all" ||
     searchQuery.trim().length > 0;
 
-  const sessionFilterOptions: InlineSelectOption[] = [
+  const sessionFilterOptions: GlassSelectOption[] = [
     { value: "all", label: dict.scheduledTasksView.filterAllSessions },
     ...availableFilterSessions.map((s) => ({
       value: s.session_id,
@@ -524,18 +427,18 @@ export const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
     })),
   ];
 
-  const formProjectOptions: InlineSelectOption[] = [
+  const formProjectOptions: GlassSelectOption[] = [
     ...projects.map((p) => ({
       value: p.project_id,
       label: p.name,
-      desc: p.root_path,
+      description: p.root_path,
     })),
     ...(projects.length === 0
       ? [{ value: "", label: dict.scheduledTasksView.unknownProject }]
       : []),
   ];
 
-  const formSessionOptions: InlineSelectOption[] = [
+  const formSessionOptions: GlassSelectOption[] = [
     { value: "", label: dict.scheduledTasksView.fieldSessionNone },
     ...availableFormSessions.map((s) => ({
       value: s.session_id,
@@ -635,13 +538,28 @@ export const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
         {/* Session + Status + Search */}
         <div className="nx-sched-filter-controls">
           {availableFilterSessions.length > 0 && (
-            <div className="nx-sched-session-filter">
-              <InlineGlassSelect
+            <div className="nx-sched-session-filter" ref={sessionFilterWrapRef}>
+              <GlassSelect
+                size="sm"
+                className="is-full"
                 value={selectedSessionId}
                 options={sessionFilterOptions}
-                ariaLabel={dict.scheduledTasksView.filterSessionLabel}
-                compact
+                aria-label={dict.scheduledTasksView.filterSessionLabel}
+                data-automation-id="nx-sched-select-session-filter"
                 onChange={setSelectedSessionId}
+              />
+              <button
+                type="button"
+                className="nx-sr-only-trigger"
+                tabIndex={-1}
+                aria-label={dict.scheduledTasksView.filterSessionLabel}
+                onClick={() => {
+                  const combo = sessionFilterWrapRef.current?.querySelector<HTMLInputElement>(
+                    'input[role="combobox"]'
+                  );
+                  combo?.click();
+                  combo?.focus();
+                }}
               />
             </div>
           )}
@@ -744,10 +662,12 @@ export const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
 
               <div className="nx-sched-field">
                 <span className="nx-sched-field-label">{dict.scheduledTasksView.fieldProject}</span>
-                <InlineGlassSelect
+                <GlassSelect
+                  className="is-full"
                   value={draftProjectId}
                   options={formProjectOptions}
-                  ariaLabel={dict.scheduledTasksView.fieldProject}
+                  aria-label={dict.scheduledTasksView.fieldProject}
+                  data-automation-id="nx-sched-select-form-project"
                   onChange={(nextProj) => {
                     setDraftProjectId(nextProj);
                     setDraftSessionId("");
@@ -757,10 +677,12 @@ export const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
 
               <div className="nx-sched-field">
                 <span className="nx-sched-field-label">{dict.scheduledTasksView.fieldSession}</span>
-                <InlineGlassSelect
+                <GlassSelect
+                  className="is-full"
                   value={draftSessionId}
                   options={formSessionOptions}
-                  ariaLabel={dict.scheduledTasksView.fieldSession}
+                  aria-label={dict.scheduledTasksView.fieldSession}
+                  data-automation-id="nx-sched-select-form-session"
                   onChange={setDraftSessionId}
                 />
               </div>
@@ -956,11 +878,17 @@ export const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
         ) : (
           <div className="nx-sched-grid">
             {filteredTasks.map((task) => {
-              const project = task.project_id ? projectMap.get(task.project_id) : null;
-              const boundSession = task.session_id ? sessionMap.get(task.session_id) : null;
-              const targetSessionId = task.last_session_id || task.session_id || null;
-              const runStatus: ScheduledTaskRunStatus = task.last_run_status ?? "idle";
-              const hasError = runStatus === "failed" || Boolean(task.last_error);
+              const boundProjectId = resolveTaskProjectId(task);
+              const boundSessionId = resolveTaskSessionId(task);
+              const project = boundProjectId ? projectMap.get(boundProjectId) : null;
+              const boundSession = boundSessionId ? sessionMap.get(boundSessionId) : null;
+              const targetSessionId = task.last_session_id || boundSessionId || null;
+              const runStatus: ScheduledTaskRunStatus = resolveTaskRunStatus(task);
+              const lastError = resolveTaskLastError(task);
+              const nextRunAtMs = resolveTaskNextRunAtMs(task);
+              const lastRunAtMs = resolveTaskLastRunAtMs(task);
+              const runCount = resolveTaskRunCount(task);
+              const hasError = runStatus === "failed" || Boolean(lastError);
               const isTriggering = Boolean(runningTaskIds[task.task_id]) || runStatus === "running";
               const isConfirmingDelete = confirmDeleteId === task.task_id;
 
@@ -1008,7 +936,23 @@ export const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
                           {runStatus === "running" && (
                             <Loader2 size={10} className="nx-spin" aria-hidden="true" />
                           )}
+                          {runStatus === "succeeded" && (
+                            <CheckCircle2 size={10} strokeWidth={2.1} aria-hidden="true" />
+                          )}
+                          {runStatus === "failed" && (
+                            <AlertCircle size={10} strokeWidth={2.1} aria-hidden="true" />
+                          )}
+                          {runStatus === "idle" && (
+                            <Activity size={10} strokeWidth={2} aria-hidden="true" />
+                          )}
                           <span>{runStatusLabel}</span>
+                        </span>
+                        <span
+                          className="nx-sched-run-count-pill"
+                          title={isEn ? `Executed ${runCount} times` : `累计执行 ${runCount} 次`}
+                        >
+                          <Hash size={10} strokeWidth={2} aria-hidden="true" />
+                          <span>{isEn ? `${runCount} runs` : `${runCount} 次`}</span>
                         </span>
                       </div>
                     </div>
@@ -1031,18 +975,32 @@ export const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
 
                   {/* Project & Session Binding Row */}
                   <div className="nx-sched-card-meta">
-                    <span className="nx-sched-meta-tag">
+                    <span
+                      className="nx-sched-meta-tag"
+                      title={boundProjectId ?? dict.scheduledTasksView.unknownProject}
+                    >
                       <FolderGit2 size={11} strokeWidth={1.8} aria-hidden="true" />
-                      <span>{project?.name ?? dict.scheduledTasksView.unknownProject}</span>
+                      <span>
+                        {project?.name ??
+                          (boundProjectId || dict.scheduledTasksView.unknownProject)}
+                      </span>
                     </span>
-                    <span className="nx-sched-meta-tag">
+                    <span
+                      className="nx-sched-meta-tag"
+                      title={boundSessionId ?? dict.scheduledTasksView.unboundSession}
+                    >
                       <MessageSquare size={11} strokeWidth={1.8} aria-hidden="true" />
-                      <span>{boundSession?.title ?? dict.scheduledTasksView.unboundSession}</span>
+                      <span>
+                        {boundSession?.title ??
+                          (boundSessionId || dict.scheduledTasksView.unboundSession)}
+                      </span>
                     </span>
                   </div>
 
                   {/* Prompt Preview */}
-                  <p className="nx-sched-card-prompt">{task.prompt}</p>
+                  <p className="nx-sched-card-prompt" title={task.prompt}>
+                    {task.prompt}
+                  </p>
 
                   {/* Timing Info */}
                   <div className="nx-sched-timing-grid">
@@ -1051,8 +1009,8 @@ export const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
                         {dict.scheduledTasksView.nextRunLabel}
                       </span>
                       <span className="nx-sched-timing-val">
-                        {task.enabled && task.next_run_at_ms
-                          ? formatDateTime(task.next_run_at_ms)
+                        {task.enabled && nextRunAtMs
+                          ? formatDateTime(nextRunAtMs)
                           : dict.scheduledTasksView.noNextRun}
                       </span>
                     </div>
@@ -1061,20 +1019,20 @@ export const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
                         {dict.scheduledTasksView.lastRunLabel}
                       </span>
                       <span className="nx-sched-timing-val">
-                        {task.last_run_at_ms
-                          ? formatDateTime(task.last_run_at_ms)
+                        {lastRunAtMs
+                          ? formatDateTime(lastRunAtMs)
                           : dict.scheduledTasksView.neverRun}
                       </span>
                     </div>
                   </div>
 
                   {/* Prominent Error Summary when Failed */}
-                  {hasError && task.last_error && (
+                  {hasError && lastError && (
                     <div className="nx-sched-error-banner" role="alert">
                       <AlertCircle size={13} strokeWidth={2} aria-hidden="true" />
                       <div className="nx-sched-error-text">
                         <strong>{dict.scheduledTasksView.lastErrorPrefix}: </strong>
-                        <span>{task.last_error}</span>
+                        <span>{lastError}</span>
                       </div>
                     </div>
                   )}

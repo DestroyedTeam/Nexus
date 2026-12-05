@@ -433,6 +433,7 @@ TOKEN_KEYS = {
         "cacheRead",
     ],
     "cache_write_tokens": [
+        "cache_creation_input_tokens",
         "cache_creation_tokens",
         "cache_write_tokens",
         "cacheWrite",
@@ -465,14 +466,63 @@ _AIDER_TOKENS = re.compile(r"Tokens:\s*([\d.]+)(k?)\s+sent,\s*([\d.]+)(k?)\s+rec
 _AIDER_COST = re.compile(r"Cost:\s*\$([\d.]+)\s+message", re.I)
 
 
+def _compute_cache_hit_pct(
+    input_tokens: int | None,
+    cached_tokens: int | None,
+    *,
+    input_includes_cache: bool,
+) -> float | None:
+    """工业标准有界缓存命中率公式：cached / (uncached_input + cached) ∈ [0.0, 100.0]。
+
+    口径说明：
+    - `input_includes_cache=True`（OpenAI / Codex / Nexus / Cline，以及已在 `harness_usage`
+      中把 cache_read 并入 `input_tokens` 的 OpenCode / Pi / Claude result）：
+      `input_tokens` 语义为 total_input（= uncached_input + cached），当 `cached <= inp`
+      时分母就是 `inp`；若上游返回了分离口径导致 `cached > inp`，则自动退化为 `inp + cached`，
+      绝不允许出现 `> 100.0%` 的异常命中率。
+    - `input_includes_cache=False`（Anthropic Messages API 原始 usage：`input_tokens` 仅统计
+      未命中缓存的 uncached_input，`cache_read_input_tokens` 为缓存读取部分）：
+      分母明确为 `uncached_input + cached = inp + cached`。
+    """
+    inp = max(0, input_tokens or 0)
+    cached = max(0, cached_tokens or 0)
+    if inp == 0 and cached == 0:
+        return None
+    denom = inp if (input_includes_cache and cached <= inp) else (inp + cached)
+    if denom <= 0:
+        return None
+    pct = 100.0 * cached / denom
+    return round(min(100.0, max(0.0, pct)), 2)
+
+
 def harness_usage(raw_text: str, harness: str | None) -> dict[str, Any]:
     """各 harness 专属 usage 解析（实测格式；口径统一：input_tokens 含缓存命中部分）。
 
-    通用遍历对这些格式会漏抽或重复累加（cline 的 usage/aggregateUsage 双份、
+    通用遍历对这些格式会漏抽或重复累加（claude 的 assistant/result/modelUsage 重复且
+    Anthropic `input_tokens` 不含 `cache_read_input_tokens`、cline 的 usage/aggregateUsage 双份、
     opencode/pi 的 input 不含 cache.read、aider 只有文本行），因此单独处理。
     """
     found: dict[str, Any] = {}
-    if harness == "cline":
+    if harness == "claude":
+        # Claude Code `--output-format stream-json` 最终 `type == "result"` 给出全回合汇总 usage；
+        # Anthropic 口径下 `usage.input_tokens` 仅为 uncached_input，需加上 `cache_read_input_tokens`
+        # 才得到统一口径的 total input_tokens（与 opencode/pi/OpenAI/Nexus 一致）。
+        for rec in _json_records(raw_text):
+            if rec.get("type") == "result" and isinstance(rec.get("usage"), dict):
+                usage = rec["usage"]
+                uncached_inp = _as_int(usage.get("input_tokens")) or 0
+                cached = _as_int(usage.get("cache_read_input_tokens")) or 0
+                found = {
+                    "input_tokens": uncached_inp + cached,
+                    "output_tokens": _as_int(usage.get("output_tokens")),
+                    "cached_tokens": cached,
+                    "cache_write_tokens": _as_int(usage.get("cache_creation_input_tokens")),
+                    "estimated_cost_usd": _as_float(rec.get("total_cost_usd")),
+                    "llm_duration_ms": _as_int(rec.get("duration_api_ms")),
+                    "ttft_ms": _as_int(rec.get("ttft_ms")),
+                }
+    elif harness == "cline":
+        # Cline `aggregateUsage.inputTokens` 已包含 `cacheReadTokens`（total input 口径）。
         for rec in _json_records(raw_text):
             if rec.get("type") == "run_result" and isinstance(rec.get("aggregateUsage"), dict):
                 agg = rec["aggregateUsage"]
@@ -487,6 +537,8 @@ def harness_usage(raw_text: str, harness: str | None) -> dict[str, Any]:
                 if isinstance(rec.get("durationMs"), (int, float)):
                     found["llm_duration_ms"] = int(rec["durationMs"])
     elif harness == "opencode":
+        # OpenCode `step_finish.part.tokens.input` 为 uncached input，不含 `cache.read`；
+        # 在此统一累加 `uncached + cache.read` 为 total input，确保分母 = uncached + cached。
         inp = out = cached = write = 0
         cost = 0.0
         hit = False
@@ -506,6 +558,8 @@ def harness_usage(raw_text: str, harness: str | None) -> dict[str, Any]:
             found = {"input_tokens": inp, "output_tokens": out, "cached_tokens": cached,
                      "cache_write_tokens": write, "estimated_cost_usd": round(cost, 8)}
     elif harness == "pi":
+        # Pi `message_end.message.usage.input` 为 uncached input，不含 `cacheRead`；
+        # 在此统一累加 `uncached + cacheRead` 为 total input，确保分母 = uncached + cached。
         inp = out = cached = write = 0
         hit = False
         for rec in _json_records(raw_text):
@@ -547,9 +601,12 @@ def extract_telemetry(raw_text: str, harness: str | None = None) -> dict[str, An
     special = harness_usage(raw_text, harness)
     if special:
         out.update(special)
-        inp = out.get("input_tokens") or 0
-        cached = out.get("cached_tokens") or 0
-        out["cache_hit_pct"] = round(100.0 * cached / inp, 2) if inp > 0 else None
+        # `harness_usage` 已将所有专属 harness 的 `input_tokens` 归一化为 total_input（含 cached）
+        out["cache_hit_pct"] = _compute_cache_hit_pct(
+            out.get("input_tokens"),
+            out.get("cached_tokens"),
+            input_includes_cache=True,
+        )
     return out
 
 
@@ -596,6 +653,9 @@ def _extract_generic(raw_text: str) -> dict[str, Any]:
     # 累加型字段：优先累加；单值型：取最大值
     sums: dict[str, int] = {}
     maxima: dict[str, int] = {}
+    # 若出现 Anthropic 专属字段 `cache_read_input_tokens`，说明 `input_tokens` 仅为 uncached 输入，
+    # 计算缓存命中率时分母必须是 `input_tokens + cached_tokens`。
+    saw_anthropic_cache_read = False
     # nexus 专用：tool_call_observed 事件按 call_id 去重，取终态统计
     tool_calls_seen: dict[str, dict[str, Any]] = {}
     # nexus 专用：turn_completed 与 stream_settled 携带**同一份** usage 摘要，
@@ -643,6 +703,8 @@ def _extract_generic(raw_text: str) -> dict[str, Any]:
                     number = _as_int(value)
                     if number is not None:
                         sums[field] = sums.get(field, 0) + number
+                        if leaf == "cache_read_input_tokens":
+                            saw_anthropic_cache_read = True
             for field, aliases in DURATION_KEYS.items():
                 if leaf in aliases:
                     number = _as_int(value)
@@ -683,13 +745,23 @@ def _extract_generic(raw_text: str) -> dict[str, Any]:
     # nexus usage 摘要去重：同一 session 里 turn_completed 与 stream_settled
     # 携带完全相同的 usage，直接累加会翻倍。按「数值指纹」去重，只留首次出现。
     if summary_records:
+        def _first_int_alias(d: dict[str, Any], aliases: list[str]) -> tuple[int | None, str | None]:
+            for key in aliases:
+                if key in d:
+                    val = _as_int(d.get(key))
+                    if val is not None:
+                        return val, key
+            return None, None
+
         seen_usage: set[tuple[Any, ...]] = set()
         for _session_id, usage in summary_records:
+            cached_val, cached_key = _first_int_alias(usage, TOKEN_KEYS["cached_tokens"])
+            cache_write_val, _ = _first_int_alias(usage, TOKEN_KEYS["cache_write_tokens"])
             fingerprint = (
                 usage.get("input_tokens"),
                 usage.get("output_tokens"),
-                usage.get("cached_tokens"),
-                usage.get("cache_write_tokens"),
+                cached_val,
+                cache_write_val,
                 usage.get("llm_duration_ms"),
                 usage.get("ttft_ms"),
                 usage.get("tool_duration_ms"),
@@ -699,10 +771,16 @@ def _extract_generic(raw_text: str) -> dict[str, Any]:
             if fingerprint in seen_usage:
                 continue
             seen_usage.add(fingerprint)
-            for field in ("input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens"):
+            for field in ("input_tokens", "output_tokens"):
                 number = _as_int(usage.get(field))
                 if number is not None:
                     sums[field] = sums.get(field, 0) + number
+            if cached_val is not None:
+                sums["cached_tokens"] = sums.get("cached_tokens", 0) + cached_val
+                if cached_key == "cache_read_input_tokens":
+                    saw_anthropic_cache_read = True
+            if cache_write_val is not None:
+                sums["cache_write_tokens"] = sums.get("cache_write_tokens", 0) + cache_write_val
             for field in ("ttft_ms", "llm_duration_ms", "tool_duration_ms"):
                 number = _as_int(usage.get(field))
                 if number is not None:
@@ -723,10 +801,12 @@ def _extract_generic(raw_text: str) -> dict[str, Any]:
     if "estimated_cost_usd" in sums:
         out["estimated_cost_usd"] = round(sums["estimated_cost_usd"], 8)
 
-    # 缓存命中率
-    inp = out.get("input_tokens") or 0
-    cached = out.get("cached_tokens") or 0
-    out["cache_hit_pct"] = round(100.0 * cached / inp, 2) if inp > 0 else None
+    # 工业标准有界缓存命中率：cached / (uncached_input + cached) ∈ [0.0, 100.0]
+    out["cache_hit_pct"] = _compute_cache_hit_pct(
+        out.get("input_tokens"),
+        out.get("cached_tokens"),
+        input_includes_cache=not saw_anthropic_cache_read,
+    )
     return out
 
 

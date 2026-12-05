@@ -18,8 +18,21 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const MAX_SUBAGENT_DEPTH: u8 = 1;
+pub const MAX_DYNAMIC_SUBAGENT_DEPTH: u8 = 6;
 pub const MAX_CONTEXT_SLICE_TOKENS: u32 = 4_000;
 pub const MAX_SUBAGENT_INLINE_OUTPUT_TOKENS: u32 = 1_200;
+
+/// Validates a target SubAgent recursion `depth` against a dynamic governance `max_depth` (`1..=6`).
+pub fn validate_subagent_depth(depth: u8, max_depth: u8) -> Result<(), GraphError> {
+    let effective_max = max_depth.clamp(1, MAX_DYNAMIC_SUBAGENT_DEPTH);
+    if depth == 0 || depth > effective_max {
+        return Err(GraphError::SubAgentDepthExceeded {
+            depth,
+            max: effective_max,
+        });
+    }
+    Ok(())
+}
 
 pub fn estimate_tokens_conservative(text: &str) -> u32 {
     let mut ascii_bytes = 0usize;
@@ -59,8 +72,9 @@ impl CleanRoomSubAgentScheduler {
         Self::default()
     }
 
-    /// Validates Clean-Room isolation rules, acquires disjoint write locks, runs `executor`
-    /// under `req.timeout_ms`, validates `output_schema`, and caps output to `<= 1,200` tokens.
+    /// Validates Clean-Room isolation rules (with default `MAX_SUBAGENT_DEPTH`), acquires disjoint
+    /// write locks, runs `executor` under `req.timeout_ms`, validates `output_schema`, and caps
+    /// output to `<= 1,200` tokens.
     pub async fn dispatch<F, Fut>(
         &self,
         caller_depth: u8,
@@ -72,12 +86,27 @@ impl CleanRoomSubAgentScheduler {
         F: FnOnce(SubAgentRequest) -> Fut,
         Fut: Future<Output = Result<SubAgentResult, GraphError>>,
     {
-        if caller_depth >= MAX_SUBAGENT_DEPTH {
-            return Err(GraphError::SubAgentDepthExceeded {
-                depth: caller_depth + 1,
-                max: MAX_SUBAGENT_DEPTH,
-            });
-        }
+        self.dispatch_with_max_depth(caller_depth, MAX_SUBAGENT_DEPTH, req, storage, executor)
+            .await
+    }
+
+    /// Validates Clean-Room isolation rules with a dynamic governance `max_depth` (`1..=6`),
+    /// acquires disjoint write locks, runs `executor` under `req.timeout_ms`, validates
+    /// `output_schema`, and caps output to `<= 1,200` tokens.
+    pub async fn dispatch_with_max_depth<F, Fut>(
+        &self,
+        caller_depth: u8,
+        max_depth: u8,
+        req: SubAgentRequest,
+        storage: &SqliteStorage,
+        executor: F,
+    ) -> Result<SubAgentResult, GraphError>
+    where
+        F: FnOnce(SubAgentRequest) -> Fut,
+        Fut: Future<Output = Result<SubAgentResult, GraphError>>,
+    {
+        let next_depth = caller_depth.saturating_add(1);
+        validate_subagent_depth(next_depth, max_depth)?;
 
         if req.context_slice.max_input_tokens > MAX_CONTEXT_SLICE_TOKENS {
             return Err(GraphError::ContextSliceBudgetExceeded {

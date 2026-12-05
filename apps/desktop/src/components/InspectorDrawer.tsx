@@ -33,7 +33,10 @@ import type {
 import { ArtifactsPanel } from "./ArtifactsPanel";
 import { BuiltinPreviewPanel } from "./BuiltinPreviewPanel";
 import { FilePreviewPane } from "./FilePreviewPane";
-import { GitWorktreePanel } from "./GitWorktreePanel";
+import {
+  GitWorktreePanel,
+  type GitWorktreePanelProps,
+} from "./GitWorktreePanel";
 import {
   type SubAgentGovernanceState,
   SubAgentTreePanel,
@@ -101,6 +104,11 @@ export interface InspectorDrawerProps {
   onRemoveWorktree?: (worktreePath: string) => Promise<void>;
   onStageAndCommit?: (paths: string[], message: string) => Promise<void>;
   onCreateSessionInWorktree?: (worktreePath: string, branch: string | null) => Promise<void>;
+  onMergeWorktree?: GitWorktreePanelProps["onMergeWorktree"];
+  onPruneMergedBranches?: GitWorktreePanelProps["onPruneMergedBranches"];
+  onPushBranch?: GitWorktreePanelProps["onPushBranch"];
+  onOpenPrConsole?: () => void;
+  onOpenIssueConsole?: () => void;
   onSelectArtifact: (artifactId: string) => void;
   onCreateArtifact: (
     title: string,
@@ -214,6 +222,11 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   onRemoveWorktree,
   onStageAndCommit,
   onCreateSessionInWorktree,
+  onMergeWorktree,
+  onPruneMergedBranches,
+  onPushBranch,
+  onOpenPrConsole,
+  onOpenIssueConsole,
   onSelectArtifact,
   onCreateArtifact,
   onOpenHtmlInPreview,
@@ -378,6 +391,11 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
               await onCreateSessionInWorktree?.(worktreePath, branch);
             }}
             onOpenDiffTab={() => onSelectTab("diff")}
+            onMergeWorktree={onMergeWorktree}
+            onPruneMergedBranches={onPruneMergedBranches}
+            onPushBranch={onPushBranch}
+            onOpenPrConsole={onOpenPrConsole}
+            onOpenIssueConsole={onOpenIssueConsole}
           />
         )}
 

@@ -18,12 +18,13 @@ use nexus_providers::{
 use nexus_session::SessionManager;
 use nexus_storage::SessionDocKind;
 use nexus_types::{
-    AnnotationId, CallerOrigin, ContextWindowBreakdown, ModelRole, RewindScope, SessionAnnotation,
-    SessionCostSummary, SessionId, SessionSummary,
+    AnnotationId, CallerOrigin, ContextWindowBreakdown, ModelRole, ProjectUsageRow, RewindScope,
+    SessionAnnotation, SessionCostSummary, SessionId, SessionSummary, UsageDailyPoint,
+    UsageLeaderboardSnapshot,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub(crate) const RUNTIME_MODEL_KEY: &str = "model";
@@ -146,6 +147,208 @@ pub(super) fn model_price_per_mtok(model_id: &str) -> (f64, f64, f64) {
         "minimax" => (0.30, 1.20, 0.03),
         "qwen" => (0.40, 1.20, 0.08),
         _ => (1.00, 3.00, 0.10),
+    }
+}
+
+/// Standard bounded prompt-cache hit ratio: `100.0 * cache_read / (input + cache_read)` in `[0.0, 100.0]`.
+pub(crate) fn compute_cache_hit_pct(input_tokens: u64, cache_read_tokens: u64) -> f64 {
+    let denom = input_tokens.saturating_add(cache_read_tokens);
+    if denom == 0 {
+        0.0
+    } else {
+        ((cache_read_tokens as f64 / denom as f64) * 100.0).clamp(0.0, 100.0)
+    }
+}
+
+fn utc_date_from_epoch_ms(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn top_model_of(by_model: &BTreeMap<String, u64>) -> Option<String> {
+    by_model
+        .iter()
+        .max_by(|(ka, va), (kb, vb)| va.cmp(vb).then_with(|| kb.cmp(ka)))
+        .map(|(k, _)| k.clone())
+}
+
+fn estimate_cache_savings(cache_read_tokens: u64, top_model: Option<&str>) -> f64 {
+    if cache_read_tokens == 0 {
+        return 0.0;
+    }
+    let (pi, _, pc) = model_price_per_mtok(top_model.unwrap_or("default"));
+    (cache_read_tokens as f64 * (pi - pc).max(0.0)) / 1_000_000.0
+}
+
+impl NexusEcosystemHub {
+    /// Aggregates cross-session SQLite cost documents into a per-project leaderboard & daily trend.
+    pub(crate) fn compute_usage_leaderboard(&self, days: Option<u32>) -> UsageLeaderboardSnapshot {
+        let window_days = days.unwrap_or(30).clamp(1, 365);
+        let now = now_epoch_ms();
+        let cutoff_ms = now.saturating_sub(window_days as i64 * 86_400_000);
+
+        let mut daily_map: BTreeMap<String, UsageDailyPoint> = BTreeMap::new();
+        let chart_days = window_days.min(90);
+        for offset in (0..chart_days).rev() {
+            let ts = now.saturating_sub(offset as i64 * 86_400_000);
+            let date = utc_date_from_epoch_ms(ts);
+            daily_map.entry(date.clone()).or_insert_with(|| UsageDailyPoint {
+                date,
+                ..UsageDailyPoint::default()
+            });
+        }
+
+        let Some(storage) = self.storage.as_ref() else {
+            return UsageLeaderboardSnapshot {
+                window_days,
+                daily_trend: daily_map.into_values().collect(),
+                ..UsageLeaderboardSnapshot::default()
+            };
+        };
+
+        let project_meta: HashMap<String, (String, String)> = storage
+            .list_workspace_projects()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| (p.project_id.0, (p.name, p.root_path)))
+            .collect();
+
+        let rows = storage
+            .list_all_session_docs_for_key(SessionDocKind::RuntimeState, RUNTIME_COST_KEY)
+            .unwrap_or_default();
+
+        let mut per_project: HashMap<String, ProjectUsageRow> = HashMap::new();
+        let mut total_sessions = 0u64;
+        let mut total_input_tokens = 0u64;
+        let mut total_output_tokens = 0u64;
+        let mut total_cache_read_tokens = 0u64;
+        let mut total_cache_creation_tokens = 0u64;
+        let mut estimated_cost_usd = 0.0f64;
+        let mut estimated_cache_savings_usd = 0.0f64;
+
+        for row in rows {
+            if row.session_id.as_str().starts_with("__") {
+                continue;
+            }
+            if row.updated_at_ms > 0 && row.updated_at_ms < cutoff_ms {
+                continue;
+            }
+            let Ok(cost) = serde_json::from_value::<SessionCostSummary>(row.doc) else {
+                continue;
+            };
+            let pid = if row.project_id.as_str().trim().is_empty() {
+                "unassigned".to_string()
+            } else {
+                row.project_id.0
+            };
+            let (project_name, workspace_path) = project_meta
+                .get(&pid)
+                .cloned()
+                .unwrap_or_else(|| (pid.clone(), String::new()));
+
+            let session_top_model = top_model_of(&cost.by_model_tokens);
+            let session_savings =
+                estimate_cache_savings(cost.total_cache_read_tokens, session_top_model.as_deref());
+
+            total_sessions += 1;
+            total_input_tokens = total_input_tokens.saturating_add(cost.total_input_tokens);
+            total_output_tokens = total_output_tokens.saturating_add(cost.total_output_tokens);
+            total_cache_read_tokens =
+                total_cache_read_tokens.saturating_add(cost.total_cache_read_tokens);
+            total_cache_creation_tokens =
+                total_cache_creation_tokens.saturating_add(cost.total_cache_creation_tokens);
+            estimated_cost_usd += cost.estimated_cost_usd;
+            estimated_cache_savings_usd += session_savings;
+
+            let entry = per_project
+                .entry(pid.clone())
+                .or_insert_with(|| ProjectUsageRow {
+                    project_id: pid,
+                    project_name,
+                    workspace_path,
+                    ..ProjectUsageRow::default()
+                });
+            entry.session_count += 1;
+            entry.input_tokens = entry.input_tokens.saturating_add(cost.total_input_tokens);
+            entry.output_tokens = entry.output_tokens.saturating_add(cost.total_output_tokens);
+            entry.cache_read_tokens = entry
+                .cache_read_tokens
+                .saturating_add(cost.total_cache_read_tokens);
+            entry.cache_creation_tokens = entry
+                .cache_creation_tokens
+                .saturating_add(cost.total_cache_creation_tokens);
+            entry.estimated_cost_usd += cost.estimated_cost_usd;
+            entry.estimated_cache_savings_usd += session_savings;
+            for (model, toks) in cost.by_model_tokens {
+                *entry.by_model_tokens.entry(model).or_default() += toks;
+            }
+
+            let ts = if row.updated_at_ms > 0 {
+                row.updated_at_ms
+            } else {
+                now
+            };
+            let date = utc_date_from_epoch_ms(ts);
+            let day = daily_map.entry(date.clone()).or_insert_with(|| UsageDailyPoint {
+                date,
+                ..UsageDailyPoint::default()
+            });
+            day.input_tokens = day.input_tokens.saturating_add(cost.total_input_tokens);
+            day.output_tokens = day.output_tokens.saturating_add(cost.total_output_tokens);
+            day.cache_read_tokens = day
+                .cache_read_tokens
+                .saturating_add(cost.total_cache_read_tokens);
+            day.total_tokens = day.total_tokens.saturating_add(
+                cost.total_input_tokens
+                    .saturating_add(cost.total_output_tokens)
+                    .saturating_add(cost.total_cache_read_tokens),
+            );
+            day.estimated_cost_usd += cost.estimated_cost_usd;
+        }
+
+        let mut projects: Vec<ProjectUsageRow> = per_project
+            .into_values()
+            .map(|mut row| {
+                row.cache_hit_pct = compute_cache_hit_pct(row.input_tokens, row.cache_read_tokens);
+                row.top_model = top_model_of(&row.by_model_tokens);
+                row
+            })
+            .collect();
+        projects.sort_by(|a, b| {
+            b.estimated_cost_usd
+                .partial_cmp(&a.estimated_cost_usd)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    (b.input_tokens + b.output_tokens + b.cache_read_tokens)
+                        .cmp(&(a.input_tokens + a.output_tokens + a.cache_read_tokens))
+                })
+                .then_with(|| a.project_id.cmp(&b.project_id))
+        });
+
+        UsageLeaderboardSnapshot {
+            window_days,
+            total_sessions,
+            total_input_tokens,
+            total_output_tokens,
+            total_cache_read_tokens,
+            total_cache_creation_tokens,
+            cache_hit_pct: compute_cache_hit_pct(total_input_tokens, total_cache_read_tokens),
+            estimated_cost_usd,
+            estimated_cache_savings_usd,
+            projects,
+            daily_trend: daily_map.into_values().collect(),
+        }
     }
 }
 
@@ -1273,6 +1476,9 @@ impl NexusEcosystemHub {
                     cost: self.session_cost(session_id),
                 }
             }
+            ClientRequest::UsageLeaderboard { days } => ServerResponse::UsageLeaderboardResult {
+                leaderboard: self.compute_usage_leaderboard(*days),
+            },
             ClientRequest::CompactSession {
                 session_id,
                 focus_instructions,

@@ -1,3 +1,5 @@
+@import "./phase3-consoles.css";
+
 /* ============================================================================
  * Nexus macOS Desktop Workbench (Track V2-C2)
  * T3 Code / Linear / macOS Tahoe High-Density Design System
@@ -3406,7 +3408,7 @@ select:focus-visible {
 .nx-switch.is-on {
   background: var(--nx-ok);
   border-color: var(--nx-ok);
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 
 .nx-switch-thumb {
@@ -5329,7 +5331,7 @@ select:focus-visible {
 .nx-mini-switch.is-on {
   background: var(--nx-ok);
   border-color: var(--nx-ok);
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 
 .nx-mini-switch-thumb {
@@ -5811,10 +5813,11 @@ select:focus-visible {
 
 .nx-git-worktree-item {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
   gap: 8px;
-  padding: 8px 10px;
+  padding: 10px 11px;
   border-radius: 10px;
   border: 1px solid var(--nx-border);
   background: var(--nx-surface-subtle);
@@ -9753,4 +9756,10 @@ select:disabled {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+.nx-rail-btn.is-active {
+  background: var(--nx-surface-active);
+  color: var(--nx-fg-primary);
+  font-weight: 600;
 }

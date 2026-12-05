@@ -7,6 +7,7 @@ import {
   Coins,
   Copy,
   Cpu,
+  Folder,
   FolderGit2,
   GitBranch,
   Layers,
@@ -31,6 +32,7 @@ export interface SessionDetailCardProps {
   projectName: string;
   branchLabel: string;
   worktreePath?: string | null;
+  projectRootPath?: string | null;
   turnCount: number;
   toolCallCount: number;
   totalToolDurationMs: number;
@@ -51,6 +53,24 @@ function formatDurationMs(ms: number): string {
   return `${mins}m ${rem}s`;
 }
 
+function normalizeFsPath(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const cleaned = trimmed.replace(/[\\/]+$/, "");
+  return cleaned || "/";
+}
+
+function detectIsolatedWorktree(
+  worktreePath: string | null,
+  projectRootPath: string | null
+): boolean {
+  if (!worktreePath) return false;
+  if (projectRootPath && worktreePath !== projectRootPath) {
+    return true;
+  }
+  return /([/\\]\.?worktrees?[/\\]|-wt-|worktree)/i.test(worktreePath);
+}
+
 export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
   dict,
   sessionId,
@@ -61,6 +81,7 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
   projectName,
   branchLabel,
   worktreePath = null,
+  projectRootPath = null,
   turnCount,
   toolCallCount,
   totalToolDurationMs,
@@ -208,7 +229,13 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
   };
 
   const isEn = dict.sessionDetail.title === "Session Details";
-  const normalizedWorktreePath = worktreePath?.trim() || null;
+  const normalizedWorktreePath = normalizeFsPath(worktreePath);
+  const normalizedProjectRoot = normalizeFsPath(projectRootPath);
+  const displayWorkspacePath = normalizedWorktreePath ?? normalizedProjectRoot;
+  const isIsolatedWorktree = detectIsolatedWorktree(
+    normalizedWorktreePath,
+    normalizedProjectRoot
+  );
 
   return (
     <div
@@ -291,17 +318,31 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
               </dd>
             </div>
 
-            {normalizedWorktreePath && (
+            {displayWorkspacePath && (
               <div className="nx-session-detail-row">
                 <dt>
-                  <FolderGit2 size={12} strokeWidth={1.85} aria-hidden="true" />
-                  <span>{isEn ? "Worktree" : "工作树路径"}</span>
+                  {isIsolatedWorktree ? (
+                    <FolderGit2 size={12} strokeWidth={1.85} aria-hidden="true" />
+                  ) : (
+                    <Folder size={12} strokeWidth={1.85} aria-hidden="true" />
+                  )}
+                  <span>
+                    {isIsolatedWorktree
+                      ? isEn
+                        ? "Worktree"
+                        : "隔离工作树"
+                      : isEn
+                        ? "Workspace"
+                        : "工作目录"}
+                  </span>
                 </dt>
                 <dd
-                  className="nx-mono-path nx-session-detail-worktree"
-                  title={normalizedWorktreePath}
+                  className={`nx-mono-path nx-session-detail-worktree ${
+                    isIsolatedWorktree ? "is-isolated-worktree" : "is-main-workspace"
+                  }`}
+                  title={displayWorkspacePath}
                 >
-                  {normalizedWorktreePath}
+                  {displayWorkspacePath}
                 </dd>
               </div>
             )}

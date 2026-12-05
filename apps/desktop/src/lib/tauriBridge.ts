@@ -14,9 +14,11 @@ import {
   type DecodedWireFrame,
   type ExternalMcpServerConfig,
   FrameTag,
+  type GitHubIssueSummary,
   type GitWorkspaceStatus,
   type GoalSpec,
   type HtmlCardSpec,
+  type IssueWorktreeSessionInfo,
   type ModelOptionSchema,
   type ModelRuntimeOptions,
   type GraphNodeStatus,
@@ -28,14 +30,21 @@ import {
   type PermissionMode,
   type PlanDraftRecord,
   type PluginStatusSummary,
+  type PrCheckoutWorktreeInfo,
   type ProjectInitKind,
   type ProjectRecord,
+  type ProjectUsageRow,
+  type ProjectWorkspaceConfig,
   type PromptAttachment,
+  type ProtocolUsageDailyPoint,
   type ProviderHealthEntry,
+  type PullRequestDetail,
+  type PullRequestSummary,
   type QueuedPromptRecord,
   type RagHitSummary,
   type RagIndexStats,
   type RewindScope,
+  type ScheduledTaskEnriched,
   type SecretPresenceRecord,
   type SecretSidecarSummary,
   type SectionRecord,
@@ -61,6 +70,7 @@ import {
   type ToolIconSpec,
   type ToolPermissionRule,
   type TouchIdUnlockReceipt,
+  type UsageLeaderboardSnapshot,
   type UserQuestionAnswer,
   type UserQuestionRequest,
   WireFrameStreamDecoder,
@@ -357,6 +367,14 @@ class BrowserPreviewFallbackDaemon {
   };
   private indexedPaths: string[] = [];
   private scheduledTasks: ScheduledTaskRecord[] = [];
+  private scheduledTasksEnriched = new Map<string, ScheduledTaskEnriched>();
+  private projectWorkspaceConfigs = new Map<string, ProjectWorkspaceConfig>();
+  private previewPrs: PullRequestSummary[] = [];
+  private previewPrDetails = new Map<number, PullRequestDetail>();
+  private previewIssues: GitHubIssueSummary[] = [];
+  private previewNextPrNumber = 101;
+  private previewNextIssueNumber = 201;
+  private mergedBranchesPreview = new Set<string>();
   private toolIcons = new Map<string, ToolIconSpec>();
   private nextPtyId = 1;
   private gitBranches: { name: string; is_current: boolean; upstream: string | null; ahead: number; behind: number }[] = [
@@ -583,11 +601,19 @@ class BrowserPreviewFallbackDaemon {
       updated_at_ms: Date.now(),
     };
     this.projects = [...this.projects.filter((p) => p.root_path !== trimmedPath), project];
+    this.projectWorkspaceConfigs.set(project.project_id, {
+      project_id: project.project_id,
+      worktree_by_default: Boolean(params.worktreeByDefault),
+      init_script: params.initScript?.trim() || null,
+      updated_at_ms: Date.now(),
+    });
     return {
       kind: "workspace_project_initialized",
       project,
       branch,
       initialized_git: params.kind !== "attach_local",
+      init_script_ok: params.initScript ? true : null,
+      init_script_output: params.initScript ? "Preview init script completed" : null,
     };
   }
 
@@ -2364,6 +2390,8 @@ class BrowserPreviewFallbackDaemon {
         n.run_id === parentRunId ? { ...n, children: [...n.children, request.run_id] } : n
       );
     }
+    const estimatedIn = Math.max(120, Math.round(request.context_slice.objective.length * 4));
+    const estimatedOut = Math.max(48, Math.round(estimatedIn * 0.4));
     const node: SubAgentTreeNode = {
       run_id: request.run_id,
       parent_run_id: parentRunId ?? null,
@@ -2372,11 +2400,12 @@ class BrowserPreviewFallbackDaemon {
       role: request.role,
       status: "running",
       summary: request.context_slice.objective,
-      token_usage_in: 0,
-      token_usage_out: 0,
+      token_usage_in: estimatedIn,
+      token_usage_out: estimatedOut,
       created_at_ms: now,
       finished_at_ms: null,
       children: [],
+      output_log: `[${request.role}] Objective: ${request.context_slice.objective}`,
     };
     this.subAgentTreeNodes = [...this.subAgentTreeNodes, node];
     this.subAgentRuns = [
@@ -2529,10 +2558,545 @@ class BrowserPreviewFallbackDaemon {
 
   upsertTask(task: ScheduledTaskRecord): void {
     this.scheduledTasks = [...this.scheduledTasks.filter((item) => item.task_id !== task.task_id), structuredClone(task)];
+    const existing = this.scheduledTasksEnriched.get(task.task_id);
+    if (existing) {
+      this.scheduledTasksEnriched.set(task.task_id, {
+        ...existing,
+        record: structuredClone(task),
+        next_run_at_ms: this.computeFallbackNextRunAt(task),
+      });
+    } else {
+      this.scheduledTasksEnriched.set(task.task_id, {
+        record: structuredClone(task),
+        prompt: task.title,
+        project_id: this.projects[0]?.project_id ?? null,
+        session_id: null,
+        next_run_at_ms: this.computeFallbackNextRunAt(task),
+        last_run_at_ms: null,
+        last_run_status: "idle",
+        last_error: null,
+        last_session_id: null,
+        run_count: 0,
+      });
+    }
   }
 
   deleteTask(taskId: string): void {
     this.scheduledTasks = this.scheduledTasks.filter((task) => task.task_id !== taskId);
+    this.scheduledTasksEnriched.delete(taskId);
+  }
+
+  private computeFallbackNextRunAt(task: ScheduledTaskRecord): number | null {
+    if (!task.enabled) return null;
+    const now = Date.now();
+    if (task.trigger.kind === "interval") {
+      return now + Math.max(10_000, task.trigger.every_ms);
+    }
+    if (task.trigger.kind === "once") {
+      return task.trigger.run_at_ms;
+    }
+    return now + 3_600_000;
+  }
+
+  getProjectWorkspaceConfig(projectId: string): ServerResponse {
+    return {
+      kind: "project_workspace_config_result",
+      config: structuredClone(this.projectWorkspaceConfigs.get(projectId) ?? null),
+    };
+  }
+
+  listTasksEx(projectId?: string | null, sessionId?: string | null): ServerResponse {
+    const items = Array.from(this.scheduledTasksEnriched.values()).filter((item) => {
+      if (projectId && item.project_id !== projectId) return false;
+      if (sessionId && item.session_id !== sessionId) return false;
+      return true;
+    });
+    return {
+      kind: "scheduled_tasks_ex_result",
+      tasks: structuredClone(items),
+    };
+  }
+
+  upsertTaskEx(
+    task: ScheduledTaskRecord,
+    prompt: string,
+    projectId?: string | null,
+    sessionId?: string | null
+  ): ServerResponse {
+    this.scheduledTasks = [
+      ...this.scheduledTasks.filter((item) => item.task_id !== task.task_id),
+      structuredClone(task),
+    ];
+    const prev = this.scheduledTasksEnriched.get(task.task_id);
+    const enriched: ScheduledTaskEnriched = {
+      record: structuredClone(task),
+      prompt,
+      project_id: projectId ?? null,
+      session_id: sessionId ?? null,
+      next_run_at_ms: this.computeFallbackNextRunAt(task),
+      last_run_at_ms: prev?.last_run_at_ms ?? null,
+      last_run_status: prev?.last_run_status ?? "idle",
+      last_error: prev?.last_error ?? null,
+      last_session_id: prev?.last_session_id ?? null,
+      run_count: prev?.run_count ?? 0,
+    };
+    this.scheduledTasksEnriched.set(task.task_id, enriched);
+    return this.listTasksEx();
+  }
+
+  runTaskNowEx(taskId: string): ServerResponse {
+    const prev = this.scheduledTasksEnriched.get(taskId);
+    const now = Date.now();
+    if (!prev) {
+      return {
+        kind: "error",
+        code: "ERR_TASK_NOT_FOUND",
+        message: `Scheduled task not found: ${taskId}`,
+      };
+    }
+    const next: ScheduledTaskEnriched = {
+      ...prev,
+      last_run_at_ms: now,
+      last_run_status: "succeeded",
+      last_error: null,
+      last_session_id: prev.session_id ?? this.sessions[0]?.session_id ?? null,
+      run_count: prev.run_count + 1,
+      next_run_at_ms: this.computeFallbackNextRunAt(prev.record),
+    };
+    this.scheduledTasksEnriched.set(taskId, next);
+    return {
+      kind: "scheduled_task_triggered",
+      task: structuredClone(next),
+    };
+  }
+
+  gitMergeWorktree(
+    repoPath: string,
+    sourceBranch: string,
+    targetBranch: string,
+    deleteSourceWorktree = false
+  ): ServerResponse {
+    const cleanSource = sourceBranch.trim();
+    const cleanTarget = targetBranch.trim() || "main";
+    if (!cleanSource) {
+      return { kind: "error", code: "ERR_GIT_MERGE", message: "sourceBranch must not be empty" };
+    }
+    this.mergedBranchesPreview.add(cleanSource);
+    if (deleteSourceWorktree) {
+      this.gitWorktrees = this.gitWorktrees.filter((w) => w.is_main || w.branch !== cleanSource);
+      this.gitBranches = this.gitBranches.filter((b) => b.is_current || b.name !== cleanSource);
+    }
+    const statusResp = this.gitStatus(repoPath);
+    const status =
+      statusResp.kind === "git_status_result"
+        ? statusResp.status
+        : {
+            workspace_root: repoPath,
+            is_git_repo: true,
+            branch: cleanTarget,
+            head_short: "0000000",
+            is_dirty: false,
+            staged_count: 0,
+            unstaged_count: 0,
+            untracked_count: 0,
+            branches: structuredClone(this.gitBranches),
+            worktrees: structuredClone(this.gitWorktrees),
+            changed_files: [],
+          };
+    return {
+      kind: "git_merge_worktree_result",
+      merged: true,
+      source_branch: cleanSource,
+      target_branch: cleanTarget,
+      conflicts: [],
+      summary: `Merged ${cleanSource} into ${cleanTarget}`,
+      status,
+    };
+  }
+
+  gitPruneMergedBranches(
+    repoPath: string,
+    baseBranch?: string | null,
+    dryRun = true
+  ): ServerResponse {
+    const base = baseBranch?.trim() || "main";
+    const merged = this.gitBranches
+      .map((b) => b.name)
+      .filter((name) => name !== base && this.mergedBranchesPreview.has(name));
+    const active = this.gitBranches
+      .map((b) => b.name)
+      .filter((name) => !merged.includes(name));
+    let prunedBranches: string[] = [];
+    let prunedWorktrees: string[] = [];
+    if (!dryRun && merged.length > 0) {
+      const mergedSet = new Set(merged);
+      prunedWorktrees = this.gitWorktrees
+        .filter((w) => !w.is_main && w.branch && mergedSet.has(w.branch))
+        .map((w) => w.path);
+      this.gitWorktrees = this.gitWorktrees.filter(
+        (w) => w.is_main || !w.branch || !mergedSet.has(w.branch)
+      );
+      this.gitBranches = this.gitBranches.filter((b) => !mergedSet.has(b.name));
+      prunedBranches = [...merged];
+      for (const name of merged) this.mergedBranchesPreview.delete(name);
+    }
+    const statusResp = this.gitStatus(repoPath);
+    const status =
+      statusResp.kind === "git_status_result"
+        ? statusResp.status
+        : {
+            workspace_root: repoPath,
+            is_git_repo: true,
+            branch: base,
+            head_short: "0000000",
+            is_dirty: false,
+            staged_count: 0,
+            unstaged_count: 0,
+            untracked_count: 0,
+            branches: structuredClone(this.gitBranches),
+            worktrees: structuredClone(this.gitWorktrees),
+            changed_files: [],
+          };
+    return {
+      kind: "git_prune_merged_result",
+      base_branch: base,
+      active_branches: active,
+      merged_branches: dryRun ? merged : [],
+      pruned_branches: prunedBranches,
+      pruned_worktrees: prunedWorktrees,
+      dry_run: dryRun,
+      status,
+    };
+  }
+
+  gitPushBranch(repoPath: string, branch?: string | null): ServerResponse {
+    const target = branch?.trim() || this.gitBranches.find((b) => b.is_current)?.name || "main";
+    const statusResp = this.gitStatus(repoPath);
+    const status =
+      statusResp.kind === "git_status_result"
+        ? statusResp.status
+        : {
+            workspace_root: repoPath,
+            is_git_repo: true,
+            branch: target,
+            head_short: "0000000",
+            is_dirty: false,
+            staged_count: 0,
+            unstaged_count: 0,
+            untracked_count: 0,
+            branches: structuredClone(this.gitBranches),
+            worktrees: structuredClone(this.gitWorktrees),
+            changed_files: [],
+          };
+    return {
+      kind: "git_action_result",
+      ok: true,
+      summary: `Pushed ${target} to origin`,
+      status,
+    };
+  }
+
+  prList(repoPath: string, stateFilter?: string | null, limit?: number | null): ServerResponse {
+    const slug = repoPath.split("/").filter(Boolean).slice(-2).join("/") || "nexus-dev/nexus";
+    const wanted = (stateFilter ?? "open").toLowerCase();
+    let list = this.previewPrs.filter((pr) =>
+      wanted === "all" ? true : pr.state.toLowerCase() === wanted
+    );
+    if (limit && limit > 0) list = list.slice(0, limit);
+    return {
+      kind: "pr_list_result",
+      repo_slug: slug,
+      cli_available: true,
+      prs: structuredClone(list),
+      error: null,
+    };
+  }
+
+  prDetail(number: number): ServerResponse {
+    const existing = this.previewPrDetails.get(number);
+    if (existing) {
+      return { kind: "pr_detail_result", detail: structuredClone(existing) };
+    }
+    const summary = this.previewPrs.find((p) => p.number === number);
+    if (!summary) {
+      return { kind: "error", code: "ERR_PR_NOT_FOUND", message: `PR #${number} not found` };
+    }
+    const detail: PullRequestDetail = {
+      summary: structuredClone(summary),
+      body: "",
+      additions: 0,
+      deletions: 0,
+      changed_files: 0,
+      mergeable: "MERGEABLE",
+      checks: [],
+      comments: [],
+      diff_preview: null,
+    };
+    this.previewPrDetails.set(number, detail);
+    return { kind: "pr_detail_result", detail: structuredClone(detail) };
+  }
+
+  prCreate(
+    repoPath: string,
+    title: string,
+    body: string,
+    base?: string | null,
+    head?: string | null,
+    draft = false
+  ): ServerResponse {
+    const slug = repoPath.split("/").filter(Boolean).slice(-2).join("/") || "nexus-dev/nexus";
+    const num = this.previewNextPrNumber++;
+    const pr: PullRequestSummary = {
+      number: num,
+      title,
+      state: "OPEN",
+      url: `https://github.com/${slug}/pull/${num}`,
+      author: "nexus-dev",
+      head_branch: head || this.gitBranches.find((b) => b.is_current)?.name || "feat/new-pr",
+      base_branch: base || "main",
+      is_draft: draft,
+      review_decision: "REVIEW_REQUIRED",
+      checks_summary: "1 passed",
+      updated_at: new Date().toISOString(),
+      linked_session_id: null,
+    };
+    this.previewPrs = [pr, ...this.previewPrs];
+    this.previewPrDetails.set(num, {
+      summary: structuredClone(pr),
+      body,
+      additions: 12,
+      deletions: 3,
+      changed_files: 2,
+      mergeable: "MERGEABLE",
+      checks: [{ name: "CI / build", status: "COMPLETED", conclusion: "SUCCESS", details_url: null }],
+      comments: [],
+      diff_preview: null,
+    });
+    return { kind: "pr_created_result", pr: structuredClone(pr) };
+  }
+
+  prComment(number: number, body: string): ServerResponse {
+    const detail = this.previewPrDetails.get(number);
+    if (detail) {
+      detail.comments.push({
+        author: "nexus-dev",
+        body,
+        created_at: new Date().toISOString(),
+        state: "COMMENTED",
+      });
+    }
+    return { kind: "pr_action_result", ok: true, summary: `Commented on PR #${number}` };
+  }
+
+  prLinkSession(sessionId: string, prNumber: number): ServerResponse {
+    this.previewPrs = this.previewPrs.map((p) =>
+      p.number === prNumber ? { ...p, linked_session_id: sessionId } : p
+    );
+    const detail = this.previewPrDetails.get(prNumber);
+    if (detail) {
+      detail.summary.linked_session_id = sessionId;
+    }
+    return { kind: "pr_action_result", ok: true, summary: `Linked PR #${prNumber} to ${sessionId}` };
+  }
+
+  prCheckoutWorktree(repoPath: string, number: number, projectId?: string | null): ServerResponse {
+    const pr = this.previewPrs.find((p) => p.number === number);
+    const branch = pr?.head_branch || `pr-${number}`;
+    const cleanRoot = repoPath.replace(/\/+$/, "") || "/workspace/nexus";
+    const worktreePath = `${cleanRoot}/.nexus-worktrees/pr-${number}`;
+    this.gitCreateWorktree(worktreePath, branch);
+    const pid = projectId || this.projects[0]?.project_id || "prj_01JNXS0000COREHARNESS00001";
+    const title = `Review PR #${number}${pr?.title ? `: ${pr.title}` : ""}`;
+    const created = this.createSession(pid, title, worktreePath, branch);
+    const sid = created.kind === "session_created" ? created.summary.session_id : null;
+    if (sid) {
+      this.prLinkSession(sid, number);
+    }
+    const info: PrCheckoutWorktreeInfo = {
+      pr_number: number,
+      branch,
+      worktree_path: worktreePath,
+      session_id: sid,
+      pr_url: pr?.url ?? null,
+      pr_title: pr?.title ?? null,
+    };
+    return { kind: "pr_checkout_worktree_result", info };
+  }
+
+  issueList(
+    repoPath: string,
+    stateFilter?: string | null,
+    query?: string | null,
+    limit?: number | null
+  ): ServerResponse {
+    const slug = repoPath.split("/").filter(Boolean).slice(-2).join("/") || "nexus-dev/nexus";
+    const wanted = (stateFilter ?? "open").toLowerCase();
+    const q = (query ?? "").trim().toLowerCase();
+    let list = this.previewIssues.filter((iss) => {
+      if (wanted !== "all" && iss.state.toLowerCase() !== wanted) return false;
+      if (q && !`${iss.number} ${iss.title} ${iss.body} ${iss.labels.join(" ")}`.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+    if (limit && limit > 0) list = list.slice(0, limit);
+    return {
+      kind: "issue_list_result",
+      repo_slug: slug,
+      cli_available: true,
+      issues: structuredClone(list),
+      error: null,
+    };
+  }
+
+  issueCreate(repoPath: string, title: string, body: string, labels: string[] = []): ServerResponse {
+    const slug = repoPath.split("/").filter(Boolean).slice(-2).join("/") || "nexus-dev/nexus";
+    const num = this.previewNextIssueNumber++;
+    const issue: GitHubIssueSummary = {
+      number: num,
+      title,
+      state: "OPEN",
+      url: `https://github.com/${slug}/issues/${num}`,
+      author: "nexus-dev",
+      body,
+      labels: [...labels],
+      assignees: [],
+      comments_count: 0,
+      updated_at: new Date().toISOString(),
+      linked_session_id: null,
+    };
+    this.previewIssues = [issue, ...this.previewIssues];
+    return { kind: "issue_created_result", issue: structuredClone(issue) };
+  }
+
+  issueComment(number: number): ServerResponse {
+    this.previewIssues = this.previewIssues.map((iss) =>
+      iss.number === number
+        ? { ...iss, comments_count: iss.comments_count + 1, updated_at: new Date().toISOString() }
+        : iss
+    );
+    return { kind: "issue_action_result", ok: true, summary: `Commented on Issue #${number}` };
+  }
+
+  issueSetState(number: number, targetState: string): ServerResponse {
+    const normalized = targetState.toUpperCase() === "CLOSED" ? "CLOSED" : "OPEN";
+    this.previewIssues = this.previewIssues.map((iss) =>
+      iss.number === number
+        ? { ...iss, state: normalized, updated_at: new Date().toISOString() }
+        : iss
+    );
+    return { kind: "issue_action_result", ok: true, summary: `Issue #${number} -> ${normalized}` };
+  }
+
+  issueOpenWorktreeSession(
+    repoPath: string,
+    projectId: string,
+    number: number,
+    title: string
+  ): ServerResponse {
+    const branch = `issue-${number}`;
+    const cleanRoot = repoPath.replace(/\/+$/, "") || "/workspace/nexus";
+    const worktreePath = `${cleanRoot}/.nexus-worktrees/${branch}`;
+    this.gitCreateWorktree(worktreePath, branch);
+    const sessionTitle = `Issue #${number}: ${title}`;
+    const created = this.createSession(projectId, sessionTitle, worktreePath, branch);
+    const sid = created.kind === "session_created" ? created.summary.session_id : `ses_issue_${number}`;
+    this.previewIssues = this.previewIssues.map((iss) =>
+      iss.number === number ? { ...iss, linked_session_id: sid } : iss
+    );
+    const info: IssueWorktreeSessionInfo = {
+      issue_number: number,
+      branch,
+      worktree_path: worktreePath,
+      session_id: sid,
+      project_id: projectId,
+      title: sessionTitle,
+    };
+    return { kind: "issue_worktree_session_result", info };
+  }
+
+  usageLeaderboard(days?: number | null): ServerResponse {
+    const windowDays = days && days > 0 ? days : 30;
+    const rows: ProjectUsageRow[] = this.projects.map((proj) => {
+      const projSessions = this.sessions.filter((s) => s.project_id === proj.project_id);
+      let inputTokens = 0;
+      let outputTokens = 0;
+      let cacheReadTokens = 0;
+      let cacheCreateTokens = 0;
+      let costUsd = 0;
+      const byModel: Record<string, number> = {};
+      for (const s of projSessions) {
+        const c = this.sessionCostBySession.get(s.session_id);
+        if (!c) continue;
+        inputTokens += c.total_input_tokens;
+        outputTokens += c.total_output_tokens;
+        cacheReadTokens += c.total_cache_read_tokens;
+        cacheCreateTokens += c.total_cache_creation_tokens;
+        costUsd += c.estimated_cost_usd;
+        for (const [m, tok] of Object.entries(c.by_model_tokens)) {
+          byModel[m] = (byModel[m] ?? 0) + tok;
+        }
+      }
+      const denom = inputTokens + cacheReadTokens;
+      const cacheHitPct = denom > 0 ? Math.min(100, Math.max(0, (cacheReadTokens / denom) * 100)) : 0;
+      const topModel =
+        Object.entries(byModel).sort((a, b) => b[1] - a[1])[0]?.[0] ??
+        (this.configState["routing.session_primary"] as string | undefined) ??
+        null;
+      return {
+        project_id: proj.project_id,
+        project_name: proj.name,
+        workspace_path: proj.root_path,
+        session_count: projSessions.length,
+        input_tokens: inputTokens,
+        output_tokens: outputTokens,
+        cache_read_tokens: cacheReadTokens,
+        cache_creation_tokens: cacheCreateTokens,
+        cache_hit_pct: cacheHitPct,
+        estimated_cost_usd: costUsd,
+        estimated_cache_savings_usd: Number(((cacheReadTokens / 1_000_000) * 1.8).toFixed(4)),
+        top_model: topModel,
+        by_model_tokens: byModel,
+      };
+    });
+    rows.sort((a, b) => b.estimated_cost_usd - a.estimated_cost_usd);
+    const totalIn = rows.reduce((acc, r) => acc + r.input_tokens, 0);
+    const totalOut = rows.reduce((acc, r) => acc + r.output_tokens, 0);
+    const totalCacheRead = rows.reduce((acc, r) => acc + r.cache_read_tokens, 0);
+    const totalCacheCreate = rows.reduce((acc, r) => acc + r.cache_creation_tokens, 0);
+    const totalCost = rows.reduce((acc, r) => acc + r.estimated_cost_usd, 0);
+    const totalSavings = rows.reduce((acc, r) => acc + r.estimated_cache_savings_usd, 0);
+    const globalDenom = totalIn + totalCacheRead;
+    const globalHit =
+      globalDenom > 0 ? Math.min(100, Math.max(0, (totalCacheRead / globalDenom) * 100)) : 0;
+    const today = new Date().toISOString().slice(0, 10);
+    const dailyTrend: ProtocolUsageDailyPoint[] =
+      totalIn + totalOut + totalCacheRead > 0
+        ? [
+            {
+              date: today,
+              input_tokens: totalIn,
+              output_tokens: totalOut,
+              cache_read_tokens: totalCacheRead,
+              total_tokens: totalIn + totalOut + totalCacheRead,
+              estimated_cost_usd: totalCost,
+            },
+          ]
+        : [];
+    const leaderboard: UsageLeaderboardSnapshot = {
+      window_days: windowDays,
+      total_sessions: this.sessions.length,
+      total_input_tokens: totalIn,
+      total_output_tokens: totalOut,
+      total_cache_read_tokens: totalCacheRead,
+      total_cache_creation_tokens: totalCacheCreate,
+      cache_hit_pct: globalHit,
+      estimated_cost_usd: totalCost,
+      estimated_cache_savings_usd: totalSavings,
+      projects: rows,
+      daily_trend: dailyTrend,
+    };
+    return { kind: "usage_leaderboard_result", leaderboard };
   }
 
   upsertIcon(toolName: string, icon: ToolIconSpec): void {
@@ -3380,8 +3944,262 @@ export const nexusBridge = {
   },
 
   async runScheduledTaskNow(taskId: string): Promise<ServerResponse> {
-    if (isTauriRuntime()) return invoke("run_scheduled_task_now", { taskId });
-    return { kind: "scheduled_task_ran", task_id: taskId, started: true } as ServerResponse;
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_run_scheduled_task_now", { taskId });
+    }
+    return previewFallback.runTaskNowEx(taskId);
+  },
+
+  async getProjectWorkspaceConfig(projectId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_get_project_workspace_config", { projectId });
+    }
+    return previewFallback.getProjectWorkspaceConfig(projectId);
+  },
+
+  async listScheduledTasksEx(
+    projectId?: string | null,
+    sessionId?: string | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_list_scheduled_tasks_ex", {
+        projectId: projectId ?? null,
+        sessionId: sessionId ?? null,
+      });
+    }
+    return previewFallback.listTasksEx(projectId, sessionId);
+  },
+
+  async upsertScheduledTaskEx(
+    task: ScheduledTaskRecord,
+    prompt: string,
+    projectId?: string | null,
+    sessionId?: string | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_upsert_scheduled_task_ex", {
+        task,
+        prompt,
+        projectId: projectId ?? null,
+        sessionId: sessionId ?? null,
+      });
+    }
+    await this.upsertScheduledTask(task);
+    return previewFallback.upsertTaskEx(task, prompt, projectId, sessionId);
+  },
+
+  async gitMergeWorktree(
+    repoPath: string,
+    sourceBranch: string,
+    targetBranch: string,
+    deleteSourceWorktree = false
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_git_merge_worktree", {
+        repoPath,
+        sourceBranch,
+        targetBranch,
+        deleteSourceWorktree,
+      });
+    }
+    return previewFallback.gitMergeWorktree(
+      repoPath,
+      sourceBranch,
+      targetBranch,
+      deleteSourceWorktree
+    );
+  },
+
+  async gitPruneMergedBranches(
+    repoPath: string,
+    baseBranch?: string | null,
+    dryRun = true
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_git_prune_merged_branches", {
+        repoPath,
+        baseBranch: baseBranch ?? null,
+        dryRun,
+      });
+    }
+    return previewFallback.gitPruneMergedBranches(repoPath, baseBranch, dryRun);
+  },
+
+  async gitPushBranch(
+    repoPath: string,
+    branch?: string | null,
+    setUpstream = false
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_git_push_branch", {
+        repoPath,
+        branch: branch ?? null,
+        setUpstream,
+      });
+    }
+    return previewFallback.gitPushBranch(repoPath, branch);
+  },
+
+  async prList(
+    repoPath: string,
+    stateFilter?: string | null,
+    limit?: number | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_pr_list", {
+        repoPath,
+        stateFilter: stateFilter ?? null,
+        limit: limit ?? null,
+      });
+    }
+    return previewFallback.prList(repoPath, stateFilter, limit);
+  },
+
+  async prDetail(repoPath: string, number: number): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_pr_detail", { repoPath, number });
+    }
+    return previewFallback.prDetail(number);
+  },
+
+  async prCreate(
+    repoPath: string,
+    title: string,
+    body: string,
+    base?: string | null,
+    head?: string | null,
+    draft = false
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_pr_create", {
+        repoPath,
+        title,
+        body,
+        base: base ?? null,
+        head: head ?? null,
+        draft,
+      });
+    }
+    return previewFallback.prCreate(repoPath, title, body, base, head, draft);
+  },
+
+  async prComment(repoPath: string, number: number, body: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_pr_comment", { repoPath, number, body });
+    }
+    return previewFallback.prComment(number, body);
+  },
+
+  async prLinkSession(
+    sessionId: string,
+    repoPath: string,
+    prNumber: number,
+    prUrl: string,
+    prTitle: string
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_pr_link_session", {
+        sessionId,
+        repoPath,
+        prNumber,
+        prUrl,
+        prTitle,
+      });
+    }
+    return previewFallback.prLinkSession(sessionId, prNumber);
+  },
+
+  async prCheckoutWorktree(
+    repoPath: string,
+    number: number,
+    projectId?: string | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_pr_checkout_worktree", {
+        repoPath,
+        number,
+        projectId: projectId ?? null,
+      });
+    }
+    return previewFallback.prCheckoutWorktree(repoPath, number, projectId);
+  },
+
+  async issueList(
+    repoPath: string,
+    stateFilter?: string | null,
+    query?: string | null,
+    limit?: number | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_issue_list", {
+        repoPath,
+        stateFilter: stateFilter ?? null,
+        query: query ?? null,
+        limit: limit ?? null,
+      });
+    }
+    return previewFallback.issueList(repoPath, stateFilter, query, limit);
+  },
+
+  async issueCreate(
+    repoPath: string,
+    title: string,
+    body: string,
+    labels: string[] = []
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_issue_create", {
+        repoPath,
+        title,
+        body,
+        labels,
+      });
+    }
+    return previewFallback.issueCreate(repoPath, title, body, labels);
+  },
+
+  async issueComment(repoPath: string, number: number, body: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_issue_comment", { repoPath, number, body });
+    }
+    return previewFallback.issueComment(number);
+  },
+
+  async issueSetState(
+    repoPath: string,
+    number: number,
+    targetState: string
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_issue_set_state", { repoPath, number, targetState });
+    }
+    return previewFallback.issueSetState(number, targetState);
+  },
+
+  async issueOpenWorktreeSession(
+    repoPath: string,
+    projectId: string,
+    number: number,
+    title: string,
+    body?: string | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_issue_open_worktree_session", {
+        repoPath,
+        projectId,
+        number,
+        title,
+        body: body ?? null,
+      });
+    }
+    return previewFallback.issueOpenWorktreeSession(repoPath, projectId, number, title);
+  },
+
+  async usageLeaderboard(days?: number | null): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_usage_leaderboard", { days: days ?? null });
+    }
+    return previewFallback.usageLeaderboard(days);
   },
 
   async searchPublicMarketplace(query: string): Promise<ServerResponse> {

@@ -35,7 +35,7 @@ use tracing::warn;
 mod v2;
 mod v3;
 pub use v2::{StagedDiffBatchRecord, StagedFileSnapshot};
-pub use v3::{SessionDocKind, SessionFtsHit};
+pub use v3::{CrossSessionDocRow, SessionDocKind, SessionFtsHit};
 pub(crate) use v3::v3_schema_sql;
 
 /// Configuration for `SqliteStorage`.

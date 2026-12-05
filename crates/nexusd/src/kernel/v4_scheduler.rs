@@ -11,10 +11,12 @@
 
 use crate::ecosystem::{now_epoch_ms, NexusEcosystemHub};
 use nexus_memory::MemoryEngine;
-use nexus_protocol::{ClientRequest, ServerResponse};
+use nexus_protocol::{ClientRequest, SemanticEventPayload, ServerResponse};
 use nexus_session::SessionManager;
+use nexus_storage::SessionDocKind;
 use nexus_types::{
-    CallerOrigin, CommandId, ProjectId, ScheduleTrigger, ScheduledTaskRecord, SessionId,
+    CallerOrigin, CommandId, ProjectId, ScheduleTrigger, ScheduledTaskEnriched, ScheduledTaskMeta,
+    ScheduledTaskRecord, SessionId,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -26,6 +28,8 @@ use std::{
 
 /// Ticker cadence: one wake-up per second.
 const TICK: Duration = Duration::from_secs(1);
+const SCHED_META_SESSION_ID: &str = "__scheduled_meta__";
+const SCHED_RUNTIME_SESSION_ID: &str = "__scheduled_runtime__";
 
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
@@ -33,6 +37,8 @@ struct Store {
     tasks: BTreeMap<String, ScheduledTaskRecord>,
     #[serde(default)]
     runtime: BTreeMap<String, TaskRuntime>,
+    #[serde(default)]
+    meta: BTreeMap<String, ScheduledTaskMeta>,
 }
 
 /// Durable per-task runtime state (kept out of [`ScheduledTaskRecord`], whose 4-field shape is
@@ -45,6 +51,8 @@ struct TaskRuntime {
     last_run_session_id: Option<String>,
     #[serde(default)]
     last_run_status: Option<String>,
+    #[serde(default)]
+    last_error: Option<String>,
     #[serde(default)]
     run_count: u64,
     #[serde(default)]
@@ -75,6 +83,172 @@ fn read(p: &Path) -> Store {
 fn write(p: &Path, s: &Store) -> Result<(), String> {
     let b = serde_json::to_vec(s).map_err(|e| e.to_string())?;
     super::v4_control_plane::durable_write(p, &b)
+}
+
+fn load_sqlite_meta(h: &NexusEcosystemHub, task_id: &str) -> Option<ScheduledTaskMeta> {
+    let storage = h.storage.as_ref()?;
+    let sid = SessionId(SCHED_META_SESSION_ID.into());
+    let val = storage
+        .get_session_doc(SessionDocKind::RuntimeState, &sid, task_id)
+        .ok()??;
+    serde_json::from_value(val).ok()
+}
+
+fn load_sqlite_runtime(h: &NexusEcosystemHub, task_id: &str) -> Option<TaskRuntime> {
+    let storage = h.storage.as_ref()?;
+    let sid = SessionId(SCHED_RUNTIME_SESSION_ID.into());
+    let val = storage
+        .get_session_doc(SessionDocKind::RuntimeState, &sid, task_id)
+        .ok()??;
+    serde_json::from_value(val).ok()
+}
+
+async fn save_sqlite_meta(h: &NexusEcosystemHub, meta: &ScheduledTaskMeta) {
+    if let Some(storage) = h.storage.as_ref()
+        && let Ok(val) = serde_json::to_value(meta)
+    {
+        let sid = SessionId(SCHED_META_SESSION_ID.into());
+        let _ = storage
+            .upsert_session_doc(
+                SessionDocKind::RuntimeState,
+                &sid,
+                &meta.task_id,
+                &val,
+                meta.updated_at_ms,
+            )
+            .await;
+    }
+}
+
+async fn save_sqlite_runtime(h: &NexusEcosystemHub, task_id: &str, rt: &TaskRuntime) {
+    if let Some(storage) = h.storage.as_ref()
+        && let Ok(val) = serde_json::to_value(rt)
+    {
+        let sid = SessionId(SCHED_RUNTIME_SESSION_ID.into());
+        let _ = storage
+            .upsert_session_doc(
+                SessionDocKind::RuntimeState,
+                &sid,
+                task_id,
+                &val,
+                now_epoch_ms(),
+            )
+            .await;
+    }
+}
+
+async fn delete_sqlite_task_docs(h: &NexusEcosystemHub, task_id: &str) {
+    if let Some(storage) = h.storage.as_ref() {
+        let _ = storage
+            .delete_session_doc(
+                SessionDocKind::RuntimeState,
+                &SessionId(SCHED_META_SESSION_ID.into()),
+                task_id,
+            )
+            .await;
+        let _ = storage
+            .delete_session_doc(
+                SessionDocKind::RuntimeState,
+                &SessionId(SCHED_RUNTIME_SESSION_ID.into()),
+                task_id,
+            )
+            .await;
+    }
+}
+
+fn resolve_task_meta(
+    h: &NexusEcosystemHub,
+    store: &Store,
+    task: &ScheduledTaskRecord,
+) -> ScheduledTaskMeta {
+    if let Some(m) = load_sqlite_meta(h, &task.task_id) {
+        return m;
+    }
+    if let Some(m) = store.meta.get(&task.task_id) {
+        return m.clone();
+    }
+    let project_id = store
+        .runtime
+        .get(&task.task_id)
+        .and_then(|rt| rt.project_id.clone())
+        .filter(|p| p != "prj_scheduled");
+    ScheduledTaskMeta {
+        task_id: task.task_id.clone(),
+        prompt: task.title.clone(),
+        project_id,
+        session_id: None,
+        updated_at_ms: 0,
+    }
+}
+
+fn resolve_task_runtime(h: &NexusEcosystemHub, store: &Store, task_id: &str) -> TaskRuntime {
+    let file_rt = store.runtime.get(task_id).cloned();
+    let sql_rt = load_sqlite_runtime(h, task_id);
+    match (sql_rt, file_rt) {
+        (Some(s), Some(f)) => {
+            if s.run_count >= f.run_count && s.last_run_at_ms >= f.last_run_at_ms {
+                s
+            } else {
+                f
+            }
+        }
+        (Some(s), None) => s,
+        (None, Some(f)) => f,
+        (None, None) => TaskRuntime::default(),
+    }
+}
+
+fn build_enriched_task(
+    h: &NexusEcosystemHub,
+    store: &Store,
+    task: &ScheduledTaskRecord,
+) -> ScheduledTaskEnriched {
+    let meta = resolve_task_meta(h, store, task);
+    let rt = resolve_task_runtime(h, store, &task.task_id);
+    let prompt = if meta.prompt.trim().is_empty() {
+        task.title.clone()
+    } else {
+        meta.prompt
+    };
+    let next_run_at_ms = if !task.enabled {
+        None
+    } else {
+        rt.next_run_at_ms
+            .or_else(|| initial_next(&task.trigger, now_epoch_ms()))
+    };
+    let last_run_status = rt
+        .last_run_status
+        .clone()
+        .unwrap_or_else(|| "idle".to_string());
+    ScheduledTaskEnriched {
+        record: task.clone(),
+        prompt,
+        project_id: meta.project_id.or(rt.project_id),
+        session_id: meta.session_id,
+        next_run_at_ms,
+        last_run_at_ms: rt.last_run_at_ms,
+        last_run_status,
+        last_error: rt.last_error,
+        last_session_id: rt.last_run_session_id,
+        run_count: rt.run_count,
+    }
+}
+
+fn list_enriched_tasks(
+    h: &NexusEcosystemHub,
+    store: &Store,
+    project_id: Option<&str>,
+    session_id: Option<&str>,
+) -> Vec<ScheduledTaskEnriched> {
+    store
+        .tasks
+        .values()
+        .map(|task| build_enriched_task(h, store, task))
+        .filter(|item| {
+            project_id.is_none_or(|pid| item.project_id.as_deref() == Some(pid))
+                && session_id.is_none_or(|sid| item.session_id.as_deref() == Some(sid))
+        })
+        .collect()
 }
 
 fn human(origin: CallerOrigin) -> bool {
@@ -172,6 +346,96 @@ pub(crate) async fn handle(
                 tasks: read(&p).tasks.into_values().collect(),
             })
         }
+        ClientRequest::ListScheduledTasksEx {
+            project_id,
+            session_id,
+        } => {
+            let store = {
+                let _g = lock();
+                read(&p)
+            };
+            let tasks = list_enriched_tasks(h, &store, project_id.as_deref(), session_id.as_deref());
+            Some(ServerResponse::ScheduledTasksExResult { tasks })
+        }
+        ClientRequest::UpsertScheduledTaskEx {
+            task,
+            prompt,
+            project_id,
+            session_id,
+        } => {
+            if !human(origin) {
+                return Some(ServerResponse::Error {
+                    code: "ERR_ORIGIN_FORBIDDEN".into(),
+                    message: "verified human required".into(),
+                });
+            }
+            let now = now_epoch_ms();
+            let watch_root = resolve_scheduler_watch_root(h);
+            let clean_project_id = project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let clean_session_id = session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let clean_prompt = if prompt.trim().is_empty() {
+                task.title.clone()
+            } else {
+                prompt.trim().to_string()
+            };
+            let meta = ScheduledTaskMeta {
+                task_id: task.task_id.clone(),
+                prompt: clean_prompt,
+                project_id: clean_project_id.clone(),
+                session_id: clean_session_id,
+                updated_at_ms: now,
+            };
+            let (rt_snapshot, store_snapshot) = {
+                let _g = lock();
+                let mut s = read(&p);
+                let previous = s.tasks.insert(task.task_id.clone(), task.clone());
+                s.meta.insert(task.task_id.clone(), meta.clone());
+                let rt = s.runtime.entry(task.task_id.clone()).or_default();
+                rt.project_id = clean_project_id.or_else(|| Some("prj_scheduled".into()));
+                if !task.enabled {
+                    rt.next_run_at_ms = None;
+                } else {
+                    let trigger_changed = previous
+                        .as_ref()
+                        .is_none_or(|prev| prev.trigger != task.trigger || !prev.enabled);
+                    if trigger_changed || rt.next_run_at_ms.is_none() {
+                        rt.next_run_at_ms = initial_next(&task.trigger, now);
+                        if let ScheduleTrigger::FileEvent { ref glob } = task.trigger {
+                            rt.file_event_fingerprint =
+                                compute_file_event_fingerprint(&watch_root, glob);
+                        } else {
+                            rt.file_event_fingerprint = None;
+                        }
+                    }
+                }
+                let rt_snap = rt.clone();
+                if let Err(e) = write(&p, &s) {
+                    tracing::error!(
+                        task_id = %task.task_id,
+                        path = %p.display(),
+                        error = %e,
+                        "failed to persist upserted scheduled task ex"
+                    );
+                    return Some(ServerResponse::Error {
+                        code: "ERR_SCHEDULER_STORAGE".into(),
+                        message: e,
+                    });
+                }
+                (rt_snap, s)
+            };
+            save_sqlite_meta(h, &meta).await;
+            save_sqlite_runtime(h, &task.task_id, &rt_snapshot).await;
+            let tasks = list_enriched_tasks(h, &store_snapshot, None, None);
+            Some(ServerResponse::ScheduledTasksExResult { tasks })
+        }
         ClientRequest::DeleteScheduledTask { task_id } => {
             if !human(origin) {
                 return Some(ServerResponse::Error {
@@ -179,21 +443,25 @@ pub(crate) async fn handle(
                     message: "verified human required".into(),
                 });
             }
-            let _g = lock();
-            let mut s = read(&p);
-            if s.tasks.remove(task_id).is_none() {
-                return Some(ServerResponse::Error {
-                    code: "ERR_SCHEDULED_TASK_NOT_FOUND".into(),
-                    message: task_id.clone(),
-                });
+            {
+                let _g = lock();
+                let mut s = read(&p);
+                if s.tasks.remove(task_id).is_none() {
+                    return Some(ServerResponse::Error {
+                        code: "ERR_SCHEDULED_TASK_NOT_FOUND".into(),
+                        message: task_id.clone(),
+                    });
+                }
+                s.runtime.remove(task_id);
+                s.meta.remove(task_id);
+                if let Err(e) = write(&p, &s) {
+                    return Some(ServerResponse::Error {
+                        code: "ERR_SCHEDULER_STORAGE".into(),
+                        message: e,
+                    });
+                }
             }
-            s.runtime.remove(task_id);
-            if let Err(e) = write(&p, &s) {
-                return Some(ServerResponse::Error {
-                    code: "ERR_SCHEDULER_STORAGE".into(),
-                    message: e,
-                });
-            }
+            delete_sqlite_task_docs(h, task_id).await;
             Some(ServerResponse::ScheduledTaskDeleted {
                 task_id: task_id.clone(),
             })
@@ -205,77 +473,24 @@ pub(crate) async fn handle(
                     message: "verified human required".into(),
                 });
             }
-            let fired_at = now_epoch_ms();
-            let task = {
-                let _g = lock();
-                let mut s = read(&p);
-                let Some(task) = s.tasks.get(task_id).cloned() else {
-                    return Some(ServerResponse::Error {
-                        code: "ERR_SCHEDULED_TASK_NOT_FOUND".into(),
-                        message: task_id.clone(),
-                    });
-                };
-                let rt = s.runtime.entry(task_id.clone()).or_default();
-                rt.last_run_at_ms = Some(fired_at);
-                rt.last_run_status = Some("running".into());
-                if rt.project_id.is_none() {
-                    rt.project_id = Some("prj_scheduled".into());
-                }
-                if let Err(e) = write(&p, &s) {
-                    tracing::error!(
-                        task_id = %task_id,
-                        path = %p.display(),
-                        error = %e,
-                        "failed to persist running status before RunScheduledTaskNow"
-                    );
-                    return Some(ServerResponse::Error {
-                        code: "ERR_SCHEDULER_STORAGE".into(),
-                        message: e,
-                    });
-                }
-                task
-            };
-            let result = execute_task(h, sessions, h.memory.as_ref(), &task).await;
-            {
-                let _g = lock();
-                let mut s = read(&p);
-                if s.tasks.contains_key(task_id) {
-                    let rt = s.runtime.entry(task_id.clone()).or_default();
-                    rt.last_run_at_ms = Some(fired_at);
-                    rt.run_count += 1;
-                    rt.project_id = Some("prj_scheduled".into());
-                    match &result {
-                        Ok(sid) => {
-                            rt.last_run_session_id = Some(sid.to_string());
-                            rt.last_run_status = Some("succeeded".into());
-                        }
-                        Err(e) => {
-                            rt.last_run_status = Some(format!("failed: {e}"));
-                        }
-                    }
-                    if let Err(e) = write(&p, &s) {
-                        tracing::error!(
-                            task_id = %task_id,
-                            path = %p.display(),
-                            error = %e,
-                            "failed to persist RunScheduledTaskNow outcome"
-                        );
-                        return Some(ServerResponse::Error {
-                            code: "ERR_SCHEDULER_STORAGE".into(),
-                            message: e,
-                        });
-                    }
-                }
-            }
-            match result {
+            match trigger_task_now(h, sessions, &p, task_id).await {
                 Ok(_) => Some(ServerResponse::ScheduledTaskRan {
                     task_id: task_id.clone(),
                     started: true,
                 }),
-                Err(e) => Some(ServerResponse::Error {
-                    code: "ERR_SCHEDULED_TASK_RUN".into(),
-                    message: e,
-                }),
+                Err(resp) => Some(resp),
+            }
+        }
+        ClientRequest::RunScheduledTaskNowEx { task_id } => {
+            if !human(origin) {
+                return Some(ServerResponse::Error {
+                    code: "ERR_ORIGIN_FORBIDDEN".into(),
+                    message: "verified human required".into(),
+                });
+            }
+            match trigger_task_now(h, sessions, &p, task_id).await {
+                Ok(enriched) => Some(ServerResponse::ScheduledTaskTriggered { task: enriched }),
+                Err(resp) => Some(resp),
             }
         }
         _ => None,
@@ -321,23 +536,184 @@ async fn submit_scheduled_prompt(
     }
 }
 
-/// Creates a project-owned session, really submits the task prompt, and spawns the turn.
+#[allow(clippy::result_large_err)]
+async fn trigger_task_now(
+    h: &NexusEcosystemHub,
+    sessions: &SessionManager,
+    p: &Path,
+    task_id: &str,
+) -> Result<ScheduledTaskEnriched, ServerResponse> {
+    let fired_at = now_epoch_ms();
+    let (task, meta, rt_running) = {
+        let _g = lock();
+        let mut s = read(p);
+        let Some(task) = s.tasks.get(task_id).cloned() else {
+            return Err(ServerResponse::Error {
+                code: "ERR_SCHEDULED_TASK_NOT_FOUND".into(),
+                message: task_id.to_string(),
+            });
+        };
+        let meta = resolve_task_meta(h, &s, &task);
+        let rt = s.runtime.entry(task_id.to_string()).or_default();
+        rt.last_run_at_ms = Some(fired_at);
+        rt.last_run_status = Some("running".into());
+        rt.last_error = None;
+        if let Some(pid) = meta.project_id.clone() {
+            rt.project_id = Some(pid);
+        } else if rt.project_id.is_none() {
+            rt.project_id = Some("prj_scheduled".into());
+        }
+        let rt_snap = rt.clone();
+        if let Err(e) = write(p, &s) {
+            tracing::error!(
+                task_id = %task_id,
+                path = %p.display(),
+                error = %e,
+                "failed to persist running status before RunScheduledTaskNow"
+            );
+            return Err(ServerResponse::Error {
+                code: "ERR_SCHEDULER_STORAGE".into(),
+                message: e,
+            });
+        }
+        (task, meta, rt_snap)
+    };
+    save_sqlite_runtime(h, task_id, &rt_running).await;
+
+    match execute_task(h, sessions, h.memory.as_ref(), &task, &meta, p, fired_at).await {
+        Ok(sid) => {
+            let enriched = {
+                let _g = lock();
+                let mut s = read(p);
+                if let Some(rt) = s.runtime.get_mut(task_id)
+                    && rt.last_run_session_id.is_none()
+                {
+                    rt.last_run_session_id = Some(sid.to_string());
+                    let _ = write(p, &s);
+                }
+                build_enriched_task(h, &s, &task)
+            };
+            Ok(enriched)
+        }
+        Err(e) => {
+            record_task_outcome(
+                h,
+                p,
+                &task,
+                &meta,
+                fired_at,
+                None,
+                "failed",
+                Some(e.clone()),
+            )
+            .await;
+            Err(ServerResponse::Error {
+                code: "ERR_SCHEDULED_TASK_RUN".into(),
+                message: e,
+            })
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_task_outcome(
+    h: &NexusEcosystemHub,
+    p: &Path,
+    task: &ScheduledTaskRecord,
+    meta: &ScheduledTaskMeta,
+    fired_at: i64,
+    session_id: Option<String>,
+    status: &str,
+    error_msg: Option<String>,
+) {
+    let rt_opt = {
+        let _g = lock();
+        let mut s = read(p);
+        if !s.tasks.contains_key(&task.task_id) {
+            return;
+        }
+        let rt = s.runtime.entry(task.task_id.clone()).or_default();
+        rt.last_run_at_ms = Some(fired_at);
+        rt.run_count = rt.run_count.saturating_add(1);
+        rt.project_id = meta
+            .project_id
+            .clone()
+            .or_else(|| rt.project_id.clone())
+            .or_else(|| Some("prj_scheduled".into()));
+        if let Some(sid) = session_id {
+            rt.last_run_session_id = Some(sid);
+        }
+        rt.last_run_status = Some(status.to_string());
+        rt.last_error = error_msg;
+        rt.next_run_at_ms = if task.enabled {
+            next_after_fire(&task.trigger, now_epoch_ms())
+        } else {
+            None
+        };
+        let snap = rt.clone();
+        if let Err(e) = write(p, &s) {
+            tracing::error!(
+                task_id = %task.task_id,
+                path = %p.display(),
+                error = %e,
+                "failed to persist scheduled task execution outcome"
+            );
+        }
+        Some(snap)
+    };
+    if let Some(rt) = rt_opt {
+        save_sqlite_runtime(h, &task.task_id, &rt).await;
+    }
+}
+
+/// Creates a project-owned session using `ScheduledTaskMeta`, really submits the task prompt,
+/// marks `"running"` + `last_session_id`, spawns the turn, and updates final `"succeeded"` /
+/// `"failed"` status only after the async turn finishes.
 async fn execute_task(
     h: &NexusEcosystemHub,
     sessions: &SessionManager,
     memory: Option<&MemoryEngine>,
     task: &ScheduledTaskRecord,
+    meta: &ScheduledTaskMeta,
+    store_path: &Path,
+    fired_at: i64,
 ) -> Result<SessionId, String> {
-    if task.title.trim().is_empty() {
-        return Err("scheduled task title must not be empty".into());
-    }
-    let title = format!("Scheduled: {}", task.title);
+    let effective_prompt = if !meta.prompt.trim().is_empty() {
+        meta.prompt.trim().to_string()
+    } else if !task.title.trim().is_empty() {
+        task.title.trim().to_string()
+    } else {
+        return Err("scheduled task prompt/title must not be empty".into());
+    };
+    let project_id_str = meta
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("prj_scheduled");
+    let project_id = ProjectId(project_id_str.to_string());
+    let workspace_root = h
+        .storage
+        .as_ref()
+        .and_then(|st| st.get_workspace_project(&project_id).ok().flatten())
+        .map(|proj| PathBuf::from(proj.root_path))
+        .filter(|dir| dir.is_dir());
+
+    let title = format!(
+        "Scheduled: {}",
+        if task.title.trim().is_empty() {
+            &task.task_id
+        } else {
+            task.title.trim()
+        }
+    );
     let summary = sessions
-        .create_session(
+        .create_session_with_workspace(
             CommandId::new(),
-            ProjectId("prj_scheduled".into()),
+            project_id,
             title,
             Vec::new(),
+            workspace_root,
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -345,9 +721,94 @@ async fn execute_task(
     let actor = sessions
         .get_actor(&sid)
         .map_err(|e| format!("session actor unavailable for {sid}: {e}"))?;
-    submit_scheduled_prompt(&actor, summary.state_rev, task.title.clone()).await?;
+
+    // Persist `running` + `last_session_id` immediately before submitting the turn.
+    let rt_running = {
+        let _g = lock();
+        let mut s = read(store_path);
+        if s.tasks.contains_key(&task.task_id) {
+            let rt = s.runtime.entry(task.task_id.clone()).or_default();
+            rt.last_run_at_ms = Some(fired_at);
+            rt.last_run_session_id = Some(sid.to_string());
+            rt.last_run_status = Some("running".into());
+            rt.last_error = None;
+            rt.project_id = Some(project_id_str.to_string());
+            let snap = rt.clone();
+            let _ = write(store_path, &s);
+            Some(snap)
+        } else {
+            None
+        }
+    };
+    if let Some(rt) = rt_running {
+        save_sqlite_runtime(h, &task.task_id, &rt).await;
+    }
+
+    let mut sem_rx = actor.subscribe_semantic();
+    submit_scheduled_prompt(&actor, summary.state_rev, effective_prompt.clone()).await?;
     if let Some(memory) = memory {
-        h.spawn_turn_execution(sessions.clone(), memory.clone(), sid.clone(), task.title.clone());
+        h.spawn_turn_execution(
+            sessions.clone(),
+            memory.clone(),
+            sid.clone(),
+            effective_prompt,
+        );
+        // Watch the session semantic stream until this turn truly settles, then update status.
+        let hub_clone = h.clone();
+        let path_clone = store_path.to_path_buf();
+        let task_clone = task.clone();
+        let meta_clone = meta.clone();
+        let sid_str = sid.to_string();
+        tokio::spawn(async move {
+            let settled = tokio::time::timeout(Duration::from_secs(600), async {
+                loop {
+                    match sem_rx.recv().await {
+                        Ok(ev) => match ev.payload {
+                            SemanticEventPayload::TurnCompleted { .. } => {
+                                return ("succeeded", None);
+                            }
+                            SemanticEventPayload::TurnCancelled { reason, .. } => {
+                                return ("failed", Some(reason));
+                            }
+                            _ => {}
+                        },
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            return ("failed", Some("session semantic stream closed".into()));
+                        }
+                    }
+                }
+            })
+            .await;
+            let (status, err_msg) = match settled {
+                Ok(pair) => pair,
+                Err(_) => ("failed", Some("scheduled turn timed out after 600s".into())),
+            };
+            record_task_outcome(
+                &hub_clone,
+                &path_clone,
+                &task_clone,
+                &meta_clone,
+                fired_at,
+                Some(sid_str),
+                status,
+                err_msg,
+            )
+            .await;
+        });
+    } else {
+        // Bare unit-test path without a memory engine: mark succeeded right away.
+        record_task_outcome(
+            h,
+            store_path,
+            task,
+            meta,
+            fired_at,
+            Some(sid.to_string()),
+            "succeeded",
+            None,
+        )
+        .await;
     }
     Ok(sid)
 }
@@ -461,42 +922,22 @@ async fn fire_due_tasks_at(
     }
 
     let fired_count = due.len();
-    // Phase 2: execute each due task outside the lock, then atomically persist the outcome.
+    // Phase 2: execute each due task outside the lock; completion watcher persists final status
+    // after the async turn ends (or immediately on launch failure).
     for (id, task) in due {
         let fired_at = now_epoch_ms();
-        let result = execute_task(hub, sessions, Some(memory), &task).await;
-        let _g = lock();
-        let mut s = read(p);
-        if !s.tasks.contains_key(&id) {
-            continue; // task was deleted while executing — drop the outcome
-        }
-        let rt = s.runtime.entry(id.clone()).or_default();
-        rt.last_run_at_ms = Some(fired_at);
-        rt.run_count += 1;
-        rt.project_id = Some("prj_scheduled".into());
-        rt.next_run_at_ms = next_after_fire(&task.trigger, fired_at);
-        match result {
-            Ok(sid) => {
-                rt.last_run_session_id = Some(sid.to_string());
-                rt.last_run_status = Some("succeeded".into());
-            }
-            Err(e) => {
-                tracing::error!(
-                    task_id = %id,
-                    error = %e,
-                    "scheduled task execution failed"
-                );
-                rt.last_run_status = Some(format!("failed: {e}"));
-            }
-        }
-        if let Err(e) = write(p, &s) {
+        let meta = {
+            let _g = lock();
+            let s = read(p);
+            resolve_task_meta(hub, &s, &task)
+        };
+        if let Err(e) = execute_task(hub, sessions, Some(memory), &task, &meta, p, fired_at).await {
             tracing::error!(
                 task_id = %id,
-                path = %p.display(),
                 error = %e,
-                "failed to persist scheduled task execution outcome"
+                "scheduled task execution failed"
             );
-            return Err(e);
+            record_task_outcome(hub, p, &task, &meta, fired_at, None, "failed", Some(e)).await;
         }
     }
     Ok(fired_count)

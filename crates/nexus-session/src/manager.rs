@@ -798,7 +798,26 @@ impl SessionManager {
             | ClientRequest::ListSubAgentTree { .. }
             | ClientRequest::KillSubAgentTree { .. }
             | ClientRequest::DispatchChildSubAgent { .. }
-            | ClientRequest::InitWorkspaceProject { .. } => Ok(ServerResponse::Error {
+            | ClientRequest::InitWorkspaceProject { .. }
+            | ClientRequest::GetProjectWorkspaceConfig { .. }
+            | ClientRequest::ListScheduledTasksEx { .. }
+            | ClientRequest::UpsertScheduledTaskEx { .. }
+            | ClientRequest::RunScheduledTaskNowEx { .. }
+            | ClientRequest::GitMergeWorktree { .. }
+            | ClientRequest::GitPruneMergedBranches { .. }
+            | ClientRequest::GitPushBranch { .. }
+            | ClientRequest::PrList { .. }
+            | ClientRequest::PrDetail { .. }
+            | ClientRequest::PrCreate { .. }
+            | ClientRequest::PrComment { .. }
+            | ClientRequest::PrLinkSession { .. }
+            | ClientRequest::PrCheckoutWorktree { .. }
+            | ClientRequest::IssueList { .. }
+            | ClientRequest::IssueCreate { .. }
+            | ClientRequest::IssueComment { .. }
+            | ClientRequest::IssueSetState { .. }
+            | ClientRequest::IssueOpenWorktreeSession { .. }
+            | ClientRequest::UsageLeaderboard { .. } => Ok(ServerResponse::Error {
                 code: "ERR_ECOSYSTEM_HUB_REQUIRED".to_string(),
                 message: "Ecosystem and Computer Use RPCs are served by nexusd::NexusEcosystemHub"
                     .to_string(),

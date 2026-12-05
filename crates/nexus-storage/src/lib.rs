@@ -21,9 +21,9 @@ pub use cas::{CasBlobStore, DEFAULT_INLINE_LIMIT, ExternalizedText};
 pub use ledger::{GENESIS_PREV_HASH, compute_ledger_event_hash, default_event_index_text};
 pub use schema::{SCHEMA_VERSION, initialize_schema, sanitize_fts5_query};
 pub use storage::{
-    AuditRowInsert, CheckpointRecord, EffectRecordStatus, MailboxEnvelope, ProjectRecord,
-    SessionDocKind, SessionFtsHit, SqliteStorage, StagedDiffBatchRecord, StagedFileSnapshot, StorageConfig, StoredAuditRow,
-    StoredEffect, StoredSession,
+    AuditRowInsert, CheckpointRecord, CrossSessionDocRow, EffectRecordStatus, MailboxEnvelope,
+    ProjectRecord, SessionDocKind, SessionFtsHit, SqliteStorage, StagedDiffBatchRecord,
+    StagedFileSnapshot, StorageConfig, StoredAuditRow, StoredEffect, StoredSession,
 };
 
 #[derive(Debug, Error)]

@@ -1042,6 +1042,8 @@ pub struct SubAgentTreeNode {
     pub created_at_ms: i64,
     pub finished_at_ms: Option<i64>,
     pub children: Vec<SubAgentRunId>,
+    #[serde(default)]
+    pub output_log: Option<String>,
 }
 
 impl Default for SubAgentTreeNode {
@@ -1059,6 +1061,7 @@ impl Default for SubAgentTreeNode {
             created_at_ms: 0,
             finished_at_ms: None,
             children: Vec::new(),
+            output_log: None,
         }
     }
 }
@@ -1080,6 +1083,216 @@ pub struct SessionSearchHit {
     pub ledger_seq: u64,
     pub snippet: String,
     pub score: f32,
+}
+
+/// Companion durable metadata for a scheduled task (keeps frozen `ScheduledTaskRecord` untouched).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduledTaskMeta {
+    pub task_id: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+/// Enriched scheduled task view combining frozen `ScheduledTaskRecord`, metadata, and live runtime state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduledTaskEnriched {
+    pub record: ScheduledTaskRecord,
+    pub prompt: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub next_run_at_ms: Option<i64>,
+    #[serde(default)]
+    pub last_run_at_ms: Option<i64>,
+    pub last_run_status: String,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub last_session_id: Option<String>,
+    pub run_count: u64,
+}
+
+/// Durable per-project workspace policy persisted by `InitWorkspaceProject`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectWorkspaceConfig {
+    pub project_id: String,
+    pub worktree_by_default: bool,
+    #[serde(default)]
+    pub init_script: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+/// Pull Request summary returned by `PrList` / `PrCreate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PullRequestSummary {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub url: String,
+    pub author: String,
+    pub head_branch: String,
+    pub base_branch: String,
+    pub is_draft: bool,
+    #[serde(default)]
+    pub review_decision: Option<String>,
+    #[serde(default)]
+    pub checks_summary: Option<String>,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub linked_session_id: Option<String>,
+}
+
+/// Single CI check status entry inside `PullRequestDetail`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PullRequestCheckItem {
+    pub name: String,
+    pub status: String,
+    #[serde(default)]
+    pub conclusion: Option<String>,
+    #[serde(default)]
+    pub details_url: Option<String>,
+}
+
+/// Review or issue comment entry inside `PullRequestDetail`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PullRequestReviewComment {
+    pub author: String,
+    pub body: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub state: Option<String>,
+}
+
+/// Rich Pull Request detail returned by `PrDetail`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PullRequestDetail {
+    pub summary: PullRequestSummary,
+    pub body: String,
+    #[serde(default)]
+    pub additions: u64,
+    #[serde(default)]
+    pub deletions: u64,
+    #[serde(default)]
+    pub changed_files: u64,
+    #[serde(default)]
+    pub mergeable: Option<String>,
+    #[serde(default)]
+    pub checks: Vec<PullRequestCheckItem>,
+    #[serde(default)]
+    pub comments: Vec<PullRequestReviewComment>,
+    #[serde(default)]
+    pub diff_preview: Option<String>,
+}
+
+/// Isolated PR checkout worktree & optional linked review session returned by `PrCheckoutWorktree`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PrCheckoutWorktreeInfo {
+    pub pr_number: u64,
+    pub branch: String,
+    pub worktree_path: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub pr_url: Option<String>,
+    #[serde(default)]
+    pub pr_title: Option<String>,
+}
+
+/// Comment entry on a GitHub Issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitHubIssueComment {
+    pub author: String,
+    pub body: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+/// GitHub Issue summary returned by `IssueList` / `IssueCreate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitHubIssueSummary {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub url: String,
+    pub author: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub assignees: Vec<String>,
+    #[serde(default)]
+    pub comments_count: u64,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub linked_session_id: Option<String>,
+}
+
+/// Isolated worktree + Nexus session created for a GitHub Issue (`IssueOpenWorktreeSession`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct IssueWorktreeSessionInfo {
+    pub issue_number: u64,
+    pub branch: String,
+    pub worktree_path: String,
+    pub session_id: String,
+    pub project_id: String,
+    pub title: String,
+}
+
+/// Per-project aggregated token, cache-hit, and cost row in `UsageLeaderboardSnapshot`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectUsageRow {
+    pub project_id: String,
+    pub project_name: String,
+    pub workspace_path: String,
+    pub session_count: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_creation_tokens: u64,
+    pub cache_hit_pct: f64,
+    pub estimated_cost_usd: f64,
+    pub estimated_cache_savings_usd: f64,
+    #[serde(default)]
+    pub top_model: Option<String>,
+    #[serde(default)]
+    pub by_model_tokens: BTreeMap<String, u64>,
+}
+
+/// Daily token and cost aggregation point for the usage trend chart.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UsageDailyPoint {
+    pub date: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub total_tokens: u64,
+    pub estimated_cost_usd: f64,
+}
+
+/// Global + per-project ranked token/cost/cache leaderboard returned by `UsageLeaderboard`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UsageLeaderboardSnapshot {
+    pub window_days: u32,
+    pub total_sessions: u64,
+    pub total_input_tokens: u64,
+    pub total_output_tokens: u64,
+    pub total_cache_read_tokens: u64,
+    pub total_cache_creation_tokens: u64,
+    pub cache_hit_pct: f64,
+    pub estimated_cost_usd: f64,
+    pub estimated_cache_savings_usd: f64,
+    pub projects: Vec<ProjectUsageRow>,
+    pub daily_trend: Vec<UsageDailyPoint>,
 }
 
 #[cfg(test)]

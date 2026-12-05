@@ -10,7 +10,7 @@
 use super::{SqliteStorage, WriteOp, WriteReply};
 use crate::StorageError;
 use crate::schema::sanitize_fts5_query;
-use nexus_types::SessionId;
+use nexus_types::{ProjectId, SessionId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
@@ -75,6 +75,15 @@ pub(crate) fn v3_schema_sql() -> String {
 
 /// One cross-session FTS5 hit: `(session_id, ledger_seq, content, score)` (higher = better).
 pub type SessionFtsHit = (SessionId, u64, String, f64);
+
+/// Cross-session V3 document row joined with `sessions.project_id` for global analytics/leaderboards.
+#[derive(Debug, Clone)]
+pub struct CrossSessionDocRow {
+    pub session_id: SessionId,
+    pub project_id: ProjectId,
+    pub updated_at_ms: i64,
+    pub doc: Value,
+}
 
 pub(super) enum V3WriteOp {
     UpsertDoc {
@@ -202,6 +211,45 @@ impl SqliteStorage {
         for row in rows {
             let (k, raw) = row?;
             out.push((k, serde_json::from_str(&raw)?));
+        }
+        Ok(out)
+    }
+
+    /// Lists every document across all sessions matching `doc_key`, joined with `sessions.project_id`.
+    pub fn list_all_session_docs_for_key(
+        &self,
+        kind: SessionDocKind,
+        doc_key: &str,
+    ) -> Result<Vec<CrossSessionDocRow>, StorageError> {
+        let conn = self.inner.reader_pool.checkout()?;
+        let sql = format!(
+            "SELECT d.session_id, COALESCE(s.project_id, ''), d.updated_at_ms, d.doc_json
+             FROM {} d
+             LEFT JOIN sessions s ON s.session_id = d.session_id
+             WHERE d.doc_key = ?1
+             ORDER BY d.updated_at_ms DESC, d.session_id ASC",
+            kind.table()
+        );
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(params![doc_key], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (sid, pid, updated_at_ms, raw) = row?;
+            if let Ok(doc) = serde_json::from_str::<Value>(&raw) {
+                out.push(CrossSessionDocRow {
+                    session_id: SessionId(sid),
+                    project_id: ProjectId(pid),
+                    updated_at_ms,
+                    doc,
+                });
+            }
         }
         Ok(out)
     }
