@@ -10,7 +10,7 @@
 ## 一、执行摘要：三大实证结论
 
 1. **内核硬实力断层领先（护城河已实证）**：
-   - **极速与轻量**：`Nexus V3` 在 `H1` 实测中（CLI + `nexusd` 整棵进程树）峰值内存仅 **`23.33 / 23.73 MiB`**，相比同模同题的 **`Codex 0.174.0`（`633.41 / 619.50 MiB`）**、**`Claude Code 2.1.336`（`708.98 / 693.58 MiB`）** 和 **`OpenCode v2.4.1`（`1,070.45 / 1,113.25 MiB`）** 轻 **27×–47×**！
+   - **极速与轻量**：`Nexus V3` 在 `H1` 实测中（CLI + `nexusd` 整棵进程树）峰值内存仅 **`23.33 / 23.73 MiB`**，相比同模同题的 **`Codex 0.174.0`（`633.41 / 619.50 MiB`）**、**`Claude Code 2.1.337`（`708.98 / 693.58 MiB`）** 和 **`OpenCode v2.4.1`（`1,070.45 / 1,113.25 MiB`）** 轻 **27×–47×**！
    - **高并发吞吐与零泄露**：9-byte UDS 二进制帧达 **`100,443.22 frames/s`**（`nexusd` RSS 恒定 **`13.78 MiB`** / `0.000 MiB/min`）；`FsReadEngine` 1,000 并发读达 **`50,333.67 ops/s`**（P99 `0.788 ms`）；`FsEditCasEngine` 100 并发陈旧哈希写争用 **`20` 成功 / `80` 干净 CAS 拒绝 / `0` 损坏 / `0` 死锁**；UDS、20 轮 PTY、10 轮真实外部 MCP 启停均实现 **FD 增量 `Δ = 0`**。
    - **长上下文记忆与双端并发**：`H4` 20 轮真模型长跑经历第 12 轮 **96.0% 压缩**（`41,353 → 1,663 tokens`，`9,791.31 ms`）后第 20 轮实现 **3/3 逐字红线召回**（Turn 17 `GetSessionCost` 累计缓存读命中 **`72.7%`**）；`H5` 双端并发中途 `Queue`/`Steer`/`/btw`（零污染账本）/`Pin` 全通过，`dual_client_parity.equal = true`（`state_rev=17 == 17`）。
 
@@ -23,7 +23,7 @@
    - **`P0-6` L2 反自篡改清单未涵盖宿主编排器（`T3 Code`）且单轮事件漏透传 Wire Usage**：`H2` 确认 `Nexus.app`/`Keychain Access` 已硬阻断，但 `T3 Code` 等宿主编排器未纳入 L2 禁区；`turn_completed` 事件未附带单轮 `input/output/cache_read` 用量。
 
 3. **社区 731 条零重叠实时验证真 Issue 指明最高 ROI 差异化战场**：
-   - 合并初筛 76 条高赞深度目录（[issues_catalog.json](file:///Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/community_issues/issues_catalog.json)，~19.5k 👍）与 Watchdog Run #1–#14 补掘的 655 条零重叠开放 Issue（[watchdog_audit_log.md](file:///Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/watchdog_audit_log.md)），覆盖 11 个主流开源 AI Harness 仓库，合计 **731 条实时验证 GitHub Issue**。
+   - 合并初筛 76 条高赞深度目录（[issues_catalog.json](file:///Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/community_issues/issues_catalog.json)，~19.5k 👍）与 Watchdog Run #1–#14 补掘的 655 条零重叠真 Issue（[watchdog_audit_log.md](file:///Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/watchdog_audit_log.md)），覆盖 11 个主流开源 AI Harness 仓库，合计 **731 条实时验证 GitHub Issue**（Run #15 持续巡检已进一步增至 792 条）。
    - 官方手册完全没写的头号用户怒火：**破坏性命令失控（3,492 👍）**、**模型推理/速度旋钮缺失（3,286 👍）**、**TUI 滚屏破坏/闪烁/粘贴污染/IME 冲突（2,400+ 👍）**、**多账号 Profile（1,155 👍）**、**隐私 User-Agent 遥测（1,129 👍）**、**隐藏 Token 暴涨/缓存失效（728+557 👍）**、**SQLite 640 TB/年 SSD 写放大（617 👍）**、**MCP 多账号/OAuth/懒加载/隐形 Unicode 注入（515+495 👍）**、**SSE 流卡死无看门狗（197–277 👍）**、**复合 Shell AST 权限拆分（210 👍）**。
 
 ---
@@ -31,12 +31,12 @@
 ## 二、`H1` 四强同模工程竞技场实测明细（`auto/deepseek-v4.1-flash`）
 
 > 原始数据：[h1_h6_results.json](file:///Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_h6_results.json) · [REPORT.md](file:///Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/REPORT.md)  
-> 跑前红灯门禁 verified：`H1-A` 6/10 可见 + 1/3 隐藏失败；`H1-B` 2/4 `bun test` 失败 + `src/router.ts:24 TS2322`；黄金夹具 SHA-256 跑前跑后 100% 不变；单格硬超时 180s。
+> 跑前红灯门禁 verified：`H1-A` 4/10 可见失败（6 通过）+ 2/3 隐藏失败（1 通过）；`H1-B` 2/4 `bun test` 失败 + `src/router.ts:24 TS2322`；黄金夹具 SHA-256 跑前跑后 100% 不变；单格硬超时 180s。
 
 | Harness | H1-A (Python 10可见+3隐藏) | H1-A 耗时 | H1-B (TS 4测+`tsc`) | H1-B 耗时 | 峰值进程树 RSS (A / B) | 缓存读命中率 (A / B) | 工具调用 (A / B) | 备注与实证缺陷 |
 |---|---|---:|---|---:|---:|---:|---:|---|
 | **Codex 0.174.0** | **PASS (13/13)** | **61.00 s** | **PASS (4/4 + `tsc` 0)** | **169.63 s** | `633.41 / 619.50 MiB` | `92.7% / 98.9%` | `16 / 21` | 唯一双题 180s 内全过；`diff` 45/93 行 |
-| **Claude Code 2.1.336** | **PASS (13/13)** | `76.08 s` | **FAIL (超时 180.22 s)** | `180.22 s` | `708.98 / 693.58 MiB` | `90.8% / null` | `16 / 20` | 含宿主默认 MCP 内存；`H1-B` 致 `bun test` 卡死 >60s |
+| **Claude Code 2.1.337** | **PASS (13/13)** | `76.08 s` | **FAIL (超时 180.22 s)** | `180.22 s` | `708.98 / 693.58 MiB` | `90.8% / null` | `16 / 20` | 含宿主默认 MCP 内存；`H1-B` 致 `bun test` 卡死 >60s |
 | **OpenCode v2.4.1** | **PASS (13/13)** | `117.02 s` | **超时 183.48 s**（补丁 4/4+`tsc` 过） | `183.48 s` | `1,070.45 / 1,113.25 MiB` | `86.6% / 79.6%` | `17 / 16` | 含宿主 MCP 内存超 1.1 GB；超时残留 **6 子进程**（后退出） |
 | **Nexus V3** | **FAIL (`0` diff)** | `13.99 s` | **FAIL (`0` diff)** | `19.93 s` | **`23.33 / 23.73 MiB`** | `null`（CLI 侧） | `13 / 19` | **比竞品轻 27×–47×**；败于 `P0-1` CWD 逃逸 + 无头 `awaiting_approval` 静默 `exit 0` |
 
