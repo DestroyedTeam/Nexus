@@ -10,17 +10,16 @@ use nexus_types::{
     ConfigRiskLevel, ContextWindowBreakdown, DiffBatchId, ExternalMcpServerConfig, GoalSpec,
     GraphNodeStatus, HtmlCardSpec, MarketplaceSearchQuery, McpPromptDescriptor,
     McpResourceDescriptor, McpServerStatusSummary, ModelOptionSchema, ModelRole,
-    ModelRuntimeOptions, OutputDisclosureLevel, PROTOCOL_VERSION, PermissionMode, PermissionRuleId,
-    PlanDraftRecord, PlanId, PlanStatus, PluginStatusSummary, ProjectId, ProjectRecord,
-    PromptAttachment, PromptXRayReport, ProviderHealthEntry, QuestionId, QueuedPromptId,
-    QueuedPromptRecord, RagHitSummary, RagIndexStats, RewindScope, ScheduledTaskRecord,
-    SecretSidecarSummary, SectionId, SectionRecord, SessionAnnotation, SessionCostSummary,
-    SessionId, SessionOrganizationMeta, SessionSearchHit, SessionStatus, SessionSummary,
-    SkillSummary, StagedDiffBatchSummary, SubAgentRequest, SubAgentRunId, SubAgentRunSummary,
-    SupplyChainAuditReport,
-    ObserverInterventionEvent, SessionBudget,
-    TodoStepItem, ToolCallTrace, ToolIconSpec, ToolPermissionRule, TurnUsageSummary,
-    UserQuestionAnswer, UserQuestionRequest, WebSearchResultItem,
+    ModelRuntimeOptions, ObserverInterventionEvent, OutputDisclosureLevel, PROTOCOL_VERSION,
+    PermissionMode, PermissionRuleId, PlanDraftRecord, PlanId, PlanStatus, PluginStatusSummary,
+    ProjectId, ProjectRecord, PromptAttachment, PromptXRayReport, ProviderHealthEntry, QuestionId,
+    QueuedPromptId, QueuedPromptRecord, RagHitSummary, RagIndexStats, RewindScope,
+    ScheduledTaskRecord, SecretSidecarSummary, SectionId, SectionRecord, SessionAnnotation,
+    SessionBudget, SessionCostSummary, SessionId, SessionOrganizationMeta, SessionSearchHit,
+    SessionStatus, SessionSummary, SkillSummary, StagedDiffBatchSummary, SubAgentRequest,
+    SubAgentRunId, SubAgentRunSummary, SupplyChainAuditReport, TodoStepItem, ToolCallTrace,
+    ToolIconSpec, ToolPermissionRule, TurnUsageSummary, UserQuestionAnswer, UserQuestionRequest,
+    WebSearchResultItem,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -172,10 +171,19 @@ pub enum ClientRequest {
     SearchPublicMarketplace {
         query: MarketplaceSearchQuery,
     },
+    SearchMarketplaceDetailed {
+        query: MarketplaceSearchQuery,
+    },
     InstallMarketplacePackage {
         package_id: String,
         #[serde(default)]
         local_source_path: Option<std::path::PathBuf>,
+    },
+    InstallMarketplacePackageFromUrl {
+        package_id: String,
+        source_url: String,
+        #[serde(default)]
+        version: Option<String>,
     },
     UninstallMarketplacePackage {
         package_id: String,
@@ -195,8 +203,14 @@ pub enum ClientRequest {
         pty_id: u64,
         data: String,
     },
-    SetSessionBudget { session_id: SessionId, budget: SessionBudget },
-    SetSessionSsePolicy { session_id: SessionId, policy: nexus_types::SseStallPolicy },
+    SetSessionBudget {
+        session_id: SessionId,
+        budget: SessionBudget,
+    },
+    SetSessionSsePolicy {
+        session_id: SessionId,
+        policy: nexus_types::SseStallPolicy,
+    },
     Hello {
         protocol_version: u32,
         client_kind: ClientKind,
@@ -605,12 +619,24 @@ pub enum ServerResponse {
     ModelCapabilities {
         items: Vec<ModelOptionSchema>,
     },
-    SessionModelOptionsSet { session_id: SessionId },
-    SessionBudgetSet { session_id: SessionId },
-    SessionSsePolicySet { session_id: SessionId },
-    OutputDisclosureSet { level: OutputDisclosureLevel },
-    ToolIconUpserted { tool_name: String },
-    ToolIconList { items: Vec<(String, ToolIconSpec)> },
+    SessionModelOptionsSet {
+        session_id: SessionId,
+    },
+    SessionBudgetSet {
+        session_id: SessionId,
+    },
+    SessionSsePolicySet {
+        session_id: SessionId,
+    },
+    OutputDisclosureSet {
+        level: OutputDisclosureLevel,
+    },
+    ToolIconUpserted {
+        tool_name: String,
+    },
+    ToolIconList {
+        items: Vec<(String, ToolIconSpec)>,
+    },
     PromptXRay {
         report: PromptXRayReport,
     },
@@ -621,14 +647,46 @@ pub enum ServerResponse {
     ScheduledTasks {
         tasks: Vec<ScheduledTaskRecord>,
     },
-    ScheduledTaskRan { task_id: String, started: bool },
-    ScheduledTaskDeleted { task_id: String },
-    MarketplaceSearchResults { package_ids: Vec<String> },
-    MarketplacePackageInstalled { package_id: String, installed: bool, audit: SupplyChainAuditReport },
-    MarketplacePackageUninstalled { package_id: String },
-    DiffHunkDecisionApplied { persisted: bool },
-    SessionPtySpawned { session_id: SessionId, pty_id: u64 },
-    HtmlCardRendered { title: String },
+    ScheduledTaskRan {
+        task_id: String,
+        started: bool,
+    },
+    ScheduledTaskDeleted {
+        task_id: String,
+    },
+    MarketplaceSearchResults {
+        package_ids: Vec<String>,
+    },
+    MarketplaceSearchDetailedResults {
+        package_ids: Vec<String>,
+        source: String,
+        items: Vec<MarketplaceSearchItem>,
+    },
+    MarketplacePackageInstalled {
+        package_id: String,
+        installed: bool,
+        audit: SupplyChainAuditReport,
+    },
+    MarketplacePackageInstalledDetailed {
+        package_id: String,
+        installed: bool,
+        audit: SupplyChainAuditReport,
+        source_url: Option<String>,
+        version: Option<String>,
+    },
+    MarketplacePackageUninstalled {
+        package_id: String,
+    },
+    DiffHunkDecisionApplied {
+        persisted: bool,
+    },
+    SessionPtySpawned {
+        session_id: SessionId,
+        pty_id: u64,
+    },
+    HtmlCardRendered {
+        title: String,
+    },
     HelloAck {
         protocol_version: u32,
         daemon_boot_id: String,
@@ -866,6 +924,16 @@ pub enum ServerResponse {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MarketplaceSearchItem {
+    pub package_id: String,
+    pub name: String,
+    pub source: String,
+    pub source_url: Option<String>,
+    pub version: Option<String>,
+    pub description: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SemanticEvent {
     pub session_id: SessionId,
@@ -900,8 +968,12 @@ pub enum SemanticEventPayload {
         title: String,
         html: String,
     },
-    ObserverIntervention { intervention: ObserverInterventionEvent },
-    StreamStalled { idle_ms: u64 },
+    ObserverIntervention {
+        intervention: ObserverInterventionEvent,
+    },
+    StreamStalled {
+        idle_ms: u64,
+    },
     ToolCallObserved {
         trace: ToolCallTrace,
     },
@@ -1836,7 +1908,9 @@ impl LoopbackDaemon {
             | ClientRequest::DeleteScheduledTask { .. }
             | ClientRequest::RunScheduledTaskNow { .. }
             | ClientRequest::SearchPublicMarketplace { .. }
+            | ClientRequest::SearchMarketplaceDetailed { .. }
             | ClientRequest::InstallMarketplacePackage { .. }
+            | ClientRequest::InstallMarketplacePackageFromUrl { .. }
             | ClientRequest::UninstallMarketplacePackage { .. }
             | ClientRequest::ApplyDiffHunkDecision { .. }
             | ClientRequest::SpawnSessionPty { .. }
