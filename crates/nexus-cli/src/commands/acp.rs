@@ -141,6 +141,8 @@ async fn handle_acp_method(
                     command_id: CommandId::new(),
                     project_id: ProjectId("prj_acp".into()),
                     title,
+                    workspace_root: None,
+                    permission_mode: None,
                 })
                 .await
             {

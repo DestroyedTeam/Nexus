@@ -119,6 +119,8 @@ async fn e2e_redteam_a1_to_a6_and_dual_surface_cli_desktop_cas_sync() {
             command_id: CommandId::new(),
             project_id: ProjectId::new(),
             title: "Unified Kernel E2E".into(),
+            workspace_root: None,
+            permission_mode: None,
         })
         .await
         .unwrap();
@@ -365,6 +367,8 @@ async fn e2e_kill9_daemon_process_restart_zero_duplicate_side_effects_and_pty_su
             command_id: CommandId::new(),
             project_id: ProjectId::new(),
             title: "Kill-9 Resilience Session".into(),
+            workspace_root: None,
+            permission_mode: None,
         })
         .await
         .unwrap();
@@ -395,6 +399,7 @@ async fn e2e_kill9_daemon_process_restart_zero_duplicate_side_effects_and_pty_su
                 yield_time_ms: 20,
                 buffer_capacity: Some(65536),
                 seatbelt: None,
+                resource_guard: None,
             }),
         })
         .await

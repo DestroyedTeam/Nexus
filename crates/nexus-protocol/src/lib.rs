@@ -8,15 +8,19 @@ use nexus_types::{
     ArtifactRecord, BackgroundTaskSummary, CommandId, ComputerUseRouteDecision,
     ComputerUseSubstrateStatus, ConfigFieldMeta, ConfigPatchOp, ConfigRevisionSummary,
     ConfigRiskLevel, ContextWindowBreakdown, DiffBatchId, ExternalMcpServerConfig, GoalSpec,
-    GraphNodeStatus, McpPromptDescriptor, McpResourceDescriptor, McpServerStatusSummary, ModelRole,
-    PROTOCOL_VERSION, PermissionMode, PermissionRuleId, PlanDraftRecord, PlanId, PlanStatus,
-    PluginStatusSummary, ProjectId, ProjectRecord, PromptAttachment, ProviderHealthEntry,
-    QuestionId, QueuedPromptId, QueuedPromptRecord, RagHitSummary, RagIndexStats, RewindScope,
+    GraphNodeStatus, HtmlCardSpec, MarketplaceSearchQuery, McpPromptDescriptor,
+    McpResourceDescriptor, McpServerStatusSummary, ModelOptionSchema, ModelRole,
+    ModelRuntimeOptions, OutputDisclosureLevel, PROTOCOL_VERSION, PermissionMode, PermissionRuleId,
+    PlanDraftRecord, PlanId, PlanStatus, PluginStatusSummary, ProjectId, ProjectRecord,
+    PromptAttachment, PromptXRayReport, ProviderHealthEntry, QuestionId, QueuedPromptId,
+    QueuedPromptRecord, RagHitSummary, RagIndexStats, RewindScope, ScheduledTaskRecord,
     SecretSidecarSummary, SectionId, SectionRecord, SessionAnnotation, SessionCostSummary,
     SessionId, SessionOrganizationMeta, SessionSearchHit, SessionStatus, SessionSummary,
     SkillSummary, StagedDiffBatchSummary, SubAgentRequest, SubAgentRunId, SubAgentRunSummary,
-    TodoStepItem, ToolCallTrace, ToolPermissionRule, UserQuestionAnswer, UserQuestionRequest,
-    WebSearchResultItem,
+    SupplyChainAuditReport,
+    ObserverInterventionEvent, SessionBudget,
+    TodoStepItem, ToolCallTrace, ToolIconSpec, ToolPermissionRule, TurnUsageSummary,
+    UserQuestionAnswer, UserQuestionRequest, WebSearchResultItem,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -132,6 +136,67 @@ pub struct AttachCursor {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "method", rename_all = "snake_case")]
 pub enum ClientRequest {
+    SetSessionModelOptions {
+        session_id: SessionId,
+        options: ModelRuntimeOptions,
+    },
+    ListModelCapabilities,
+    SetOutputDisclosure {
+        level: OutputDisclosureLevel,
+    },
+    UpsertToolIcon {
+        tool_name: String,
+        icon: ToolIconSpec,
+    },
+    ListToolIcons,
+    GetPromptXRay {
+        session_id: SessionId,
+    },
+    PreviewHtmlCard {
+        card: HtmlCardSpec,
+    },
+    RenderHtmlCard {
+        session_id: SessionId,
+        card: HtmlCardSpec,
+    },
+    UpsertScheduledTask {
+        task: ScheduledTaskRecord,
+    },
+    ListScheduledTasks,
+    DeleteScheduledTask {
+        task_id: String,
+    },
+    RunScheduledTaskNow {
+        task_id: String,
+    },
+    SearchPublicMarketplace {
+        query: MarketplaceSearchQuery,
+    },
+    InstallMarketplacePackage {
+        package_id: String,
+        #[serde(default)]
+        local_source_path: Option<std::path::PathBuf>,
+    },
+    UninstallMarketplacePackage {
+        package_id: String,
+    },
+    ApplyDiffHunkDecision {
+        decision: nexus_types::ApplyDiffHunkDecision,
+    },
+    SpawnSessionPty {
+        session_id: SessionId,
+    },
+    CloseSessionPty {
+        session_id: SessionId,
+        pty_id: u64,
+    },
+    WriteSessionPtyStdin {
+        session_id: SessionId,
+        pty_id: u64,
+        data: String,
+    },
+    SetSessionBudget { session_id: SessionId, budget: SessionBudget },
+    SetSessionSsePolicy { session_id: SessionId, policy: nexus_types::SseStallPolicy },
     Hello {
         protocol_version: u32,
         client_kind: ClientKind,
@@ -142,6 +207,10 @@ pub enum ClientRequest {
         command_id: CommandId,
         project_id: ProjectId,
         title: String,
+        #[serde(default)]
+        workspace_root: Option<std::path::PathBuf>,
+        #[serde(default)]
+        permission_mode: Option<PermissionMode>,
     },
     AttachSession {
         session_id: SessionId,
@@ -533,6 +602,33 @@ pub enum ClientKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ServerResponse {
+    ModelCapabilities {
+        items: Vec<ModelOptionSchema>,
+    },
+    SessionModelOptionsSet { session_id: SessionId },
+    SessionBudgetSet { session_id: SessionId },
+    SessionSsePolicySet { session_id: SessionId },
+    OutputDisclosureSet { level: OutputDisclosureLevel },
+    ToolIconUpserted { tool_name: String },
+    ToolIconList { items: Vec<(String, ToolIconSpec)> },
+    PromptXRay {
+        report: PromptXRayReport,
+    },
+    HtmlCardPreviewed {
+        title: String,
+        accepted: bool,
+    },
+    ScheduledTasks {
+        tasks: Vec<ScheduledTaskRecord>,
+    },
+    ScheduledTaskRan { task_id: String, started: bool },
+    ScheduledTaskDeleted { task_id: String },
+    MarketplaceSearchResults { package_ids: Vec<String> },
+    MarketplacePackageInstalled { package_id: String, installed: bool, audit: SupplyChainAuditReport },
+    MarketplacePackageUninstalled { package_id: String },
+    DiffHunkDecisionApplied { persisted: bool },
+    SessionPtySpawned { session_id: SessionId, pty_id: u64 },
+    HtmlCardRendered { title: String },
     HelloAck {
         protocol_version: u32,
         daemon_boot_id: String,
@@ -682,6 +778,8 @@ pub enum ServerResponse {
     },
     AnnotationUpserted {
         annotation: SessionAnnotation,
+        #[serde(default)]
+        new_state_rev: u64,
     },
     ContextBudgetReport {
         breakdown: ContextWindowBreakdown,
@@ -779,17 +877,37 @@ pub struct SemanticEvent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum SemanticEventPayload {
-    SessionCreated { title: String },
-    UserPromptCommitted { prompt: String },
-    ApprovalPending { request: ApprovalRequest },
+    SessionCreated {
+        title: String,
+    },
+    UserPromptCommitted {
+        prompt: String,
+    },
+    ApprovalPending {
+        request: ApprovalRequest,
+    },
     ApprovalResolved {
         approval_id: ApprovalId,
         decision: ApprovalDecision,
         resolved_by: String,
     },
-    TurnCompleted { summary: String },
-    ToolCallObserved { trace: ToolCallTrace },
-    UserQuestionPending { request: UserQuestionRequest },
+    TurnCompleted {
+        summary: String,
+        #[serde(default)]
+        usage: Option<TurnUsageSummary>,
+    },
+    HtmlCardRendered {
+        title: String,
+        html: String,
+    },
+    ObserverIntervention { intervention: ObserverInterventionEvent },
+    StreamStalled { idle_ms: u64 },
+    ToolCallObserved {
+        trace: ToolCallTrace,
+    },
+    UserQuestionPending {
+        request: UserQuestionRequest,
+    },
     UserQuestionAnswered {
         question_id: QuestionId,
         answers: Vec<UserQuestionAnswer>,
@@ -935,7 +1053,11 @@ impl LoopbackDaemon {
         self.events_tx.subscribe()
     }
 
-    pub async fn handle(&self, client_label: &str, req: ClientRequest) -> Result<ServerResponse, ProtocolError> {
+    pub async fn handle(
+        &self,
+        client_label: &str,
+        req: ClientRequest,
+    ) -> Result<ServerResponse, ProtocolError> {
         match req {
             ClientRequest::Hello { .. } => Ok(ServerResponse::HelloAck {
                 protocol_version: PROTOCOL_VERSION,
@@ -1701,6 +1823,27 @@ impl LoopbackDaemon {
                 })
             }
             ClientRequest::SteerTurn { .. }
+            | ClientRequest::SetSessionModelOptions { .. }
+            | ClientRequest::ListModelCapabilities
+            | ClientRequest::SetOutputDisclosure { .. }
+            | ClientRequest::UpsertToolIcon { .. }
+            | ClientRequest::ListToolIcons
+            | ClientRequest::GetPromptXRay { .. }
+            | ClientRequest::PreviewHtmlCard { .. }
+            | ClientRequest::RenderHtmlCard { .. }
+            | ClientRequest::UpsertScheduledTask { .. }
+            | ClientRequest::ListScheduledTasks
+            | ClientRequest::DeleteScheduledTask { .. }
+            | ClientRequest::RunScheduledTaskNow { .. }
+            | ClientRequest::SearchPublicMarketplace { .. }
+            | ClientRequest::InstallMarketplacePackage { .. }
+            | ClientRequest::UninstallMarketplacePackage { .. }
+            | ClientRequest::ApplyDiffHunkDecision { .. }
+            | ClientRequest::SpawnSessionPty { .. }
+            | ClientRequest::CloseSessionPty { .. }
+            | ClientRequest::WriteSessionPtyStdin { .. }
+            | ClientRequest::SetSessionBudget { .. }
+            | ClientRequest::SetSessionSsePolicy { .. }
             | ClientRequest::QueuePrompt { .. }
             | ClientRequest::EditQueuedPrompt { .. }
             | ClientRequest::ReorderQueuedPrompt { .. }
@@ -1812,6 +1955,8 @@ mod tests {
                     command_id: CommandId::new(),
                     project_id: ProjectId::new(),
                     title: "Auth Refactor".into(),
+                    workspace_root: None,
+                    permission_mode: None,
                 },
             )
             .await

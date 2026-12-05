@@ -238,6 +238,8 @@ pub async fn execute_run_with_options(
                     command_id: CommandId::new(),
                     project_id: project_id.clone(),
                     title: clean_title,
+                    workspace_root: None,
+                    permission_mode: None,
                 })
                 .await?;
             let summary = match created {
@@ -385,7 +387,7 @@ pub async fn execute_run_with_options(
                                 }),
                             );
                         }
-                        SemanticEventPayload::TurnCompleted { summary } => {
+                        SemanticEventPayload::TurnCompleted { summary, .. } => {
                             emit_event(
                                 &mut out_seq,
                                 &session_id,

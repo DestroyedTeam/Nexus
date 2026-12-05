@@ -15,14 +15,14 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use crate::transport::{
-    ClientStreamItem, ConnectionStatus, PtyStreamEvent, TelemetrySnapshot, TokenDeltaEvent,
-    TokenLane,
-};
 use super::autocomplete::{AutocompletePopup, compute_autocomplete, scan_workspace_files};
 use super::i18n::TuiLocale;
 use super::text_width::{next_grapheme_boundary, prev_grapheme_boundary};
 use super::theme::{TuiPalette, TuiThemeMode};
+use crate::transport::{
+    ClientStreamItem, ConnectionStatus, PtyStreamEvent, TelemetrySnapshot, TokenDeltaEvent,
+    TokenLane,
+};
 
 pub const BRAILLE_SPINNER_FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
@@ -96,7 +96,7 @@ impl SemanticMilestone {
             Self::ApprovalPending { title, summary } => {
                 locale.milestone_approval_pending(title, summary)
             }
-            Self::TurnCompleted { summary } => locale.milestone_turn_completed(summary),
+            Self::TurnCompleted { summary, .. } => locale.milestone_turn_completed(summary),
         }
     }
 }
@@ -266,9 +266,12 @@ impl TranscriptEntry {
                 trace.status,
                 ToolCallStatus::Pending | ToolCallStatus::Running
             ),
-            Self::GraphProgress { steps, .. } => steps
-                .iter()
-                .all(|s| !matches!(s.status, GraphNodeStatus::Pending | GraphNodeStatus::Running)),
+            Self::GraphProgress { steps, .. } => steps.iter().all(|s| {
+                !matches!(
+                    s.status,
+                    GraphNodeStatus::Pending | GraphNodeStatus::Running
+                )
+            }),
             Self::SubAgentCard(sub) => sub.finished,
             Self::UserQuestionTrace {
                 answered_summary, ..
@@ -1119,7 +1122,8 @@ impl TuiState {
             ServerResponse::ContextBudgetReport { breakdown } => {
                 if let Some(v) = self.active_view_mut() {
                     v.context_breakdown = Some(breakdown.clone());
-                    v.messages.push(TranscriptEntry::ContextBudgetCard(breakdown));
+                    v.messages
+                        .push(TranscriptEntry::ContextBudgetCard(breakdown));
                 }
             }
             ServerResponse::SessionCostReport { cost } => {
@@ -1175,7 +1179,8 @@ impl TuiState {
             ServerResponse::QueuedPromptList { items } => {
                 if let Some(v) = self.active_view_mut() {
                     v.queued_prompts = items.clone();
-                    v.messages.push(TranscriptEntry::QueueSnapshotCard { items });
+                    v.messages
+                        .push(TranscriptEntry::QueueSnapshotCard { items });
                 }
             }
             ServerResponse::AnnotationList { annotations } => {
@@ -1185,7 +1190,7 @@ impl TuiState {
                         .push(TranscriptEntry::AnnotationsCard { annotations });
                 }
             }
-            ServerResponse::AnnotationUpserted { annotation } => {
+            ServerResponse::AnnotationUpserted { annotation, .. } => {
                 let toast = match self.locale {
                     TuiLocale::ZhCn => format!("📌 已保存权重约束 [w={:.1}]", annotation.weight),
                     TuiLocale::EnUs => format!("📌 Saved annotation [w={:.1}]", annotation.weight),
@@ -1261,7 +1266,8 @@ impl TuiState {
             }
             ServerResponse::SkillCatalog { skills } => {
                 if let Some(v) = self.active_view_mut() {
-                    v.messages.push(TranscriptEntry::SkillCatalogCard { skills });
+                    v.messages
+                        .push(TranscriptEntry::SkillCatalogCard { skills });
                 }
             }
             ServerResponse::SkillInvoked {
@@ -1289,10 +1295,8 @@ impl TuiState {
                 if let Some(v) = self.active_view_mut() {
                     v.background_tasks = tasks.clone();
                     let subagents = v.subagent_runs.clone();
-                    v.messages.push(TranscriptEntry::BackgroundTasksCard {
-                        tasks,
-                        subagents,
-                    });
+                    v.messages
+                        .push(TranscriptEntry::BackgroundTasksCard { tasks, subagents });
                 }
             }
             ServerResponse::BackgroundTaskOutput { task } => {
@@ -1431,11 +1435,18 @@ impl TuiState {
                     let parts: Vec<String> = entries
                         .iter()
                         .map(|e| {
-                            let st = if e.healthy && !e.in_cooldown { "✓" } else { "⚠" };
+                            let st = if e.healthy && !e.in_cooldown {
+                                "✓"
+                            } else {
+                                "⚠"
+                            };
                             format!("{st} {} ({} req)", e.model_id, e.total_requests)
                         })
                         .collect();
-                    format!("Provider Health (${total_cost_usd:.4}): {}", parts.join(" · "))
+                    format!(
+                        "Provider Health (${total_cost_usd:.4}): {}",
+                        parts.join(" · ")
+                    )
                 };
                 if let Some(v) = self.active_view_mut() {
                     v.messages.push(TranscriptEntry::Milestone(summary));
@@ -1515,7 +1526,9 @@ impl TuiState {
                         TuiLocale::ZhCn => {
                             "权限规则表：当前无自定义持久化规则（使用会话模式默认策略）".to_string()
                         }
-                        TuiLocale::EnUs => "Permission rules: 0 custom rules configured".to_string(),
+                        TuiLocale::EnUs => {
+                            "Permission rules: 0 custom rules configured".to_string()
+                        }
                     }
                 } else {
                     let items: Vec<String> = rules
@@ -1839,7 +1852,7 @@ impl TuiState {
                     });
                 }
             }
-            SemanticEventPayload::TurnCompleted { summary } => {
+            SemanticEventPayload::TurnCompleted { summary, .. } => {
                 self.ctrl_c_interrupt_pending = false;
                 view.had_active_turn = false;
                 if let Some(s) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
@@ -1857,6 +1870,8 @@ impl TuiState {
                     SemanticMilestone::TurnCompleted { summary },
                 ));
             }
+            SemanticEventPayload::HtmlCardRendered { .. } => {}
+            SemanticEventPayload::ObserverIntervention { .. } | SemanticEventPayload::StreamStalled { .. } => {}
             SemanticEventPayload::ToolCallObserved { trace } => {
                 let mut updated_in_place = false;
                 for (idx, entry) in view.messages.iter_mut().enumerate().rev() {
@@ -2046,10 +2061,8 @@ impl TuiState {
             }
             SemanticEventPayload::PermissionModeChanged { mode, changed_by } => {
                 view.permission_mode = mode;
-                view.messages.push(TranscriptEntry::PermissionModeNotice {
-                    mode,
-                    changed_by,
-                });
+                view.messages
+                    .push(TranscriptEntry::PermissionModeNotice { mode, changed_by });
                 if is_active_session {
                     self.permission_mode = mode;
                     if !is_replay {

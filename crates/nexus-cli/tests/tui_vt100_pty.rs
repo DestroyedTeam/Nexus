@@ -323,6 +323,8 @@ async fn real_portable_pty_and_vt100_virtual_screen_drives_compiled_nexus_tui_bi
                 command_id: CommandId::new(),
                 project_id: ProjectId("prj_pty".into()),
                 title: "真实伪终端E2E会话".into(),
+                workspace_root: None,
+                permission_mode: None,
             },
         )
         .await

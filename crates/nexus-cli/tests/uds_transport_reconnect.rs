@@ -188,6 +188,8 @@ async fn uds_disconnect_and_reconnect_catches_up_zero_loss_via_attach_cursor() {
             command_id: CommandId::new(),
             project_id: ProjectId("prj_rc".into()),
             title: "Reconnect Session".into(),
+            workspace_root: None,
+            permission_mode: None,
         })
         .await
         .unwrap();

@@ -1035,6 +1035,8 @@ mod tests {
                     command_id: CommandId::new(),
                     project_id: ProjectId(proj_id.0),
                     title: "Goal+Undo".into(),
+                    workspace_root: None,
+                    permission_mode: None,
                 },
             )
             .await

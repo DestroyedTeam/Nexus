@@ -659,6 +659,7 @@ async fn persistence_across_reopen_and_genesis_deletion_tamper_detection() {
                 state_rev: seq,
                 payload: SemanticEventPayload::TurnCompleted {
                     summary: format!("completed turn {seq}"),
+                    usage: None,
                 },
             };
             storage.append_semantic_event(&ev, None).await.unwrap();

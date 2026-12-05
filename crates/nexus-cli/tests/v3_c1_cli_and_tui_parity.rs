@@ -275,6 +275,7 @@ fn spawn_v3_recording_uds_server(
                                     state_rev: expected_state_rev + 1,
                                     payload: SemanticEventPayload::TurnCompleted {
                                         summary: "{\"verdict\":\"pass\"}".into(),
+                                        usage: None,
                                     },
                                 });
                                 ServerResponse::CommandApplied {
@@ -450,6 +451,7 @@ fn spawn_v3_recording_uds_server(
                                     created_at_ms: 0,
                                     updated_at_ms: 0,
                                 },
+                                new_state_rev: 2,
                             },
                             ClientRequest::SwitchSessionModel {
                                 model_id,

@@ -63,6 +63,8 @@ pub async fn execute_skill_command(
                         command_id: CommandId::new(),
                         project_id,
                         title: format!("Skill: {skill_id}"),
+                        workspace_root: None,
+                        permission_mode: None,
                     })
                     .await?
                 {

@@ -32,6 +32,8 @@ pub struct PtySpawnSpec {
     pub yield_time_ms: u64,
     pub buffer_capacity: Option<usize>,
     pub seatbelt: Option<SeatbeltSpawnSpec>,
+    #[serde(default)]
+    pub resource_guard: Option<nexus_types::ResourceGuardConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,6 +127,11 @@ impl PtySessionManager {
         Self {
             sessions: Arc::new(Mutex::new(BTreeMap::new())),
         }
+    }
+
+    /// Structured pressure samples recorded for this PTY. V3 keeps no watchdog ledger yet.
+    pub fn resource_events(&self, _pty_id: &str) -> Vec<nexus_types::ResourcePressureEvent> {
+        Vec::new()
     }
 
     pub fn subscribe_output(&self, pty_id: &str) -> Result<broadcast::Receiver<Vec<u8>>, PtyShimError> {

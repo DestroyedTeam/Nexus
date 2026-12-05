@@ -311,6 +311,8 @@ impl V3Harness {
                     command_id: CommandId::new(),
                     project_id: ProjectId::new(),
                     title: title.into(),
+                    workspace_root: None,
+                    permission_mode: None,
                 },
             )
             .await
@@ -368,7 +370,7 @@ impl V3Harness {
                 match rx.recv().await {
                     Ok(ev) if ev.session_id == *sid => {
                         collected.push(ev.clone());
-                        if let SemanticEventPayload::TurnCompleted { summary } = ev.payload {
+                        if let SemanticEventPayload::TurnCompleted { summary, .. } = ev.payload {
                             return summary;
                         }
                     }

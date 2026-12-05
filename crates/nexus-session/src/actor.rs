@@ -694,6 +694,7 @@ pub(crate) fn spawn_session_actor(
                         state_rev: summary.state_rev,
                         payload: SemanticEventPayload::TurnCompleted {
                             summary: summary_text,
+                            usage: None,
                         },
                     };
                     match persist_turn_transition(

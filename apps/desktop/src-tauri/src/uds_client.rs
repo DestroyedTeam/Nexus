@@ -756,6 +756,7 @@ fn spawn_simulated_turn_stream(
             state_rev: turn_state_rev,
             payload: SemanticEventPayload::TurnCompleted {
                 summary: format!("Turn #{turn_state_rev} verified"),
+                usage: None,
             },
         };
         if let Ok(bytes) = serde_json::to_vec(&completed_ev) {
@@ -856,6 +857,8 @@ async fn seed_loopback_sessions(daemon: &LoopbackDaemon) -> Result<(), String> {
                 command_id: CommandId::new(),
                 project_id: prj_nexus.clone(),
                 title: "macOS Desktop 9B UDS & AXUIElement Surface".to_string(),
+                workspace_root: None,
+                permission_mode: None,
             },
         )
         .await
@@ -868,6 +871,8 @@ async fn seed_loopback_sessions(daemon: &LoopbackDaemon) -> Result<(), String> {
                 command_id: CommandId::new(),
                 project_id: prj_nexus,
                 title: "Keychain XChaCha20 Vault & L1 Policy Gate".to_string(),
+                workspace_root: None,
+                permission_mode: None,
             },
         )
         .await
@@ -880,6 +885,8 @@ async fn seed_loopback_sessions(daemon: &LoopbackDaemon) -> Result<(), String> {
                 command_id: CommandId::new(),
                 project_id: prj_gateway,
                 title: "MCP Registry OAuth 2.1 PKCE & Singleflight".to_string(),
+                workspace_root: None,
+                permission_mode: None,
             },
         )
         .await
@@ -980,6 +987,8 @@ mod tests {
                 command_id: CommandId::new(),
                 project_id: ProjectId::new(),
                 title: "Live Wire Test".into(),
+                workspace_root: None,
+                permission_mode: None,
             })
             .await
             .unwrap();
@@ -1096,6 +1105,8 @@ mod tests {
                 command_id: CommandId::new(),
                 project_id: prj.project_id.clone(),
                 title: "V2 Workbench".into(),
+                workspace_root: None,
+                permission_mode: None,
             })
             .await
             .unwrap()

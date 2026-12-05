@@ -141,6 +141,7 @@ mod tests {
                     yield_time_ms: 40, // Returns while still running!
                     buffer_capacity: Some(65536),
                     seatbelt: None,
+                    resource_guard: None,
                 }),
             })
             .await

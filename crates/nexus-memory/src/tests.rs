@@ -244,6 +244,7 @@ async fn tier1_session_compaction_preserves_pinned_constraints_and_cas_externali
                 state_rev: 2,
                 payload: SemanticEventPayload::TurnCompleted {
                     summary: "Coalesced WAL batch writer reduced fsync amplification".to_string(),
+                    usage: None,
                 },
             },
             None,

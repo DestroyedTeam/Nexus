@@ -332,7 +332,7 @@ pub(crate) fn replay_history(
             {
                 out.push((ev.ledger_seq, CanonicalMessageIR::user_text(prompt.clone())));
             }
-            SemanticEventPayload::TurnCompleted { summary } => {
+            SemanticEventPayload::TurnCompleted { summary, .. } => {
                 out.push((ev.ledger_seq, CanonicalMessageIR::assistant_text(summary.clone())));
             }
             SemanticEventPayload::TurnCancelled {
@@ -1196,7 +1196,7 @@ impl NexusEcosystemHub {
                         None,
                     )
                     .await;
-                ServerResponse::AnnotationUpserted { annotation }
+                ServerResponse::AnnotationUpserted { annotation, new_state_rev: 0 }
             }
             ClientRequest::DeleteAnnotation {
                 command_id,
@@ -1412,9 +1412,9 @@ mod tests {
     fn replay_skips_last_prompt_and_honors_rewind() {
         let events = vec![
             ev(1, SemanticEventPayload::UserPromptCommitted { prompt: "p1".into() }),
-            ev(2, SemanticEventPayload::TurnCompleted { summary: "a1".into() }),
+            ev(2, SemanticEventPayload::TurnCompleted { summary: "a1".into(), usage: None }),
             ev(3, SemanticEventPayload::UserPromptCommitted { prompt: "p2".into() }),
-            ev(4, SemanticEventPayload::TurnCompleted { summary: "a2".into() }),
+            ev(4, SemanticEventPayload::TurnCompleted { summary: "a2".into(), usage: None }),
             ev(
                 5,
                 SemanticEventPayload::TurnRewound {
