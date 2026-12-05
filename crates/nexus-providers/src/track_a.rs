@@ -972,15 +972,22 @@ impl SseFrameMapper for OpenAiChatMapper {
         {
             let input_tokens = usage_obj
                 .get("prompt_tokens")
+                .or_else(|| usage_obj.get("input_tokens"))
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
             let output_tokens = usage_obj
                 .get("completion_tokens")
+                .or_else(|| usage_obj.get("output_tokens"))
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
             let cache_read_tokens = usage_obj
                 .get("prompt_tokens_details")
                 .and_then(|d| d.get("cached_tokens"))
+                .or_else(|| {
+                    usage_obj
+                        .get("input_tokens_details")
+                        .and_then(|d| d.get("cached_tokens"))
+                })
                 .or_else(|| usage_obj.get("prompt_cache_hit_tokens"))
                 .and_then(Value::as_u64)
                 .unwrap_or(0);

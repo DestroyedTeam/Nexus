@@ -403,7 +403,22 @@ impl PermissionMode {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct TurnUsageSummary { pub input_tokens: u64, pub output_tokens: u64, pub cache_read_tokens: u64, pub cache_creation_tokens: u64, pub estimated_cost_usd: f64 }
+#[serde(default)]
+pub struct TurnUsageSummary {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_creation_tokens: u64,
+    pub cached_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub estimated_cost_usd: f64,
+    pub model_id: String,
+    pub ttft_ms: u64,
+    pub llm_duration_ms: u64,
+    pub tool_duration_ms: u64,
+    pub tool_calls_count: u32,
+    pub supersteps: u32,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourcePressureLevel { Normal, Warning60, Paused80, Killed95 }

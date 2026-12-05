@@ -134,7 +134,7 @@ pub(crate) fn reserved_output_headroom(window: u64) -> u64 {
 }
 
 /// Rough USD price per 1M tokens: `(input, output, cache_read)`.
-fn model_price_per_mtok(model_id: &str) -> (f64, f64, f64) {
+pub(super) fn model_price_per_mtok(model_id: &str) -> (f64, f64, f64) {
     let lower = model_id.to_ascii_lowercase();
     if lower.starts_with("ollama/") || lower.starts_with("mlx/") {
         return (0.0, 0.0, 0.0);

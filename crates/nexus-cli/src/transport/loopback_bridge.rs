@@ -281,6 +281,13 @@ impl LoopbackUdsServer {
         }
     }
 
+    /// Injects a semantic event into connected CLI clients for headless event projection tests.
+    pub fn broadcast_semantic_event(&self, channel_id: u32, ev: &SemanticEvent) {
+        if let Ok(frame) = encode_semantic_event(channel_id, ev) {
+            let _ = self.extra_tx.send(frame);
+        }
+    }
+
     pub fn subscribe_pty_stdin(&self) -> broadcast::Receiver<(u32, Vec<u8>)> {
         self.pty_stdin_tx.subscribe()
     }
