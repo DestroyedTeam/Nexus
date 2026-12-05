@@ -13,7 +13,7 @@ use nexus_protocol::{
 use nexus_storage::SqliteStorage;
 use nexus_types::{
     ApprovalDecision, ApprovalId, ApprovalRequest, CallerOrigin, CommandId, ConfigRiskLevel,
-    SessionId, SessionStatus, SessionSummary,
+    SessionId, SessionStatus, SessionSummary, TurnUsageSummary,
 };
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -78,6 +78,7 @@ enum ActorMsg {
     },
     CompleteTurn {
         summary_text: String,
+        usage: Option<TurnUsageSummary>,
         reply: oneshot::Sender<Result<SemanticEvent, SessionError>>,
     },
     CommitEvent {
@@ -272,10 +273,19 @@ impl SessionActorHandle {
         &self,
         summary_text: impl Into<String>,
     ) -> Result<SemanticEvent, SessionError> {
+        self.complete_turn_with_usage(summary_text, None).await
+    }
+
+    pub async fn complete_turn_with_usage(
+        &self,
+        summary_text: impl Into<String>,
+        usage: Option<TurnUsageSummary>,
+    ) -> Result<SemanticEvent, SessionError> {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(ActorMsg::CompleteTurn {
                 summary_text: summary_text.into(),
+                usage,
                 reply: tx,
             })
             .await
@@ -681,6 +691,7 @@ pub(crate) fn spawn_session_actor(
                 }
                 ActorMsg::CompleteTurn {
                     summary_text,
+                    usage,
                     reply,
                 } => {
                     summary.state_rev += 1;
@@ -694,7 +705,7 @@ pub(crate) fn spawn_session_actor(
                         state_rev: summary.state_rev,
                         payload: SemanticEventPayload::TurnCompleted {
                             summary: summary_text,
-                            usage: None,
+                            usage,
                         },
                     };
                     match persist_turn_transition(

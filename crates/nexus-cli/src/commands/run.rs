@@ -327,6 +327,7 @@ pub async fn execute_run_with_options(
 
     let mut saw_prompt_commit = false;
     let mut awaiting_approval = false;
+    let mut final_usage = serde_json::Value::Null;
 
     loop {
         match tokio::time::timeout(idle_budget, rx.recv()).await {
@@ -398,7 +399,26 @@ pub async fn execute_run_with_options(
                                 }),
                             );
                         }
-                        SemanticEventPayload::TurnCompleted { summary, .. } => {
+                        SemanticEventPayload::TurnCompleted { summary, usage } => {
+                            final_usage = usage.as_ref().map(|u| serde_json::json!({
+                                "input_tokens": u.input_tokens,
+                                "output_tokens": u.output_tokens,
+                                "cached_tokens": if u.cached_tokens == 0 { u.cache_read_tokens } else { u.cached_tokens },
+                                "cache_write_tokens": if u.cache_write_tokens == 0 { u.cache_creation_tokens } else { u.cache_write_tokens },
+                                "estimated_cost_usd": u.estimated_cost_usd,
+                                "model_id": u.model_id,
+                                "ttft_ms": u.ttft_ms,
+                                "llm_duration_ms": u.llm_duration_ms,
+                                "tool_duration_ms": u.tool_duration_ms,
+                                "tool_calls_count": u.tool_calls_count,
+                                "supersteps": u.supersteps,
+                            })).unwrap_or(serde_json::Value::Null);
+                            let mut completed_data = serde_json::json!({ "summary": summary });
+                            if let (Some(source), Some(target)) =
+                                (final_usage.as_object(), completed_data.as_object_mut())
+                            {
+                                target.extend(source.clone());
+                            }
                             emit_event(
                                 &mut out_seq,
                                 &session_id,
@@ -407,7 +427,23 @@ pub async fn execute_run_with_options(
                                 Some(ev.state_rev),
                                 Some(ev.ledger_seq),
                                 None,
-                                serde_json::json!({ "summary": summary }),
+                                completed_data,
+                            );
+                            let mut settled_data = serde_json::json!({ "status": "ok" });
+                            if let (Some(source), Some(target)) =
+                                (final_usage.as_object(), settled_data.as_object_mut())
+                            {
+                                target.extend(source.clone());
+                            }
+                            emit_event(
+                                &mut out_seq,
+                                &session_id,
+                                opts.json_mode,
+                                "stream_settled",
+                                Some(ev.state_rev),
+                                None,
+                                None,
+                                settled_data,
                             );
                             return Ok(());
                         }
@@ -551,9 +587,15 @@ pub async fn execute_run_with_options(
         Some(state_rev),
         None,
         None,
-        serde_json::json!({
-            "status": if awaiting_approval { "awaiting_approval" } else { "ok" }
-        }),
+        {
+            let mut data = serde_json::json!({
+                "status": if awaiting_approval { "awaiting_approval" } else { "ok" },
+            });
+            if let (Some(source), Some(target)) = (final_usage.as_object(), data.as_object_mut()) {
+                target.extend(source.clone());
+            }
+            data
+        },
     );
 
     if !opts.json_mode {

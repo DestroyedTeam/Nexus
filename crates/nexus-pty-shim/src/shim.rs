@@ -45,6 +45,8 @@ pub struct SeatbeltSpawnSpec {
     pub agent_socket_path: Option<PathBuf>,
     pub vault_cfg_path: PathBuf,
     pub allow_outbound_network: bool,
+    #[serde(default)]
+    pub extra_writable_roots: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,7 +161,7 @@ impl PtySessionManager {
                 ui_socket_path: sb.ui_socket_path.clone(),
                 agent_socket_path: sb.agent_socket_path.clone(),
                 vault_cfg_path: sb.vault_cfg_path.clone(),
-                extra_writable_roots: vec![],
+                extra_writable_roots: sb.extra_writable_roots.clone(),
                 denied_read_paths: vec![],
                 allow_outbound_network: sb.allow_outbound_network,
             })?;

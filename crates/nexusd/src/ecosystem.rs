@@ -2688,6 +2688,10 @@ impl NexusEcosystemHub {
                         (program, rest)
                     }
                     Some(Value::String(prog)) => {
+                        let encoded_argv = serde_json::from_str::<Vec<String>>(prog).ok();
+                        if let Some(argv) = encoded_argv.filter(|v| !v.is_empty()) {
+                            (argv[0].clone(), argv[1..].to_vec())
+                        } else {
                         let args = args_val
                             .get("args")
                             .and_then(Value::as_array)
@@ -2698,7 +2702,15 @@ impl NexusEcosystemHub {
                                     .collect::<Vec<_>>()
                             })
                             .unwrap_or_default();
-                        (prog.clone(), args)
+                        if args.is_empty()
+                            && (prog.chars().any(char::is_whitespace)
+                                || prog.contains(['|', '>', '<', ';', '&']))
+                        {
+                            ("/bin/sh".to_string(), vec!["-lc".into(), prog.clone()])
+                        } else {
+                            (prog.clone(), args)
+                        }
+                        }
                     }
                     _ => (String::new(), Vec::new()),
                 };
@@ -2741,6 +2753,23 @@ impl NexusEcosystemHub {
                     .pointer("/security/offline_local_only")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let safe_session = summary.session_id.to_string().chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+                    .collect::<String>();
+                let session_tmp = std::env::temp_dir().join(format!("nexus-sb-{safe_session}"));
+                if let Err(err) = std::fs::create_dir_all(&session_tmp) {
+                    return (json!({"ok": false, "error": format!("cannot create session temp directory: {err}")}).to_string(), true);
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&session_tmp, std::fs::Permissions::from_mode(0o700));
+                }
+                let mut child_env = BTreeMap::new();
+                let tmp = session_tmp.to_string_lossy().into_owned();
+                for key in ["TMPDIR", "TEMP", "TMP", "BUN_TMPDIR"] {
+                    child_env.insert(key.to_string(), tmp.clone());
+                }
                 let seatbelt = if sandbox_enabled && host_seatbelt_available() {
                     let data_dir = self
                         .vault
@@ -2756,6 +2785,7 @@ impl NexusEcosystemHub {
                         agent_socket_path: Some(sock_dir.join("nexusd-agent.sock")),
                         vault_cfg_path: self.vault.vault_path().to_path_buf(),
                         allow_outbound_network: !offline_lock,
+                        extra_writable_roots: vec![session_tmp],
                     })
                 } else {
                     None
@@ -2769,7 +2799,7 @@ impl NexusEcosystemHub {
                             program: program.clone(),
                             args: args_vec.clone(),
                             cwd: Some(resolved_cwd),
-                            env: BTreeMap::new(),
+                            env: child_env,
                             rows: 24,
                             cols: 100,
                             yield_time_ms,

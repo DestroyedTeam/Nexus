@@ -53,6 +53,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::sync::Mutex as AsyncMutex;
 
 /// Maximum structured-output repair turns after an invalid `output_schema` reply.
@@ -109,6 +110,7 @@ struct TurnCtx {
     repeated_calls: HashMap<String, u32>,
     observer_notified: bool,
     shadow_manifest_captured: bool,
+    usage: nexus_types::TurnUsageSummary,
 }
 
 impl TurnCtx {
@@ -127,6 +129,7 @@ impl TurnCtx {
             repeated_calls: HashMap::new(),
             observer_notified: false,
             shadow_manifest_captured: false,
+            usage: nexus_types::TurnUsageSummary::default(),
         }
     }
 }
@@ -286,7 +289,8 @@ impl NexusEcosystemHub {
         self.finish_turn_slot(&session_id, active.turn_seq);
         match outcome {
             Some(final_text) => {
-                let _ = actor.complete_turn(final_text).await;
+                let usage = ctx.lock().await.usage.clone();
+                let _ = actor.complete_turn_with_usage(final_text, Some(usage)).await;
             }
             None => {
                 let reason = active
@@ -746,6 +750,13 @@ impl NexusEcosystemHub {
         offline_local_only: bool,
         is_en: bool,
     ) -> Result<ReasonStepDecision, GraphError> {
+        {
+            let mut g = ctx.lock().await;
+            g.usage.supersteps = g
+                .usage
+                .supersteps
+                .max(superstep.saturating_add(1).min(u64::from(u32::MAX)) as u32);
+        }
         // --- live mid-turn steering: injected before this superstep's LLM call ---
         let steers = self.drain_steers(session_id);
         if !steers.is_empty() {
@@ -886,6 +897,8 @@ impl NexusEcosystemHub {
         let stall_policy = self.kernel.v3.sse_policies.lock().get(session_id).cloned();
         let mut retry_count = 0u32;
         let assistant_msg = loop {
+            let model_started = Instant::now();
+            let mut first_chunk_ms = None;
             let mut routed = match router.route_stream(req.clone()).await {
                 Ok(r) => r,
                 Err(err) => {
@@ -933,6 +946,16 @@ impl NexusEcosystemHub {
                 };
                 match chunk_res {
                     Ok(chunk) => {
+                        let carries_output = match &chunk {
+                            CanonicalStreamChunk::TextDelta { text, .. }
+                            | CanonicalStreamChunk::ReasoningDelta { text, .. } => !text.is_empty(),
+                            CanonicalStreamChunk::ToolCallStart { .. } => true,
+                            CanonicalStreamChunk::ToolCallArgumentsDelta { arguments_delta, .. } => !arguments_delta.is_empty(),
+                            _ => false,
+                        };
+                        if first_chunk_ms.is_none() && carries_output {
+                            first_chunk_ms = Some((model_started.elapsed().as_millis() as u64).max(1));
+                        }
                         match &chunk {
                             CanonicalStreamChunk::ReasoningDelta { text, .. }
                                 if !text.is_empty() =>
@@ -951,6 +974,14 @@ impl NexusEcosystemHub {
                         stream_err = Some(err.to_string());
                         break;
                     }
+                }
+            }
+            {
+                let mut g = ctx.lock().await;
+                g.usage.llm_duration_ms = g.usage.llm_duration_ms
+                    .saturating_add((model_started.elapsed().as_millis() as u64).max(1));
+                if g.usage.ttft_ms == 0 {
+                    g.usage.ttft_ms = first_chunk_ms.unwrap_or_default();
                 }
             }
             if stalled
@@ -984,6 +1015,20 @@ impl NexusEcosystemHub {
             let (assistant_msg, usage, _) = acc.finish();
             self.record_provider_usage(session_id, &routed.model_id, &routed.model_family, &usage)
                 .await;
+            let (pi, po, pc) = super::v3_context::model_price_per_mtok(&routed.model_id);
+            let mut g = ctx.lock().await;
+            g.usage.input_tokens = g.usage.input_tokens.saturating_add(usage.input_tokens);
+            g.usage.output_tokens = g.usage.output_tokens.saturating_add(usage.output_tokens);
+            g.usage.cache_read_tokens = g.usage.cache_read_tokens.saturating_add(usage.cache_read_tokens);
+            g.usage.cached_tokens = g.usage.cached_tokens.saturating_add(usage.cache_read_tokens);
+            g.usage.cache_creation_tokens = g.usage.cache_creation_tokens.saturating_add(usage.cache_write_tokens);
+            g.usage.cache_write_tokens = g.usage.cache_write_tokens.saturating_add(usage.cache_write_tokens);
+            g.usage.estimated_cost_usd += (usage.input_tokens as f64 * pi
+                + usage.output_tokens as f64 * po
+                + usage.cache_read_tokens as f64 * pc
+                + usage.cache_write_tokens as f64 * pi * 1.25) / 1_000_000.0;
+            g.usage.model_id = routed.model_id.clone();
+            drop(g);
             break assistant_msg;
         };
         let reasoning = assistant_msg.display_reasoning_blocks().join("\n");
@@ -1030,6 +1075,7 @@ impl NexusEcosystemHub {
         sink: &LedgerTransitionSink,
         superstep: u64,
     ) -> Result<ActStepOutput, GraphError> {
+        let tool_started = Instant::now();
         let attempt = superstep as u32;
         let calls: Vec<PendingCall> = std::mem::take(&mut ctx.lock().await.pending_calls);
         let total = calls.len();
@@ -1040,6 +1086,10 @@ impl NexusEcosystemHub {
             .collect();
         for c in &calls {
             self.note_tool_used(&exec.summary.session_id, &c.name);
+        }
+        {
+            let mut g = ctx.lock().await;
+            g.usage.tool_calls_count = g.usage.tool_calls_count.saturating_add(total as u32);
         }
         let repeated = {
             let mut g = ctx.lock().await;
@@ -1380,6 +1430,10 @@ impl NexusEcosystemHub {
             Some(format!("{}/{} succeeded", total - failures, total)),
         ))
         .await;
+
+        let mut g = ctx.lock().await;
+        g.usage.tool_duration_ms = g.usage.tool_duration_ms
+            .saturating_add((tool_started.elapsed().as_millis() as u64).max(1));
 
         Ok(ActStepOutput {
             summary: format!("{total} tool call(s), {failures} failed"),
