@@ -23,6 +23,7 @@ pub(crate) mod v3_control;
 pub(crate) mod v3_plan;
 pub(crate) mod v3_session;
 pub(crate) mod v4_control_plane;
+pub(crate) mod v4_lsp;
 pub(crate) mod v4_marketplace;
 pub(crate) mod v4_scheduler;
 
@@ -58,6 +59,8 @@ pub(crate) struct KernelRuntime {
     pub active_subagents: Mutex<HashMap<SessionId, Vec<SubAgentRunId>>>,
     /// V3 mid-turn control, prompt queue, context accounting and tracked SubAgent state.
     pub v3: v3_control::V3Runtime,
+    /// Resident real external LSP subprocess pool keyed by `(workspace_root, language)`.
+    pub lsp: v4_lsp::LspPool,
 }
 
 impl KernelRuntime {
@@ -74,6 +77,7 @@ impl KernelRuntime {
             approval_grants: Mutex::new(HashMap::new()),
             active_subagents: Mutex::new(HashMap::new()),
             v3: v3_control::V3Runtime::default(),
+            lsp: v4_lsp::LspPool::default(),
         }
     }
 }

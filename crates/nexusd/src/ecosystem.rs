@@ -1889,6 +1889,21 @@ impl NexusEcosystemHub {
         });
     }
 
+    /// Spawns the resident background unattended scheduler ticker (cron/interval/once). Returns a
+    /// [`crate::kernel::v4_scheduler::SchedulerLoopGuard`] that aborts the ticker on drop. The
+    /// daemon calls this in `NexusDaemon::run`; tests call it directly to drive real auto-fires.
+    pub fn spawn_scheduler_loop(
+        &self,
+        sessions: SessionManager,
+        memory: MemoryEngine,
+    ) -> crate::kernel::v4_scheduler::SchedulerLoopGuard {
+        let hub = self.clone();
+        let handle = tokio::spawn(async move {
+            crate::kernel::v4_scheduler::scheduler_loop(hub, sessions, memory).await;
+        });
+        crate::kernel::v4_scheduler::SchedulerLoopGuard::new(handle)
+    }
+
     async fn execute_turn(
         &self,
         sessions: SessionManager,
@@ -2662,6 +2677,31 @@ impl NexusEcosystemHub {
                             true,
                         ),
                     },
+                    "diagnostics" => match resolve_confined_path(workspace_root, rel_path)
+                        .and_then(|p| std::fs::read_to_string(p).map_err(ToolError::from))
+                    {
+                        Ok(src) => {
+                            let (diags, lsp_source) = self
+                                .collect_post_write_lsp(
+                                    workspace_root,
+                                    &[(rel_path.to_string(), src)],
+                                )
+                                .await;
+                            (
+                                json!({
+                                    "ok": true,
+                                    "lsp_source": lsp_source,
+                                    "diagnostics": diags,
+                                })
+                                .to_string(),
+                                false,
+                            )
+                        }
+                        Err(err) => (
+                            json!({ "ok": false, "error": err.to_string() }).to_string(),
+                            true,
+                        ),
+                    },
                     other => (
                         json!({ "ok": false, "error": format!("unsupported code_intel action '{other}'") })
                             .to_string(),
@@ -2942,7 +2982,24 @@ impl NexusEcosystemHub {
                         // Stage a rollback snapshot so `UndoLastTurn` can restore this file.
                         self.stage_fs_write_snapshot(actor, summary, requested_path, before, after)
                             .await;
-                        (json!({ "ok": true, "path": requested_path }).to_string(), false)
+                        // Attach real external-LSP diagnostics with explicit real_process vs
+                        // syntax_fallback labelling.
+                        let (diags, lsp_source) = self
+                            .collect_post_write_lsp(
+                                workspace_root,
+                                &[(requested_path.to_string(), content.to_string())],
+                            )
+                            .await;
+                        (
+                            json!({
+                                "ok": true,
+                                "path": requested_path,
+                                "lsp_source": lsp_source,
+                                "lsp_diagnostics": diags,
+                            })
+                            .to_string(),
+                            false,
+                        )
                     }
                     Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
                 }

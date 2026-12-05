@@ -6,6 +6,7 @@ pub mod fs_edit_cas;
 pub mod fs_read;
 pub mod git_pr;
 pub mod hashline;
+pub mod lsp_process;
 pub mod primitives;
 pub mod seek_sequence;
 
@@ -33,6 +34,10 @@ pub use git_pr::{
 pub use hashline::{
     DEFAULT_RELOCATION_WINDOW, HashlineApplyReport, HashlineEditOp, apply_hashline_ops,
     format_with_hashlines, hashline_tag,
+};
+pub use lsp_process::{
+    DetectedLanguageServer, LSP_DIAGNOSTIC_TIMEOUT, LSP_INIT_TIMEOUT, LSP_REQUEST_TIMEOUT,
+    RealStdioLspClient, detect_language_server,
 };
 pub use primitives::{
     NativeToolSpec, PtyExecRequest, PtyExecResponse, PtyShimExecutor, ToolSearchBridge,
