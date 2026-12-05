@@ -7,14 +7,17 @@ use crate::ecosystem::{NexusEcosystemHub, now_epoch_ms};
 use crate::kernel::bounded_preview;
 use crate::kernel::v3_control::SubAgentRunEntry;
 use nexus_graph::CancellationToken;
-use nexus_protocol::{ClientRequest, SemanticEvent, SemanticEventPayload, ServerResponse};
+use nexus_protocol::{
+    ClientRequest, SemanticEvent, SemanticEventPayload, ServerResponse, infer_preview_language,
+    is_l2_sensitive_preview_path,
+};
 use nexus_pty_shim::{PtySpawnOutcome, PtySpawnSpec, ShimRpcRequest, ShimRpcResponse, PtyShimClient};
 use nexus_session::SessionManager;
-use nexus_tools::GitWorktreePrEngine;
+use nexus_tools::{GitWorktreePrEngine, resolve_confined_path};
 use nexus_types::{
-    CallerOrigin, CommandId, GitBranchInfo, GitChangedFile, GitWorkspaceStatus, GitWorktreeEntry,
-    SessionId, SessionSearchHit, SessionSummary, SubAgentRequest, SubAgentRunId,
-    SubAgentRunSummary,
+    CallerOrigin, CommandId, ExternalMcpTransport, GitBranchInfo, GitChangedFile,
+    GitWorkspaceStatus, GitWorktreeEntry, SessionId, SessionSearchHit, SessionSummary,
+    SubAgentRequest, SubAgentRunId, SubAgentRunSummary, ToolIconRuntimeMeta, ToolIconSource,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
@@ -836,8 +839,747 @@ impl NexusEcosystemHub {
                     Err(e) => err("ERR_GIT_COMMIT", format!("git commit join error: {e}")),
                 }
             }
+            ClientRequest::ReadWorkspaceFilePreview {
+                workspace_root,
+                rel_path,
+                max_bytes,
+            } => {
+                let root = workspace_root.clone();
+                let rel = rel_path.clone();
+                let max_bytes = *max_bytes;
+                match tokio::task::spawn_blocking(move || {
+                    read_workspace_file_preview_safe(&root, &rel, max_bytes)
+                })
+                .await
+                {
+                    Ok(resp) => resp,
+                    Err(e) => err(
+                        "ERR_PREVIEW_READ",
+                        format!("workspace file preview join error: {e}"),
+                    ),
+                }
+            }
+            ClientRequest::ResolveToolIcon {
+                tool_name,
+                arguments_preview,
+                output_preview,
+                workspace_root,
+            } => {
+                let meta = self.resolve_tool_icon_auto(
+                    tool_name,
+                    arguments_preview.as_deref(),
+                    output_preview.as_deref(),
+                    workspace_root.as_deref(),
+                );
+                ServerResponse::ResolvedToolIcon { meta }
+            }
             _ => return None,
         };
         Some(resp)
+    }
+
+    /// Automatically resolves runtime tool icon metadata from RWI target app, Skill metadata,
+    /// MCP service manifest/origin, or built-in Nexus kernel semantics (zero manual config).
+    pub(crate) fn resolve_tool_icon_auto(
+        &self,
+        tool_name: &str,
+        arguments_preview: Option<&str>,
+        output_preview: Option<&str>,
+        workspace_root: Option<&Path>,
+    ) -> ToolIconRuntimeMeta {
+        let trimmed = tool_name.trim();
+        let lower = trimmed.to_ascii_lowercase();
+
+        // 1. RWI Computer Use -> dynamic target macOS App / browser icon
+        if is_rwi_tool_name(&lower) {
+            let target_app = extract_rwi_target_app(arguments_preview, output_preview);
+            let target_domain = extract_url_host(arguments_preview)
+                .or_else(|| extract_url_host(output_preview));
+            let display_label = target_app
+                .clone()
+                .or_else(|| target_domain.clone())
+                .unwrap_or_else(|| "macOS Desktop".into());
+            let (icon_url, semantic_icon, accent) =
+                resolve_rwi_app_visual(target_app.as_deref(), target_domain.as_deref());
+            return ToolIconRuntimeMeta {
+                tool_name: trimmed.to_string(),
+                source: ToolIconSource::RwiDynamicApp,
+                icon_url,
+                semantic_icon,
+                target_label: Some(display_label),
+                accent_color: Some(accent),
+            };
+        }
+
+        // 2. Skill metadata -> `icon.svg` / `icon.png` or `SKILL.md` frontmatter `icon:`
+        if let Some(skill_id) = extract_skill_id(trimmed, arguments_preview) {
+            let (icon_url, semantic_icon) =
+                resolve_skill_dir_icon(&skill_id, workspace_root);
+            return ToolIconRuntimeMeta {
+                tool_name: trimmed.to_string(),
+                source: ToolIconSource::SkillMetadata,
+                icon_url,
+                semantic_icon,
+                target_label: Some(skill_id),
+                accent_color: Some("#a78bfa".into()),
+            };
+        }
+
+        // 3. MCP server tools (`mcp__<server>__<tool>` or `<server>__<tool>`)
+        if let Some(server_id) = extract_mcp_server_id(trimmed) {
+            let mut icon_url: Option<String> = None;
+            if let Some(cfg) = self.external_mcp.config(&server_id)
+                && let ExternalMcpTransport::StreamableHttp { ref url, .. } = cfg.transport
+            {
+                icon_url = derive_http_origin_favicon(url);
+            }
+            if icon_url.is_none() {
+                icon_url = resolve_mcp_local_icon(&server_id, workspace_root);
+            }
+            let (semantic_icon, accent) = builtin_mcp_visual(&server_id);
+            return ToolIconRuntimeMeta {
+                tool_name: trimmed.to_string(),
+                source: ToolIconSource::McpService,
+                icon_url,
+                semantic_icon: semantic_icon.into(),
+                target_label: Some(server_id),
+                accent_color: Some(accent.into()),
+            };
+        }
+
+        // 4. Built-in Nexus kernel tool semantics
+        let bare = lower.rsplit("__").next().unwrap_or(&lower);
+        let (semantic_icon, accent) = match bare {
+            "fs_read" | "fs_write" | "fs_edit_cas" => ("file-code", "#60a5fa"),
+            "grep" | "glob" => ("search", "#34d399"),
+            "pty_exec" | "pty_poll" | "pty_write" | "pty_kill" | "pty_list" => ("terminal", "#f59e0b"),
+            "web_search" | "web_fetch" => ("globe", "#38bdf8"),
+            "rag_query" | "rag_index" => ("database", "#c084fc"),
+            "code_intel" => ("braces", "#2dd4bf"),
+            "dispatch_subagent" => ("git-branch", "#f472b6"),
+            "ask_user_question" => ("help-circle", "#fbbf24"),
+            _ => ("wrench", "#94a3b8"),
+        };
+        ToolIconRuntimeMeta {
+            tool_name: trimmed.to_string(),
+            source: ToolIconSource::BuiltinSemantic,
+            icon_url: None,
+            semantic_icon: semantic_icon.into(),
+            target_label: None,
+            accent_color: Some(accent.into()),
+        }
+    }
+}
+
+const DEFAULT_WORKSPACE_PREVIEW_MAX_BYTES: usize = 256 * 1024;
+const HARD_WORKSPACE_PREVIEW_MAX_BYTES: usize = 512 * 1024;
+const MAX_ICON_ASSET_BYTES: usize = 64 * 1024;
+
+/// Strictly confined read-only workspace file preview:
+/// blocks `..` traversal, external symlinks, L2 sensitive credential files (`.env`, private keys),
+/// binary files, and caps payload size cleanly (default 256 KiB).
+pub(crate) fn read_workspace_file_preview_safe(
+    workspace_root: &Path,
+    rel_path: &str,
+    max_bytes: Option<usize>,
+) -> ServerResponse {
+    use std::path::Component;
+
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return err(
+            "ERR_INVALID_PREVIEW_PATH",
+            "rel_path must be a non-empty workspace-relative path",
+        );
+    }
+    let rel = Path::new(trimmed);
+    if rel.is_absolute()
+        || rel
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+    {
+        return err(
+            "ERR_WORKSPACE_ESCAPE",
+            format!("relative path escapes workspace boundary: {trimmed}"),
+        );
+    }
+    if is_l2_sensitive_preview_path(trimmed) {
+        return err(
+            "ERR_L2_SENSITIVE_FILE_BLOCKED",
+            format!("read-only preview blocked for L2 sensitive file: {trimmed}"),
+        );
+    }
+    let confined = match resolve_confined_path(workspace_root, trimmed) {
+        Ok(p) => p,
+        Err(e) => return err("ERR_WORKSPACE_ESCAPE", e.to_string()),
+    };
+    let canon_root = std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    if let Ok(stripped) = confined.strip_prefix(&canon_root) {
+        let stripped_str = stripped.to_string_lossy().replace('\\', "/");
+        if is_l2_sensitive_preview_path(&stripped_str) {
+            return err(
+                "ERR_L2_SENSITIVE_FILE_BLOCKED",
+                format!("resolved target blocked as L2 sensitive file: {stripped_str}"),
+            );
+        }
+    }
+    if !confined.exists() {
+        return err("ERR_FILE_NOT_FOUND", format!("file not found: {trimmed}"));
+    }
+    if !confined.is_file() {
+        return err(
+            "ERR_NOT_A_FILE",
+            format!("preview target is not a regular file: {trimmed}"),
+        );
+    }
+    let cap = max_bytes
+        .unwrap_or(DEFAULT_WORKSPACE_PREVIEW_MAX_BYTES)
+        .clamp(1024, HARD_WORKSPACE_PREVIEW_MAX_BYTES);
+    let raw = match std::fs::read(&confined) {
+        Ok(b) => b,
+        Err(e) => return err("ERR_FILE_READ", format!("failed to read `{trimmed}`: {e}")),
+    };
+    let probe = raw.len().min(8192);
+    if raw[..probe].contains(&0) {
+        return err(
+            "ERR_BINARY_FILE_PREVIEW",
+            format!("binary file preview is not supported: {trimmed}"),
+        );
+    }
+    let full_text = String::from_utf8_lossy(&raw);
+    let total_lines = if full_text.is_empty() {
+        0
+    } else {
+        full_text.lines().count()
+    };
+    let truncated = raw.len() > cap;
+    let content = if truncated {
+        let mut end = cap.min(full_text.len());
+        while end > 0 && !full_text.is_char_boundary(end) {
+            end -= 1;
+        }
+        full_text[..end].to_string()
+    } else {
+        full_text.into_owned()
+    };
+    let normalized = confined
+        .strip_prefix(&canon_root)
+        .unwrap_or(rel)
+        .to_string_lossy()
+        .replace('\\', "/");
+    ServerResponse::WorkspaceFilePreview {
+        language: infer_preview_language(&normalized),
+        path: normalized,
+        content,
+        total_lines,
+        truncated,
+    }
+}
+
+fn is_rwi_tool_name(lower: &str) -> bool {
+    lower.starts_with("computer.")
+        || lower.starts_with("computer_")
+        || lower.starts_with("browser.")
+        || lower.starts_with("browser_")
+        || lower.starts_with("rwi_")
+        || lower.contains("nexus-computer-use")
+        || lower.contains("real_world_interaction")
+}
+
+pub(crate) fn extract_rwi_target_app(
+    arguments_preview: Option<&str>,
+    output_preview: Option<&str>,
+) -> Option<String> {
+    for raw in [arguments_preview, output_preview].into_iter().flatten() {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) {
+            for key in [
+                "app_name",
+                "app",
+                "application",
+                "target_app",
+                "bundle_name",
+                "process_name",
+            ] {
+                if let Some(s) = val.get(key).and_then(|v| v.as_str()).map(str::trim)
+                    && !s.is_empty()
+                {
+                    return Some(normalize_macos_app_name(s));
+                }
+            }
+            if let Some(bundle) = val.get("bundle_id").and_then(|v| v.as_str()).map(str::trim)
+                && !bundle.is_empty()
+            {
+                return Some(bundle_id_to_app_name(bundle));
+            }
+        }
+    }
+    let combined = format!(
+        "{} {}",
+        arguments_preview.unwrap_or(""),
+        output_preview.unwrap_or("")
+    );
+    let combined_low = combined.to_ascii_lowercase();
+    for (needle, canonical) in [
+        ("safari", "Safari"),
+        ("google chrome", "Google Chrome"),
+        ("chrome", "Google Chrome"),
+        ("arc", "Arc"),
+        ("finder", "Finder"),
+        ("xcode", "Xcode"),
+        ("iterm", "iTerm2"),
+        ("terminal", "Terminal"),
+        ("slack", "Slack"),
+        ("wechat", "WeChat"),
+        ("微信", "WeChat"),
+        ("visual studio code", "Visual Studio Code"),
+        ("vscode", "Visual Studio Code"),
+        ("cursor", "Cursor"),
+        ("figma", "Figma"),
+        ("linear", "Linear"),
+        ("notion", "Notion"),
+        ("notes", "Notes"),
+        ("mail", "Mail"),
+        ("calendar", "Calendar"),
+        ("system settings", "System Settings"),
+    ] {
+        if combined_low.contains(needle) {
+            return Some(canonical.to_string());
+        }
+    }
+    None
+}
+
+fn normalize_macos_app_name(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches(".app");
+    if trimmed.contains('.') && trimmed.starts_with("com.") {
+        return bundle_id_to_app_name(trimmed);
+    }
+    trimmed.to_string()
+}
+
+fn bundle_id_to_app_name(bundle_id: &str) -> String {
+    match bundle_id.to_ascii_lowercase().as_str() {
+        "com.apple.safari" => "Safari".into(),
+        "com.google.chrome" => "Google Chrome".into(),
+        "company.thebrowser.browser" => "Arc".into(),
+        "com.apple.finder" => "Finder".into(),
+        "com.apple.dt.xcode" => "Xcode".into(),
+        "com.apple.terminal" => "Terminal".into(),
+        "com.googlecode.iterm2" => "iTerm2".into(),
+        "com.tinyspeck.slackmacgap" => "Slack".into(),
+        "com.tencent.xinwechat" => "WeChat".into(),
+        "com.microsoft.vscode" => "Visual Studio Code".into(),
+        "com.figma.desktop" => "Figma".into(),
+        "com.linear" => "Linear".into(),
+        "notion.id" => "Notion".into(),
+        _ => bundle_id
+            .rsplit('.')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(bundle_id)
+            .to_string(),
+    }
+}
+
+fn extract_url_host(raw: Option<&str>) -> Option<String> {
+    let text = raw?;
+    let idx = text.find("https://").or_else(|| text.find("http://"))?;
+    let after = &text[idx..];
+    let scheme_end = after.find("://")? + 3;
+    let rest = &after[scheme_end..];
+    let host_end = rest
+        .find(['/', '?', '#', '"', '\'', ' ', ')', '}'])
+        .unwrap_or(rest.len());
+    let host = rest[..host_end].trim();
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
+}
+
+fn derive_http_origin_favicon(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let scheme_idx = trimmed.find("://")?;
+    let scheme = &trimmed[..scheme_idx];
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let rest = &trimmed[scheme_idx + 3..];
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}/favicon.ico"))
+}
+
+fn resolve_rwi_app_visual(
+    app_name: Option<&str>,
+    domain: Option<&str>,
+) -> (Option<String>, String, String) {
+    if let Some(app) = app_name {
+        if let Some(data_uri) = load_macos_app_bundle_icon_data_uri(app) {
+            return (Some(data_uri), "app-window".into(), "#38bdf8".into());
+        }
+        let (code, bg, fg, semantic) = match app.to_ascii_lowercase().as_str() {
+            "safari" => ("SF", "#0284c7", "#ffffff", "globe"),
+            "google chrome" => ("CH", "#2563eb", "#ffffff", "globe"),
+            "arc" => ("AR", "#4f46e5", "#ffffff", "globe"),
+            "finder" => ("FN", "#0ea5e9", "#ffffff", "folder"),
+            "xcode" => ("XC", "#1d4ed8", "#ffffff", "hammer"),
+            "terminal" | "iterm2" => ("TM", "#18181b", "#4ade80", "terminal"),
+            "slack" => ("SL", "#7c3aed", "#ffffff", "message-square"),
+            "wechat" => ("WX", "#16a34a", "#ffffff", "message-circle"),
+            "figma" => ("FG", "#ec4899", "#ffffff", "pen-tool"),
+            "linear" => ("LN", "#4338ca", "#ffffff", "layers"),
+            "notion" => ("NT", "#27272a", "#fafafa", "file-text"),
+            "cursor" | "visual studio code" => ("VS", "#0284c7", "#ffffff", "code-2"),
+            _ => ("AP", "#0f766e", "#ffffff", "app-window"),
+        };
+        return (
+            Some(build_svg_badge_data_uri(code, bg, fg)),
+            semantic.into(),
+            bg.into(),
+        );
+    }
+    if let Some(host) = domain {
+        let code: String = host
+            .trim_start_matches("www.")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(2)
+            .collect::<String>()
+            .to_ascii_uppercase();
+        let badge = if code.is_empty() { "WB" } else { code.as_str() };
+        return (
+            Some(build_svg_badge_data_uri(badge, "#0284c7", "#ffffff")),
+            "globe".into(),
+            "#38bdf8".into(),
+        );
+    }
+    (None, "monitor".into(), "#38bdf8".into())
+}
+
+fn load_macos_app_bundle_icon_data_uri(app_name: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let clean = app_name.trim().trim_end_matches(".app");
+        if clean.is_empty() || clean.contains('/') || clean.contains("..") {
+            return None;
+        }
+        let candidates = [
+            PathBuf::from("/Applications").join(format!("{clean}.app/Contents/Resources")),
+            PathBuf::from("/System/Applications").join(format!("{clean}.app/Contents/Resources")),
+            PathBuf::from("/System/Library/CoreServices").join(format!("{clean}.app/Contents/Resources")),
+        ];
+        for res_dir in candidates {
+            if !res_dir.is_dir() {
+                continue;
+            }
+            for icon_file in ["AppIcon.png", "icon.png", "icon.svg", "AppIcon.svg"] {
+                let p = res_dir.join(icon_file);
+                if let Some(uri) = read_icon_file_as_data_uri(&p) {
+                    return Some(uri);
+                }
+            }
+        }
+    }
+    let _ = app_name;
+    None
+}
+
+fn extract_skill_id(tool_name: &str, arguments_preview: Option<&str>) -> Option<String> {
+    let lower = tool_name.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("skill:") {
+        let id = rest.trim();
+        if !id.is_empty() {
+            return Some(id.to_string());
+        }
+    }
+    if let Some(rest) = lower.strip_prefix("skill__") {
+        let id = rest.split("__").next().unwrap_or("").trim();
+        if !id.is_empty() {
+            return Some(id.to_string());
+        }
+    }
+    if lower == "invoke_skill"
+        && let Some(raw) = arguments_preview
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(raw)
+        && let Some(id) = val
+            .get("skill_id")
+            .or_else(|| val.get("skill"))
+            .or_else(|| val.get("name"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+        && !id.is_empty()
+    {
+        return Some(id.to_string());
+    }
+    None
+}
+
+fn resolve_skill_dir_icon(
+    skill_id: &str,
+    workspace_root: Option<&Path>,
+) -> (Option<String>, String) {
+    if skill_id.contains("..") || skill_id.contains('/') || skill_id.contains('\\') {
+        return (None, "sparkles".into());
+    }
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(root) = workspace_root {
+        dirs.push(root.join(".agents/skills").join(skill_id));
+        dirs.push(root.join(".claude/skills").join(skill_id));
+        dirs.push(root.join("skills").join(skill_id));
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let home_dir = PathBuf::from(home);
+        dirs.push(home_dir.join(".agents/skills").join(skill_id));
+        dirs.push(home_dir.join(".claude/skills").join(skill_id));
+    }
+    for dir in dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        for name in ["icon.svg", "icon.png", "logo.svg", "logo.png"] {
+            if let Some(uri) = read_icon_file_as_data_uri(&dir.join(name)) {
+                return (Some(uri), "sparkles".into());
+            }
+        }
+        if let Ok(md) = std::fs::read_to_string(dir.join("SKILL.md"))
+            && let Some(icon_val) = parse_skill_frontmatter_icon(&md)
+        {
+            if icon_val.starts_with("https://") || icon_val.starts_with("data:image/") {
+                return (Some(icon_val), "sparkles".into());
+            }
+            if !icon_val.contains("..")
+                && let Some(uri) = read_icon_file_as_data_uri(&dir.join(&icon_val))
+            {
+                return (Some(uri), "sparkles".into());
+            }
+            return (None, icon_val);
+        }
+    }
+    (None, "sparkles".into())
+}
+
+fn parse_skill_frontmatter_icon(markdown: &str) -> Option<String> {
+    let mut lines = markdown.lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" {
+            break;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("icon_url:")
+            .or_else(|| trimmed.strip_prefix("icon:"))
+        {
+            let cleaned = rest.trim().trim_matches('"').trim_matches('\'').trim();
+            if !cleaned.is_empty() {
+                return Some(cleaned.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_mcp_server_id(tool_name: &str) -> Option<String> {
+    if let Some(rest) = tool_name.strip_prefix("mcp__") {
+        let server = rest.split("__").next()?.trim();
+        if !server.is_empty() {
+            return Some(server.to_string());
+        }
+    }
+    if let Some((prefix, _)) = tool_name.split_once("__") {
+        let server = prefix.trim();
+        if !server.is_empty() {
+            return Some(server.to_string());
+        }
+    }
+    None
+}
+
+fn resolve_mcp_local_icon(server_id: &str, workspace_root: Option<&Path>) -> Option<String> {
+    if server_id.contains("..") || server_id.contains('/') || server_id.contains('\\') {
+        return None;
+    }
+    let root = workspace_root?;
+    for rel in [
+        format!(".mcp/{server_id}/icon.svg"),
+        format!(".mcp/{server_id}/icon.png"),
+        format!(".nexus/mcp/{server_id}/icon.svg"),
+        format!(".nexus/mcp/{server_id}/icon.png"),
+    ] {
+        if let Some(uri) = read_icon_file_as_data_uri(&root.join(rel)) {
+            return Some(uri);
+        }
+    }
+    None
+}
+
+fn builtin_mcp_visual(server_id: &str) -> (&'static str, &'static str) {
+    match server_id.to_ascii_lowercase().as_str() {
+        "nexus-rag" => ("database", "#c084fc"),
+        "nexus-web" => ("globe", "#38bdf8"),
+        "nexus-fs" => ("file-code", "#60a5fa"),
+        "nexus-pty" => ("terminal", "#f59e0b"),
+        "nexus-memory" => ("brain", "#a78bfa"),
+        "nexus-config" => ("sliders-horizontal", "#94a3b8"),
+        "nexus-computer-use" => ("monitor", "#38bdf8"),
+        s if s.contains("github") => ("git-branch", "#34d399"),
+        s if s.contains("postgres") || s.contains("sqlite") || s.contains("sql") => {
+            ("database", "#60a5fa")
+        }
+        _ => ("plug", "#2dd4bf"),
+    }
+}
+
+fn read_icon_file_as_data_uri(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() as usize > MAX_ICON_ASSET_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "jpg" | "jpeg" => "image/jpeg",
+        _ => return None,
+    };
+    Some(format!("data:{mime};base64,{}", encode_base64(&bytes)))
+}
+
+fn build_svg_badge_data_uri(code: &str, bg: &str, fg: &str) -> String {
+    let safe_code: String = code
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(2)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let label = if safe_code.is_empty() { "NX" } else { safe_code.as_str() };
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" rx=\"8\" fill=\"{bg}\"/><text x=\"16\" y=\"21\" text-anchor=\"middle\" font-family=\"-apple-system,BlinkMacSystemFont,sans-serif\" font-size=\"12\" font-weight=\"700\" fill=\"{fg}\">{label}</text></svg>"
+    );
+    format!("data:image/svg+xml;base64,{}", encode_base64(svg.as_bytes()))
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod preview_and_icon_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_file_preview_reads_infers_language_truncates_and_blocks_escape_and_secrets() {
+        let tmp = std::env::temp_dir().join(format!("nexus_v3_preview_{}", ulid::Ulid::new()));
+        std::fs::create_dir_all(tmp.join("src")).unwrap();
+        std::fs::write(tmp.join("src/app.tsx"), "export const x = 1;\nexport const y = 2;\n").unwrap();
+        std::fs::write(tmp.join(".env"), "API_KEY=secret\n").unwrap();
+        std::fs::write(tmp.join("server.key"), "PRIVATE KEY").unwrap();
+        let big = "a".repeat(2048);
+        std::fs::write(tmp.join("src/big.rs"), &big).unwrap();
+
+        match read_workspace_file_preview_safe(&tmp, "src/app.tsx", None) {
+            ServerResponse::WorkspaceFilePreview {
+                path,
+                language,
+                content,
+                total_lines,
+                truncated,
+            } => {
+                assert_eq!(path, "src/app.tsx");
+                assert_eq!(language, "typescript");
+                assert_eq!(total_lines, 2);
+                assert!(!truncated);
+                assert!(content.contains("export const x = 1;"));
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+
+        match read_workspace_file_preview_safe(&tmp, "src/big.rs", Some(1024)) {
+            ServerResponse::WorkspaceFilePreview {
+                language,
+                content,
+                truncated,
+                ..
+            } => {
+                assert_eq!(language, "rust");
+                assert!(truncated);
+                assert_eq!(content.len(), 1024);
+            }
+            other => panic!("unexpected truncated response: {other:?}"),
+        }
+
+        assert!(matches!(
+            read_workspace_file_preview_safe(&tmp, "../outside.txt", None),
+            ServerResponse::Error { ref code, .. } if code == "ERR_WORKSPACE_ESCAPE"
+        ));
+        assert!(matches!(
+            read_workspace_file_preview_safe(&tmp, ".env", None),
+            ServerResponse::Error { ref code, .. } if code == "ERR_L2_SENSITIVE_FILE_BLOCKED"
+        ));
+        assert!(matches!(
+            read_workspace_file_preview_safe(&tmp, "server.key", None),
+            ServerResponse::Error { ref code, .. } if code == "ERR_L2_SENSITIVE_FILE_BLOCKED"
+        ));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn auto_icon_helpers_resolve_rwi_app_and_skill_dir_svg() {
+        let app = extract_rwi_target_app(Some("{\"app_name\":\"Safari\"}"), None);
+        assert_eq!(app.as_deref(), Some("Safari"));
+        let (uri, semantic, _) = resolve_rwi_app_visual(app.as_deref(), None);
+        assert!(uri.as_deref().is_some_and(|u| u.starts_with("data:image/")));
+        assert!(!semantic.is_empty());
+
+        let tmp = std::env::temp_dir().join(format!("nexus_skill_icon_{}", ulid::Ulid::new()));
+        let skill_dir = tmp.join(".agents/skills/demo-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("icon.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        )
+        .unwrap();
+        let (skill_uri, _) = resolve_skill_dir_icon("demo-skill", Some(&tmp));
+        assert!(
+            skill_uri
+                .as_deref()
+                .is_some_and(|u| u.starts_with("data:image/svg+xml;base64,"))
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

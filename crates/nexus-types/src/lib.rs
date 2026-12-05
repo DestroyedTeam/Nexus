@@ -450,6 +450,34 @@ pub enum OutputDisclosureLevel { Compact, Balanced, Verbose }
 pub enum ToolIconKind { Lucide, Emoji, AssetPath }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ToolIconSpec { pub kind: ToolIconKind, pub value: String, pub accent_color: Option<String> }
+
+/// Automatic provenance of a resolved tool icon (MCP service, Skill metadata, RWI dynamic app, or built-in semantic).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolIconSource {
+    RwiDynamicApp,
+    McpService,
+    SkillMetadata,
+    BuiltinSemantic,
+}
+
+/// Automatically resolved runtime icon metadata for a tool call (never manually configured by users).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolIconRuntimeMeta {
+    pub tool_name: String,
+    pub source: ToolIconSource,
+    /// Optional `data:` URI or HTTPS icon URL extracted from RWI target app, MCP manifest, or Skill assets.
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    /// Semantic Lucide icon name fallback (e.g. `"terminal"`, `"file-code"`, `"globe"`, `"plug"`, `"sparkles"`).
+    pub semantic_icon: String,
+    /// Optional target app, MCP server, or skill display label (e.g. `"Safari"`, `"Xcode"`, `"nexus-rag"`).
+    #[serde(default)]
+    pub target_label: Option<String>,
+    /// Optional accent hex color for subtle semantic tinting.
+    #[serde(default)]
+    pub accent_color: Option<String>,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PromptXRaySegment { pub layer: String, pub text: String, pub token_count: u64, pub truncated: bool }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

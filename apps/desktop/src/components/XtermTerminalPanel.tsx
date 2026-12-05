@@ -3,7 +3,16 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
-import { Play, Plus, RotateCcw, TerminalSquare, X } from "lucide-react";
+import {
+  ChevronDown,
+  PanelBottom,
+  PanelRight,
+  Play,
+  Plus,
+  RotateCcw,
+  TerminalSquare,
+  X,
+} from "lucide-react";
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
 import { createXtermWkWebViewImeBridge } from "../lib/imeGuard";
@@ -24,6 +33,9 @@ export interface XtermTerminalPanelProps {
   onSelectPty: (ptyId: number) => void;
   onCreatePty: () => void;
   onClosePty: (ptyId: number) => void;
+  dockPosition?: "bottom" | "right";
+  onToggleDock?: () => void;
+  onCollapse?: () => void;
 }
 
 const DARK_XTERM_THEME = {
@@ -81,6 +93,9 @@ export const XtermTerminalPanel: React.FC<XtermTerminalPanelProps> = ({
   onSelectPty,
   onCreatePty,
   onClosePty,
+  dockPosition = "right",
+  onToggleDock,
+  onCollapse,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const xtermInstanceRef = useRef<Terminal | null>(null);
@@ -139,7 +154,7 @@ export const XtermTerminalPanel: React.FC<XtermTerminalPanelProps> = ({
     term.loadAddon(fitAddon);
     term.open(container);
     container.style.flex = "1 1 auto";
-    container.style.minHeight = "180px";
+    container.style.minHeight = dockPosition === "bottom" ? "80px" : "180px";
     container.style.height = "100%";
 
     let detachImeListener = () => {};
@@ -322,6 +337,48 @@ export const XtermTerminalPanel: React.FC<XtermTerminalPanelProps> = ({
             <RotateCcw size={11} strokeWidth={1.75} aria-hidden="true" focusable="false" />
             <span>{dict.inspector.terminalClear}</span>
           </button>
+
+          {onToggleDock && (
+            <button
+              type="button"
+              className="nx-bottom-terminal-dock-btn"
+              onClick={onToggleDock}
+              title={
+                dockPosition === "bottom"
+                  ? dict.inspector.terminalDockRight
+                  : dict.inspector.terminalDockBottom
+              }
+              {...axProps(
+                "nx-terminal-btn-dock",
+                dockPosition === "bottom"
+                  ? dict.inspector.terminalDockRight
+                  : dict.inspector.terminalDockBottom
+              )}
+            >
+              {dockPosition === "bottom" ? (
+                <PanelRight size={12} strokeWidth={1.85} aria-hidden="true" focusable="false" />
+              ) : (
+                <PanelBottom size={12} strokeWidth={1.85} aria-hidden="true" focusable="false" />
+              )}
+              <span>
+                {dockPosition === "bottom"
+                  ? dict.inspector.terminalDockRight
+                  : dict.inspector.terminalDockBottom}
+              </span>
+            </button>
+          )}
+
+          {onCollapse && (
+            <button
+              type="button"
+              className="nx-bottom-terminal-collapse-btn"
+              onClick={onCollapse}
+              title={dict.inspector.terminalCollapseAria}
+              {...axProps("nx-terminal-btn-collapse", dict.inspector.terminalCollapseAria)}
+            >
+              <ChevronDown size={13} strokeWidth={2} aria-hidden="true" focusable="false" />
+            </button>
+          )}
         </div>
       </div>
 

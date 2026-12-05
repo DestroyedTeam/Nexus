@@ -294,6 +294,43 @@ pub async fn list_tool_icons(state: State<'_, Arc<DesktopShellState>>) -> Result
 }
 
 #[tauri::command]
+pub async fn rpc_resolve_tool_icon(
+    tool_name: String,
+    arguments_preview: Option<String>,
+    output_preview: Option<String>,
+    workspace_root: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ResolveToolIcon {
+        tool_name,
+        arguments_preview,
+        output_preview,
+        workspace_root: workspace_root
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_read_workspace_file_preview(
+    workspace_root: String,
+    rel_path: String,
+    max_bytes: Option<usize>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ReadWorkspaceFilePreview {
+        workspace_root: PathBuf::from(workspace_root),
+        rel_path,
+        max_bytes,
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn get_prompt_x_ray(
     state: State<'_, Arc<DesktopShellState>>, session_id: String,
 ) -> Result<ServerResponse, String> {

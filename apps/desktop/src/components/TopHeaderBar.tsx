@@ -38,6 +38,7 @@ export interface TopHeaderBarProps {
   pendingApprovalCount: number;
   inspectorOpen: boolean;
   inspectorTab: InspectorTab;
+  terminalActive?: boolean;
   diffCount: number;
   artifactCount: number;
   contextPopoverOpen: boolean;
@@ -75,6 +76,7 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
   pendingApprovalCount,
   inspectorOpen,
   inspectorTab,
+  terminalActive,
   diffCount,
   artifactCount,
   contextPopoverOpen,
@@ -303,9 +305,9 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
           {/* 3. Shared Multi-Tab Terminal Capsule */}
           <button
             type="button"
-            aria-pressed={inspectorOpen && inspectorTab === "terminal"}
+            aria-pressed={terminalActive ?? (inspectorOpen && inspectorTab === "terminal")}
             className={`nx-topbar-capsule-btn ${
-              inspectorOpen && inspectorTab === "terminal" ? "is-active" : ""
+              (terminalActive ?? (inspectorOpen && inspectorTab === "terminal")) ? "is-active" : ""
             }`}
             onClick={() => onToggleInspectorTab("terminal")}
             title={dict.topbar.toggleTerminalAria}

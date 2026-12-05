@@ -1,0 +1,391 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  Check,
+  ChevronDown,
+  Clock,
+  Copy,
+  Cpu,
+  GitBranch,
+  Layers,
+  Terminal,
+} from "lucide-react";
+import { axProps } from "../lib/axContract";
+import type { Dictionary } from "../lib/i18n";
+import { nexusBridge } from "../lib/tauriBridge";
+import type {
+  ContextWindowBreakdown,
+  SessionCostSummary,
+  SessionStatus,
+} from "../lib/wireProtocol";
+
+export interface SessionDetailCardProps {
+  dict: Dictionary;
+  sessionId: string;
+  sessionStatus: SessionStatus;
+  selectedModelLabel: string;
+  reasoningEffort: string;
+  serviceTier?: string;
+  projectName: string;
+  branchLabel: string;
+  turnCount: number;
+  toolCallCount: number;
+  totalToolDurationMs: number;
+  estimatedTokens: number;
+  contextBudget?: ContextWindowBreakdown | null;
+  sessionCost?: SessionCostSummary | null;
+  onCopySessionId?: (sessionId: string) => void;
+  onOpenGitPanel?: () => void;
+  onOpenBottomTerminal?: () => void;
+}
+
+function formatDurationMs(ms: number): string {
+  if (ms < 1000) return `${ms}ms`;
+  const sec = ms / 1000;
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const mins = Math.floor(sec / 60);
+  const rem = Math.round(sec % 60);
+  return `${mins}m ${rem}s`;
+}
+
+export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
+  dict,
+  sessionId,
+  sessionStatus,
+  selectedModelLabel,
+  reasoningEffort,
+  serviceTier,
+  projectName,
+  branchLabel,
+  turnCount,
+  toolCallCount,
+  totalToolDurationMs,
+  estimatedTokens,
+  contextBudget = null,
+  sessionCost = null,
+  onCopySessionId,
+  onOpenGitPanel,
+  onOpenBottomTerminal,
+}) => {
+  const [pinnedOpen, setPinnedOpen] = useState(false);
+  const [hoverOpen, setHoverOpen] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
+  const [fetchedBudget, setFetchedBudget] = useState<ContextWindowBreakdown | null>(null);
+  const [fetchedCost, setFetchedCost] = useState<SessionCostSummary | null>(null);
+
+  const anchorRef = useRef<HTMLDivElement | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+  const leaveTimerRef = useRef<number | null>(null);
+
+  const isOpen = pinnedOpen || hoverOpen;
+  const effectiveBudget = contextBudget ?? fetchedBudget;
+  const effectiveCost = sessionCost ?? fetchedCost;
+
+  useEffect(() => {
+    setFetchedBudget(null);
+    setFetchedCost(null);
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (!isOpen || !sessionId) return;
+    let cancelled = false;
+    if (!contextBudget) {
+      void nexusBridge
+        .getContextBudget(sessionId)
+        .then((res) => {
+          if (!cancelled && res.kind === "context_budget_report") {
+            setFetchedBudget(res.breakdown);
+          }
+        })
+        .catch(() => {});
+    }
+    if (!sessionCost) {
+      void nexusBridge
+        .getSessionCost(sessionId)
+        .then((res) => {
+          if (!cancelled && res.kind === "session_cost_report") {
+            setFetchedCost(res.cost);
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, sessionId, contextBudget, sessionCost]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPinnedOpen(false);
+        setHoverOpen(false);
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.target instanceof Node && !anchorRef.current?.contains(e.target)) {
+        setPinnedOpen(false);
+        setHoverOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+      if (leaveTimerRef.current !== null) window.clearTimeout(leaveTimerRef.current);
+    };
+  }, []);
+
+  if (!sessionId) return null;
+
+  const statusTone =
+    sessionStatus === "running"
+      ? "is-running"
+      : sessionStatus === "interrupted_awaiting_approval" || sessionStatus === "paused"
+        ? "is-waiting"
+        : "is-idle";
+
+  const statusLabel =
+    sessionStatus === "running"
+      ? dict.sessionDetail.statusRunning
+      : sessionStatus === "interrupted_awaiting_approval" || sessionStatus === "paused"
+        ? dict.sessionDetail.statusWaiting
+        : dict.sessionDetail.statusIdle;
+
+  const shortSessionId =
+    sessionId.length > 18 ? `${sessionId.slice(0, 10)}…${sessionId.slice(-6)}` : sessionId;
+
+  const totalCostTokens = effectiveCost
+    ? effectiveCost.total_input_tokens + effectiveCost.total_output_tokens
+    : 0;
+  const utilizationPct = effectiveBudget
+    ? Math.min(100, Math.max(0, effectiveBudget.utilization_pct))
+    : null;
+
+  const handleMouseEnter = () => {
+    if (leaveTimerRef.current !== null) {
+      window.clearTimeout(leaveTimerRef.current);
+      leaveTimerRef.current = null;
+    }
+    if (!isOpen) {
+      hoverTimerRef.current = window.setTimeout(() => {
+        setHoverOpen(true);
+      }, 150);
+    }
+  };
+
+  const handleMouseLeave = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    if (!pinnedOpen) {
+      leaveTimerRef.current = window.setTimeout(() => {
+        setHoverOpen(false);
+      }, 180);
+    }
+  };
+
+  const handleCopyId = () => {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(sessionId).catch(() => {});
+    }
+    onCopySessionId?.(sessionId);
+    setCopiedId(true);
+    window.setTimeout(() => setCopiedId(false), 1500);
+  };
+
+  return (
+    <div
+      ref={anchorRef}
+      className="nx-session-detail-anchor"
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+    >
+      <button
+        type="button"
+        className={`nx-session-detail-pill ${isOpen ? "is-open" : ""}`}
+        aria-expanded={isOpen}
+        aria-haspopup="dialog"
+        onClick={() => {
+          setPinnedOpen((v) => !v);
+          setHoverOpen(false);
+        }}
+        {...axProps("nx-session-detail-trigger", dict.sessionDetail.pillAria)}
+      >
+        <span className={`nx-status-dot ${statusTone}`} aria-hidden="true" />
+        <span className="nx-session-detail-pill-model">
+          {selectedModelLabel} · {reasoningEffort}
+        </span>
+        <span className="nx-session-detail-pill-sep" aria-hidden="true">
+          ·
+        </span>
+        <span className="nx-session-detail-pill-stat">
+          {dict.sessionDetail.turnsToolsSummary(turnCount, toolCallCount)}
+        </span>
+        <ChevronDown
+          size={11}
+          strokeWidth={1.9}
+          className={`nx-session-detail-caret ${isOpen ? "is-open" : ""}`}
+          aria-hidden="true"
+        />
+      </button>
+
+      {isOpen && (
+        <section
+          className="nx-session-detail-popover"
+          role="dialog"
+          aria-label={dict.sessionDetail.popoverAria}
+        >
+          <header className="nx-session-detail-head">
+            <div className="nx-session-detail-title">
+              <Activity size={13} strokeWidth={1.9} aria-hidden="true" />
+              <span>{dict.sessionDetail.title}</span>
+            </div>
+            <span className={`nx-session-detail-status-badge ${statusTone}`}>
+              <span className={`nx-status-dot ${statusTone}`} aria-hidden="true" />
+              <span>{statusLabel}</span>
+            </span>
+          </header>
+
+          <dl className="nx-session-detail-grid">
+            <div className="nx-session-detail-row">
+              <dt>
+                <Cpu size={12} strokeWidth={1.85} aria-hidden="true" />
+                <span>{dict.sessionDetail.modelLabel}</span>
+              </dt>
+              <dd>
+                <span>{selectedModelLabel}</span>
+                <span className="nx-session-detail-tag">{reasoningEffort}</span>
+                {serviceTier === "priority" && (
+                  <span className="nx-session-detail-tag is-accent">
+                    {dict.canvas.serviceTierPriority}
+                  </span>
+                )}
+              </dd>
+            </div>
+
+            <div className="nx-session-detail-row">
+              <dt>
+                <GitBranch size={12} strokeWidth={1.85} aria-hidden="true" />
+                <span>{dict.sessionDetail.workspaceLabel}</span>
+              </dt>
+              <dd className="nx-mono-path">
+                <span>{projectName}</span>
+                <span className="nx-session-detail-branch">{branchLabel}</span>
+              </dd>
+            </div>
+
+            <div className="nx-session-detail-row">
+              <dt>
+                <Layers size={12} strokeWidth={1.85} aria-hidden="true" />
+                <span>{dict.sessionDetail.activityLabel}</span>
+              </dt>
+              <dd>{dict.sessionDetail.turnsAndTools(turnCount, toolCallCount)}</dd>
+            </div>
+
+            <div className="nx-session-detail-row is-usage">
+              <dt>
+                <Clock size={12} strokeWidth={1.85} aria-hidden="true" />
+                <span>{dict.sessionDetail.usageLabel}</span>
+              </dt>
+              <dd>
+                {effectiveBudget && utilizationPct !== null ? (
+                  <div className="nx-session-detail-usage-col">
+                    <span>
+                      {dict.sessionDetail.contextRatio(
+                        utilizationPct,
+                        effectiveBudget.total_used_tokens,
+                        effectiveBudget.max_context_tokens
+                      )}
+                    </span>
+                    <div className="nx-session-detail-meter" aria-hidden="true">
+                      <span
+                        className={`nx-session-detail-meter-fill ${
+                          utilizationPct >= 80 ? "is-warn" : ""
+                        }`}
+                        style={{ width: `${Math.max(4, utilizationPct)}%` }}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <span>
+                    {dict.sessionDetail.estimatedTokens(
+                      totalCostTokens > 0 ? totalCostTokens : estimatedTokens
+                    )}
+                  </span>
+                )}
+                {totalToolDurationMs > 0 && (
+                  <span className="nx-session-detail-tag">
+                    {dict.sessionDetail.durationLabel} {formatDurationMs(totalToolDurationMs)}
+                  </span>
+                )}
+              </dd>
+            </div>
+
+            <div className="nx-session-detail-row">
+              <dt>
+                <span>{dict.sessionDetail.sessionIdLabel}</span>
+              </dt>
+              <dd className="nx-mono-path" title={sessionId}>
+                {shortSessionId}
+              </dd>
+            </div>
+          </dl>
+
+          <div className="nx-session-detail-actions">
+            <button
+              type="button"
+              className="nx-session-detail-action-btn"
+              onClick={handleCopyId}
+            >
+              {copiedId ? (
+                <Check size={12} strokeWidth={2} aria-hidden="true" />
+              ) : (
+                <Copy size={12} strokeWidth={1.85} aria-hidden="true" />
+              )}
+              <span>
+                {copiedId ? dict.sessionDetail.copiedSessionId : dict.sessionDetail.copySessionId}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="nx-session-detail-action-btn"
+              disabled={!onOpenGitPanel}
+              onClick={() => {
+                onOpenGitPanel?.();
+                setPinnedOpen(false);
+                setHoverOpen(false);
+              }}
+            >
+              <GitBranch size={12} strokeWidth={1.85} aria-hidden="true" />
+              <span>{dict.sessionDetail.openGitPanel}</span>
+            </button>
+
+            <button
+              type="button"
+              className="nx-session-detail-action-btn"
+              disabled={!onOpenBottomTerminal}
+              onClick={() => {
+                onOpenBottomTerminal?.();
+                setPinnedOpen(false);
+                setHoverOpen(false);
+              }}
+            >
+              <Terminal size={12} strokeWidth={1.85} aria-hidden="true" />
+              <span>{dict.sessionDetail.openBottomTerminal}</span>
+            </button>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+};

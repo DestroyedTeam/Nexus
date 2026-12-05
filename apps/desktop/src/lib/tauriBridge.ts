@@ -54,6 +54,7 @@ import {
   type TodoStepItem,
   type TokenDeltaPacket,
   type ToolCallTrace,
+  type ToolIconRuntimeMeta,
   type ToolIconSpec,
   type ToolPermissionRule,
   type TouchIdUnlockReceipt,
@@ -2312,6 +2313,330 @@ class BrowserPreviewFallbackDaemon {
   listIcons(): [string, ToolIconSpec][] {
     return [...this.toolIcons.entries()].map(([name, icon]) => [name, structuredClone(icon)]);
   }
+
+  resolveToolIcon(
+    toolName: string,
+    argumentsPreview?: string | null,
+    outputPreview?: string | null
+  ): ToolIconRuntimeMeta {
+    return resolveToolIconFallback(toolName, argumentsPreview, outputPreview);
+  }
+
+  readWorkspaceFilePreview(
+    workspaceRoot: string,
+    relPath: string,
+    maxBytes?: number | null
+  ): ServerResponse {
+    return readWorkspaceFilePreviewFallback(workspaceRoot, relPath, maxBytes);
+  }
+}
+
+function inferPreviewLanguageClient(relPath: string): string {
+  const lower = relPath.toLowerCase();
+  const base = lower.split("/").pop() ?? "";
+  if (base === "dockerfile" || base.startsWith("dockerfile.") || base === "makefile") {
+    return "bash";
+  }
+  const ext = base.includes(".") ? base.split(".").pop() ?? "" : "";
+  switch (ext) {
+    case "rs":
+      return "rust";
+    case "ts":
+    case "tsx":
+    case "mts":
+    case "cts":
+    case "js":
+    case "jsx":
+    case "mjs":
+    case "cjs":
+      return "typescript";
+    case "py":
+    case "pyi":
+      return "python";
+    case "json":
+    case "jsonc":
+    case "jsonl":
+      return "json";
+    case "md":
+    case "mdx":
+    case "markdown":
+      return "markdown";
+    case "css":
+    case "scss":
+    case "less":
+      return "css";
+    case "sh":
+    case "bash":
+    case "zsh":
+    case "fish":
+      return "bash";
+    case "yml":
+    case "yaml":
+      return "yaml";
+    case "toml":
+      return "toml";
+    default:
+      return "text";
+  }
+}
+
+function isSensitivePreviewPathClient(relPath: string): boolean {
+  const segments = relPath.replace(/\\/g, "/").split("/");
+  for (const seg of segments) {
+    const low = seg.trim().toLowerCase();
+    if (!low) continue;
+    if (
+      low === ".env" ||
+      low.startsWith(".env.") ||
+      low === ".ssh" ||
+      low === ".aws" ||
+      low === ".gnupg" ||
+      low === ".netrc" ||
+      low === ".npmrc" ||
+      low === ".pypirc" ||
+      low === ".git-credentials" ||
+      low === "id_rsa" ||
+      low.startsWith("id_rsa.") ||
+      low === "id_ed25519" ||
+      low.startsWith("id_ed25519.") ||
+      low === "credentials.json" ||
+      low === "secrets.json" ||
+      low === "secrets.toml" ||
+      low === "secrets.yaml" ||
+      low === "secrets.yml" ||
+      low === "vault.enc" ||
+      low.endsWith(".pem") ||
+      low.endsWith(".key") ||
+      low.endsWith(".p12") ||
+      low.endsWith(".pfx") ||
+      low.endsWith(".jks")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const PREVIEW_FILE_FIXTURES: Record<string, string> = {
+  "README.md": [
+    "# Nexus AI Harness",
+    "",
+    "Local-first multi-surface AI workbench (`nexusd` + `nexus-cli` + macOS `Nexus.app`).",
+    "",
+    "## Highlights",
+    "- 9-byte multiplexed UDS wire protocol (`ControlRpc` / `SemanticEvent` / `TokenDelta` / `PtyStream`)",
+    "- Optimistic-CAS 2PC workspace edits with instant rollback",
+    "- Native Computer Use (RWI) with L2 self-tamper lock",
+  ].join("\n"),
+  "Cargo.toml": [
+    "[workspace]",
+    'resolver = "2"',
+    "members = [",
+    '  "crates/nexus-types",',
+    '  "crates/nexus-protocol",',
+    '  "crates/nexus-session",',
+    '  "crates/nexusd",',
+    '  "crates/nexus-cli",',
+    "]",
+  ].join("\n"),
+  "apps/desktop/src/App.tsx": [
+    'import React, { useEffect, useState } from "react";',
+    'import { nexusBridge } from "./lib/tauriBridge";',
+    "",
+    "export const App: React.FC = () => {",
+    "  // Thin React 19 view wired to nexusd over Tauri IPC + 9-byte UDS stream",
+    '  return <div className="nx-app-shell" />;',
+    "};",
+  ].join("\n"),
+  "crates/nexus-protocol/src/lib.rs": [
+    "//! 9-byte binary multiplexed UDS framing and RPC protocol.",
+    "pub const FRAME_HEADER_LEN: usize = 9;",
+    "pub const MAX_FRAME_PAYLOAD_LEN: usize = 16 * 1024 * 1024;",
+  ].join("\n"),
+  "crates/nexus-types/src/lib.rs": [
+    "//! Frozen canonical domain types shared across nexusd, CLI, and macOS Desktop.",
+    'pub const APP_NAMESPACE: &str = "dev.nexus.harness";',
+    "pub const PROTOCOL_VERSION: u32 = 1;",
+  ].join("\n"),
+};
+
+function readWorkspaceFilePreviewFallback(
+  _workspaceRoot: string,
+  relPath: string,
+  maxBytes?: number | null
+): ServerResponse {
+  const trimmed = relPath.trim().replace(/\\/g, "/");
+  if (!trimmed || trimmed.includes("\0")) {
+    return {
+      kind: "error",
+      code: "ERR_INVALID_PREVIEW_PATH",
+      message: "rel_path must be a non-empty workspace-relative path",
+    };
+  }
+  if (trimmed.startsWith("/") || trimmed.split("/").some((seg) => seg === "..")) {
+    return {
+      kind: "error",
+      code: "ERR_WORKSPACE_ESCAPE",
+      message: `path escapes workspace boundary: ${trimmed}`,
+    };
+  }
+  if (isSensitivePreviewPathClient(trimmed)) {
+    return {
+      kind: "error",
+      code: "ERR_L2_SENSITIVE_FILE_BLOCKED",
+      message: `read-only preview blocked for L2 sensitive file: ${trimmed}`,
+    };
+  }
+  const normalized = trimmed.replace(/^\.\//, "");
+  const language = inferPreviewLanguageClient(normalized);
+  const fullContent =
+    PREVIEW_FILE_FIXTURES[normalized] ??
+    [
+      `// Read-only preview fixture for ${normalized}`,
+      `// Language: ${language}`,
+      "// Connect to live nexusd to inspect full on-disk workspace contents.",
+    ].join("\n");
+  const cap = Math.min(Math.max(maxBytes ?? 256 * 1024, 1024), 512 * 1024);
+  const truncated = fullContent.length > cap;
+  const content = truncated ? fullContent.slice(0, cap) : fullContent;
+  const total_lines = fullContent ? fullContent.split(/\r?\n/).length : 0;
+  return {
+    kind: "workspace_file_preview",
+    path: normalized,
+    language,
+    content,
+    total_lines,
+    truncated,
+  };
+}
+
+function buildInlineSvgBadge(code: string, bg: string, fg: string): string {
+  const safe = code.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() || "NX";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="${bg}"/><text x="16" y="21" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="12" font-weight="700" fill="${fg}">${safe}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+export function resolveToolIconFallback(
+  toolName: string,
+  argumentsPreview?: string | null,
+  outputPreview?: string | null
+): ToolIconRuntimeMeta {
+  const trimmed = toolName.trim();
+  const lower = trimmed.toLowerCase();
+
+  if (
+    lower.startsWith("computer.") ||
+    lower.startsWith("computer_") ||
+    lower.startsWith("browser.") ||
+    lower.startsWith("browser_") ||
+    lower.startsWith("rwi_") ||
+    lower.includes("nexus-computer-use") ||
+    lower.includes("real_world_interaction")
+  ) {
+    const combined = `${argumentsPreview ?? ""} ${outputPreview ?? ""}`.toLowerCase();
+    const knownApps: ReadonlyArray<[string, string, string, string, string, string]> = [
+      ["safari", "Safari", "SF", "#0284c7", "#ffffff", "globe"],
+      ["google chrome", "Google Chrome", "CH", "#2563eb", "#ffffff", "globe"],
+      ["chrome", "Google Chrome", "CH", "#2563eb", "#ffffff", "globe"],
+      ["arc", "Arc", "AR", "#4f46e5", "#ffffff", "globe"],
+      ["finder", "Finder", "FN", "#0ea5e9", "#ffffff", "folder"],
+      ["xcode", "Xcode", "XC", "#1d4ed8", "#ffffff", "hammer"],
+      ["iterm", "iTerm2", "TM", "#18181b", "#4ade80", "terminal"],
+      ["terminal", "Terminal", "TM", "#18181b", "#4ade80", "terminal"],
+      ["slack", "Slack", "SL", "#7c3aed", "#ffffff", "message-square"],
+      ["wechat", "WeChat", "WX", "#16a34a", "#ffffff", "message-circle"],
+      ["figma", "Figma", "FG", "#ec4899", "#ffffff", "pen-tool"],
+      ["linear", "Linear", "LN", "#4338ca", "#ffffff", "layers"],
+      ["cursor", "Cursor", "VS", "#0284c7", "#ffffff", "code-2"],
+    ];
+    const hit = knownApps.find(([needle]) => combined.includes(needle));
+    if (hit) {
+      const [, label, code, bg, fg, semantic] = hit;
+      return {
+        tool_name: trimmed,
+        source: "rwi_dynamic_app",
+        icon_url: buildInlineSvgBadge(code, bg, fg),
+        semantic_icon: semantic,
+        target_label: label,
+        accent_color: bg,
+      };
+    }
+    return {
+      tool_name: trimmed,
+      source: "rwi_dynamic_app",
+      icon_url: null,
+      semantic_icon: lower.includes("browser") ? "globe" : "monitor",
+      target_label: "macOS Desktop",
+      accent_color: "#38bdf8",
+    };
+  }
+
+  if (lower.startsWith("skill:") || lower.startsWith("skill__") || lower === "invoke_skill") {
+    return {
+      tool_name: trimmed,
+      source: "skill_metadata",
+      icon_url: null,
+      semantic_icon: "sparkles",
+      target_label: trimmed.replace(/^skill[:_]+/i, "") || "skill",
+      accent_color: "#a78bfa",
+    };
+  }
+
+  if (lower.startsWith("mcp__") || trimmed.includes("__")) {
+    const server = trimmed.replace(/^mcp__/i, "").split("__")[0] || "mcp";
+    const semantic = server.includes("rag")
+      ? "database"
+      : server.includes("web")
+        ? "globe"
+        : server.includes("fs")
+          ? "file-code"
+          : server.includes("pty")
+            ? "terminal"
+            : "plug";
+    return {
+      tool_name: trimmed,
+      source: "mcp_service",
+      icon_url: null,
+      semantic_icon: semantic,
+      target_label: server,
+      accent_color: "#2dd4bf",
+    };
+  }
+
+  const bare = lower.split("__").pop() ?? lower;
+  let semantic = "wrench";
+  let accent = "#94a3b8";
+  if (bare === "fs_read" || bare === "fs_write" || bare === "fs_edit_cas") {
+    semantic = "file-code";
+    accent = "#60a5fa";
+  } else if (bare === "grep" || bare === "glob") {
+    semantic = "search";
+    accent = "#34d399";
+  } else if (bare.startsWith("pty_")) {
+    semantic = "terminal";
+    accent = "#f59e0b";
+  } else if (bare === "web_search" || bare === "web_fetch") {
+    semantic = "globe";
+    accent = "#38bdf8";
+  } else if (bare.startsWith("rag_")) {
+    semantic = "database";
+    accent = "#c084fc";
+  } else if (bare === "dispatch_subagent") {
+    semantic = "git-branch";
+    accent = "#f472b6";
+  } else if (bare === "ask_user_question") {
+    semantic = "help-circle";
+    accent = "#fbbf24";
+  }
+
+  return {
+    tool_name: trimmed,
+    source: "builtin_semantic",
+    icon_url: null,
+    semantic_icon: semantic,
+    target_label: null,
+    accent_color: accent,
+  };
 }
 
 let previewFallback = new BrowserPreviewFallbackDaemon();
@@ -2705,6 +3030,51 @@ export const nexusBridge = {
       return response.kind === "tool_icon_list" ? response.items : [];
     }
     return previewFallback.listIcons();
+  },
+
+  async resolveToolIcon(
+    toolName: string,
+    options?: {
+      argumentsPreview?: string | null;
+      outputPreview?: string | null;
+      workspaceRoot?: string | null;
+    }
+  ): Promise<ToolIconRuntimeMeta> {
+    if (isTauriRuntime()) {
+      try {
+        const response = await invoke<ServerResponse>("rpc_resolve_tool_icon", {
+          toolName,
+          argumentsPreview: options?.argumentsPreview ?? null,
+          outputPreview: options?.outputPreview ?? null,
+          workspaceRoot: options?.workspaceRoot ?? null,
+        });
+        if (response.kind === "resolved_tool_icon") {
+          return response.meta;
+        }
+      } catch {
+        // Fall through to deterministic client resolution
+      }
+    }
+    return previewFallback.resolveToolIcon(
+      toolName,
+      options?.argumentsPreview,
+      options?.outputPreview
+    );
+  },
+
+  async readWorkspaceFilePreview(
+    workspaceRoot: string,
+    relPath: string,
+    maxBytes?: number | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_read_workspace_file_preview", {
+        workspaceRoot,
+        relPath,
+        maxBytes: maxBytes ?? null,
+      });
+    }
+    return previewFallback.readWorkspaceFilePreview(workspaceRoot, relPath, maxBytes);
   },
 
   async getPromptXRay(sessionId: string): Promise<ServerResponse> {

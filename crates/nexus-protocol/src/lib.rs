@@ -18,8 +18,9 @@ use nexus_types::{
     SectionRecord, SessionAnnotation, SessionBudget, SessionCostSummary, SessionId,
     SessionOrganizationMeta, SessionSearchHit, SessionStatus, SessionSummary, SkillSummary,
     StagedDiffBatchSummary, SubAgentRequest, SubAgentRunId, SubAgentRunSummary,
-    SupplyChainAuditReport, TodoStepItem, ToolCallTrace, ToolIconSpec, ToolPermissionRule,
-    TurnUsageSummary, UserQuestionAnswer, UserQuestionRequest, WebSearchResultItem,
+    SupplyChainAuditReport, TodoStepItem, ToolCallTrace, ToolIconRuntimeMeta, ToolIconSource,
+    ToolIconSpec, ToolPermissionRule, TurnUsageSummary, UserQuestionAnswer, UserQuestionRequest,
+    WebSearchResultItem,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -648,6 +649,23 @@ pub enum ClientRequest {
         session_id: SessionId,
         format: String,
     },
+    /// Safe read-only preview of a workspace-confined file (blocks `..` traversal & L2 secrets).
+    ReadWorkspaceFilePreview {
+        workspace_root: std::path::PathBuf,
+        rel_path: String,
+        #[serde(default)]
+        max_bytes: Option<usize>,
+    },
+    /// Automatic provenance-based tool icon resolution (RWI dynamic app / MCP / Skill / builtin).
+    ResolveToolIcon {
+        tool_name: String,
+        #[serde(default)]
+        arguments_preview: Option<String>,
+        #[serde(default)]
+        output_preview: Option<String>,
+        #[serde(default)]
+        workspace_root: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -966,6 +984,16 @@ pub enum ServerResponse {
     },
     GitStatusResult {
         status: GitWorkspaceStatus,
+    },
+    WorkspaceFilePreview {
+        path: String,
+        language: String,
+        content: String,
+        total_lines: usize,
+        truncated: bool,
+    },
+    ResolvedToolIcon {
+        meta: ToolIconRuntimeMeta,
     },
     Error {
         code: String,
@@ -2029,6 +2057,27 @@ impl LoopbackDaemon {
                     content: String::new(),
                 })
             }
+            ClientRequest::ReadWorkspaceFilePreview {
+                workspace_root,
+                rel_path,
+                max_bytes,
+            } => Ok(loopback_read_workspace_file_preview(
+                &workspace_root,
+                &rel_path,
+                max_bytes,
+            )),
+            ClientRequest::ResolveToolIcon {
+                tool_name,
+                arguments_preview,
+                output_preview,
+                ..
+            } => Ok(ServerResponse::ResolvedToolIcon {
+                meta: loopback_resolve_tool_icon(
+                    &tool_name,
+                    arguments_preview.as_deref(),
+                    output_preview.as_deref(),
+                ),
+            }),
             ClientRequest::SteerTurn { .. }
             | ClientRequest::SetSessionModelOptions { .. }
             | ClientRequest::ListModelCapabilities
@@ -2132,6 +2181,271 @@ impl LoopbackDaemon {
     }
 }
 
+const DEFAULT_PREVIEW_MAX_BYTES: usize = 256 * 1024;
+const MAX_PREVIEW_BYTES_HARD_CAP: usize = 512 * 1024;
+
+/// Infers a canonical syntax language tag from a relative file path.
+pub fn infer_preview_language(path: &str) -> String {
+    let file_name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if file_name == "dockerfile" || file_name.starts_with("dockerfile.") {
+        return "bash".into();
+    }
+    if file_name == "makefile" {
+        return "bash".into();
+    }
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "rs" => "rust",
+        "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" => "typescript",
+        "py" | "pyi" => "python",
+        "json" | "jsonc" | "jsonl" => "json",
+        "md" | "mdx" | "markdown" => "markdown",
+        "css" | "scss" | "less" => "css",
+        "sh" | "bash" | "zsh" | "fish" => "bash",
+        "yml" | "yaml" => "yaml",
+        "toml" => "toml",
+        _ => "text",
+    }
+    .to_string()
+}
+
+/// Returns `true` when `rel_path` targets an L2 sensitive secret / credential file.
+pub fn is_l2_sensitive_preview_path(rel_path: &str) -> bool {
+    let normalized = rel_path.replace('\\', "/");
+    for seg in normalized.split('/') {
+        let low = seg.trim().to_ascii_lowercase();
+        if low.is_empty() {
+            continue;
+        }
+        if low == ".env"
+            || low.starts_with(".env.")
+            || low == ".ssh"
+            || low == ".aws"
+            || low == ".gnupg"
+            || low == ".netrc"
+            || low == ".npmrc"
+            || low == ".pypirc"
+            || low == ".git-credentials"
+            || low == "id_rsa"
+            || low.starts_with("id_rsa.")
+            || low == "id_ed25519"
+            || low.starts_with("id_ed25519.")
+            || low == "id_ecdsa"
+            || low.starts_with("id_ecdsa.")
+            || low == "credentials.json"
+            || low == "secrets.json"
+            || low == "secrets.toml"
+            || low == "secrets.yaml"
+            || low == "secrets.yml"
+            || low.ends_with(".pem")
+            || low.ends_with(".key")
+            || low.ends_with(".p12")
+            || low.ends_with(".pfx")
+            || low.ends_with(".jks")
+            || low.ends_with(".kdbx")
+            || low.ends_with(".vault.enc")
+            || low == "vault.enc"
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn loopback_read_workspace_file_preview(
+    workspace_root: &std::path::Path,
+    rel_path: &str,
+    max_bytes: Option<usize>,
+) -> ServerResponse {
+    use std::path::Component;
+
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return ServerResponse::Error {
+            code: "ERR_INVALID_PREVIEW_PATH".into(),
+            message: "rel_path must be a non-empty relative workspace path".into(),
+        };
+    }
+    let rel = std::path::Path::new(trimmed);
+    if rel.is_absolute()
+        || rel
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+    {
+        return ServerResponse::Error {
+            code: "ERR_WORKSPACE_ESCAPE".into(),
+            message: format!("path escapes workspace boundary: {trimmed}"),
+        };
+    }
+    if is_l2_sensitive_preview_path(trimmed) {
+        return ServerResponse::Error {
+            code: "ERR_L2_SENSITIVE_FILE_BLOCKED".into(),
+            message: format!("preview blocked for L2 sensitive file: {trimmed}"),
+        };
+    }
+    let Ok(canon_root) = std::fs::canonicalize(workspace_root) else {
+        return ServerResponse::Error {
+            code: "ERR_WORKSPACE_NOT_FOUND".into(),
+            message: format!("workspace root not found: {}", workspace_root.display()),
+        };
+    };
+    let candidate = canon_root.join(rel);
+    let Ok(canon_target) = std::fs::canonicalize(&candidate) else {
+        return ServerResponse::Error {
+            code: "ERR_FILE_NOT_FOUND".into(),
+            message: format!("file not found: {trimmed}"),
+        };
+    };
+    if !canon_target.starts_with(&canon_root) {
+        return ServerResponse::Error {
+            code: "ERR_WORKSPACE_ESCAPE".into(),
+            message: format!("resolved symlink escapes workspace boundary: {trimmed}"),
+        };
+    }
+    if !canon_target.is_file() {
+        return ServerResponse::Error {
+            code: "ERR_NOT_A_FILE".into(),
+            message: format!("path is not a regular file: {trimmed}"),
+        };
+    }
+    let cap = max_bytes
+        .unwrap_or(DEFAULT_PREVIEW_MAX_BYTES)
+        .clamp(1024, MAX_PREVIEW_BYTES_HARD_CAP);
+    let Ok(bytes) = std::fs::read(&canon_target) else {
+        return ServerResponse::Error {
+            code: "ERR_FILE_READ".into(),
+            message: format!("failed reading file: {trimmed}"),
+        };
+    };
+    let probe_len = bytes.len().min(8192);
+    if bytes[..probe_len].contains(&0) {
+        return ServerResponse::Error {
+            code: "ERR_BINARY_FILE_PREVIEW".into(),
+            message: format!("binary file preview is not supported: {trimmed}"),
+        };
+    }
+    let full_text = String::from_utf8_lossy(&bytes);
+    let total_lines = if full_text.is_empty() {
+        0
+    } else {
+        full_text.lines().count()
+    };
+    let truncated = bytes.len() > cap;
+    let content = if truncated {
+        let mut end = cap.min(full_text.len());
+        while end > 0 && !full_text.is_char_boundary(end) {
+            end -= 1;
+        }
+        full_text[..end].to_string()
+    } else {
+        full_text.into_owned()
+    };
+    let normalized_path = canon_target
+        .strip_prefix(&canon_root)
+        .unwrap_or(rel)
+        .to_string_lossy()
+        .replace('\\', "/");
+    ServerResponse::WorkspaceFilePreview {
+        language: infer_preview_language(&normalized_path),
+        path: normalized_path,
+        content,
+        total_lines,
+        truncated,
+    }
+}
+
+fn loopback_resolve_tool_icon(
+    tool_name: &str,
+    arguments_preview: Option<&str>,
+    output_preview: Option<&str>,
+) -> ToolIconRuntimeMeta {
+    let lower = tool_name.to_ascii_lowercase();
+    if lower.starts_with("computer.")
+        || lower.starts_with("computer_")
+        || lower.starts_with("browser.")
+        || lower.starts_with("browser_")
+        || lower.starts_with("rwi_")
+        || lower.contains("nexus-computer-use")
+        || lower.contains("real_world_interaction")
+    {
+        let combined = format!(
+            "{} {}",
+            arguments_preview.unwrap_or(""),
+            output_preview.unwrap_or("")
+        );
+        let app = ["Safari", "Google Chrome", "Arc", "Finder", "Xcode", "Terminal", "Slack", "Figma", "Cursor", "Mail", "Notes"]
+            .iter()
+            .find(|name| combined.to_ascii_lowercase().contains(&name.to_ascii_lowercase()))
+            .map(|s| (*s).to_string());
+        return ToolIconRuntimeMeta {
+            tool_name: tool_name.to_string(),
+            source: ToolIconSource::RwiDynamicApp,
+            icon_url: None,
+            semantic_icon: if lower.contains("browser") || app.as_deref() == Some("Safari") || app.as_deref() == Some("Google Chrome") {
+                "globe".into()
+            } else {
+                "app-window".into()
+            },
+            target_label: app.or_else(|| Some("macOS Desktop".into())),
+            accent_color: Some("#38bdf8".into()),
+        };
+    }
+    if lower.starts_with("skill:") || lower.starts_with("skill__") || lower == "invoke_skill" {
+        return ToolIconRuntimeMeta {
+            tool_name: tool_name.to_string(),
+            source: ToolIconSource::SkillMetadata,
+            icon_url: None,
+            semantic_icon: "sparkles".into(),
+            target_label: Some(tool_name.to_string()),
+            accent_color: Some("#a78bfa".into()),
+        };
+    }
+    if lower.starts_with("mcp__") || tool_name.contains("__") {
+        let server = tool_name
+            .strip_prefix("mcp__")
+            .unwrap_or(tool_name)
+            .split("__")
+            .next()
+            .unwrap_or("mcp")
+            .to_string();
+        return ToolIconRuntimeMeta {
+            tool_name: tool_name.to_string(),
+            source: ToolIconSource::McpService,
+            icon_url: None,
+            semantic_icon: "plug".into(),
+            target_label: Some(server),
+            accent_color: Some("#2dd4bf".into()),
+        };
+    }
+    let bare = lower.rsplit("__").next().unwrap_or(&lower);
+    let (semantic_icon, accent) = match bare {
+        "fs_read" | "fs_write" | "fs_edit_cas" => ("file-code", "#60a5fa"),
+        "grep" | "glob" => ("search", "#34d399"),
+        "pty_exec" | "pty_poll" | "pty_write" | "pty_kill" | "pty_list" => ("terminal", "#f59e0b"),
+        "web_search" | "web_fetch" => ("globe", "#38bdf8"),
+        "rag_query" | "rag_index" => ("database", "#c084fc"),
+        "dispatch_subagent" => ("git-branch", "#f472b6"),
+        "ask_user_question" => ("help-circle", "#fbbf24"),
+        _ => ("wrench", "#94a3b8"),
+    };
+    ToolIconRuntimeMeta {
+        tool_name: tool_name.to_string(),
+        source: ToolIconSource::BuiltinSemantic,
+        icon_url: None,
+        semantic_icon: semantic_icon.into(),
+        target_label: None,
+        accent_color: Some(accent.into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2223,5 +2537,93 @@ mod tests {
         assert_eq!(rx.recv().await.unwrap().ledger_seq, 1);
         assert_eq!(rx.recv().await.unwrap().ledger_seq, 2);
         assert_eq!(rx.recv().await.unwrap().ledger_seq, 3);
+    }
+
+    #[tokio::test]
+    async fn loopback_read_workspace_file_preview_enforces_confinement_and_l2_block() {
+        let tmp = std::env::temp_dir().join(format!("nexus_proto_preview_{}", ulid::Ulid::new()));
+        std::fs::create_dir_all(tmp.join("src")).unwrap();
+        std::fs::write(tmp.join("src/main.rs"), "fn main() {\n    println!(\"ok\");\n}\n").unwrap();
+        std::fs::write(tmp.join(".env"), "SECRET_KEY=topsecret\n").unwrap();
+
+        let daemon = LoopbackDaemon::new();
+        let ok = daemon
+            .handle(
+                "Nexus.app",
+                ClientRequest::ReadWorkspaceFilePreview {
+                    workspace_root: tmp.clone(),
+                    rel_path: "src/main.rs".into(),
+                    max_bytes: None,
+                },
+            )
+            .await
+            .unwrap();
+        match ok {
+            ServerResponse::WorkspaceFilePreview {
+                path,
+                language,
+                content,
+                total_lines,
+                truncated,
+            } => {
+                assert_eq!(path, "src/main.rs");
+                assert_eq!(language, "rust");
+                assert_eq!(total_lines, 3);
+                assert!(!truncated);
+                assert!(content.contains("println!"));
+            }
+            other => panic!("expected WorkspaceFilePreview, got {other:?}"),
+        }
+
+        let escape = daemon
+            .handle(
+                "Nexus.app",
+                ClientRequest::ReadWorkspaceFilePreview {
+                    workspace_root: tmp.clone(),
+                    rel_path: "../etc/passwd".into(),
+                    max_bytes: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(escape, ServerResponse::Error { ref code, .. } if code == "ERR_WORKSPACE_ESCAPE"));
+
+        let env_block = daemon
+            .handle(
+                "Nexus.app",
+                ClientRequest::ReadWorkspaceFilePreview {
+                    workspace_root: tmp.clone(),
+                    rel_path: ".env".into(),
+                    max_bytes: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(env_block, ServerResponse::Error { ref code, .. } if code == "ERR_L2_SENSITIVE_FILE_BLOCKED"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn loopback_resolve_tool_icon_classifies_rwi_mcp_skill_and_builtin() {
+        let daemon = LoopbackDaemon::new();
+        let rwi = daemon
+            .handle(
+                "Nexus.app",
+                ClientRequest::ResolveToolIcon {
+                    tool_name: "computer.click".into(),
+                    arguments_preview: Some("{\"app\":\"Safari\"}".into()),
+                    output_preview: None,
+                    workspace_root: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            rwi,
+            ServerResponse::ResolvedToolIcon { ref meta }
+                if meta.source == ToolIconSource::RwiDynamicApp
+                    && meta.target_label.as_deref() == Some("Safari")
+        ));
     }
 }

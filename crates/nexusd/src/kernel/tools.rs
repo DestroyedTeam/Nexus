@@ -283,7 +283,22 @@ pub(crate) fn describe_tool_call(tool_name: &str, args: &Value) -> String {
                 80
             )
         ),
-        other => other.to_string(),
+        other => {
+            let low = tool_name.to_ascii_lowercase();
+            if low.starts_with("computer.")
+                || low.starts_with("computer_")
+                || low.starts_with("browser.")
+                || low.starts_with("browser_")
+                || low.starts_with("rwi_")
+                || low.contains("nexus-computer-use")
+            {
+                let args_str = args.to_string();
+                if let Some(app) = crate::kernel::v3_session::extract_rwi_target_app(Some(&args_str), None) {
+                    return format!("{other} · {app}");
+                }
+            }
+            other.to_string()
+        }
     }
 }
 

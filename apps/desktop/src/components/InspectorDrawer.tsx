@@ -30,6 +30,7 @@ import type {
 } from "../lib/types";
 import { ArtifactsPanel } from "./ArtifactsPanel";
 import { BuiltinPreviewPanel } from "./BuiltinPreviewPanel";
+import { FilePreviewPane } from "./FilePreviewPane";
 import { GitWorktreePanel } from "./GitWorktreePanel";
 import {
   type GraphTransitionRecord,
@@ -38,6 +39,17 @@ import {
 } from "./TraceHealthPanel";
 import { VirtualizedDiffPanel } from "./VirtualizedDiffPanel";
 import { type XtermHandle, XtermTerminalPanel } from "./XtermTerminalPanel";
+
+export interface FilePreviewState {
+  path: string;
+  language: string;
+  content: string;
+  totalLines: number;
+  truncated: boolean;
+  targetLine?: number | null;
+  loading?: boolean;
+  error?: string | null;
+}
 
 export interface InspectorDrawerProps {
   open: boolean;
@@ -48,6 +60,8 @@ export interface InspectorDrawerProps {
   artifacts: ArtifactRecord[];
   selectedArtifactId: string | null;
   previewArtifact: ArtifactRecord | null;
+  filePreview?: FilePreviewState | null;
+  requestedPreviewUrl?: { url: string; nonce: number } | null;
   stagedBatches: StagedDiffBatchSummary[];
   diffs: StagedFileDiff[];
   rwiStatus: ComputerUseSubstrateStatus | null;
@@ -85,6 +99,11 @@ export interface InspectorDrawerProps {
   ) => Promise<void>;
   onOpenHtmlInPreview: (artifact: ArtifactRecord) => void;
   onClearPreviewArtifact: () => void;
+  onReloadFilePreview?: () => void;
+  onCloseFilePreview?: () => void;
+  onOpenFilePreview?: (filePath: string, line?: number) => void;
+  onOpenUrlPreview?: (url: string) => void;
+  onToggleTerminalDock?: () => void;
   onRollbackDiffBatch: (batchId: string) => Promise<void>;
   onHunkDecision: (
     fileKey: string,
@@ -120,6 +139,8 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   artifacts,
   selectedArtifactId,
   previewArtifact,
+  filePreview = null,
+  requestedPreviewUrl = null,
   stagedBatches,
   diffs,
   rwiStatus,
@@ -148,6 +169,11 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   onCreateArtifact,
   onOpenHtmlInPreview,
   onClearPreviewArtifact,
+  onReloadFilePreview,
+  onCloseFilePreview,
+  onOpenFilePreview,
+  onOpenUrlPreview,
+  onToggleTerminalDock,
   onRollbackDiffBatch,
   onHunkDecision,
   onPtyStdin,
@@ -308,13 +334,47 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
           />
         )}
 
-        {activeTab === "preview" && (
-          <BuiltinPreviewPanel
-            dict={dict}
-            previewArtifact={previewArtifact}
-            onClearPreviewArtifact={onClearPreviewArtifact}
-          />
-        )}
+        {activeTab === "preview" &&
+          (filePreview ? (
+            <div className="nx-inspector-file-preview-wrap">
+              <div className="nx-preview-mode-strip">
+                <span className="nx-rwi-pill is-ok">{dict.filePreview.tabFilePreview}</span>
+                {onCloseFilePreview && (
+                  <button
+                    type="button"
+                    className="nx-mini-btn"
+                    onClick={onCloseFilePreview}
+                    {...axProps("nx-preview-btn-back-web", dict.filePreview.backToWebPreview)}
+                  >
+                    <Globe size={12} strokeWidth={1.8} aria-hidden="true" />
+                    <span>{dict.filePreview.backToWebPreview}</span>
+                  </button>
+                )}
+              </div>
+              <FilePreviewPane
+                dict={dict}
+                filePath={filePreview.path}
+                content={filePreview.content}
+                language={filePreview.language}
+                targetLine={filePreview.targetLine ?? null}
+                loading={Boolean(filePreview.loading)}
+                error={filePreview.error ?? null}
+                truncated={filePreview.truncated}
+                totalLines={filePreview.totalLines}
+                onReload={onReloadFilePreview}
+                onClose={onCloseFilePreview}
+                onOpenUrlPreview={onOpenUrlPreview}
+                onOpenFilePreview={onOpenFilePreview}
+              />
+            </div>
+          ) : (
+            <BuiltinPreviewPanel
+              dict={dict}
+              previewArtifact={previewArtifact}
+              requestedUrl={requestedPreviewUrl}
+              onClearPreviewArtifact={onClearPreviewArtifact}
+            />
+          ))}
 
         {activeTab === "diff" && (
           <div className="nx-diff-2pc-panel" {...axProps("nx-inspector-diff-pane", dict.inspector.tabDiff)}>
@@ -442,6 +502,8 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
             onSelectPty={onSelectPty}
             onCreatePty={onCreatePty}
             onClosePty={onClosePty}
+            dockPosition="right"
+            onToggleDock={onToggleTerminalDock}
           />
         )}
 

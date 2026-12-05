@@ -148,6 +148,8 @@ pub fn run() {
             commands::set_output_disclosure,
             commands::upsert_tool_icon,
             commands::list_tool_icons,
+            commands::rpc_resolve_tool_icon,
+            commands::rpc_read_workspace_file_preview,
             commands::get_prompt_x_ray,
             commands::preview_html_card,
             commands::render_html_card,

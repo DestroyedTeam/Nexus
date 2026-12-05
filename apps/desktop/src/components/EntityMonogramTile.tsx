@@ -1,21 +1,72 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 
 export interface EntityMonogramTileProps {
   code: string;
   tone?: "teal" | "blue" | "amber" | "emerald";
+  /** Optional dynamic icon URL or data URI (RWI macOS app, MCP favicon, Skill SVG/PNG). */
+  iconUrl?: string | null;
+  /** Optional crisp Lucide vector fallback rendered when `iconUrl` is missing or fails to load. */
+  fallbackIcon?: React.ReactNode;
+  alt?: string;
+  size?: "sm" | "md";
+  className?: string;
 }
 
 /**
- * UI Quality OS (`uios-studio` WO-02) 100% Symmetric `32×32px` Continuous-Squircle Monogram Tile.
- * Ensures uniform visual weight and container geometry across every L2 Provider and Marketplace Package.
+ * UI Quality OS (`uios-studio` WO-02) 100% Symmetric Continuous-Squircle Entity Tile.
+ * Supports dynamic `iconUrl` (RWI live app / MCP service / Skill asset) with smooth
+ * `onError` fallback to a semantic vector icon or symmetric 2-letter monogram.
  */
 export const EntityMonogramTile: React.FC<EntityMonogramTileProps> = ({
   code,
   tone = "teal",
+  iconUrl,
+  fallbackIcon,
+  alt = "",
+  size = "md",
+  className,
 }) => {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [iconUrl]);
+
+  const trimmedUrl = iconUrl?.trim() ?? "";
+  const showImage = trimmedUrl.length > 0 && !imgFailed;
+  const classes = [
+    "nx-monogram-tile",
+    `tone-${tone}`,
+    size === "sm" ? "is-sm" : "",
+    showImage ? "has-dynamic-icon" : "",
+    className ?? "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
-    <span className={`nx-monogram-tile tone-${tone}`} aria-hidden="true">
-      {code.slice(0, 2).toUpperCase()}
+    <span className={classes} aria-hidden={!alt}>
+      {showImage ? (
+        <img
+          src={trimmedUrl}
+          alt={alt}
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          onError={() => setImgFailed(true)}
+          style={{
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            borderRadius: "inherit",
+            display: "block",
+          }}
+        />
+      ) : fallbackIcon ? (
+        fallbackIcon
+      ) : (
+        code.slice(0, 2).toUpperCase()
+      )}
     </span>
   );
 };

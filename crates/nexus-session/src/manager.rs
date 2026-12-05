@@ -790,7 +790,9 @@ impl SessionManager {
             | ClientRequest::KillSubAgent { .. }
             | ClientRequest::SearchSessions { .. }
             | ClientRequest::RenameSession { .. }
-            | ClientRequest::ExportSession { .. } => Ok(ServerResponse::Error {
+            | ClientRequest::ExportSession { .. }
+            | ClientRequest::ReadWorkspaceFilePreview { .. }
+            | ClientRequest::ResolveToolIcon { .. } => Ok(ServerResponse::Error {
                 code: "ERR_ECOSYSTEM_HUB_REQUIRED".to_string(),
                 message: "Ecosystem and Computer Use RPCs are served by nexusd::NexusEcosystemHub"
                     .to_string(),

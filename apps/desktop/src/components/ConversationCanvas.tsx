@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AppWindow,
   ArrowDown,
   ArrowUp,
   AtSign,
@@ -14,21 +15,34 @@ import {
   Code2,
   Compass,
   Copy,
+  Database,
   Edit3,
+  ExternalLink,
   FileCode2,
   FileDiff,
+  FilePenLine,
+  FileSearch,
+  FileText,
+  FolderOpen,
   GitBranch,
   GitFork,
+  Globe,
   Image as ImageIcon,
+  Layers,
   ListOrdered,
   Loader2,
+  MessageSquare,
+  Monitor,
   Paperclip,
+  PenTool,
   Pin,
+  Plug,
   RotateCcw,
   ScanEye,
   Shield,
   Slash,
   SlidersHorizontal,
+  Smartphone,
   Square,
   Terminal,
   Trash2,
@@ -45,11 +59,13 @@ import { useAppearance } from "../lib/useAppearance";
 import { nexusBridge } from "../lib/tauriBridge";
 import type {
   ComputerUseSubstrateStatus,
+  ContextWindowBreakdown,
   PermissionMode,
   PlanDraftRecord,
   PluginStatusSummary,
   PromptAttachment,
   QueuedPromptRecord,
+  SessionCostSummary,
   SessionStatus,
   SkillSummary,
   StagedDiffBatchSummary,
@@ -59,6 +75,14 @@ import type {
   UserQuestionRequest,
 } from "../lib/wireProtocol";
 import { AskUserQuestionCard } from "./AskUserQuestionCard";
+import {
+  formatCodeLangLabel,
+  highlightCodeLines,
+  HighlightedTokenLine,
+  normalizeCodeLang,
+} from "./FilePreviewPane";
+import { SessionDetailCard } from "./SessionDetailCard";
+import { SessionMinimap, type SessionMinimapEntry } from "./SessionMinimap";
 
 export interface ConversationMessage {
   id: string;
@@ -122,6 +146,13 @@ export interface ConversationCanvasProps {
     questionId: string,
     answers: UserQuestionAnswer[]
   ) => Promise<void>;
+  onOpenFilePreview?: (filePath: string, line?: number) => void;
+  onOpenUrlPreview?: (url: string) => void;
+  onOpenGitPanel?: () => void;
+  onOpenBottomTerminal?: () => void;
+  onCopySessionId?: (sessionId: string) => void;
+  contextBudget?: ContextWindowBreakdown | null;
+  sessionCost?: SessionCostSummary | null;
 }
 
 interface ContentBlock {
@@ -144,9 +175,236 @@ function bridgeHtmlTheme(html: string, theme: "dark" | "light"): string {
   return /<head(?:\s[^>]*)?>/i.test(html) ? html.replace(/<head(?:\s[^>]*)?>/i, (tag) => `${tag}${style}`) : `<!doctype html><html><head>${style}</head><body>${html}</body></html>`;
 }
 
-const TOOL_ICON_COMPONENTS: Record<string, React.ComponentType<{ size?: number; strokeWidth?: number; "aria-hidden"?: boolean }>> = {
-  Wrench, Terminal, FileCode2, Compass, Zap, "Search": Compass, Edit3, GitBranch, ClipboardList,
-};
+interface InlineRenderContext {
+  dict: Dictionary;
+  onOpenFilePreview?: (filePath: string, line?: number) => void;
+  onOpenUrlPreview?: (url: string) => void;
+}
+
+const KNOWN_FILE_EXT_RE =
+  /\.(?:tsx?|jsx?|mjs|cjs|rs|py|pyi|json|jsonc|css|scss|less|html?|md|mdx|toml|ya?ml|sh|bash|zsh|sql|swift|kt|go|c|h|cc|cpp|hpp|xml|svg|lock|env|txt|ini|cfg)$/i;
+
+const KNOWN_ROOT_FILES = new Set([
+  "Cargo.toml",
+  "Cargo.lock",
+  "package.json",
+  "tsconfig.json",
+  "README.md",
+  "CHANGELOG.md",
+  "Makefile",
+  "Dockerfile",
+  "CLAUDE.md",
+  "AGENTS.md",
+]);
+
+function parseWorkspaceFileRef(raw: string): { path: string; line?: number } | null {
+  const trimmed = raw.trim().replace(/^['"`(<\[]+/, "").replace(/['"`>\].,;!?)]+$/, "");
+  if (!trimmed || trimmed.length > 260) return null;
+  if (/^https?:\/\//i.test(trimmed) || trimmed.includes("://") || trimmed.includes("@")) {
+    return null;
+  }
+
+  let filePath = trimmed;
+  let line: number | undefined;
+
+  const hashLine = /^(.*?)(?:#L(\d+)(?:-L?\d+)?)$/i.exec(filePath);
+  if (hashLine) {
+    filePath = hashLine[1];
+    line = Number.parseInt(hashLine[2], 10);
+  } else {
+    const colonLine = /^(.*?):(\d+)(?::\d+)?$/.exec(filePath);
+    if (colonLine) {
+      filePath = colonLine[1];
+      line = Number.parseInt(colonLine[2], 10);
+    }
+  }
+
+  if (!filePath || /\s/.test(filePath)) return null;
+  if (KNOWN_ROOT_FILES.has(filePath)) {
+    return { path: filePath, line: Number.isFinite(line) ? line : undefined };
+  }
+  if (!filePath.includes("/")) return null;
+  if (!KNOWN_FILE_EXT_RE.test(filePath)) return null;
+  if (!/^[a-zA-Z0-9._/@-]+$/.test(filePath)) return null;
+  return { path: filePath, line: Number.isFinite(line) ? line : undefined };
+}
+
+function extractToolFileRef(trace: ToolCallTrace): { path: string; line?: number } | null {
+  const args = trace.arguments_preview ?? "";
+  const argMatch =
+    args.match(/"(?:file_path|path|file|target_path)"\s*:\s*"([^"]+)"/i) ??
+    args.match(/(?:file_path|path|file)\s*[=:]\s*([^\s,}"']+)/i);
+  const lineMatch = args.match(/"(?:line|start_line|line_number)"\s*:\s*(\d+)/i);
+  const candidate = argMatch?.[1];
+  if (candidate) {
+    const parsed = parseWorkspaceFileRef(candidate);
+    if (parsed) {
+      return {
+        path: parsed.path,
+        line: parsed.line ?? (lineMatch ? Number.parseInt(lineMatch[1], 10) : undefined),
+      };
+    }
+    if (candidate.includes("/") && KNOWN_FILE_EXT_RE.test(candidate)) {
+      return {
+        path: candidate,
+        line: lineMatch ? Number.parseInt(lineMatch[1], 10) : undefined,
+      };
+    }
+  }
+
+  const summaryPathMatch = trace.summary.match(
+    /(?:^|\s)((?:[a-zA-Z0-9._-]+\/)+[a-zA-Z0-9._-]+\.[a-zA-Z0-9]+(?::\d+|#L\d+)?)/
+  );
+  if (summaryPathMatch?.[1]) {
+    return parseWorkspaceFileRef(summaryPathMatch[1]);
+  }
+  return null;
+}
+
+function extractToolUrl(trace: ToolCallTrace): string | null {
+  const source = `${trace.arguments_preview ?? ""} ${trace.summary}`;
+  const match = /https?:\/\/[^\s"'<>)\]]+/.exec(source);
+  return match ? match[0] : null;
+}
+
+interface ToolVisualDescriptor {
+  icon: React.ComponentType<{
+    size?: number;
+    strokeWidth?: number;
+    className?: string;
+    "aria-hidden"?: React.AriaAttributes["aria-hidden"];
+  }>;
+  tone: string;
+  rwiAppName?: string;
+  rwiIconUrl?: string;
+}
+
+const RWI_APP_PATTERNS: ReadonlyArray<{
+  pattern: RegExp;
+  label: string;
+  tone: string;
+  icon: ToolVisualDescriptor["icon"];
+}> = [
+  { pattern: /\b(safari)\b/i, label: "Safari", tone: "browser", icon: Compass },
+  { pattern: /\b(google\s*chrome|chrome|chromium|arc|firefox|brave|edge)\b/i, label: "Browser", tone: "browser", icon: Globe },
+  { pattern: /\b(terminal|iterm2?|warp|alacritty|kitty|ghostty)\b/i, label: "Terminal", tone: "shell", icon: Terminal },
+  { pattern: /\b(xcode|visual\s*studio\s*code|vs\s*code|cursor|zed|windsurf)\b/i, label: "IDE", tone: "code", icon: Code2 },
+  { pattern: /\b(finder|访达)\b/i, label: "Finder", tone: "finder", icon: FolderOpen },
+  { pattern: /\b(slack|wechat|微信|messages|discord|telegram|feishu|飞书|dingtalk|钉钉)\b/i, label: "Chat", tone: "chat", icon: MessageSquare },
+  { pattern: /\b(figma|sketch|photoshop|blender)\b/i, label: "Design", tone: "design", icon: PenTool },
+  { pattern: /\b(simulator|iphone|ipad|android\s*emulator)\b/i, label: "Simulator", tone: "mobile", icon: Smartphone },
+  { pattern: /\b(notes|备忘录|notion|obsidian|preview|预览|pages)\b/i, label: "Docs", tone: "doc", icon: FileText },
+];
+
+function extractRwiAppInfo(trace: ToolCallTrace): { appName?: string; iconUrl?: string } {
+  const extra = trace as ToolCallTrace & { icon_url?: string | null; app_name?: string | null };
+  let iconUrl = typeof extra.icon_url === "string" && extra.icon_url.trim() ? extra.icon_url.trim() : undefined;
+  let appName = typeof extra.app_name === "string" && extra.app_name.trim() ? extra.app_name.trim() : undefined;
+
+  const args = trace.arguments_preview ?? "";
+  if (!iconUrl) {
+    const iconMatch = args.match(/"(?:icon_url|app_icon_url|favicon_url)"\s*:\s*"([^"]+)"/i);
+    if (iconMatch?.[1]) iconUrl = iconMatch[1];
+  }
+  if (!appName) {
+    const appMatch = args.match(
+      /"(?:app_name|app|application|target_app|process_name|window_app|owner_name)"\s*:\s*"([^"]+)"/i
+    );
+    if (appMatch?.[1]) {
+      appName = appMatch[1].replace(/\.app$/i, "").trim();
+    } else {
+      const bundleMatch = args.match(/"bundle_id"\s*:\s*"([^"]+)"/i);
+      if (bundleMatch?.[1]) {
+        const seg = bundleMatch[1].split(".").pop();
+        if (seg) appName = seg;
+      }
+    }
+  }
+
+  if (!appName) {
+    const combined = `${args} ${trace.summary}`;
+    for (const candidate of RWI_APP_PATTERNS) {
+      const m = candidate.pattern.exec(combined);
+      if (m) {
+        appName = m[1];
+        break;
+      }
+    }
+  }
+
+  return { appName, iconUrl };
+}
+
+function resolveToolVisual(trace: ToolCallTrace): ToolVisualDescriptor {
+  const name = trace.tool_name.toLowerCase();
+  const isRwi =
+    name.startsWith("rwi") ||
+    name.includes("_rwi") ||
+    name.startsWith("computer_") ||
+    name.startsWith("desktop_") ||
+    name.startsWith("window_") ||
+    name.includes("computer_use");
+
+  if (isRwi) {
+    const { appName, iconUrl } = extractRwiAppInfo(trace);
+    const matched = appName
+      ? RWI_APP_PATTERNS.find((entry) => entry.pattern.test(appName))
+      : undefined;
+    return {
+      icon: matched?.icon ?? (appName ? AppWindow : Monitor),
+      tone: matched?.tone ?? "rwi",
+      rwiAppName: appName,
+      rwiIconUrl: iconUrl,
+    };
+  }
+
+  if (
+    name.startsWith("fs_read") ||
+    name === "read_file" ||
+    name === "glob" ||
+    name === "grep" ||
+    name.includes("search") ||
+    name.includes("codegraph")
+  ) {
+    return { icon: FileSearch, tone: "read" };
+  }
+  if (
+    name.startsWith("fs_write") ||
+    name.includes("edit") ||
+    name.includes("patch") ||
+    name.includes("file_batch") ||
+    name.includes("file_op") ||
+    name.includes("write")
+  ) {
+    return { icon: FilePenLine, tone: "edit" };
+  }
+  if (
+    name.startsWith("pty") ||
+    name.includes("shell") ||
+    name.includes("exec") ||
+    name.includes("bash") ||
+    name.includes("command") ||
+    name.includes("terminal")
+  ) {
+    return { icon: Terminal, tone: "shell" };
+  }
+  if (name.startsWith("git") || name.includes("worktree") || name.includes("diff")) {
+    return { icon: GitBranch, tone: "git" };
+  }
+  if (name.startsWith("web") || name.includes("fetch") || name.includes("http") || name.includes("browser")) {
+    return { icon: Globe, tone: "web" };
+  }
+  if (name.startsWith("rag") || name.includes("memory") || name.includes("knowledge")) {
+    return { icon: Database, tone: "rag" };
+  }
+  if (name.startsWith("mcp") || name.includes("__")) {
+    return { icon: Plug, tone: "mcp" };
+  }
+  if (name.includes("subagent") || name.includes("delegate") || name.includes("plan") || name.includes("todo")) {
+    return { icon: Layers, tone: "agent" };
+  }
+  return { icon: Wrench, tone: "default" };
+}
 
 const BUILTIN_SLASH_COMMANDS: ReadonlyArray<{ id: string; descZh: string; descEn: string }> = [
   { id: "/plan", descZh: "只读调研与架构方案规划", descEn: "Read-only research & architecture plan" },
@@ -166,22 +424,131 @@ function sanitizeAssistantText(raw: string): string {
   return raw.replace(/\[ComputerUse=[^\]]*\]\s*/g, "");
 }
 
-function renderInlineMarkdown(text: string): React.ReactNode[] {
+function renderPlainSegmentWithRefs(
+  segment: string,
+  keyPrefix: string,
+  ctx?: InlineRenderContext
+): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  const refRe =
+    /(https?:\/\/[^\s<>)[\]"']+)|((?:[a-zA-Z0-9._-]+\/)+[a-zA-Z0-9._-]+\.(?:tsx?|jsx?|mjs|cjs|rs|py|pyi|json|jsonc|css|scss|less|html?|md|mdx|toml|ya?ml|sh|bash|zsh|sql|swift|kt|go|c|h|cc|cpp|hpp|xml|svg|lock|txt)(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?)/gi;
+  let last = 0;
+  let m: RegExpExecArray | null = null;
+  let k = 0;
+
+  while ((m = refRe.exec(segment)) !== null) {
+    if (m.index > last) {
+      out.push(segment.slice(last, m.index));
+    }
+    const urlMatch = m[1];
+    const pathMatch = m[2];
+    if (urlMatch) {
+      const cleanedUrl = urlMatch.replace(/[.,;!?]+$/, "");
+      const trailing = urlMatch.slice(cleanedUrl.length);
+      out.push(
+        <a
+          key={`${keyPrefix}-url-${k++}`}
+          href={cleanedUrl}
+          className="nx-inline-link"
+          rel="noopener noreferrer"
+          aria-label={ctx?.dict.canvas.openUrlPreviewAria(cleanedUrl)}
+          onClick={(e) => {
+            if (ctx?.onOpenUrlPreview) {
+              e.preventDefault();
+              ctx.onOpenUrlPreview(cleanedUrl);
+            }
+          }}
+        >
+          <Globe size={11} strokeWidth={1.9} aria-hidden="true" />
+          <span>{cleanedUrl}</span>
+          <ExternalLink size={10} strokeWidth={1.9} aria-hidden="true" />
+        </a>
+      );
+      if (trailing) out.push(trailing);
+    } else if (pathMatch) {
+      const parsed = parseWorkspaceFileRef(pathMatch);
+      if (parsed) {
+        out.push(
+          <button
+            key={`${keyPrefix}-fp-${k++}`}
+            type="button"
+            className="nx-file-ref-chip"
+            title={ctx?.dict.canvas.openFilePreviewAria(parsed.path, parsed.line)}
+            aria-label={ctx?.dict.canvas.openFilePreviewAria(parsed.path, parsed.line)}
+            onClick={() => ctx?.onOpenFilePreview?.(parsed.path, parsed.line)}
+          >
+            <FileCode2 size={11} strokeWidth={1.85} aria-hidden="true" />
+            <span>{pathMatch}</span>
+          </button>
+        );
+      } else {
+        out.push(pathMatch);
+      }
+    }
+    last = refRe.lastIndex;
+  }
+
+  if (last < segment.length) {
+    out.push(segment.slice(last));
+  }
+  return out;
+}
+
+function renderInlineMarkdown(text: string, ctx?: InlineRenderContext): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  const tokenRe = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
+  const tokenRe = /(`[^`\n]+`|\[[^\]]+\]\((https?:\/\/[^)\s]+)\)|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
   let last = 0;
   let m: RegExpExecArray | null = null;
   let k = 0;
   while ((m = tokenRe.exec(text)) !== null) {
     if (m.index > last) {
-      nodes.push(text.slice(last, m.index));
+      nodes.push(...renderPlainSegmentWithRefs(text.slice(last, m.index), `seg-${k++}`, ctx));
     }
     const tok = m[0];
     if (tok.startsWith("`")) {
+      const inner = tok.slice(1, -1);
+      const parsedRef = parseWorkspaceFileRef(inner);
+      if (parsedRef) {
+        nodes.push(
+          <button
+            key={`fc-${k++}`}
+            type="button"
+            className="nx-file-ref-chip"
+            title={ctx?.dict.canvas.openFilePreviewAria(parsedRef.path, parsedRef.line)}
+            aria-label={ctx?.dict.canvas.openFilePreviewAria(parsedRef.path, parsedRef.line)}
+            onClick={() => ctx?.onOpenFilePreview?.(parsedRef.path, parsedRef.line)}
+          >
+            <FileCode2 size={11} strokeWidth={1.85} aria-hidden="true" />
+            <span>{inner}</span>
+          </button>
+        );
+      } else {
+        nodes.push(
+          <code key={`ic-${k++}`} className="nx-inline-code">
+            {inner}
+          </code>
+        );
+      }
+    } else if (tok.startsWith("[") && m[2]) {
+      const label = tok.slice(1, tok.indexOf("]"));
+      const url = m[2];
       nodes.push(
-        <code key={`ic-${k++}`} className="nx-inline-code">
-          {tok.slice(1, -1)}
-        </code>
+        <a
+          key={`ml-${k++}`}
+          href={url}
+          className="nx-inline-link"
+          rel="noopener noreferrer"
+          aria-label={ctx?.dict.canvas.openUrlPreviewAria(url)}
+          onClick={(e) => {
+            if (ctx?.onOpenUrlPreview) {
+              e.preventDefault();
+              ctx.onOpenUrlPreview(url);
+            }
+          }}
+        >
+          <span>{label}</span>
+          <ExternalLink size={10} strokeWidth={1.9} aria-hidden="true" />
+        </a>
       );
     } else if (tok.startsWith("**")) {
       nodes.push(<strong key={`ib-${k++}`}>{tok.slice(2, -2)}</strong>);
@@ -191,7 +558,7 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
     last = tokenRe.lastIndex;
   }
   if (last < text.length) {
-    nodes.push(text.slice(last));
+    nodes.push(...renderPlainSegmentWithRefs(text.slice(last), `tail-${k++}`, ctx));
   }
   return nodes;
 }
@@ -257,7 +624,7 @@ function parseContentBlocks(raw: string): ContentBlock[] {
   return blocks.length > 0 ? blocks : [{ type: "text", body: cleaned }];
 }
 
-const ProseTextView: React.FC<{ body: string }> = ({ body }) => {
+const ProseTextView: React.FC<{ body: string; ctx?: InlineRenderContext }> = ({ body, ctx }) => {
   const lines = body.split("\n");
   return (
     <div className="nx-prose-text">
@@ -267,21 +634,21 @@ const ProseTextView: React.FC<{ body: string }> = ({ body }) => {
         if (trimmed.startsWith("### ")) {
           return (
             <h4 key={idx} className="nx-prose-h3">
-              {renderInlineMarkdown(trimmed.slice(4))}
+              {renderInlineMarkdown(trimmed.slice(4), ctx)}
             </h4>
           );
         }
         if (trimmed.startsWith("## ")) {
           return (
             <h3 key={idx} className="nx-prose-h2">
-              {renderInlineMarkdown(trimmed.slice(3))}
+              {renderInlineMarkdown(trimmed.slice(3), ctx)}
             </h3>
           );
         }
         if (trimmed.startsWith("# ")) {
           return (
             <h2 key={idx} className="nx-prose-h1">
-              {renderInlineMarkdown(trimmed.slice(2))}
+              {renderInlineMarkdown(trimmed.slice(2), ctx)}
             </h2>
           );
         }
@@ -291,13 +658,13 @@ const ProseTextView: React.FC<{ body: string }> = ({ body }) => {
               <span className="nx-prose-bullet" aria-hidden="true">
                 •
               </span>
-              <span>{renderInlineMarkdown(trimmed.slice(2))}</span>
+              <span>{renderInlineMarkdown(trimmed.slice(2), ctx)}</span>
             </div>
           );
         }
         return (
           <p key={idx} className="nx-prose-p">
-            {renderInlineMarkdown(line)}
+            {renderInlineMarkdown(line, ctx)}
           </p>
         );
       })}
@@ -313,6 +680,13 @@ const CodeBlockView: React.FC<{
 }> = ({ lang, code, blockId, dict }) => {
   const [copied, setCopied] = useState(false);
 
+  const normalizedLang = useMemo(() => normalizeCodeLang(lang), [lang]);
+  const langLabel = useMemo(() => formatCodeLangLabel(normalizedLang, lang), [normalizedLang, lang]);
+  const highlightedLines = useMemo(
+    () => highlightCodeLines(code, normalizedLang),
+    [code, normalizedLang]
+  );
+
   const handleCopy = () => {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(code).catch(() => {});
@@ -322,14 +696,19 @@ const CodeBlockView: React.FC<{
   };
 
   return (
-    <div className="nx-code-block">
+    <div className="nx-code-block" data-lang={normalizedLang}>
       <div className="nx-code-block-header">
-        <span className="nx-code-lang">{lang}</span>
+        <div className="nx-code-header-meta">
+          <span className="nx-code-lang-badge">{langLabel}</span>
+          <span className="nx-code-line-count">
+            {dict.canvas.codeLinesCount(highlightedLines.length)}
+          </span>
+        </div>
         <button
           type="button"
           className="nx-code-copy-btn"
           onClick={handleCopy}
-          {...axProps(`nx-code-btn-copy-${blockId}`, `${dict.canvas.copyCode} (${lang})`)}
+          {...axProps(`nx-code-btn-copy-${blockId}`, `${dict.canvas.copyCode} (${langLabel})`)}
         >
           {copied ? (
             <>
@@ -345,7 +724,18 @@ const CodeBlockView: React.FC<{
         </button>
       </div>
       <pre className="nx-code-pre">
-        <code>{code}</code>
+        <code>
+          {highlightedLines.map((tokens, idx) => (
+            <div key={idx} className="nx-code-line">
+              <span className="nx-code-line-num" aria-hidden="true">
+                {idx + 1}
+              </span>
+              <span className="nx-code-line-content">
+                <HighlightedTokenLine tokens={tokens} />
+              </span>
+            </div>
+          ))}
+        </code>
       </pre>
     </div>
   );
@@ -418,6 +808,13 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   onInspectDiffBatch,
   onRollbackDiffBatch,
   onAnswerUserQuestion,
+  onOpenFilePreview,
+  onOpenUrlPreview,
+  onOpenGitPanel,
+  onOpenBottomTerminal,
+  onCopySessionId,
+  contextBudget = null,
+  sessionCost = null,
 }) => {
   const [draft, setDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -440,7 +837,8 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const [htmlDraftOpen, setHtmlDraftOpen] = useState(false);
   const [htmlTitleDraft, setHtmlTitleDraft] = useState("HTML 预览");
   const [htmlSourceDraft, setHtmlSourceDraft] = useState("<main><h1>你好，Nexus</h1><p>HTML 预览内容</p></main>");
-  const [toolIcons, setToolIcons] = useState<Record<string, import("../lib/wireProtocol").ToolIconSpec>>({});
+  const [activeMinimapId, setActiveMinimapId] = useState<string | null>(null);
+  const [brokenRwiIcons, setBrokenRwiIcons] = useState<Record<string, boolean>>({});
 
   // V3 Mid-Turn Queue, Plan Feedback, Todo Strip & Multimodal Attachments
   const [queueDrawerOpen, setQueueDrawerOpen] = useState(true);
@@ -459,6 +857,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
 
   const ime = useWkWebViewImeGuard();
   const appearance = useAppearance();
+  const canvasScrollRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const modelPopoverRef = useRef<HTMLDivElement | null>(null);
   const permMenuRef = useRef<HTMLDivElement | null>(null);
@@ -477,8 +876,8 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   useEffect(() => {
     setPromptXRay(null);
     setPromptXRayOpen(false);
+    setBrokenRwiIcons({});
     void nexusBridge.listModelCapabilities().then(setModelCapabilities).catch(() => setModelCapabilities([]));
-    void nexusBridge.listToolIcons().then((items) => setToolIcons(Object.fromEntries(items))).catch(() => {});
     const unsubscribe = nexusBridge.listenSemanticEvents((event) => {
       if (event.session_id !== sessionId) return;
       if (event.payload.event === "html_card_rendered") {
@@ -1460,20 +1859,156 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     </div>
   );
 
-  const toolGroups: Array<{ type: "single"; trace: ToolCallTrace } | { type: "reads"; traces: ToolCallTrace[]; names: string[] }> = [];
+  const inlineCtx = useMemo<InlineRenderContext>(
+    () => ({
+      dict,
+      onOpenFilePreview,
+      onOpenUrlPreview,
+    }),
+    [dict, onOpenFilePreview, onOpenUrlPreview]
+  );
+
+  const minimapEntries = useMemo<SessionMinimapEntry[]>(() => {
+    const list: SessionMinimapEntry[] = [];
+    let turnCounter = 0;
+    for (const msg of messages) {
+      if (msg.role === "user") {
+        turnCounter += 1;
+      } else if (turnCounter === 0) {
+        turnCounter = 1;
+      }
+      const cleaned = sanitizeAssistantText(msg.content).replace(/\s+/g, " ").trim();
+      list.push({
+        id: `msg:${msg.id}`,
+        turnIndex: turnCounter,
+        kind: msg.role,
+        charCount: cleaned.length,
+        toolCount: msg.toolTraces?.length ?? 0,
+        preview: cleaned.slice(0, 72) + (cleaned.length > 72 ? "…" : ""),
+        streaming: msg.streaming,
+      });
+    }
+    if (toolTraces.length > 0) {
+      const toolSummary = toolTraces
+        .slice(0, 3)
+        .map((tr) => tr.tool_name)
+        .join(", ");
+      list.push({
+        id: "tools:chain",
+        turnIndex: Math.max(1, turnCounter),
+        kind: "tools",
+        charCount: toolTraces.reduce(
+          (acc, tr) => acc + tr.summary.length + (tr.arguments_preview?.length ?? 0),
+          0
+        ),
+        toolCount: toolTraces.length,
+        preview: toolSummary,
+        streaming: toolTraces.some((tr) => tr.status === "running" || tr.status === "pending"),
+      });
+    }
+    return list;
+  }, [messages, toolTraces]);
+
+  const sessionMetrics = useMemo(() => {
+    const userTurns = messages.filter((m) => m.role === "user").length;
+    const turnCount = userTurns > 0 ? userTurns : messages.length > 0 ? 1 : 0;
+    const totalToolDurationMs = toolTraces.reduce(
+      (sum, tr) => sum + (typeof tr.duration_ms === "number" ? tr.duration_ms : 0),
+      0
+    );
+    const totalChars =
+      messages.reduce((sum, m) => sum + m.content.length + (m.thinking?.length ?? 0), 0) +
+      toolTraces.reduce(
+        (sum, tr) =>
+          sum + tr.summary.length + (tr.arguments_preview?.length ?? 0) + (tr.output_preview?.length ?? 0),
+        0
+      );
+    const estimatedTokens = Math.max(0, Math.round(totalChars / 2.6));
+    return { turnCount, totalToolDurationMs, estimatedTokens };
+  }, [messages, toolTraces]);
+
+  useEffect(() => {
+    if (minimapEntries.length === 0) {
+      setActiveMinimapId(null);
+      return;
+    }
+    setActiveMinimapId((prev) =>
+      prev && minimapEntries.some((entry) => entry.id === prev)
+        ? prev
+        : minimapEntries[minimapEntries.length - 1].id
+    );
+  }, [minimapEntries]);
+
+  useEffect(() => {
+    const scroller = canvasScrollRef.current;
+    if (!scroller || minimapEntries.length === 0) return;
+
+    let rafId: number | null = null;
+    const updateActive = () => {
+      rafId = null;
+      const anchors = Array.from(scroller.querySelectorAll<HTMLElement>("[data-minimap-id]"));
+      if (anchors.length === 0) return;
+      const scrollerRect = scroller.getBoundingClientRect();
+      const focusY = scrollerRect.top + Math.min(140, scrollerRect.height * 0.28);
+      let bestId = anchors[0].dataset.minimapId ?? null;
+      let bestDist = Number.POSITIVE_INFINITY;
+      for (const el of anchors) {
+        const rect = el.getBoundingClientRect();
+        const dist = Math.abs(rect.top - focusY);
+        if (rect.top <= focusY && rect.bottom >= focusY) {
+          bestId = el.dataset.minimapId ?? bestId;
+          break;
+        }
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestId = el.dataset.minimapId ?? bestId;
+        }
+      }
+      if (bestId) setActiveMinimapId(bestId);
+    };
+
+    const onScroll = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(updateActive);
+    };
+
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [minimapEntries.length]);
+
+  const handleSelectMinimapEntry = useCallback((entryId: string) => {
+    setActiveMinimapId(entryId);
+    const scroller = canvasScrollRef.current;
+    if (!scroller) return;
+    const anchors = Array.from(scroller.querySelectorAll<HTMLElement>("[data-minimap-id]"));
+    const target = anchors.find((el) => el.dataset.minimapId === entryId);
+    if (target && typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, []);
+
+  const toolGroups: Array<
+    | { type: "single"; trace: ToolCallTrace }
+    | { type: "reads"; traces: ToolCallTrace[]; items: Array<{ name: string; fullPath: string; line?: number }> }
+  > = [];
   for (let index = 0; index < toolTraces.length;) {
     const isReadOnly = (trace: ToolCallTrace) => ["fs_read", "glob", "grep"].includes(trace.tool_name);
     if (disclosure === "compact" && isReadOnly(toolTraces[index])) {
       const traces: ToolCallTrace[] = [];
       while (index < toolTraces.length && isReadOnly(toolTraces[index])) traces.push(toolTraces[index++]);
       if (traces.length > 1) {
-        const names = traces.map((trace) => {
+        const items = traces.map((trace) => {
+          const parsed = extractToolFileRef(trace);
           const path = trace.arguments_preview?.match(/(?:"path"\s*:\s*"([^"]+)"|(?:path|file)\s*[=:]\s*([^\s,}]+))/i);
           const summaryPath = trace.summary.match(/(?:Read|Glob|Grep)\s+(.+)$/i)?.[1];
-          const target = path?.[1] ?? path?.[2] ?? summaryPath ?? trace.summary;
-          return target.split(/[\\/]/).filter(Boolean).at(-1) ?? target;
+          const fullPath = parsed?.path ?? path?.[1] ?? path?.[2] ?? summaryPath ?? trace.summary;
+          const name = fullPath.split(/[\\/]/).filter(Boolean).at(-1) ?? fullPath;
+          return { name, fullPath, line: parsed?.line };
         });
-        toolGroups.push({ type: "reads", traces, names });
+        toolGroups.push({ type: "reads", traces, items });
       } else if (traces[0]) toolGroups.push({ type: "single", trace: traces[0] });
       continue;
     }
@@ -1486,6 +2021,28 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
       style={{ ["--nx-chat-font-size" as string]: `${fontSizePx}px` }}
       {...axProps("nx-canvas-main-conversation", dict.canvas.regionAria)}
     >
+      {sessionId && (
+        <SessionDetailCard
+          dict={dict}
+          sessionId={sessionId}
+          sessionStatus={sessionStatus}
+          selectedModelLabel={currentModelShortLabel}
+          reasoningEffort={modelOptions.reasoning_effort}
+          serviceTier={modelOptions.service_tier}
+          projectName={projectName}
+          branchLabel={branchLabel}
+          turnCount={sessionMetrics.turnCount}
+          toolCallCount={toolTraces.length}
+          totalToolDurationMs={sessionMetrics.totalToolDurationMs}
+          estimatedTokens={sessionMetrics.estimatedTokens}
+          contextBudget={contextBudget}
+          sessionCost={sessionCost}
+          onCopySessionId={onCopySessionId}
+          onOpenGitPanel={onOpenGitPanel}
+          onOpenBottomTerminal={onOpenBottomTerminal}
+        />
+      )}
+
       {!hasConversationActivity ? (
         /* High-Craft Calm Centered Focal Workspace (NO blue sparkles, NO heavy 4-card grid!) */
         <div className="nx-focal-empty">
@@ -1529,7 +2086,14 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
         </div>
       ) : (
         <>
-          <div className="nx-canvas-scroll">
+          <SessionMinimap
+            dict={dict}
+            entries={minimapEntries}
+            activeId={activeMinimapId}
+            onSelectEntry={handleSelectMinimapEntry}
+          />
+
+          <div className="nx-canvas-scroll" ref={canvasScrollRef}>
             <div className="nx-canvas-inner">
               <div className="nx-message-stream">
                 {messages.map((msg) => {
@@ -1539,15 +2103,25 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
 
                   if (isUser) {
                     return (
-                      <article key={msg.id} className="nx-msg-row is-user">
-                        <div className="nx-user-bubble">{msg.content}</div>
+                      <article
+                        key={msg.id}
+                        data-minimap-id={`msg:${msg.id}`}
+                        className="nx-msg-row is-user"
+                      >
+                        <div className="nx-user-bubble">
+                          {renderInlineMarkdown(msg.content, inlineCtx)}
+                        </div>
                       </article>
                     );
                   }
 
                   const blocks = parseContentBlocks(msg.content);
                   return (
-                    <article key={msg.id} className="nx-msg-row is-assistant">
+                    <article
+                      key={msg.id}
+                      data-minimap-id={`msg:${msg.id}`}
+                      className="nx-msg-row is-assistant"
+                    >
                       {msg.thinking && (
                         <div className="nx-thinking-block">
                           <button
@@ -1598,7 +2172,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                                 <thead>
                                   <tr>
                                     {blk.rows[0].map((cell, ci) => (
-                                      <th key={ci}>{renderInlineMarkdown(cell)}</th>
+                                      <th key={ci}>{renderInlineMarkdown(cell, inlineCtx)}</th>
                                     ))}
                                   </tr>
                                 </thead>
@@ -1606,7 +2180,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                                   {blk.rows.slice(1).map((row, ri) => (
                                     <tr key={ri}>
                                       {row.map((cell, ci) => (
-                                        <td key={ci}>{renderInlineMarkdown(cell)}</td>
+                                        <td key={ci}>{renderInlineMarkdown(cell, inlineCtx)}</td>
                                       ))}
                                     </tr>
                                   ))}
@@ -1614,7 +2188,11 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                               </table>
                             </div>
                           ) : (
-                            <ProseTextView key={`${msg.id}-txt-${idx}`} body={blk.body} />
+                            <ProseTextView
+                              key={`${msg.id}-txt-${idx}`}
+                              body={blk.body}
+                              ctx={inlineCtx}
+                            />
                           )
                         )}
                         {msg.streaming && (
@@ -1723,7 +2301,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                     </header>
 
                     <div className="nx-plan-card-body">
-                      <ProseTextView body={activePlan.markdown} />
+                      <ProseTextView body={activePlan.markdown} ctx={inlineCtx} />
                     </div>
 
                     {activePlan.status === "awaiting_approval" || activePlan.status === "draft" ? (
@@ -1784,7 +2362,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
 
                 {/* Inline Collapsible Tool Step Chains */}
                 {toolTraces.length > 0 && (
-                  <section className="nx-tool-chain">
+                  <section className="nx-tool-chain" data-minimap-id="tools:chain">
                     <button
                       type="button"
                       className="nx-tool-chain-toggle"
@@ -1804,42 +2382,153 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                       <div className="nx-tool-chain-list">
                         {toolGroups.map((group, groupIndex) => {
                           if (group.type === "reads") {
-                            return <details key={`reads-${groupIndex}`} className="nx-tool-step nx-read-capsule">
-                              <summary>{dict.canvas.readOnlySummary(group.traces.length)} {group.names.map((name) => <code key={`${groupIndex}-${name}`} className="nx-inline-file-chip">{name}</code>)}</summary>
-                              <div className="nx-tool-step-body">{group.traces.map((trace) => <div key={trace.call_id}><strong>{trace.tool_name}</strong><span>{trace.summary}</span></div>)}</div>
-                            </details>;
+                            return (
+                              <details key={`reads-${groupIndex}`} className="nx-tool-step nx-read-capsule">
+                                <summary>
+                                  <span>{dict.canvas.readOnlySummary(group.traces.length)}</span>{" "}
+                                  {group.items.map((item) => (
+                                    <button
+                                      key={`${groupIndex}-${item.fullPath}`}
+                                      type="button"
+                                      className="nx-inline-file-chip is-clickable"
+                                      title={dict.canvas.openFilePreviewAria(item.fullPath, item.line)}
+                                      onClick={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        onOpenFilePreview?.(item.fullPath, item.line);
+                                      }}
+                                    >
+                                      <FileCode2 size={11} strokeWidth={1.85} aria-hidden="true" />
+                                      <span>{item.name}</span>
+                                    </button>
+                                  ))}
+                                </summary>
+                                <div className="nx-tool-step-body">
+                                  {group.traces.map((trace) => {
+                                    const traceFile = extractToolFileRef(trace);
+                                    return (
+                                      <div key={trace.call_id} className="nx-read-capsule-row">
+                                        <strong>{trace.tool_name}</strong>
+                                        <span>{trace.summary}</span>
+                                        {traceFile && (
+                                          <button
+                                            type="button"
+                                            className="nx-file-ref-chip is-compact"
+                                            title={dict.canvas.openFilePreviewAria(traceFile.path, traceFile.line)}
+                                            onClick={() => onOpenFilePreview?.(traceFile.path, traceFile.line)}
+                                          >
+                                            <FileCode2 size={11} strokeWidth={1.85} aria-hidden="true" />
+                                            <span>{traceFile.path}</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </details>
+                            );
                           }
                           const tr = group.trace;
                           const open = disclosure === "verbose" || Boolean(expandedToolIds[tr.call_id]);
+                          const visual = resolveToolVisual(tr);
+                          const VisualIcon = visual.icon;
+                          const fileRef = extractToolFileRef(tr);
+                          const urlRef = extractToolUrl(tr);
+                          const showRwiImg =
+                            Boolean(visual.rwiIconUrl) && !brokenRwiIcons[tr.call_id];
+
                           return (
                             <div key={tr.call_id} className="nx-tool-step">
-                              <button
-                                type="button"
-                                className="nx-tool-step-head"
-                                aria-expanded={open}
-                                onClick={() =>
-                                  setExpandedToolIds((prev) => ({
-                                    ...prev,
-                                    [tr.call_id]: !prev[tr.call_id],
-                                  }))
-                                }
-                              >
-                                <span className={`nx-tool-status-icon is-${tr.status}`}>
-                                  {toolIcons[tr.tool_name]?.kind === "emoji" ? toolIcons[tr.tool_name].value : toolIcons[tr.tool_name]?.kind === "asset_path" ? <img src={toolIcons[tr.tool_name].value} alt="" width={14} height={14} referrerPolicy="no-referrer" /> : toolIcons[tr.tool_name]?.kind === "lucide" && TOOL_ICON_COMPONENTS[toolIcons[tr.tool_name].value] ? React.createElement(TOOL_ICON_COMPONENTS[toolIcons[tr.tool_name].value], { size: 12, strokeWidth: 1.8, "aria-hidden": true }) : tr.status === "running" || tr.status === "pending" ? (
-                                    <Loader2 size={12} className="nx-spin" aria-hidden="true" />
-                                  ) : tr.status === "succeeded" ? (
-                                    <CheckCircle2 size={12} aria-hidden="true" />
-                                  ) : (
-                                    <XCircle size={12} aria-hidden="true" />
+                              <div className="nx-tool-step-head-row">
+                                <button
+                                  type="button"
+                                  className="nx-tool-step-head"
+                                  aria-expanded={open}
+                                  onClick={() =>
+                                    setExpandedToolIds((prev) => ({
+                                      ...prev,
+                                      [tr.call_id]: !prev[tr.call_id],
+                                    }))
+                                  }
+                                >
+                                  <span
+                                    className={`nx-tool-source-badge is-${visual.tone} is-status-${tr.status}`}
+                                    aria-hidden="true"
+                                  >
+                                    {showRwiImg ? (
+                                      <img
+                                        src={visual.rwiIconUrl}
+                                        alt=""
+                                        width={14}
+                                        height={14}
+                                        className="nx-rwi-app-img"
+                                        referrerPolicy="no-referrer"
+                                        onError={() =>
+                                          setBrokenRwiIcons((prev) => ({
+                                            ...prev,
+                                            [tr.call_id]: true,
+                                          }))
+                                        }
+                                      />
+                                    ) : tr.status === "running" || tr.status === "pending" ? (
+                                      <Loader2 size={12} className="nx-spin" aria-hidden="true" />
+                                    ) : (
+                                      <VisualIcon size={12} strokeWidth={1.85} aria-hidden="true" />
+                                    )}
+                                    <span className={`nx-tool-status-dot is-${tr.status}`} />
+                                  </span>
+
+                                  {visual.rwiAppName && (
+                                    <span className={`nx-rwi-app-badge is-${visual.tone}`}>
+                                      <VisualIcon size={11} strokeWidth={1.9} aria-hidden="true" />
+                                      <span>{dict.canvas.rwiAppBadgeLabel(visual.rwiAppName)}</span>
+                                    </span>
                                   )}
-                                </span>
-                                <code className="nx-tool-name">{tr.tool_name}</code>
-                                <span className="nx-tool-summary">{tr.summary}</span>
-                                <span className="nx-tool-meta">
-                                  {disclosure === "verbose" && <code>{tr.call_id}</code>}
-                                  {tr.duration_ms !== null ? `${tr.duration_ms}ms` : dict.canvas.toolStatusLabels[tr.status]}
-                                </span>
-                              </button>
+
+                                  <code className="nx-tool-name">{tr.tool_name}</code>
+                                  <span className="nx-tool-summary">{tr.summary}</span>
+                                </button>
+
+                                <div className="nx-tool-head-extras">
+                                  {fileRef && (
+                                    <button
+                                      type="button"
+                                      className="nx-file-ref-chip is-compact"
+                                      title={dict.canvas.openFilePreviewAria(fileRef.path, fileRef.line)}
+                                      aria-label={dict.canvas.openFilePreviewAria(fileRef.path, fileRef.line)}
+                                      onClick={() => onOpenFilePreview?.(fileRef.path, fileRef.line)}
+                                    >
+                                      <FileCode2 size={11} strokeWidth={1.85} aria-hidden="true" />
+                                      <span>
+                                        {fileRef.path.split(/[\\/]/).pop() ?? fileRef.path}
+                                        {fileRef.line ? `:${fileRef.line}` : ""}
+                                      </span>
+                                    </button>
+                                  )}
+                                  {urlRef && (
+                                    <a
+                                      href={urlRef}
+                                      className="nx-inline-link is-compact"
+                                      rel="noopener noreferrer"
+                                      title={dict.canvas.openUrlPreviewAria(urlRef)}
+                                      aria-label={dict.canvas.openUrlPreviewAria(urlRef)}
+                                      onClick={(e) => {
+                                        if (onOpenUrlPreview) {
+                                          e.preventDefault();
+                                          onOpenUrlPreview(urlRef);
+                                        }
+                                      }}
+                                    >
+                                      <Globe size={11} strokeWidth={1.85} aria-hidden="true" />
+                                      <ExternalLink size={10} strokeWidth={1.85} aria-hidden="true" />
+                                    </a>
+                                  )}
+                                  <span className="nx-tool-meta">
+                                    {disclosure === "verbose" && <code>{tr.call_id}</code>}
+                                    {tr.duration_ms !== null ? `${tr.duration_ms}ms` : dict.canvas.toolStatusLabels[tr.status]}
+                                  </span>
+                                </div>
+                              </div>
                               {disclosure === "balanced" && (tr.arguments_preview || tr.output_preview) && <pre className="nx-tool-balanced-preview">{(tr.arguments_preview || tr.output_preview || "").split("\n").slice(0, 4).join("\n")}</pre>}
                               {open && (tr.arguments_preview || tr.output_preview) && (
                                 <div className="nx-tool-step-body">
@@ -1905,11 +2594,18 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                       {batch.files.length > 0 && (
                         <div className="nx-inline-diff-files">
                           {batch.files.map((f) => (
-                            <span key={f.path} className="nx-inline-file-chip">
+                            <button
+                              key={f.path}
+                              type="button"
+                              className="nx-inline-file-chip is-clickable"
+                              title={dict.canvas.openFilePreviewAria(f.path)}
+                              onClick={() => onOpenFilePreview?.(f.path)}
+                            >
+                              <FileCode2 size={11} strokeWidth={1.85} aria-hidden="true" />
                               <span className="nx-mono-path">{f.path}</span>
                               <span className="nx-diff-stat-add">+{f.added_lines}</span>
                               <span className="nx-diff-stat-del">-{f.removed_lines}</span>
-                            </span>
+                            </button>
                           ))}
                         </div>
                       )}

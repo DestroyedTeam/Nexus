@@ -207,6 +207,29 @@ export interface ToolIconSpec {
   accent_color?: string | null;
 }
 
+export type ToolIconSource =
+  | "rwi_dynamic_app"
+  | "mcp_service"
+  | "skill_metadata"
+  | "builtin_semantic";
+
+export interface ToolIconRuntimeMeta {
+  tool_name: string;
+  source: ToolIconSource;
+  icon_url?: string | null;
+  semantic_icon: string;
+  target_label?: string | null;
+  accent_color?: string | null;
+}
+
+export interface WorkspaceFilePreviewData {
+  path: string;
+  language: string;
+  content: string;
+  total_lines: number;
+  truncated: boolean;
+}
+
 export interface HtmlCardSpec {
   title: string;
   html: string;
@@ -947,6 +970,15 @@ export type ServerResponse =
   | { kind: "session_search_results"; hits: SessionSearchHit[] }
   | { kind: "session_exported"; session_id: string; format: string; content: string }
   | { kind: "git_status_result"; status: GitWorkspaceStatus }
+  | {
+      kind: "workspace_file_preview";
+      path: string;
+      language: string;
+      content: string;
+      total_lines: number;
+      truncated: boolean;
+    }
+  | { kind: "resolved_tool_icon"; meta: ToolIconRuntimeMeta }
   | { kind: "error"; code: string; message: string };
 
 export interface BiometricCapabilityInfo {

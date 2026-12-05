@@ -66,7 +66,7 @@ import {
   type ConversationMessage,
   ConversationCanvas,
 } from "./components/ConversationCanvas";
-import { InspectorDrawer } from "./components/InspectorDrawer";
+import { type FilePreviewState, InspectorDrawer } from "./components/InspectorDrawer";
 import { type BtwExchange, BtwSideDrawer } from "./components/BtwSideDrawer";
 import type {
   GraphTransitionRecord,
@@ -77,13 +77,29 @@ import { MarketplaceView } from "./components/MarketplaceView";
 import { RagView } from "./components/RagView";
 import { L1ApprovalModal } from "./components/L1ApprovalModal";
 import { CommandPalette } from "./components/CommandPalette";
-import type { XtermHandle } from "./components/XtermTerminalPanel";
+import { type XtermHandle, XtermTerminalPanel } from "./components/XtermTerminalPanel";
 
 const DEFAULT_PROJECT_ID = "prj_01JNXS0000COREHARNESS00001";
 const MIN_SIDEBAR_W = 210;
 const MAX_SIDEBAR_W = 340;
 const MIN_INSPECTOR_W = 340;
 const MAX_INSPECTOR_W = 720;
+const TERMINAL_DOCK_STORAGE_KEY = "nexus.terminal.dock";
+const MIN_BOTTOM_TERMINAL_H = 160;
+const MAX_BOTTOM_TERMINAL_H = 520;
+const DEFAULT_BOTTOM_TERMINAL_H = 260;
+
+function readInitialTerminalDock(): "bottom" | "right" {
+  try {
+    if (typeof window !== "undefined" && typeof window.localStorage?.getItem === "function") {
+      const saved = window.localStorage.getItem(TERMINAL_DOCK_STORAGE_KEY);
+      if (saved === "right" || saved === "bottom") return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return "bottom";
+}
 
 function stagedBatchToFileDiffs(batch: StagedDiffBatchSummary): StagedFileDiff[] {
   return batch.files.map((file) => {
@@ -214,6 +230,15 @@ export const App: React.FC = () => {
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorWidth, setInspectorWidth] = useState(440);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("artifacts");
+  const [terminalDock, setTerminalDock] = useState<"bottom" | "right">(readInitialTerminalDock);
+  const [bottomTerminalOpen, setBottomTerminalOpen] = useState(false);
+  const [bottomTerminalHeight, setBottomTerminalHeight] = useState(DEFAULT_BOTTOM_TERMINAL_H);
+  const [bottomTerminalResizing, setBottomTerminalResizing] = useState(false);
+  const [filePreview, setFilePreview] = useState<FilePreviewState | null>(null);
+  const [requestedPreviewUrl, setRequestedPreviewUrl] = useState<{ url: string; nonce: number } | null>(
+    null
+  );
+  const filePreviewReqIdRef = useRef(0);
 
   // Modals & dedicated views
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -381,10 +406,23 @@ export const App: React.FC = () => {
   }, [unlockReceipt, showToast]);
 
   useEffect(() => {
-    if (inspectorOpen && inspectorTab === "terminal") {
+    try {
+      if (typeof window !== "undefined" && typeof window.localStorage?.setItem === "function") {
+        window.localStorage.setItem(TERMINAL_DOCK_STORAGE_KEY, terminalDock);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [terminalDock]);
+
+  useEffect(() => {
+    if (
+      (terminalDock === "bottom" && bottomTerminalOpen) ||
+      (inspectorOpen && inspectorTab === "terminal")
+    ) {
       requestAnimationFrame(() => terminalRef.current?.fit());
     }
-  }, [inspectorOpen, inspectorTab, inspectorWidth]);
+  }, [terminalDock, bottomTerminalOpen, bottomTerminalHeight, inspectorOpen, inspectorTab, inspectorWidth]);
 
   useEffect(() => {
     const origError = console.error;
@@ -434,6 +472,31 @@ export const App: React.FC = () => {
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const startBottomTerminalResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const target = e.currentTarget;
+    target.setPointerCapture?.(e.pointerId);
+    const startY = e.clientY;
+    const startH = bottomTerminalHeight;
+    setBottomTerminalResizing(true);
+
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.min(
+        MAX_BOTTOM_TERMINAL_H,
+        Math.max(MIN_BOTTOM_TERMINAL_H, startH - (ev.clientY - startY))
+      );
+      setBottomTerminalHeight(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      setBottomTerminalResizing(false);
+      requestAnimationFrame(() => terminalRef.current?.fit());
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
@@ -1272,7 +1335,14 @@ export const App: React.FC = () => {
         setSidebarCollapsed((v) => !v);
       } else if ((e.metaKey || e.ctrlKey) && key === "j") {
         e.preventDefault();
-        setInspectorOpen((v) => !v);
+        if (terminalDock === "bottom") {
+          setBottomTerminalOpen((v) => !v);
+        } else if (inspectorOpen && inspectorTab === "terminal") {
+          setInspectorOpen(false);
+        } else {
+          setInspectorTab("terminal");
+          setInspectorOpen(true);
+        }
       } else if (e.key === "Escape") {
         if (paletteOpen) {
           e.preventDefault();
@@ -1311,7 +1381,18 @@ export const App: React.FC = () => {
       window.removeEventListener("blur", onWindowBlur);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [openApprovalId, paletteOpen, settingsOpen, marketplaceOpen, ragOpen, contextPopoverOpen, btwOpen]);
+  }, [
+    openApprovalId,
+    paletteOpen,
+    settingsOpen,
+    marketplaceOpen,
+    ragOpen,
+    contextPopoverOpen,
+    btwOpen,
+    terminalDock,
+    inspectorOpen,
+    inspectorTab,
+  ]);
 
   const archivedSessionIds = useMemo(
     () =>
@@ -2466,8 +2547,135 @@ export const App: React.FC = () => {
     return [];
   };
 
+  const handleToggleTerminalDock = useCallback(() => {
+    setTerminalDock((prev) => {
+      const next = prev === "bottom" ? "right" : "bottom";
+      if (next === "right") {
+        setBottomTerminalOpen(false);
+        setInspectorTab("terminal");
+        setInspectorOpen(true);
+      } else {
+        if (inspectorOpen && inspectorTab === "terminal") {
+          setInspectorOpen(false);
+        }
+        setBottomTerminalOpen(true);
+      }
+      return next;
+    });
+  }, [inspectorOpen, inspectorTab]);
+
+  const handleOpenFilePreview = useCallback(
+    async (rawPath: string, line?: number) => {
+      const workspaceRoot = activeWorkspaceRootRef.current || ".";
+      let relPath = rawPath.trim().replace(/\\/g, "/");
+      const cleanRoot = workspaceRoot.replace(/\\/g, "/").replace(/\/+$/, "");
+      if (cleanRoot && cleanRoot !== "." && relPath.startsWith(`${cleanRoot}/`)) {
+        relPath = relPath.slice(cleanRoot.length + 1);
+      }
+      relPath = relPath.replace(/^\.\//, "");
+      if (!relPath) return;
+
+      const reqId = ++filePreviewReqIdRef.current;
+      setInspectorTab("preview");
+      setInspectorOpen(true);
+      setFilePreview({
+        path: relPath,
+        language: "",
+        content: "",
+        totalLines: 0,
+        truncated: false,
+        targetLine: line ?? null,
+        loading: true,
+        error: null,
+      });
+
+      try {
+        const resp = await nexusBridge.readWorkspaceFilePreview(workspaceRoot, relPath);
+        if (reqId !== filePreviewReqIdRef.current) return;
+        if (resp.kind === "workspace_file_preview") {
+          setFilePreview({
+            path: resp.path,
+            language: resp.language,
+            content: resp.content,
+            totalLines: resp.total_lines,
+            truncated: resp.truncated,
+            targetLine: line ?? null,
+            loading: false,
+            error: null,
+          });
+        } else if (resp.kind === "error") {
+          setFilePreview({
+            path: relPath,
+            language: "",
+            content: "",
+            totalLines: 0,
+            truncated: false,
+            targetLine: line ?? null,
+            loading: false,
+            error: `${resp.code}: ${resp.message}`,
+          });
+        } else {
+          setFilePreview({
+            path: relPath,
+            language: "",
+            content: "",
+            totalLines: 0,
+            truncated: false,
+            targetLine: line ?? null,
+            loading: false,
+            error: dictRef.current.filePreview.errorTitle,
+          });
+        }
+      } catch (err) {
+        if (reqId !== filePreviewReqIdRef.current) return;
+        setFilePreview({
+          path: relPath,
+          language: "",
+          content: "",
+          totalLines: 0,
+          truncated: false,
+          targetLine: line ?? null,
+          loading: false,
+          error: String(err),
+        });
+      }
+    },
+    []
+  );
+
+  const handleReloadFilePreview = useCallback(() => {
+    if (!filePreview?.path) return;
+    void handleOpenFilePreview(filePreview.path, filePreview.targetLine ?? undefined);
+  }, [filePreview, handleOpenFilePreview]);
+
+  const handleCloseFilePreview = useCallback(() => {
+    filePreviewReqIdRef.current += 1;
+    setFilePreview(null);
+  }, []);
+
+  const handleOpenUrlPreview = useCallback(
+    (rawUrl: string) => {
+      const trimmed = rawUrl.trim();
+      if (!/^https?:\/\//i.test(trimmed)) {
+        showToast(dictRef.current.toasts.urlBlocked(trimmed));
+        return;
+      }
+      setFilePreview(null);
+      setPreviewArtifact(null);
+      setRequestedPreviewUrl((prev) => ({ url: trimmed, nonce: (prev?.nonce ?? 0) + 1 }));
+      setInspectorTab("preview");
+      setInspectorOpen(true);
+      showToast(dictRef.current.toasts.urlOpenedInPreview(trimmed));
+    },
+    [showToast]
+  );
+
   const handleToggleInspectorTab = useCallback(
     (tab: InspectorTab) => {
+      if (tab === "terminal" && terminalDock === "bottom") {
+        setBottomTerminalOpen((v) => !v);
+        return;
+      }
       if (inspectorOpen && inspectorTab === tab) {
         setInspectorOpen(false);
       } else {
@@ -2482,6 +2690,7 @@ export const App: React.FC = () => {
       }
     },
     [
+      terminalDock,
       inspectorOpen,
       inspectorTab,
       refreshGitStatus,
@@ -2493,6 +2702,10 @@ export const App: React.FC = () => {
 
   const handleOpenInspectorTab = useCallback(
     (tab: InspectorTab) => {
+      if (tab === "terminal" && terminalDock === "bottom") {
+        setBottomTerminalOpen(true);
+        return;
+      }
       setInspectorTab(tab);
       setInspectorOpen(true);
       if (tab === "git") void refreshGitStatus();
@@ -2502,7 +2715,7 @@ export const App: React.FC = () => {
         refreshTasksAndSubAgents();
       }
     },
-    [refreshGitStatus, refreshRwiStatus, refreshHealthStatus, refreshTasksAndSubAgents]
+    [terminalDock, refreshGitStatus, refreshRwiStatus, refreshHealthStatus, refreshTasksAndSubAgents]
   );
 
   const handleEmergencyStopRwi = useCallback(() => {
@@ -2751,8 +2964,12 @@ export const App: React.FC = () => {
     activeProject?.git_branch ||
     "main";
 
+  const isTerminalVisible =
+    (terminalDock === "bottom" && bottomTerminalOpen) ||
+    (inspectorOpen && inspectorTab === "terminal");
+
   useEffect(() => {
-    if (!inspectorOpen || inspectorTab !== "terminal") return;
+    if (!isTerminalVisible) return;
     let cancelled = false;
     void (async () => {
       try {
@@ -2768,7 +2985,7 @@ export const App: React.FC = () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inspectorOpen, inspectorTab, sid]);
+  }, [isTerminalVisible, sid]);
 
   return (
     <div className="nx-root">
@@ -2831,6 +3048,7 @@ export const App: React.FC = () => {
             pendingApprovalCount={pendingApprovals.length}
             inspectorOpen={inspectorOpen}
             inspectorTab={inspectorTab}
+            terminalActive={isTerminalVisible}
             diffCount={activeStagedBatches.length + stagedDiffs.length}
             artifactCount={activeArtifacts.length}
             contextPopoverOpen={contextPopoverOpen}
@@ -2868,61 +3086,115 @@ export const App: React.FC = () => {
           />
 
           <div className="nx-workspace-body">
-            <ConversationCanvas
-              dict={dict}
-              sessionId={sid}
-              sessionStatus={activeSession?.status ?? "idle"}
-              projectName={activeProject?.name ?? "nexus"}
-              projectRootPath={activeProject?.root_path ?? null}
-              branchLabel={branchLabel}
-              messages={activeMessages}
-              toolTraces={activeToolTraces}
-              stagedBatches={activeStagedBatches}
-              pendingQuestions={activeQuestions}
-              answeredQuestionIds={answeredQuestionIds}
-              plugins={plugins}
-              skills={skills}
-              queuedPrompts={activeQueuedPrompts}
-              activePlan={activePlan}
-              todoSteps={activeTodos}
-              selectedModel={modelRoles.session_primary}
-              permissionMode={activePermissionMode}
-              fontSizePx={fontSizePx}
-              rwiModeEnabled={rwiModeEnabled}
-              rwiStatus={rwiStatus}
-              composerInputRef={composerInputRef}
-              onSelectModel={(m) => handleSelectRoleModel("session_primary", m)}
-              onSelectPermissionMode={(m) => void handleSelectPermissionMode(m)}
-              onToggleRwiMode={() => {
-                setRwiModeEnabled((prev) => {
-                  const next = !prev;
-                  if (next) refreshRwiStatus();
-                  return next;
-                });
-              }}
-              onSubmitPrompt={handleSubmitPrompt}
-              onCancelTurn={handleCancelTurn}
-              onSteerTurn={handleSteerTurn}
-              onQueuePrompt={handleQueuePrompt}
-              onEditQueuedPrompt={handleEditQueuedPrompt}
-              onCancelQueuedPrompt={handleCancelQueuedPrompt}
-              onReorderQueuedPrompt={handleReorderQueuedPrompt}
-              onPromoteQueuedPrompt={handlePromoteQueuedPrompt}
-              onApprovePlan={handleApprovePlan}
-              onRejectPlan={handleRejectPlan}
-              onPinAnnotation={(text) => handleUpsertAnnotation(text, 2.5, true, null)}
-              onUndoLastTurn={handleUndoLastTurn}
-              onForkAtMessage={(seq) => {
-                if (activeSession) void handleForkSession(activeSession, seq);
-              }}
-              onSaveMessageAsArtifact={handleSaveMessageAsArtifact}
-              onCopyCliRelay={() => {
-                if (sid) handleCopyCliRelay(sid);
-              }}
-              onInspectDiffBatch={() => handleOpenInspectorTab("diff")}
-              onRollbackDiffBatch={handleRollbackDiffBatch}
-              onAnswerUserQuestion={handleAnswerUserQuestion}
-            />
+            <div className="nx-canvas-column">
+              <ConversationCanvas
+                dict={dict}
+                sessionId={sid}
+                sessionStatus={activeSession?.status ?? "idle"}
+                projectName={activeProject?.name ?? "nexus"}
+                projectRootPath={activeProject?.root_path ?? null}
+                branchLabel={branchLabel}
+                messages={activeMessages}
+                toolTraces={activeToolTraces}
+                stagedBatches={activeStagedBatches}
+                pendingQuestions={activeQuestions}
+                answeredQuestionIds={answeredQuestionIds}
+                plugins={plugins}
+                skills={skills}
+                queuedPrompts={activeQueuedPrompts}
+                activePlan={activePlan}
+                todoSteps={activeTodos}
+                selectedModel={modelRoles.session_primary}
+                permissionMode={activePermissionMode}
+                fontSizePx={fontSizePx}
+                rwiModeEnabled={rwiModeEnabled}
+                rwiStatus={rwiStatus}
+                composerInputRef={composerInputRef}
+                onSelectModel={(m) => handleSelectRoleModel("session_primary", m)}
+                onSelectPermissionMode={(m) => void handleSelectPermissionMode(m)}
+                onToggleRwiMode={() => {
+                  setRwiModeEnabled((prev) => {
+                    const next = !prev;
+                    if (next) refreshRwiStatus();
+                    return next;
+                  });
+                }}
+                onSubmitPrompt={handleSubmitPrompt}
+                onCancelTurn={handleCancelTurn}
+                onSteerTurn={handleSteerTurn}
+                onQueuePrompt={handleQueuePrompt}
+                onEditQueuedPrompt={handleEditQueuedPrompt}
+                onCancelQueuedPrompt={handleCancelQueuedPrompt}
+                onReorderQueuedPrompt={handleReorderQueuedPrompt}
+                onPromoteQueuedPrompt={handlePromoteQueuedPrompt}
+                onApprovePlan={handleApprovePlan}
+                onRejectPlan={handleRejectPlan}
+                onPinAnnotation={(text) => handleUpsertAnnotation(text, 2.5, true, null)}
+                onUndoLastTurn={handleUndoLastTurn}
+                onForkAtMessage={(seq) => {
+                  if (activeSession) void handleForkSession(activeSession, seq);
+                }}
+                onSaveMessageAsArtifact={handleSaveMessageAsArtifact}
+                onCopyCliRelay={() => {
+                  if (sid) handleCopyCliRelay(sid);
+                }}
+                onInspectDiffBatch={() => handleOpenInspectorTab("diff")}
+                onRollbackDiffBatch={handleRollbackDiffBatch}
+                onAnswerUserQuestion={handleAnswerUserQuestion}
+                onOpenFilePreview={(filePath, line) => void handleOpenFilePreview(filePath, line)}
+                onOpenUrlPreview={handleOpenUrlPreview}
+                onOpenGitPanel={() => {
+                  setInspectorTab("git");
+                  setInspectorOpen(true);
+                  void refreshGitStatus();
+                }}
+                onOpenBottomTerminal={() => {
+                  if (terminalDock === "bottom") {
+                    setBottomTerminalOpen(true);
+                  } else {
+                    setInspectorTab("terminal");
+                    setInspectorOpen(true);
+                  }
+                }}
+                onCopySessionId={(copiedSid) => {
+                  showToast(dictRef.current.toasts.sessionIdCopied(copiedSid));
+                }}
+                contextBudget={activeContextBreakdown}
+                sessionCost={activeSessionCost}
+              />
+
+              {terminalDock === "bottom" && bottomTerminalOpen && (
+                <section
+                  className="nx-bottom-terminal-drawer"
+                  style={{ height: `${bottomTerminalHeight}px` }}
+                  aria-label={dict.inspector.terminalTitle}
+                >
+                  <div
+                    role="separator"
+                    aria-orientation="horizontal"
+                    aria-label={dict.inspector.bottomTerminalResizeAria}
+                    className={`nx-bottom-terminal-resizer ${bottomTerminalResizing ? "is-dragging" : ""}`}
+                    onPointerDown={startBottomTerminalResize}
+                  />
+                  <div className="nx-bottom-terminal-body">
+                    <XtermTerminalPanel
+                      dict={dict}
+                      terminalRef={terminalRef}
+                      resolvedTheme={resolvedTheme}
+                      onPtyStdin={(data) => void handleTerminalStdin(data)}
+                      tabs={activePtyTabs}
+                      activePtyId={activePtyId}
+                      onSelectPty={handleSelectTerminalPty}
+                      onCreatePty={handleCreateTerminalPty}
+                      onClosePty={handleCloseTerminalPty}
+                      dockPosition="bottom"
+                      onToggleDock={handleToggleTerminalDock}
+                      onCollapse={() => setBottomTerminalOpen(false)}
+                    />
+                  </div>
+                </section>
+              )}
+            </div>
 
             <BtwSideDrawer
               open={btwOpen}
@@ -2952,6 +3224,8 @@ export const App: React.FC = () => {
               artifacts={activeArtifacts}
               selectedArtifactId={selectedArtifactId}
               previewArtifact={previewArtifact}
+              filePreview={filePreview}
+              requestedPreviewUrl={requestedPreviewUrl}
               stagedBatches={activeStagedBatches}
               diffs={stagedDiffs}
               rwiStatus={rwiStatus}
@@ -2975,6 +3249,10 @@ export const App: React.FC = () => {
               onStageAndCommit={handleGitStageAndCommit}
               onCreateSessionInWorktree={handleCreateSessionInWorktree}
               onSelectTab={(tab) => {
+                if (tab === "terminal" && terminalDock === "bottom") {
+                  setTerminalDock("right");
+                  setBottomTerminalOpen(false);
+                }
                 setInspectorTab(tab);
                 if (tab === "git") void refreshGitStatus();
                 if (tab === "rwi") refreshRwiStatus();
@@ -2987,11 +3265,18 @@ export const App: React.FC = () => {
               onSelectArtifact={(id) => setSelectedArtifactId(id)}
               onCreateArtifact={handleCreateArtifact}
               onOpenHtmlInPreview={(art) => {
+                setFilePreview(null);
+                setRequestedPreviewUrl(null);
                 setPreviewArtifact(art);
                 setInspectorTab("preview");
                 setInspectorOpen(true);
               }}
               onClearPreviewArtifact={() => setPreviewArtifact(null)}
+              onReloadFilePreview={handleReloadFilePreview}
+              onCloseFilePreview={handleCloseFilePreview}
+              onOpenFilePreview={(filePath, line) => void handleOpenFilePreview(filePath, line)}
+              onOpenUrlPreview={handleOpenUrlPreview}
+              onToggleTerminalDock={handleToggleTerminalDock}
               onRollbackDiffBatch={handleRollbackDiffBatch}
               onHunkDecision={handleHunkDecision}
               onPtyStdin={(data) => void handleTerminalStdin(data)}

@@ -225,6 +225,10 @@ export interface Dictionary {
     delete: string;
     readOnlySummary: (count: number) => string;
     sendAria: string;
+    openFilePreviewAria: (path: string, line?: number) => string;
+    openUrlPreviewAria: (url: string) => string;
+    codeLinesCount: (lines: number) => string;
+    rwiAppBadgeLabel: (app: string) => string;
   };
   inspector: {
     regionAria: string;
@@ -278,6 +282,10 @@ export interface Dictionary {
     terminalTabsAria: string;
     terminalNewTab: string;
     terminalCloseTab: string;
+    terminalDockRight: string;
+    terminalDockBottom: string;
+    terminalCollapseAria: string;
+    bottomTerminalResizeAria: string;
     rwiHeaderTitle: string;
     rwiRefresh: string;
     rwiRefreshAria: string;
@@ -500,6 +508,9 @@ export interface Dictionary {
     gitWorktreeRemoved: (path: string) => string;
     gitCommitted: (count: number) => string;
     worktreeSessionCreated: (label: string) => string;
+    sessionIdCopied: (id: string) => string;
+    urlOpenedInPreview: (url: string) => string;
+    urlBlocked: (url: string) => string;
   };
   git: {
     regionAria: string;
@@ -656,6 +667,60 @@ export interface Dictionary {
     toastTaskKilled: (id: string) => string;
     toastSubAgentMessaged: (id: string) => string;
     toastSubAgentKilled: (id: string) => string;
+  };
+  minimap: {
+    navAria: string;
+    turnLabel: (turn: number) => string;
+    roleUser: string;
+    roleAssistant: string;
+    roleTools: string;
+    charCount: (chars: number) => string;
+    toolCount: (count: number) => string;
+    jumpAria: (turn: number, role: string) => string;
+    streamingLabel: string;
+  };
+  sessionDetail: {
+    pillAria: string;
+    popoverAria: string;
+    title: string;
+    turnsToolsSummary: (turns: number, tools: number) => string;
+    modelLabel: string;
+    workspaceLabel: string;
+    activityLabel: string;
+    usageLabel: string;
+    durationLabel: string;
+    sessionIdLabel: string;
+    statusRunning: string;
+    statusWaiting: string;
+    statusIdle: string;
+    turnsAndTools: (turns: number, tools: number) => string;
+    estimatedTokens: (tokens: number) => string;
+    contextRatio: (pct: number, used: number, max: number) => string;
+    copySessionId: string;
+    copiedSessionId: string;
+    openGitPanel: string;
+    openBottomTerminal: string;
+  };
+  filePreview: {
+    regionAria: string;
+    emptyTitle: string;
+    emptySubtitle: string;
+    loadingText: string;
+    errorTitle: string;
+    retryBtn: string;
+    copyPathBtn: string;
+    copiedPathBtn: string;
+    copyContentBtn: string;
+    copiedContentBtn: string;
+    closeAria: string;
+    reloadAria: string;
+    modePreview: string;
+    modeSource: string;
+    linesCount: (count: number) => string;
+    targetLineBadge: (line: number) => string;
+    truncatedNotice: string;
+    backToWebPreview: string;
+    tabFilePreview: string;
   };
 }
 
@@ -877,6 +942,11 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       delete: "删除",
       readOnlySummary: (count) => `${count} 个文件读取`,
       sendAria: "发送消息",
+      openFilePreviewAria: (path, line) =>
+        line ? `在右侧预览 ${path} 第 ${line} 行` : `在右侧预览文件 ${path}`,
+      openUrlPreviewAria: (url) => `在右侧预览链接 ${url}`,
+      codeLinesCount: (lines) => `${lines} 行`,
+      rwiAppBadgeLabel: (app) => `RWI · ${app}`,
     },
     inspector: {
       regionAria: "右侧工作台检查器",
@@ -937,6 +1007,10 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       terminalTabsAria: "终端标签",
       terminalNewTab: "新建终端",
       terminalCloseTab: "关闭终端",
+      terminalDockRight: "停靠右侧",
+      terminalDockBottom: "停靠底部",
+      terminalCollapseAria: "收起终端",
+      bottomTerminalResizeAria: "拖拽调整底部终端高度",
       rwiHeaderTitle: "RWI 原生桌面操控底座",
       rwiRefresh: "刷新",
       rwiRefreshAria: "刷新 RWI 运行状态",
@@ -1176,6 +1250,9 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       gitCommitted: (count) =>
         count > 0 ? `已暂存并提交 ${count} 个文件` : "已完成工作区暂存并提交",
       worktreeSessionCreated: (label) => `已在 Worktree「${label}」中新建会话`,
+      sessionIdCopied: (id) => `已复制会话 ID（${id.slice(0, 14)}）`,
+      urlOpenedInPreview: (url) => `已在右侧预览打开：${url}`,
+      urlBlocked: (url) => `已拦截非安全协议链接：${url}`,
     },
     git: {
       regionAria: "Git 与 Worktree 工作台",
@@ -1341,6 +1418,62 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       toastTaskKilled: (id) => `已终止后台任务 ${id}`,
       toastSubAgentMessaged: (id) => `已向子代理 ${id} 发送消息`,
       toastSubAgentKilled: (id) => `已终止子代理 ${id}`,
+    },
+    minimap: {
+      navAria: "会话轮次迷你导航条",
+      turnLabel: (turn) => `第 ${turn} 轮`,
+      roleUser: "用户提问",
+      roleAssistant: "助手回复",
+      roleTools: "工具调用",
+      charCount: (chars) => `${chars.toLocaleString()} 字`,
+      toolCount: (count) => `${count} 次工具`,
+      jumpAria: (turn, role) => `跳转到第 ${turn} 轮（${role}）`,
+      streamingLabel: "输出中",
+    },
+    sessionDetail: {
+      pillAria: "展开或收起会话详情浮卡",
+      popoverAria: "当前会话实时详情",
+      title: "会话详情",
+      turnsToolsSummary: (turns, tools) =>
+        tools > 0 ? `${turns} 轮 · ${tools} 工具` : `${turns} 轮`,
+      modelLabel: "模型与推理",
+      workspaceLabel: "工作区与分支",
+      activityLabel: "轮次与工具",
+      usageLabel: "上下文与用量",
+      durationLabel: "工具耗时",
+      sessionIdLabel: "会话 ID",
+      statusRunning: "执行中",
+      statusWaiting: "待确认",
+      statusIdle: "就绪",
+      turnsAndTools: (turns, tools) => `${turns} 轮对话 · ${tools} 次工具调用`,
+      estimatedTokens: (tokens) => `约 ${tokens.toLocaleString()} tokens`,
+      contextRatio: (pct, used, max) =>
+        `${Math.round(pct)}%（${used.toLocaleString()} / ${max.toLocaleString()}）`,
+      copySessionId: "复制会话 ID",
+      copiedSessionId: "已复制 ID",
+      openGitPanel: "打开 Git 面板",
+      openBottomTerminal: "打开底部终端",
+    },
+    filePreview: {
+      regionAria: "工作区代码与文档预览",
+      emptyTitle: "点击会话中的文件即可预览",
+      emptySubtitle: "支持源码语法高亮、行号定位（#L 行号）与 Markdown 实时渲染。",
+      loadingText: "正在加载文件内容…",
+      errorTitle: "无法读取文件",
+      retryBtn: "重新加载",
+      copyPathBtn: "复制路径",
+      copiedPathBtn: "已复制路径",
+      copyContentBtn: "复制内容",
+      copiedContentBtn: "已复制",
+      closeAria: "关闭文件预览",
+      reloadAria: "重新加载文件",
+      modePreview: "渲染预览",
+      modeSource: "源码",
+      linesCount: (count) => `共 ${count.toLocaleString()} 行`,
+      targetLineBadge: (line) => `定位 #L${line}`,
+      truncatedNotice: "文件较大，当前展示前部预览内容",
+      backToWebPreview: "返回 HTML/网页预览",
+      tabFilePreview: "文件源码预览",
     },
   },
   "en-US": {
@@ -1560,6 +1693,11 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       delete: "Delete",
       readOnlySummary: (count) => `${count} file reads`,
       sendAria: "Send message",
+      openFilePreviewAria: (path, line) =>
+        line ? `Preview ${path} at line ${line}` : `Preview file ${path}`,
+      openUrlPreviewAria: (url) => `Preview link ${url}`,
+      codeLinesCount: (lines) => `${lines} lines`,
+      rwiAppBadgeLabel: (app) => `RWI · ${app}`,
     },
     inspector: {
       regionAria: "Right workbench inspector",
@@ -1620,6 +1758,10 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       terminalTabsAria: "Terminal tabs",
       terminalNewTab: "New terminal",
       terminalCloseTab: "Close terminal",
+      terminalDockRight: "Dock Right",
+      terminalDockBottom: "Dock Bottom",
+      terminalCollapseAria: "Collapse terminal",
+      bottomTerminalResizeAria: "Resize bottom terminal height",
       rwiHeaderTitle: "RWI Native Computer Use",
       rwiRefresh: "Refresh",
       rwiRefreshAria: "Refresh RWI substrate status",
@@ -1859,6 +2001,9 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       gitCommitted: (count) =>
         count > 0 ? `Staged & committed ${count} file(s)` : "Staged & committed workspace changes",
       worktreeSessionCreated: (label) => `Started new thread in worktree "${label}"`,
+      sessionIdCopied: (id) => `Copied session ID (${id.slice(0, 14)})`,
+      urlOpenedInPreview: (url) => `Opened in preview: ${url}`,
+      urlBlocked: (url) => `Blocked unsupported URL protocol: ${url}`,
     },
     git: {
       regionAria: "Git & Worktree Panel",
@@ -2024,6 +2169,62 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       toastTaskKilled: (id) => `Terminated background task ${id}`,
       toastSubAgentMessaged: (id) => `Sent message to subagent ${id}`,
       toastSubAgentKilled: (id) => `Terminated subagent ${id}`,
+    },
+    minimap: {
+      navAria: "Conversation turn minimap",
+      turnLabel: (turn) => `Turn ${turn}`,
+      roleUser: "Prompt",
+      roleAssistant: "Reply",
+      roleTools: "Tool Chain",
+      charCount: (chars) => `${chars.toLocaleString()} chars`,
+      toolCount: (count) => `${count} tools`,
+      jumpAria: (turn, role) => `Jump to turn ${turn} (${role})`,
+      streamingLabel: "Streaming",
+    },
+    sessionDetail: {
+      pillAria: "Toggle session detail card",
+      popoverAria: "Live session details",
+      title: "Session Details",
+      turnsToolsSummary: (turns, tools) =>
+        tools > 0 ? `${turns} turns · ${tools} tools` : `${turns} turns`,
+      modelLabel: "Model & Effort",
+      workspaceLabel: "Workspace & Branch",
+      activityLabel: "Turns & Tools",
+      usageLabel: "Usage & Window",
+      durationLabel: "Tool Time",
+      sessionIdLabel: "Session ID",
+      statusRunning: "Running",
+      statusWaiting: "Waiting",
+      statusIdle: "Ready",
+      turnsAndTools: (turns, tools) => `${turns} turns · ${tools} tool calls`,
+      estimatedTokens: (tokens) => `~${tokens.toLocaleString()} tokens`,
+      contextRatio: (pct, used, max) =>
+        `${Math.round(pct)}% (${used.toLocaleString()} / ${max.toLocaleString()})`,
+      copySessionId: "Copy Session ID",
+      copiedSessionId: "Copied ID",
+      openGitPanel: "Open Git Panel",
+      openBottomTerminal: "Open Bottom Terminal",
+    },
+    filePreview: {
+      regionAria: "Workspace code and document preview",
+      emptyTitle: "Click any file path to preview",
+      emptySubtitle: "Supports syntax highlighting, #L line jump, and live Markdown rendering.",
+      loadingText: "Loading file content…",
+      errorTitle: "Unable to load file",
+      retryBtn: "Reload",
+      copyPathBtn: "Copy Path",
+      copiedPathBtn: "Path Copied",
+      copyContentBtn: "Copy Content",
+      copiedContentBtn: "Copied",
+      closeAria: "Close file preview",
+      reloadAria: "Reload file",
+      modePreview: "Rendered",
+      modeSource: "Source",
+      linesCount: (count) => `${count.toLocaleString()} lines`,
+      targetLineBadge: (line) => `Line #L${line}`,
+      truncatedNotice: "Large file truncated for fast preview",
+      backToWebPreview: "Back to HTML / Web Preview",
+      tabFilePreview: "Workspace File Preview",
     },
   },
 };

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -18,6 +18,7 @@ export interface BuiltinPreviewPanelProps {
   dict: Dictionary;
   initialUrl?: string;
   previewArtifact?: ArtifactRecord | null;
+  requestedUrl?: { url: string; nonce: number } | null;
   onClearPreviewArtifact?: () => void;
 }
 
@@ -27,14 +28,25 @@ export const BuiltinPreviewPanel: React.FC<BuiltinPreviewPanelProps> = ({
   dict,
   initialUrl = DEFAULT_PREVIEW_URL,
   previewArtifact = null,
+  requestedUrl = null,
   onClearPreviewArtifact,
 }) => {
-  const [history, setHistory] = useState<string[]>([initialUrl]);
+  const [history, setHistory] = useState<string[]>([requestedUrl?.url ?? initialUrl]);
   const [historyIdx, setHistoryIdx] = useState<number>(0);
-  const [urlInput, setUrlInput] = useState<string>(initialUrl);
+  const [urlInput, setUrlInput] = useState<string>(requestedUrl?.url ?? initialUrl);
   const [viewport, setViewport] = useState<PreviewViewport>("desktop");
   const [reloadNonce, setReloadNonce] = useState<number>(0);
-  const [liveLoaded, setLiveLoaded] = useState<boolean>(false);
+  const [liveLoaded, setLiveLoaded] = useState<boolean>(Boolean(requestedUrl?.url));
+
+  useEffect(() => {
+    if (!requestedUrl?.url) return;
+    const nextUrl = requestedUrl.url.trim();
+    if (!nextUrl) return;
+    setHistory((prev) => [...prev, nextUrl]);
+    setHistoryIdx((prev) => prev + 1);
+    setUrlInput(nextUrl);
+    setLiveLoaded(true);
+  }, [requestedUrl]);
 
   const currentUrl = history[historyIdx] ?? DEFAULT_PREVIEW_URL;
   const canBack = historyIdx > 0;
