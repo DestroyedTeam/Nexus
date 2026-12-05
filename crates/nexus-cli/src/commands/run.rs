@@ -3,7 +3,7 @@
 //! and `ClientRequest::SubmitPromptRich` dispatch.
 
 use nexus_protocol::{AttachCursor, ClientRequest, SemanticEventPayload, ServerResponse};
-use nexus_types::{CommandId, ProjectId, PromptAttachment, SessionId};
+use nexus_types::{CommandId, PermissionMode, ProjectId, PromptAttachment, SessionId};
 use serde::Serialize;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -25,6 +25,7 @@ pub struct RunStreamEnvelope {
 pub struct RunCommandOptions<'a> {
     pub prompt: &'a str,
     pub project: Option<&'a Path>,
+    pub permission_mode: &'a str,
     pub existing_session: Option<&'a str>,
     pub output_schema: Option<&'a str>,
     pub attachments: &'a [PathBuf],
@@ -66,9 +67,7 @@ pub fn parse_output_schema(raw: &str) -> Result<serde_json::Value, TransportErro
     })
 }
 
-pub fn load_prompt_attachments(
-    paths: &[PathBuf],
-) -> Result<Vec<PromptAttachment>, TransportError> {
+pub fn load_prompt_attachments(paths: &[PathBuf]) -> Result<Vec<PromptAttachment>, TransportError> {
     let mut out = Vec::with_capacity(paths.len());
     for path in paths {
         if !path.is_file() {
@@ -120,8 +119,7 @@ fn read_piped_stdin_if_present(prompt_was_empty: bool) -> io::Result<Option<Stri
         }
         let mode_type = st.st_mode & libc::S_IFMT;
         // Skip `/dev/null` and character devices (`S_IFCHR`); only read regular files, pipes, or sockets.
-        if mode_type != libc::S_IFIFO && mode_type != libc::S_IFREG && mode_type != libc::S_IFSOCK
-        {
+        if mode_type != libc::S_IFIFO && mode_type != libc::S_IFREG && mode_type != libc::S_IFSOCK {
             return Ok(None);
         }
         if mode_type != libc::S_IFREG {
@@ -169,6 +167,7 @@ pub async fn execute_run(
         RunCommandOptions {
             prompt,
             project,
+            permission_mode: "ask",
             existing_session,
             output_schema: None,
             attachments: &[],
@@ -207,6 +206,18 @@ pub async fn execute_run_with_options(
     let mut out_seq = 0u64;
 
     let (project_id, project_display) = derive_project_id(opts.project);
+    let permission_mode = match opts.permission_mode {
+        "ask" => PermissionMode::Ask,
+        "plan" => PermissionMode::Plan,
+        "auto-edit" => PermissionMode::AutoEdit,
+        "full-access" => PermissionMode::FullAccess,
+        _ => {
+            return Err(TransportError::ServerError {
+                code: "ERR_INVALID_PERMISSION_MODE".into(),
+                message: "permission mode must be ask, plan, auto-edit, or full-access".into(),
+            });
+        }
+    };
 
     let (session_id, mut state_rev, baseline_ledger_seq) =
         if let Some(sid_raw) = opts.existing_session {
@@ -238,8 +249,8 @@ pub async fn execute_run_with_options(
                     command_id: CommandId::new(),
                     project_id: project_id.clone(),
                     title: clean_title,
-                    workspace_root: None,
-                    permission_mode: None,
+                    workspace_root: Some(PathBuf::from(&project_display)),
+                    permission_mode: Some(permission_mode),
                 })
                 .await?;
             let summary = match created {
@@ -434,10 +445,7 @@ pub async fn execute_run_with_options(
                     }
                 }
                 ClientStreamItem::TokenDelta(tok)
-                    if tok
-                        .session_id
-                        .as_ref()
-                        .is_none_or(|sid| sid == &session_id) =>
+                    if tok.session_id.as_ref().is_none_or(|sid| sid == &session_id) =>
                 {
                     if opts.json_mode {
                         emit_event(
@@ -462,10 +470,7 @@ pub async fn execute_run_with_options(
                     }
                 }
                 ClientStreamItem::PtyOutput(pty)
-                    if pty
-                        .session_id
-                        .as_ref()
-                        .is_none_or(|sid| sid == &session_id) =>
+                    if pty.session_id.as_ref().is_none_or(|sid| sid == &session_id) =>
                 {
                     let text = String::from_utf8_lossy(&pty.data).into_owned();
                     emit_event(
@@ -531,6 +536,13 @@ pub async fn execute_run_with_options(
         );
     }
 
+    if awaiting_approval && !opts.wait_approval {
+        return Err(TransportError::ServerError {
+            code: "ERR_HEADLESS_APPROVAL_REQUIRED".into(),
+            message: "approval_pending requires an interactive approval surface".into(),
+        });
+    }
+
     emit_event(
         &mut out_seq,
         &session_id,
@@ -579,13 +591,19 @@ fn emit_event(
     } else {
         match kind {
             "run_started" => {
-                println!("[nexus] session={} started (rev={:?})", session_id, state_rev);
+                println!(
+                    "[nexus] session={} started (rev={:?})",
+                    session_id, state_rev
+                );
             }
             "user_prompt_committed" => {
                 println!("[nexus] prompt committed (ledger_seq={:?})", ledger_seq);
             }
             "approval_pending" => {
-                let title = data.get("title").and_then(|v| v.as_str()).unwrap_or("L1 Gate");
+                let title = data
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("L1 Gate");
                 let summary = data.get("summary").and_then(|v| v.as_str()).unwrap_or("");
                 println!("[nexus] L1 Approval Pending: {title} — {summary}");
             }
@@ -594,7 +612,10 @@ fn emit_event(
                     .get("resolved_by")
                     .and_then(|v| v.as_str())
                     .unwrap_or("Nexus.app");
-                let dec = data.get("decision").and_then(|v| v.as_str()).unwrap_or("approve_once");
+                let dec = data
+                    .get("decision")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("approve_once");
                 if dec == "deny" {
                     println!("✗ Denied on {by}");
                 } else {

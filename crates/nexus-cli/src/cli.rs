@@ -59,6 +59,9 @@ pub enum Commands {
         /// Project workspace path associated with this run.
         #[arg(long, short = 'p')]
         project: Option<PathBuf>,
+        /// Session permission mode: ask, plan, auto-edit, or full-access.
+        #[arg(long = "permission-mode", default_value = "ask", value_parser = ["ask", "plan", "auto-edit", "full-access"])]
+        permission_mode: String,
         /// Existing session ID (`ses_...`) to append to; creates a new session if omitted.
         #[arg(long, short = 's')]
         session: Option<String>,
@@ -177,10 +180,7 @@ pub enum SessionCommand {
         limit: usize,
     },
     /// Rename an existing session (`RenameSession`).
-    Rename {
-        session_id: String,
-        title: String,
-    },
+    Rename { session_id: String, title: String },
     /// Export a session transcript as Markdown or JSON (`ExportSession`).
     Export {
         session_id: String,
@@ -272,10 +272,7 @@ pub enum McpCommand {
         server: Option<String>,
     },
     /// Read an MCP 2025-03-26 resource by URI (`McpReadResource`).
-    ReadResource {
-        server: String,
-        uri: String,
-    },
+    ReadResource { server: String, uri: String },
     /// List MCP 2025-03-26 prompt templates (`McpListPrompts`).
     Prompts {
         #[arg(long)]

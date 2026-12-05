@@ -154,6 +154,17 @@ impl SessionManager {
         title: String,
         pinned_constraints: Vec<String>,
     ) -> Result<SessionSummary, SessionError> {
+        self.create_session_with_workspace(command_id, project_id, title, pinned_constraints, None).await
+    }
+
+    pub async fn create_session_with_workspace(
+        &self,
+        command_id: CommandId,
+        project_id: ProjectId,
+        title: String,
+        pinned_constraints: Vec<String>,
+        workspace_root: Option<std::path::PathBuf>,
+    ) -> Result<SessionSummary, SessionError> {
         if let Some(existing) = self.create_dedup.read().get(&command_id).cloned() {
             return Ok(existing);
         }
@@ -164,7 +175,7 @@ impl SessionManager {
             session_id: session_id.clone(),
             project_id,
             title: title.clone(),
-            worktree_path: None,
+            worktree_path: workspace_root.map(|p| p.to_string_lossy().into_owned()),
             branch: None,
             status: SessionStatus::Idle,
             state_rev: 1,
@@ -355,10 +366,14 @@ impl SessionManager {
                 command_id,
                 project_id,
                 title,
-                ..
+                workspace_root,
+                permission_mode: _,
             } => {
+                let workspace_root = workspace_root.map(|p| {
+                    std::fs::canonicalize(&p).map_err(|e| SessionError::InvalidWorkspaceRoot(format!("{}: {e}", p.display())))
+                }).transpose()?;
                 let summary = self
-                    .create_session(command_id, project_id, title, Vec::new())
+                    .create_session_with_workspace(command_id, project_id, title, Vec::new(), workspace_root)
                     .await?;
                 Ok(ServerResponse::SessionCreated { summary })
             }

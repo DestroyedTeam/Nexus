@@ -13,8 +13,8 @@ use nexus_session::{SessionActorHandle, SessionManager};
 use nexus_storage::SessionDocKind;
 use nexus_types::{
     CallerOrigin, CommandId, ContextWindowBreakdown, PromptAttachment, QueuedPromptId,
-    QueuedPromptRecord, SessionCostSummary, SessionId, SessionStatus, SubAgentRunId,
-    SubAgentRunSummary,
+    QueuedPromptRecord, PermissionMode, SessionBudget, SessionCostSummary, SessionId, SessionStatus,
+    SseStallPolicy, SubAgentRunId, SubAgentRunSummary,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -77,12 +77,24 @@ pub(crate) struct V3Runtime {
     pub costs: Mutex<HashMap<SessionId, SessionCostSummary>>,
     /// Tool names used per session (kept hot across compaction epochs).
     pub used_tools: Mutex<HashMap<SessionId, HashSet<String>>>,
+    pub sse_policies: Mutex<HashMap<SessionId, SseStallPolicy>>,
+    pub budgets: Mutex<HashMap<SessionId, SessionBudget>>,
+    pub permission_modes: Mutex<HashMap<SessionId, PermissionMode>>,
     pub subagent_runs: Mutex<HashMap<SubAgentRunId, SubAgentRunEntry>>,
 }
 
 impl V3Runtime {
     pub fn next_turn_seq(&self) -> u64 {
         self.turn_seq.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn budget_exceeded(&self, session_id: &SessionId, prompt: &str) -> bool {
+        let Some(budget) = self.budgets.lock().get(session_id).cloned() else { return false; };
+        let spent_tokens = self.costs.lock().get(session_id).map(|c| c.total_input_tokens + c.total_output_tokens + c.total_cache_read_tokens + c.total_cache_creation_tokens).unwrap_or(0);
+        let estimate = (prompt.chars().count() as u64 / 3).saturating_add(32);
+        let spent_usd = self.costs.lock().get(session_id).map(|c| c.estimated_cost_usd).unwrap_or(0.0);
+        budget.max_tokens.is_some_and(|limit| spent_tokens.saturating_add(estimate) > limit)
+            || budget.max_cost_usd.is_some_and(|limit| spent_usd + estimate as f64 * 0.00001 > limit)
     }
 }
 
@@ -100,7 +112,10 @@ fn err(code: &str, message: impl Into<String>) -> ServerResponse {
 }
 
 fn session_not_found(session_id: &SessionId) -> ServerResponse {
-    err("SESSION_NOT_FOUND", format!("session not found: {session_id}"))
+    err(
+        "SESSION_NOT_FOUND",
+        format!("session not found: {session_id}"),
+    )
 }
 
 impl NexusEcosystemHub {
@@ -110,11 +125,7 @@ impl NexusEcosystemHub {
 
     /// Returns `true` while an agent turn is executing for `session_id`.
     pub(crate) fn has_active_turn(&self, session_id: &SessionId) -> bool {
-        self.kernel
-            .v3
-            .active_turns
-            .lock()
-            .contains_key(session_id)
+        self.kernel.v3.active_turns.lock().contains_key(session_id)
     }
 
     /// Waits for the per-session turn lock (strict `max_concurrent_turns == 1`) and registers a
@@ -149,7 +160,10 @@ impl NexusEcosystemHub {
     /// Deregisters the active turn (only if it is still the same turn).
     pub(crate) fn finish_turn_slot(&self, session_id: &SessionId, turn_seq: u64) {
         let mut guard = self.kernel.v3.active_turns.lock();
-        if guard.get(session_id).is_some_and(|t| t.turn_seq == turn_seq) {
+        if guard
+            .get(session_id)
+            .is_some_and(|t| t.turn_seq == turn_seq)
+        {
             guard.remove(session_id);
         }
     }
@@ -464,6 +478,14 @@ impl NexusEcosystemHub {
         req: &ClientRequest,
     ) -> Option<ServerResponse> {
         let resp = match req {
+            ClientRequest::SubmitPrompt {
+                session_id, prompt, ..
+            } => {
+                if self.kernel.v3.budget_exceeded(session_id, prompt) {
+                    return Some(err("ERR_SESSION_BUDGET_EXCEEDED", "estimated input exceeds the cumulative session budget; provider dispatch was not started"));
+                }
+                return None;
+            }
             ClientRequest::CancelTurn {
                 command_id,
                 session_id,
@@ -664,6 +686,9 @@ impl NexusEcosystemHub {
                 attachments,
                 output_schema,
             } => {
+                if self.kernel.v3.budget_exceeded(session_id, prompt) {
+                    return Some(err("ERR_SESSION_BUDGET_EXCEEDED", "estimated input exceeds the cumulative session budget; provider dispatch was not started"));
+                }
                 let Ok(actor) = sessions.get_actor(session_id) else {
                     return Some(session_not_found(session_id));
                 };
@@ -687,7 +712,10 @@ impl NexusEcosystemHub {
                 }) {
                     return Some(err(
                         "ERR_INVALID_ATTACHMENT",
-                        format!("attachment `{}` carries neither data nor a file path", bad.name),
+                        format!(
+                            "attachment `{}` carries neither data nor a file path",
+                            bad.name
+                        ),
                     ));
                 }
                 if self.has_active_turn(session_id) {

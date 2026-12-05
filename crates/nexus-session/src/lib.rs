@@ -25,6 +25,8 @@ pub const CRATE_NAME: &str = "nexus-session";
 
 #[derive(Debug, Error)]
 pub enum SessionError {
+    #[error("invalid workspace root: {0}")]
+    InvalidWorkspaceRoot(String),
     #[error("session actor stopped: {0}")]
     ActorStopped(SessionId),
 

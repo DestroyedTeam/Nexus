@@ -115,6 +115,8 @@ struct LivePtyEntry {
     exit_notify: Notify,
     output_tx: broadcast::Sender<Vec<u8>>,
     started_at: Instant,
+    resource_events: Arc<Mutex<Vec<nexus_types::ResourcePressureEvent>>>,
+    resource_guard: Option<nexus_types::ResourceGuardConfig>,
 }
 
 #[derive(Clone, Default)]
@@ -130,8 +132,8 @@ impl PtySessionManager {
     }
 
     /// Structured pressure samples recorded for this PTY. V3 keeps no watchdog ledger yet.
-    pub fn resource_events(&self, _pty_id: &str) -> Vec<nexus_types::ResourcePressureEvent> {
-        Vec::new()
+    pub fn resource_events(&self, pty_id: &str) -> Vec<nexus_types::ResourcePressureEvent> {
+        self.sessions.lock().get(pty_id).map(|e| e.resource_events.lock().clone()).unwrap_or_default()
     }
 
     pub fn subscribe_output(&self, pty_id: &str) -> Result<broadcast::Receiver<Vec<u8>>, PtyShimError> {
@@ -186,6 +188,7 @@ impl PtySessionManager {
             .map(|meta| meta.rdev() as u32);
 
         let mut cmd = CommandBuilder::new(&actual_prog);
+        cmd.env("NEXUS_PTY_WATCHDOG_ID", &pty_id);
         cmd.args(&actual_args);
         if let Some(cwd) = &spec.cwd {
             cmd.cwd(cwd);
@@ -226,9 +229,15 @@ impl PtySessionManager {
             exit_notify: Notify::new(),
             output_tx,
             started_at: Instant::now(),
+            resource_events: Arc::new(Mutex::new(Vec::new())),
+            resource_guard: spec.resource_guard.clone(),
         });
 
         self.sessions.lock().insert(pty_id.clone(), entry.clone());
+        if let Some(guard) = entry.resource_guard.clone() {
+            let watched = entry.clone();
+            std::thread::Builder::new().name(format!("pty-watch-{pty_id}")).spawn(move || monitor_resource_guard(watched, guard)).map_err(PtyShimError::Io)?;
+        }
 
         // Spawn dedicated blocking reader thread draining PTY output into HeadTailBuffer
         let reader_entry = entry.clone();
@@ -356,6 +365,7 @@ impl PtySessionManager {
             .get(pty_id)
             .cloned()
             .ok_or_else(|| PtyShimError::SessionNotFound(pty_id.to_string()))?;
+        kill_process_tree(pty_id, entry.child_pid);
         entry.killer.lock().kill()?;
         Ok(())
     }
@@ -382,6 +392,50 @@ impl PtySessionManager {
             .as_raw_fd()
             .ok_or_else(|| PtyShimError::PtyBackend("PTY master exposes no raw FD".into()))?;
         Ok(fd)
+    }
+}
+
+fn process_table() -> Vec<(u32, u32, u64, String)> {
+    let Ok(out) = std::process::Command::new("ps").args(["-axo", "pid=,ppid=,rss=,command="]).output() else { return Vec::new() };
+    String::from_utf8_lossy(&out.stdout).lines().filter_map(|line| {
+        let mut cols = line.split_whitespace();
+        Some((cols.next()?.parse().ok()?, cols.next()?.parse().ok()?, cols.next()?.parse::<u64>().ok()? * 1024, cols.collect::<Vec<_>>().join(" ")))
+    }).collect()
+}
+fn tagged_processes(tag: &str) -> Vec<u32> {
+    let Ok(out) = std::process::Command::new("ps").args(["eww", "-A"]).output() else { return Vec::new() };
+    let marker = format!("NEXUS_PTY_WATCHDOG_ID={tag}");
+    String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains(&marker)).filter_map(|l| l.split_whitespace().next()?.parse().ok()).collect()
+}
+fn tracked_process_tree(tag: &str, root: u32) -> Vec<u32> {
+    let rows = process_table(); let mut pids = vec![root]; pids.extend(tagged_processes(tag));
+    let mut changed = true;
+    while changed { changed = false; for (pid, ppid, _, _) in &rows { if pids.contains(ppid) && !pids.contains(pid) { pids.push(*pid); changed = true; } } }
+    pids.sort_unstable(); pids.dedup(); pids
+}
+fn signal_tracked(root: u32, sig: i32, pids: &[u32]) {
+    if root > 1 { unsafe { libc::kill(-(root as i32), sig); } }
+    for pid in pids.iter().copied().filter(|p| *p > 1 && *p != std::process::id()) { unsafe { libc::kill(pid as i32, sig); } }
+}
+fn kill_process_tree(tag: &str, root: u32) { let pids = tracked_process_tree(tag, root); signal_tracked(root, libc::SIGKILL, &pids); }
+fn monitor_resource_guard(entry: Arc<LivePtyEntry>, guard: nexus_types::ResourceGuardConfig) {
+    use nexus_types::ResourcePressureLevel as Level;
+    let cap = guard.max_tree_rss_bytes.max(1); let interval = Duration::from_millis(guard.sample_interval_ms.clamp(25,250));
+    let (mut prior_time, mut prior_rss) = (Instant::now(), 0u64); let mut paused_at = None;
+    loop {
+        if entry.exit_code.lock().is_some() { break; }
+        let rows = process_table(); let tagged = if guard.reap_detached_sessions { tagged_processes(&entry.pty_id) } else { Vec::new() };
+        let mut members = vec![entry.child_pid]; members.extend(tagged);
+        let mut changed=true; while changed { changed=false; for (pid,ppid,_,_) in &rows { if members.contains(ppid) && !members.contains(pid) {members.push(*pid);changed=true;} } }
+        let total: u64 = rows.iter().filter(|(pid,_,_,_)|members.contains(pid)).map(|(_,_,rss,_)|*rss).sum();
+        let culprit = rows.iter().filter(|(pid,_,_,_)|members.contains(pid)).max_by_key(|(_,_,rss,_)|*rss);
+        let now=Instant::now(); let slope=total.saturating_sub(prior_rss) as f64 / now.duration_since(prior_time).as_secs_f64().max(0.001); prior_time=now; prior_rss=total;
+        let level=if total*100>=cap.saturating_mul(95)||paused_at.is_some_and(|at:Instant|at.elapsed()>=Duration::from_millis(250)){Some(Level::Killed95)}else if total*100>=cap.saturating_mul(80){Some(Level::Paused80)}else if total*100>=cap.saturating_mul(60){Some(Level::Warning60)}else{None};
+        if let Some(level)=level { let (cpid,ccmd)=culprit.map(|(p,_,_,c)|(*p,Some(c.clone()))).unwrap_or((entry.child_pid,None));
+            entry.resource_events.lock().push(nexus_types::ResourcePressureEvent{pid:entry.child_pid,pgid:entry.child_pid,tree_rss_bytes:total,slope_bytes_per_sec:slope,level,culprit_pid:Some(cpid),culprit_cmd:ccmd});
+            match level {Level::Paused80 if paused_at.is_none()=>{signal_tracked(entry.child_pid,libc::SIGSTOP,&members);paused_at=Some(now);},Level::Killed95=>{signal_tracked(entry.child_pid,libc::SIGKILL,&members);break;},_=>{}}
+        }
+        std::thread::sleep(interval);
     }
 }
 

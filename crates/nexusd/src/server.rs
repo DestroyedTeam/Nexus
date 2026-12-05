@@ -443,8 +443,8 @@ async fn serve_connection(
     > = std::collections::HashMap::new();
 
     loop {
-        while let Some(frame) =
-            WireFrame::try_decode(&mut read_buf).map_err(|e| NexusdError::Protocol(e.to_string()))?
+        while let Some(frame) = WireFrame::try_decode(&mut read_buf)
+            .map_err(|e| NexusdError::Protocol(e.to_string()))?
         {
             if frame.tag == FrameTag::PtyStream {
                 if effective_origin != CallerOrigin::Untrusted
@@ -561,32 +561,15 @@ async fn serve_connection(
                             prev.abort();
                         }
                     }
-                    // Flush hot catch-up or vt100 repaint snapshot
-                    if let Ok(snap) = actor.attach(cursor).await {
-                        if let Some(vt_bytes) = snap.hot_catch_up.vt_ansi_snapshot {
-                            let _ = tx_pty
-                                .send(WireFrame {
-                                    tag: FrameTag::PtyStream,
-                                    channel_id: 0,
-                                    payload: Bytes::from(vt_bytes),
-                                })
-                                .await;
-                        } else {
-                            for chunk in snap.hot_catch_up.chunks {
-                                let lane = match chunk.tag {
-                                    FrameTag::TokenDelta => &tx_tok,
-                                    _ => &tx_pty,
-                                };
-                                let _ = lane.send(chunk.to_wire_frame()).await;
-                            }
-                        }
-                    }
+                    let hot_catch_up = actor.attach(cursor).await.ok().map(|snap| snap.hot_catch_up);
 
                     let mut sem_rx = actor.subscribe_semantic();
                     let mut hot_rx = actor.subscribe_hot();
                     let tx_sem_clone = tx_sem.clone();
                     let tx_tok_clone = tx_tok.clone();
                     let tx_pty_clone = tx_pty.clone();
+                    let catchup_tok = tx_tok.clone();
+                    let catchup_pty = tx_pty.clone();
                     let fwd_sem = tokio::spawn(async move {
                         while let Ok(ev) = sem_rx.recv().await {
                             if let Ok(vec) = serde_json::to_vec(&ev)
@@ -604,13 +587,27 @@ async fn serve_connection(
                         }
                     });
                     let fwd_hot = tokio::spawn(async move {
-                        while let Ok(chunk) = hot_rx.recv().await {
-                            let target = match chunk.tag {
-                                FrameTag::TokenDelta => &tx_tok_clone,
-                                _ => &tx_pty_clone,
-                            };
-                            if target.send(chunk.to_wire_frame()).await.is_err() {
-                                break;
+                        if let Some(catchup) = hot_catch_up {
+                            if let Some(vt_bytes) = catchup.vt_ansi_snapshot {
+                                if catchup_pty.send(WireFrame { tag: FrameTag::PtyStream, channel_id: 0, payload: Bytes::from(vt_bytes) }).await.is_err() { return; }
+                            } else {
+                                for chunk in catchup.chunks {
+                                    let lane = match chunk.tag { FrameTag::TokenDelta => &catchup_tok, _ => &catchup_pty };
+                                    if lane.send(chunk.to_wire_frame()).await.is_err() { return; }
+                                }
+                            }
+                        }
+                        loop {
+                            match hot_rx.recv().await {
+                                Ok(chunk) => {
+                                    let target = match chunk.tag {
+                                        FrameTag::TokenDelta => &tx_tok_clone,
+                                        _ => &tx_pty_clone,
+                                    };
+                                    if target.send(chunk.to_wire_frame()).await.is_err() { break; }
+                                }
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                             }
                         }
                     });

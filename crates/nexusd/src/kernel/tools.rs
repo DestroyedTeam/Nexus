@@ -369,6 +369,7 @@ impl NexusEcosystemHub {
             .as_ref()
             .and_then(|s| s.get_session_meta(session_id).ok().flatten())
             .map(|m| m.permission_mode)
+            .or_else(|| self.kernel.v3.permission_modes.lock().get(session_id).copied())
             .unwrap_or_else(|| Self::default_permission_mode(cfg_view))
     }
 

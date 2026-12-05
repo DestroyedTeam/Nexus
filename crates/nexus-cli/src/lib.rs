@@ -123,6 +123,7 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
         Some(Commands::Run {
             prompt,
             project,
+            permission_mode,
             session,
             output_schema,
             attach,
@@ -134,6 +135,7 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
                 commands::run::RunCommandOptions {
                     prompt,
                     project: project.as_deref(),
+                    permission_mode,
                     existing_session: session.as_deref(),
                     output_schema: output_schema.as_deref(),
                     attachments: attach,
