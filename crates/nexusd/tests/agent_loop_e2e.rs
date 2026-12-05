@@ -99,7 +99,7 @@ async fn collect_turn_until_completed(
                 FrameTag::SemanticEvent => {
                     let ev: SemanticEvent =
                         serde_json::from_slice(&frame.payload).expect("semantic event json");
-                    if let SemanticEventPayload::TurnCompleted { summary } = ev.payload {
+                    if let SemanticEventPayload::TurnCompleted { summary, .. } = ev.payload {
                         return summary;
                     }
                 }

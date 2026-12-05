@@ -41,7 +41,7 @@ pub(crate) fn render_markdown_export(summary: &SessionSummary, events: &[Semanti
             SemanticEventPayload::UserPromptCommitted { prompt } => {
                 out.push_str(&format!("\n## User · #{}\n\n{}\n", ev.ledger_seq, prompt.trim()));
             }
-            SemanticEventPayload::TurnCompleted { summary } => {
+            SemanticEventPayload::TurnCompleted { summary, .. } => {
                 out.push_str(&format!(
                     "\n## Assistant · #{}\n\n{}\n",
                     ev.ledger_seq,

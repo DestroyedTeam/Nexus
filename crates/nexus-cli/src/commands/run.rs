@@ -387,7 +387,7 @@ pub async fn execute_run_with_options(
                                 }),
                             );
                         }
-                        SemanticEventPayload::TurnCompleted { summary } => {
+                        SemanticEventPayload::TurnCompleted { summary, .. } => {
                             emit_event(
                                 &mut out_seq,
                                 &session_id,

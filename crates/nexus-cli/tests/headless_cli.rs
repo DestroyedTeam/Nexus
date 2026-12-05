@@ -89,6 +89,7 @@ async fn headless_run_streams_ordered_ndjson_over_uds_and_loopback() {
                     state_rev: ev.state_rev + 1,
                     payload: SemanticEventPayload::TurnCompleted {
                         summary: "All checks green".into(),
+                        usage: None,
                     },
                 };
                 let _ = done;

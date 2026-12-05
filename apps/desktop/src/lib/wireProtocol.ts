@@ -768,7 +768,7 @@ export type ServerResponse =
       ledger_mutated: boolean;
     }
   | { kind: "annotation_list"; annotations: SessionAnnotation[] }
-  | { kind: "annotation_upserted"; annotation: SessionAnnotation }
+  | { kind: "annotation_upserted"; annotation: SessionAnnotation; new_state_rev?: number }
   | { kind: "context_budget_report"; breakdown: ContextWindowBreakdown }
   | { kind: "session_cost_report"; cost: SessionCostSummary }
   | {

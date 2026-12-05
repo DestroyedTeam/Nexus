@@ -17,6 +17,8 @@ use nexus_types::{
     SecretSidecarSummary, SectionId, SectionRecord, SessionAnnotation, SessionCostSummary,
     SessionId, SessionOrganizationMeta, SessionSearchHit, SessionStatus, SessionSummary,
     SkillSummary, StagedDiffBatchSummary, SubAgentRequest, SubAgentRunId, SubAgentRunSummary,
+    SupplyChainAuditReport,
+    ObserverInterventionEvent, SessionBudget,
     TodoStepItem, ToolCallTrace, ToolIconSpec, ToolPermissionRule, TurnUsageSummary,
     UserQuestionAnswer, UserQuestionRequest, WebSearchResultItem,
 };
@@ -154,6 +156,7 @@ pub enum ClientRequest {
         card: HtmlCardSpec,
     },
     RenderHtmlCard {
+        session_id: SessionId,
         card: HtmlCardSpec,
     },
     UpsertScheduledTask {
@@ -171,6 +174,8 @@ pub enum ClientRequest {
     },
     InstallMarketplacePackage {
         package_id: String,
+        #[serde(default)]
+        local_source_path: Option<std::path::PathBuf>,
     },
     UninstallMarketplacePackage {
         package_id: String,
@@ -190,6 +195,8 @@ pub enum ClientRequest {
         pty_id: u64,
         data: String,
     },
+    SetSessionBudget { session_id: SessionId, budget: SessionBudget },
+    SetSessionSsePolicy { session_id: SessionId, policy: nexus_types::SseStallPolicy },
     Hello {
         protocol_version: u32,
         client_kind: ClientKind,
@@ -595,12 +602,15 @@ pub enum ClientKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ServerResponse {
-    V4NotImplemented {
-        method: String,
-    },
     ModelCapabilities {
         items: Vec<ModelOptionSchema>,
     },
+    SessionModelOptionsSet { session_id: SessionId },
+    SessionBudgetSet { session_id: SessionId },
+    SessionSsePolicySet { session_id: SessionId },
+    OutputDisclosureSet { level: OutputDisclosureLevel },
+    ToolIconUpserted { tool_name: String },
+    ToolIconList { items: Vec<(String, ToolIconSpec)> },
     PromptXRay {
         report: PromptXRayReport,
     },
@@ -611,6 +621,14 @@ pub enum ServerResponse {
     ScheduledTasks {
         tasks: Vec<ScheduledTaskRecord>,
     },
+    ScheduledTaskRan { task_id: String, started: bool },
+    ScheduledTaskDeleted { task_id: String },
+    MarketplaceSearchResults { package_ids: Vec<String> },
+    MarketplacePackageInstalled { package_id: String, installed: bool, audit: SupplyChainAuditReport },
+    MarketplacePackageUninstalled { package_id: String },
+    DiffHunkDecisionApplied { persisted: bool },
+    SessionPtySpawned { session_id: SessionId, pty_id: u64 },
+    HtmlCardRendered { title: String },
     HelloAck {
         protocol_version: u32,
         daemon_boot_id: String,
@@ -760,9 +778,7 @@ pub enum ServerResponse {
     },
     AnnotationUpserted {
         annotation: SessionAnnotation,
-    },
-    AnnotationUpsertedV4 {
-        annotation: SessionAnnotation,
+        #[serde(default)]
         new_state_rev: u64,
     },
     ContextBudgetReport {
@@ -877,9 +893,6 @@ pub enum SemanticEventPayload {
     },
     TurnCompleted {
         summary: String,
-    },
-    TurnCompletedV4 {
-        summary: String,
         #[serde(default)]
         usage: Option<TurnUsageSummary>,
     },
@@ -887,6 +900,8 @@ pub enum SemanticEventPayload {
         title: String,
         html: String,
     },
+    ObserverIntervention { intervention: ObserverInterventionEvent },
+    StreamStalled { idle_ms: u64 },
     ToolCallObserved {
         trace: ToolCallTrace,
     },
@@ -1827,6 +1842,8 @@ impl LoopbackDaemon {
             | ClientRequest::SpawnSessionPty { .. }
             | ClientRequest::CloseSessionPty { .. }
             | ClientRequest::WriteSessionPtyStdin { .. }
+            | ClientRequest::SetSessionBudget { .. }
+            | ClientRequest::SetSessionSsePolicy { .. }
             | ClientRequest::QueuePrompt { .. }
             | ClientRequest::EditQueuedPrompt { .. }
             | ClientRequest::ReorderQueuedPrompt { .. }

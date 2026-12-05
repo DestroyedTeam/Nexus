@@ -181,6 +181,7 @@ mod tests {
             .commit_event(
                 SemanticEventPayload::TurnCompleted {
                     summary: "child".into(),
+                    usage: None,
                 },
                 None,
             )

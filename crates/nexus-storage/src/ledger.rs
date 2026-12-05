@@ -45,8 +45,9 @@ pub fn default_event_index_text(payload: &SemanticEventPayload) -> String {
         }
         SemanticEventPayload::ApprovalResolved { resolved_by, .. } => resolved_by.clone(),
         SemanticEventPayload::TurnCompleted { summary, .. } => summary.clone(),
-        SemanticEventPayload::TurnCompletedV4 { summary, .. } => summary.clone(),
-        SemanticEventPayload::HtmlCardRendered { title, .. } => title.clone(),
+                SemanticEventPayload::HtmlCardRendered { title, .. } => title.clone(),
+        SemanticEventPayload::ObserverIntervention { intervention: event } => format!("{:?} {:?} {}", event.stuck_class, event.action, event.detail),
+        SemanticEventPayload::StreamStalled { idle_ms } => format!("stream stalled after {idle_ms}ms"),
         SemanticEventPayload::ToolCallObserved { trace } => {
             format!("{} {}", trace.tool_name, trace.summary)
         }

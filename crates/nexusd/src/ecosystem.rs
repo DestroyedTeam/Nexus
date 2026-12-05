@@ -2746,6 +2746,7 @@ impl NexusEcosystemHub {
                             yield_time_ms,
                             buffer_capacity: None,
                             seatbelt,
+                            resource_guard: None,
                         }),
                     })
                     .await;

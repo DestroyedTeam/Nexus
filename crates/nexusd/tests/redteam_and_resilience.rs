@@ -399,6 +399,7 @@ async fn e2e_kill9_daemon_process_restart_zero_duplicate_side_effects_and_pty_su
                 yield_time_ms: 20,
                 buffer_capacity: Some(65536),
                 seatbelt: None,
+                resource_guard: None,
             }),
         })
         .await

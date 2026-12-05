@@ -241,7 +241,7 @@ async fn collect_until_turn_completed(
             match rx.recv().await {
                 Ok(ev) => {
                     let done = match &ev.payload {
-                        SemanticEventPayload::TurnCompleted { summary } => Some(summary.clone()),
+                        SemanticEventPayload::TurnCompleted { summary, .. } => Some(summary.clone()),
                         _ => None,
                     };
                     events.push(ev);

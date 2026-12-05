@@ -413,7 +413,7 @@ pub struct ResourceGuardConfig { pub max_tree_rss_bytes: u64, pub sample_interva
 pub struct ResourcePressureEvent { pub pid: u32, pub pgid: u32, pub tree_rss_bytes: u64, pub slope_bytes_per_sec: f64, pub level: ResourcePressureLevel, pub culprit_pid: Option<u32>, pub culprit_cmd: Option<String> }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum StuckClass { RepeatedToolCall, AlternatingLoop, IdleMonologue, PersistentError, NoProgress, RepetitionLoop }
+pub enum StuckClass { RepeatedToolCall, AlternatingLoop, IdleMonologue, PersistentError, NoProgress }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ObserverAction { Continue, InjectSteer, EscalateOracle, PauseForHuman, AbortTurn }
@@ -455,6 +455,8 @@ pub struct SupplyChainAuditReport { pub passed: bool, pub risk_score: f32, pub f
 pub enum DiffHunkDecision { Accept, Reject }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ApplyDiffHunkDecision { pub session_id: SessionId, pub batch_id: DiffBatchId, pub file_path: String, pub hunk_index: u32, pub decision: DiffHunkDecision, pub persist_to_disk: bool }
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionBudget { pub max_tokens: Option<u64>, pub max_cost_usd: Option<f64> }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

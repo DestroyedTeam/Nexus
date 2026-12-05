@@ -1190,7 +1190,7 @@ impl TuiState {
                         .push(TranscriptEntry::AnnotationsCard { annotations });
                 }
             }
-            ServerResponse::AnnotationUpserted { annotation } => {
+            ServerResponse::AnnotationUpserted { annotation, .. } => {
                 let toast = match self.locale {
                     TuiLocale::ZhCn => format!("📌 已保存权重约束 [w={:.1}]", annotation.weight),
                     TuiLocale::EnUs => format!("📌 Saved annotation [w={:.1}]", annotation.weight),
@@ -1852,8 +1852,7 @@ impl TuiState {
                     });
                 }
             }
-            SemanticEventPayload::TurnCompleted { summary }
-            | SemanticEventPayload::TurnCompletedV4 { summary, .. } => {
+            SemanticEventPayload::TurnCompleted { summary, .. } => {
                 self.ctrl_c_interrupt_pending = false;
                 view.had_active_turn = false;
                 if let Some(s) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
@@ -1872,6 +1871,7 @@ impl TuiState {
                 ));
             }
             SemanticEventPayload::HtmlCardRendered { .. } => {}
+            SemanticEventPayload::ObserverIntervention { .. } | SemanticEventPayload::StreamStalled { .. } => {}
             SemanticEventPayload::ToolCallObserved { trace } => {
                 let mut updated_in_place = false;
                 for (idx, entry) in view.messages.iter_mut().enumerate().rev() {

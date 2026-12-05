@@ -732,7 +732,9 @@ impl SessionManager {
             | ClientRequest::ApplyDiffHunkDecision { .. }
             | ClientRequest::SpawnSessionPty { .. }
             | ClientRequest::CloseSessionPty { .. }
-            | ClientRequest::WriteSessionPtyStdin { .. } => Ok(ServerResponse::Error {
+            | ClientRequest::WriteSessionPtyStdin { .. }
+            | ClientRequest::SetSessionBudget { .. }
+            | ClientRequest::SetSessionSsePolicy { .. } => Ok(ServerResponse::Error {
                 code: "ERR_NOT_IMPLEMENTED".into(),
                 message: "V4 contract is frozen; implementation is pending".into(),
             }),

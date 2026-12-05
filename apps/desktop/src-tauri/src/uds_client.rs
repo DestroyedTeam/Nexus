@@ -756,6 +756,7 @@ fn spawn_simulated_turn_stream(
             state_rev: turn_state_rev,
             payload: SemanticEventPayload::TurnCompleted {
                 summary: format!("Turn #{turn_state_rev} verified"),
+                usage: None,
             },
         };
         if let Ok(bytes) = serde_json::to_vec(&completed_ev) {

@@ -370,7 +370,7 @@ impl V3Harness {
                 match rx.recv().await {
                     Ok(ev) if ev.session_id == *sid => {
                         collected.push(ev.clone());
-                        if let SemanticEventPayload::TurnCompleted { summary } = ev.payload {
+                        if let SemanticEventPayload::TurnCompleted { summary, .. } = ev.payload {
                             return summary;
                         }
                     }
