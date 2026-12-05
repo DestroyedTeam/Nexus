@@ -10,8 +10,8 @@ use nexus_providers::CanonicalToolSpec;
 use nexus_session::SessionManager;
 use nexus_storage::SessionDocKind;
 use nexus_types::{
-    CallerOrigin, DiffBatchId, GoalId, GoalSpec, PermissionMode, PlanDraftRecord, PlanId,
-    PlanStatus, RewindScope, SessionId, TodoStepItem, TodoStepStatus, ToolCallStatus,
+    CallerOrigin, DiffBatchId, DiffHunkDecision, GoalId, GoalSpec, PermissionMode, PlanDraftRecord,
+    PlanId, PlanStatus, RewindScope, SessionId, TodoStepItem, TodoStepStatus, ToolCallStatus,
     ToolCallTrace,
 };
 use serde_json::{Value, json};
@@ -204,18 +204,27 @@ fn validate_at(v: &Value, schema: &Value, path: &str, errors: &mut Vec<String>) 
     if let Some(ty) = obj.get("type") {
         let ok = match ty {
             Value::String(t) => type_matches(v, t),
-            Value::Array(ts) => ts.iter().filter_map(Value::as_str).any(|t| type_matches(v, t)),
+            Value::Array(ts) => ts
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|t| type_matches(v, t)),
             _ => true,
         };
         if !ok {
-            errors.push(format!("{path}: expected type {ty}, found {}", short_type(v)));
+            errors.push(format!(
+                "{path}: expected type {ty}, found {}",
+                short_type(v)
+            ));
             return;
         }
     }
     if let Some(Value::Array(options)) = obj.get("enum")
         && !options.contains(v)
     {
-        errors.push(format!("{path}: value {v} not in enum {}", Value::Array(options.clone())));
+        errors.push(format!(
+            "{path}: value {v} not in enum {}",
+            Value::Array(options.clone())
+        ));
     }
     if let Some(map) = v.as_object() {
         if let Some(Value::Array(req)) = obj.get("required") {
@@ -267,7 +276,11 @@ pub(crate) fn validate_structured_output(text: &str, schema: &Value) -> Result<V
     };
     let mut errors = Vec::new();
     validate_at(&v, schema, "$", &mut errors);
-    if errors.is_empty() { Ok(v) } else { Err(errors) }
+    if errors.is_empty() {
+        Ok(v)
+    } else {
+        Err(errors)
+    }
 }
 
 /// Runs a `/goal` verification command via `sh -c` in the workspace (bounded, kill-on-drop).
@@ -294,7 +307,11 @@ pub(crate) async fn run_verification_command(cmd: &str, cwd: &Path) -> (bool, Op
                 bounded_preview(text.trim(), VERIFY_PREVIEW_CHARS),
             )
         }
-        Ok(Err(e)) => (false, None, format!("failed to spawn verification command: {e}")),
+        Ok(Err(e)) => (
+            false,
+            None,
+            format!("failed to spawn verification command: {e}"),
+        ),
         Err(_) => (
             false,
             None,
@@ -335,10 +352,20 @@ impl NexusEcosystemHub {
     }
 
     async fn store_plan(&self, plan: &PlanDraftRecord) {
-        self.save_doc(SessionDocKind::Plan, &plan.session_id, plan.plan_id.as_str(), plan)
-            .await;
-        self.save_doc(SessionDocKind::Plan, &plan.session_id, PLAN_CURRENT_KEY, plan)
-            .await;
+        self.save_doc(
+            SessionDocKind::Plan,
+            &plan.session_id,
+            plan.plan_id.as_str(),
+            plan,
+        )
+        .await;
+        self.save_doc(
+            SessionDocKind::Plan,
+            &plan.session_id,
+            PLAN_CURRENT_KEY,
+            plan,
+        )
+        .await;
     }
 
     /// Intercepts kernel-owned V3 tools (`propose_plan`, `todo_write`) inside the agent turn.
@@ -376,9 +403,10 @@ impl NexusEcosystemHub {
                     )
                 } else {
                     let now = now_epoch_ms();
-                    let target = parse_mode(args.get("target_execution_mode").and_then(Value::as_str))
-                        .filter(|m| *m != PermissionMode::Plan)
-                        .unwrap_or(PermissionMode::AutoEdit);
+                    let target =
+                        parse_mode(args.get("target_execution_mode").and_then(Value::as_str))
+                            .filter(|m| *m != PermissionMode::Plan)
+                            .unwrap_or(PermissionMode::AutoEdit);
                     let plan = PlanDraftRecord {
                         plan_id: PlanId::new(),
                         session_id: session_id.clone(),
@@ -393,7 +421,10 @@ impl NexusEcosystemHub {
                     self.store_plan(&plan).await;
                     let _ = exec
                         .actor
-                        .commit_event(SemanticEventPayload::PlanProposed { plan: plan.clone() }, None)
+                        .commit_event(
+                            SemanticEventPayload::PlanProposed { plan: plan.clone() },
+                            None,
+                        )
                         .await;
                     (
                         json!({
@@ -540,9 +571,104 @@ impl NexusEcosystemHub {
         req: &ClientRequest,
     ) -> Option<ServerResponse> {
         let resp = match req {
+            ClientRequest::ApplyDiffHunkDecision { decision } => {
+                if !is_human_origin(caller_origin) {
+                    return Some(err(
+                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "diff hunk decisions require a verified human surface",
+                    ));
+                }
+                if !decision.persist_to_disk {
+                    return Some(ServerResponse::DiffHunkDecisionApplied { persisted: false });
+                }
+                let Some(storage) = self.storage.as_ref() else {
+                    return Some(err(
+                        "ERR_STORAGE_UNAVAILABLE",
+                        "diff hunk decisions require SQLite storage",
+                    ));
+                };
+                let record = match storage.get_staged_diff_batch(&decision.batch_id) {
+                    Ok(Some(record)) => record,
+                    Ok(None) => {
+                        return Some(err(
+                            "ERR_DIFF_BATCH_NOT_FOUND",
+                            format!("diff batch not found: {}", decision.batch_id),
+                        ));
+                    }
+                    Err(e) => return Some(err("ERR_STORAGE", e.to_string())),
+                };
+                if record.summary.session_id != decision.session_id {
+                    return Some(err(
+                        "ERR_DIFF_BATCH_SESSION_MISMATCH",
+                        "diff batch belongs to another session",
+                    ));
+                }
+                let Some(snapshot) = record
+                    .snapshots
+                    .iter()
+                    .find(|s| s.path == decision.file_path)
+                else {
+                    return Some(err(
+                        "ERR_DIFF_FILE_NOT_FOUND",
+                        format!("file not found in diff batch: {}", decision.file_path),
+                    ));
+                };
+                if decision.hunk_index > 0 {
+                    return Some(err("ERR_DIFF_HUNK_NOT_FOUND", "hunk index is out of range"));
+                }
+                let Ok(actor) = sessions.get_actor(&decision.session_id) else {
+                    return Some(err(
+                        "SESSION_NOT_FOUND",
+                        format!("session not found: {}", decision.session_id),
+                    ));
+                };
+                let summary = match actor.summary().await {
+                    Ok(s) => s,
+                    Err(e) => return Some(e.to_server_error_response()),
+                };
+                let root = self
+                    .memory
+                    .as_ref()
+                    .map(|m| crate::ecosystem::resolve_session_workspace_root(&summary, m))
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                let full = match nexus_tools::resolve_confined_path(&root, &decision.file_path) {
+                    Ok(p) => p,
+                    Err(e) => return Some(err("ERR_DIFF_PATH", e.to_string())),
+                };
+                if matches!(decision.decision, DiffHunkDecision::Reject) {
+                    let current = std::fs::read(&full)
+                        .ok()
+                        .map(|b| crate::kernel::sha256_hex(&b));
+                    if current != snapshot.after_sha256 {
+                        return Some(err(
+                            "ERR_DIFF_CAS_CONFLICT",
+                            "file changed since staged diff; refusing to overwrite",
+                        ));
+                    }
+                    match &snapshot.before_bytes {
+                        Some(bytes) => {
+                            if let Err(e) = std::fs::write(&full, bytes) {
+                                return Some(err("ERR_DIFF_IO", e.to_string()));
+                            }
+                        }
+                        None => {
+                            if let Err(e) = std::fs::remove_file(&full) {
+                                return Some(err("ERR_DIFF_IO", e.to_string()));
+                            }
+                        }
+                    }
+                    let _ = storage
+                        .mark_staged_diff_batch_rolled_back(&decision.batch_id)
+                        .await;
+                }
+                ServerResponse::DiffHunkDecisionApplied { persisted: true }
+            }
             ClientRequest::GetSessionPlan { session_id } => {
                 if sessions.get_actor(session_id).is_err() {
-                    return Some(err("SESSION_NOT_FOUND", format!("session not found: {session_id}")));
+                    return Some(err(
+                        "SESSION_NOT_FOUND",
+                        format!("session not found: {session_id}"),
+                    ));
                 }
                 let plan = self.current_plan(session_id);
                 let mut steps = self.session_todos(session_id);
@@ -566,17 +692,31 @@ impl NexusEcosystemHub {
                     ));
                 }
                 let Ok(actor) = sessions.get_actor(session_id) else {
-                    return Some(err("SESSION_NOT_FOUND", format!("session not found: {session_id}")));
+                    return Some(err(
+                        "SESSION_NOT_FOUND",
+                        format!("session not found: {session_id}"),
+                    ));
                 };
                 let Some(storage) = self.storage.clone() else {
-                    return Some(err("ERR_STORAGE_UNAVAILABLE", "plans require SQLite storage"));
+                    return Some(err(
+                        "ERR_STORAGE_UNAVAILABLE",
+                        "plans require SQLite storage",
+                    ));
                 };
-                let Some(mut plan) =
-                    self.load_doc::<PlanDraftRecord>(SessionDocKind::Plan, session_id, plan_id.as_str())
-                else {
-                    return Some(err("ERR_PLAN_NOT_FOUND", format!("plan not found: {plan_id}")));
+                let Some(mut plan) = self.load_doc::<PlanDraftRecord>(
+                    SessionDocKind::Plan,
+                    session_id,
+                    plan_id.as_str(),
+                ) else {
+                    return Some(err(
+                        "ERR_PLAN_NOT_FOUND",
+                        format!("plan not found: {plan_id}"),
+                    ));
                 };
-                if !matches!(plan.status, PlanStatus::AwaitingApproval | PlanStatus::Draft) {
+                if !matches!(
+                    plan.status,
+                    PlanStatus::AwaitingApproval | PlanStatus::Draft
+                ) {
                     return Some(err(
                         "ERR_PLAN_NOT_PENDING",
                         format!("plan {plan_id} is {:?}, not awaiting approval", plan.status),
@@ -612,7 +752,11 @@ impl NexusEcosystemHub {
                 if let Err(e) = storage.upsert_session_meta(&meta, now_epoch_ms()).await {
                     return Some(err("ERR_STORAGE", e.to_string()));
                 }
-                self.kernel.v3.permission_modes.lock().insert(session_id.clone(), mode);
+                self.kernel
+                    .v3
+                    .permission_modes
+                    .lock()
+                    .insert(session_id.clone(), mode);
                 match actor
                     .commit_event(
                         SemanticEventPayload::PermissionModeChanged {
@@ -643,12 +787,20 @@ impl NexusEcosystemHub {
                     ));
                 }
                 let Ok(actor) = sessions.get_actor(session_id) else {
-                    return Some(err("SESSION_NOT_FOUND", format!("session not found: {session_id}")));
+                    return Some(err(
+                        "SESSION_NOT_FOUND",
+                        format!("session not found: {session_id}"),
+                    ));
                 };
-                let Some(mut plan) =
-                    self.load_doc::<PlanDraftRecord>(SessionDocKind::Plan, session_id, plan_id.as_str())
-                else {
-                    return Some(err("ERR_PLAN_NOT_FOUND", format!("plan not found: {plan_id}")));
+                let Some(mut plan) = self.load_doc::<PlanDraftRecord>(
+                    SessionDocKind::Plan,
+                    session_id,
+                    plan_id.as_str(),
+                ) else {
+                    return Some(err(
+                        "ERR_PLAN_NOT_FOUND",
+                        format!("plan not found: {plan_id}"),
+                    ));
                 };
                 plan.status = PlanStatus::Rejected;
                 plan.updated_at_ms = now_epoch_ms();
@@ -685,7 +837,10 @@ impl NexusEcosystemHub {
                     ));
                 }
                 let Ok(actor) = sessions.get_actor(session_id) else {
-                    return Some(err("SESSION_NOT_FOUND", format!("session not found: {session_id}")));
+                    return Some(err(
+                        "SESSION_NOT_FOUND",
+                        format!("session not found: {session_id}"),
+                    ));
                 };
                 if objective.trim().is_empty() {
                     return Some(err("ERR_INVALID_GOAL", "objective must not be empty"));
@@ -720,7 +875,10 @@ impl NexusEcosystemHub {
             }
             ClientRequest::StopSessionGoal { session_id, .. } => {
                 let Ok(actor) = sessions.get_actor(session_id) else {
-                    return Some(err("SESSION_NOT_FOUND", format!("session not found: {session_id}")));
+                    return Some(err(
+                        "SESSION_NOT_FOUND",
+                        format!("session not found: {session_id}"),
+                    ));
                 };
                 let goal = match self.session_goal(session_id) {
                     Some(mut g) => {
@@ -754,10 +912,16 @@ impl NexusEcosystemHub {
                     ));
                 }
                 let Ok(actor) = sessions.get_actor(session_id) else {
-                    return Some(err("SESSION_NOT_FOUND", format!("session not found: {session_id}")));
+                    return Some(err(
+                        "SESSION_NOT_FOUND",
+                        format!("session not found: {session_id}"),
+                    ));
                 };
                 let Some(storage) = self.storage.clone() else {
-                    return Some(err("ERR_STORAGE_UNAVAILABLE", "undo requires SQLite storage"));
+                    return Some(err(
+                        "ERR_STORAGE_UNAVAILABLE",
+                        "undo requires SQLite storage",
+                    ));
                 };
                 if self.has_active_turn(session_id) {
                     return Some(err(
@@ -785,6 +949,23 @@ impl NexusEcosystemHub {
                                 }
                             }
                             other => return Some(other),
+                        }
+                    }
+                    // Shell commands can mutate tracked files without creating staged diff batches.
+                    // Restore the last turn's shadow-Git manifest; this only writes tracked paths
+                    // and intentionally never enumerates or deletes untracked files.
+                    if let Ok(summary) = actor.summary().await {
+                        let root = self
+                            .memory
+                            .as_ref()
+                            .map(|m| crate::ecosystem::resolve_session_workspace_root(&summary, m))
+                            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                        if let Ok(files) = super::turn::restore_shadow_manifest(session_id, &root) {
+                            for f in files {
+                                if !restored.contains(&f) {
+                                    restored.push(f);
+                                }
+                            }
                         }
                     }
                 }
@@ -843,13 +1024,20 @@ mod tests {
             "required": ["verdict", "score"]
         });
         assert!(validate_structured_output("not valid json", &schema).is_err());
-        let ok = validate_structured_output("```json\n{\"verdict\":\"pass\",\"score\":98}\n```", &schema)
-            .unwrap();
+        let ok = validate_structured_output(
+            "```json\n{\"verdict\":\"pass\",\"score\":98}\n```",
+            &schema,
+        )
+        .unwrap();
         assert_eq!(ok["score"], 98);
-        let errs = validate_structured_output(r#"{"verdict":"maybe","score":1.5,"tags":[1]}"#, &schema)
-            .unwrap_err();
+        let errs =
+            validate_structured_output(r#"{"verdict":"maybe","score":1.5,"tags":[1]}"#, &schema)
+                .unwrap_err();
         assert_eq!(errs.len(), 3, "{errs:?}");
-        assert!(validate_structured_output(r#"Here: {"verdict":"fail","score":3} done"#, &schema).is_ok());
+        assert!(
+            validate_structured_output(r#"Here: {"verdict":"fail","score":3} done"#, &schema)
+                .is_ok()
+        );
         let missing = validate_structured_output(r#"{"verdict":"pass"}"#, &schema).unwrap_err();
         assert!(missing[0].contains("score"));
     }
@@ -974,8 +1162,8 @@ mod tests {
         .unwrap();
         daemon.ecosystem().set_env_secret_fallback(false);
 
-        let provider: Arc<dyn ModelProvider> = Arc::new(ScriptProvider(Mutex::new(VecDeque::from(
-            vec![
+        let provider: Arc<dyn ModelProvider> =
+            Arc::new(ScriptProvider(Mutex::new(VecDeque::from(vec![
                 Step::Tool(
                     "fs_edit_cas".into(),
                     json!({
@@ -1000,8 +1188,7 @@ mod tests {
                     }),
                 ),
                 Step::Text("Goal achieved!".into()),
-            ],
-        ))));
+            ]))));
         daemon
             .ecosystem()
             .install_manual_role_pools(vec![(ModelRole::SessionPrimary, vec![provider])]);

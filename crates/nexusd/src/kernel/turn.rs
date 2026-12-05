@@ -51,6 +51,7 @@ use nexus_types::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -256,6 +257,7 @@ impl NexusEcosystemHub {
         // Strict per-session serialization: a racing second turn waits here.
         let (_slot, active) = self.acquire_turn_slot(&session_id).await;
         let summary = actor.summary().await.unwrap_or_else(|_| summary.clone());
+        capture_shadow_manifest(&session_id, workspace_root);
         let options = self.take_turn_options(&session_id, prompt);
         let ctx = Arc::new(AsyncMutex::new(TurnCtx::new()));
         let token = active.token.clone();
@@ -490,7 +492,9 @@ impl NexusEcosystemHub {
 
         let mut messages = Vec::with_capacity(history.len() + 2);
         let mut system_message = CanonicalMessageIR::system_text(sections.render());
-        if let Some(CanonicalContentPart::Text { cache_control, .. }) = system_message.parts.first_mut() {
+        if let Some(CanonicalContentPart::Text { cache_control, .. }) =
+            system_message.parts.first_mut()
+        {
             *cache_control = Some(CacheControl::ephemeral());
         }
         messages.push(system_message);
@@ -812,15 +816,39 @@ impl NexusEcosystemHub {
         let prompt_tokens_estimate = estimate_messages_tokens(&messages);
         let session_budget = { self.kernel.v3.budgets.lock().get(session_id).cloned() };
         if let Some(budget) = session_budget {
-            let spent = self.kernel.v3.costs.lock().get(session_id)
-                .map(|c| c.total_input_tokens + c.total_output_tokens + c.total_cache_read_tokens + c.total_cache_creation_tokens).unwrap_or(0);
+            let spent = self
+                .kernel
+                .v3
+                .costs
+                .lock()
+                .get(session_id)
+                .map(|c| {
+                    c.total_input_tokens
+                        + c.total_output_tokens
+                        + c.total_cache_read_tokens
+                        + c.total_cache_creation_tokens
+                })
+                .unwrap_or(0);
             let projected = spent.saturating_add(prompt_tokens_estimate);
-            let spent_usd = self.kernel.v3.costs.lock().get(session_id).map(|c| c.estimated_cost_usd).unwrap_or(0.0);
+            let spent_usd = self
+                .kernel
+                .v3
+                .costs
+                .lock()
+                .get(session_id)
+                .map(|c| c.estimated_cost_usd)
+                .unwrap_or(0.0);
             if budget.max_tokens.is_some_and(|cap| projected > cap)
-                || budget.max_cost_usd.is_some_and(|cap| spent_usd + prompt_tokens_estimate as f64 * 0.00001 > cap)
+                || budget
+                    .max_cost_usd
+                    .is_some_and(|cap| spent_usd + prompt_tokens_estimate as f64 * 0.00001 > cap)
             {
-                let text = "ERR_SESSION_BUDGET_EXCEEDED: projected session spend exceeds the hard cap".to_string();
-                let mut g = ctx.lock().await; g.failed = true; g.final_text = text.clone();
+                let text =
+                    "ERR_SESSION_BUDGET_EXCEEDED: projected session spend exceeds the hard cap"
+                        .to_string();
+                let mut g = ctx.lock().await;
+                g.failed = true;
+                g.final_text = text.clone();
                 emit_lane_delta(actor, session_id, "assistant", &text).await;
                 return Ok(ReasonStepDecision::Complete { response: text });
             }
@@ -834,12 +862,21 @@ impl NexusEcosystemHub {
             tools,
             max_output_tokens: None,
             temperature: runtime_options.as_ref().and_then(|o| o.temperature),
-            reasoning_effort: runtime_options.as_ref().and_then(|o| o.reasoning_effort.clone()).or_else(|| model_override
+            reasoning_effort: runtime_options
                 .as_ref()
-                .and_then(|o| o.reasoning_effort.clone())),
-            service_tier: runtime_options.as_ref().and_then(|o| o.service_tier.clone()),
+                .and_then(|o| o.reasoning_effort.clone())
+                .or_else(|| {
+                    model_override
+                        .as_ref()
+                        .and_then(|o| o.reasoning_effort.clone())
+                }),
+            service_tier: runtime_options
+                .as_ref()
+                .and_then(|o| o.service_tier.clone()),
             verbosity: runtime_options.as_ref().and_then(|o| o.verbosity.clone()),
-            thinking_budget_tokens: runtime_options.as_ref().and_then(|o| o.thinking_budget_tokens),
+            thinking_budget_tokens: runtime_options
+                .as_ref()
+                .and_then(|o| o.thinking_budget_tokens),
             offline_local_only,
             primary_model_family: model_override.as_ref().map(|o| o.provider_family.clone()),
         };
@@ -849,22 +886,22 @@ impl NexusEcosystemHub {
         let mut retry_count = 0u32;
         let assistant_msg = loop {
             let mut routed = match router.route_stream(req.clone()).await {
-            Ok(r) => r,
-            Err(err) => {
-                let text = if is_en {
-                    format!("Provider routing failed on step {superstep}: {err}")
-                } else {
-                    format!("第 {superstep} 步模型路由调用失败：{err}")
-                };
-                emit_lane_delta(actor, session_id, "assistant", &text).await;
-                let mut g = ctx.lock().await;
-                g.failed = true;
-                g.final_text = text.clone();
-                return Ok(ReasonStepDecision::Complete { response: text });
-            }
-        };
-        let mut acc = StreamAccumulator::new();
-        let mut stream_err = None;
+                Ok(r) => r,
+                Err(err) => {
+                    let text = if is_en {
+                        format!("Provider routing failed on step {superstep}: {err}")
+                    } else {
+                        format!("第 {superstep} 步模型路由调用失败：{err}")
+                    };
+                    emit_lane_delta(actor, session_id, "assistant", &text).await;
+                    let mut g = ctx.lock().await;
+                    g.failed = true;
+                    g.final_text = text.clone();
+                    return Ok(ReasonStepDecision::Complete { response: text });
+                }
+            };
+            let mut acc = StreamAccumulator::new();
+            let mut stream_err = None;
             let mut stalled = false;
             loop {
                 let next = match stall_policy.as_ref().filter(|p| p.idle_timeout_ms > 0) {
@@ -893,28 +930,28 @@ impl NexusEcosystemHub {
                 let Some(chunk_res) = next else {
                     break;
                 };
-            match chunk_res {
-                Ok(chunk) => {
-                    match &chunk {
+                match chunk_res {
+                    Ok(chunk) => {
+                        match &chunk {
                             CanonicalStreamChunk::ReasoningDelta { text, .. }
                                 if !text.is_empty() =>
                             {
                                 emit_lane_delta(actor, session_id, "reasoning", text).await
+                            }
+                            CanonicalStreamChunk::TextDelta { text, .. } if !text.is_empty() => {
+                                ctx.lock().await.partial_text.push_str(text);
+                                emit_lane_delta(actor, session_id, "assistant", text).await;
+                            }
+                            _ => {}
                         }
-                        CanonicalStreamChunk::TextDelta { text, .. } if !text.is_empty() => {
-                            ctx.lock().await.partial_text.push_str(text);
-                            emit_lane_delta(actor, session_id, "assistant", text).await;
-                        }
-                        _ => {}
+                        acc.push(chunk);
                     }
-                    acc.push(chunk);
-                }
-                Err(err) => {
-                    stream_err = Some(err.to_string());
-                    break;
+                    Err(err) => {
+                        stream_err = Some(err.to_string());
+                        break;
+                    }
                 }
             }
-        }
             if stalled
                 && stall_policy
                     .as_ref()
@@ -932,20 +969,20 @@ impl NexusEcosystemHub {
                         retry_count
                     )
                 });
-            let text = if is_en {
+                let text = if is_en {
                     format!("Model stream interrupted: {detail}")
-            } else {
+                } else {
                     format!("模型流式响应中断：{detail}")
-            };
-            emit_lane_delta(actor, session_id, "assistant", &text).await;
-            let mut g = ctx.lock().await;
-            g.failed = true;
-            g.final_text = text.clone();
-            return Ok(ReasonStepDecision::Complete { response: text });
-        }
+                };
+                emit_lane_delta(actor, session_id, "assistant", &text).await;
+                let mut g = ctx.lock().await;
+                g.failed = true;
+                g.final_text = text.clone();
+                return Ok(ReasonStepDecision::Complete { response: text });
+            }
             let (assistant_msg, usage, _) = acc.finish();
-        self.record_provider_usage(session_id, &routed.model_id, &routed.model_family, &usage)
-            .await;
+            self.record_provider_usage(session_id, &routed.model_id, &routed.model_family, &usage)
+                .await;
             break assistant_msg;
         };
         let reasoning = assistant_msg.display_reasoning_blocks().join("\n");
@@ -1293,7 +1330,11 @@ impl NexusEcosystemHub {
                 name: Some(call.name.clone()),
                 content,
                 is_error,
-                cache_control: if i + 1 == calls.len() { Some(CacheControl::ephemeral()) } else { None },
+                cache_control: if i + 1 == calls.len() {
+                    Some(CacheControl::ephemeral())
+                } else {
+                    None
+                },
             });
             parts.extend(extra_images);
         }
@@ -1322,6 +1363,68 @@ impl NexusEcosystemHub {
             goal_verified: failures == 0 && verify_note.is_none(),
         })
     }
+}
+
+/// Persist a byte-exact snapshot of tracked workspace files without touching the user's `.git`.
+pub(crate) fn capture_shadow_manifest(session_id: &SessionId, root: &Path) {
+    let output = Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(root)
+        .output();
+    let Ok(output) = output else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let files: Vec<(String, Vec<u8>)> = output
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| {
+            let rel = std::str::from_utf8(p).ok()?;
+            let path = root.join(rel);
+            let bytes = std::fs::read(path).ok()?;
+            Some((rel.to_string(), bytes))
+        })
+        .collect();
+    let base = std::env::var_os("NEXUS_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("nexus-data"));
+    let dir = base.join("shadow-rewind");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = dir.join(format!("{}.json", session_id.as_str()));
+    if let Ok(bytes) = serde_json::to_vec(&files) {
+        let _ = std::fs::write(path, bytes);
+    }
+}
+
+pub(crate) fn restore_shadow_manifest(
+    session_id: &SessionId,
+    root: &Path,
+) -> Result<Vec<String>, String> {
+    let base = std::env::var_os("NEXUS_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("nexus-data"));
+    let path = base
+        .join("shadow-rewind")
+        .join(format!("{}.json", session_id.as_str()));
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let files: Vec<(String, Vec<u8>)> =
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let mut restored = Vec::new();
+    for (rel, content) in files {
+        let target = nexus_tools::resolve_confined_path(root, &rel).map_err(|e| e.to_string())?;
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(target, content).map_err(|e| e.to_string())?;
+        restored.push(rel);
+    }
+    let _ = std::fs::remove_file(path);
+    Ok(restored)
 }
 
 fn verify_edit_targets(root: &Path, targets: &[EditVerifyTarget]) -> VerificationReport {

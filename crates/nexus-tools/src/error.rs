@@ -12,6 +12,9 @@ pub enum ToolError {
     #[error("file not found: {0}")]
     FileNotFound(PathBuf),
 
+    #[error("ERR_NEXUSIGNORE_DENIED: access to ignored path '{0}' is denied")]
+    NexusIgnoreDenied(PathBuf),
+
     #[error("file already exists for create op: {0}")]
     FileAlreadyExists(PathBuf),
 
@@ -35,7 +38,9 @@ pub enum ToolError {
     #[error("duplicate target path in atomic batch: {0}")]
     DuplicatePathInBatch(String),
 
-    #[error("hashline drift conflict on '{path}' at line {line}: expected tag #{expected_tag}, actual #{actual_tag}. Context:\n{fresh_context}")]
+    #[error(
+        "hashline drift conflict on '{path}' at line {line}: expected tag #{expected_tag}, actual #{actual_tag}. Context:\n{fresh_context}"
+    )]
     HashlineDriftConflict {
         path: String,
         line: usize,
@@ -55,18 +60,14 @@ pub enum ToolError {
     OverlappingEditSpans { path: String },
 
     #[error("patch hunk did not match any sequence in '{path}': {snippet}")]
-    PatchMatchFailed {
-        path: String,
-        snippet: String,
-    },
+    PatchMatchFailed { path: String, snippet: String },
 
     #[error("ambiguous patch hunk matched {count} locations in '{path}'")]
-    AmbiguousPatchMatch {
-        path: String,
-        count: usize,
-    },
+    AmbiguousPatchMatch { path: String, count: usize },
 
-    #[error("2PC commit aborted at op #{failed_index} ('{failed_path}'): {cause}; rolled back {rolled_back_count} committed file(s) in reverse order (verified={rollback_verified})")]
+    #[error(
+        "2PC commit aborted at op #{failed_index} ('{failed_path}'): {cause}; rolled back {rolled_back_count} committed file(s) in reverse order (verified={rollback_verified})"
+    )]
     RollbackTriggered {
         failed_index: usize,
         failed_path: String,

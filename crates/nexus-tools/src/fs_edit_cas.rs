@@ -10,7 +10,7 @@
 
 use crate::code_intel::{CodeIntelEngine, LspDiagnostic};
 use crate::error::ToolError;
-use crate::fs_read::resolve_confined_path;
+use crate::fs_read::{check_nexusignore, resolve_confined_path};
 use crate::hashline::{DEFAULT_RELOCATION_WINDOW, HashlineEditOp, apply_hashline_ops};
 use crate::seek_sequence::{MatchTier, SearchReplaceHunk, apply_tolerant_hunks};
 use async_trait::async_trait;
@@ -30,10 +30,7 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FileEditMutation {
     /// Create a brand-new file (fails if the file already exists on disk).
-    Create {
-        path: String,
-        content: String,
-    },
+    Create { path: String, content: String },
     /// Delete an existing file verified by `expected_blake3`.
     Delete {
         path: String,
@@ -210,6 +207,7 @@ impl FsEditCasEngine {
         let mut sorted_unique_paths = BTreeSet::new();
         for m in &req.mutations {
             let canon = resolve_confined_path(&self.workspace_root, m.path())?;
+            check_nexusignore(&self.workspace_root, &canon)?;
             if !sorted_unique_paths.insert(canon.clone()) {
                 return Err(ToolError::DuplicatePathInBatch(m.path().to_string()));
             }
@@ -233,7 +231,9 @@ impl FsEditCasEngine {
         for op in &prepared {
             pre_file_hashes.insert(
                 op.rel_path.clone(),
-                op.pre_blake3.clone().unwrap_or_else(|| "ABSENT".to_string()),
+                op.pre_blake3
+                    .clone()
+                    .unwrap_or_else(|| "ABSENT".to_string()),
             );
         }
         let intent = EffectIntent {
@@ -285,7 +285,9 @@ impl FsEditCasEngine {
         for op in prepared {
             post_file_hashes.insert(
                 op.rel_path.clone(),
-                op.post_blake3.clone().unwrap_or_else(|| "DELETED".to_string()),
+                op.post_blake3
+                    .clone()
+                    .unwrap_or_else(|| "DELETED".to_string()),
             );
             if let Some(bytes) = &op.post_bytes
                 && let Ok(utf8) = std::str::from_utf8(bytes)
@@ -352,7 +354,8 @@ impl FsEditCasEngine {
                     let created_dirs = ensure_parent_dirs(canon_path)?;
                     let post_bytes = content.as_bytes().to_vec();
                     let post_blake3 = Some(blake3::hash(&post_bytes).to_hex().to_string());
-                    let staged = write_synced_stage_file(canon_path, tx_id, idx, &post_bytes, None)?;
+                    let staged =
+                        write_synced_stage_file(canon_path, tx_id, idx, &post_bytes, None)?;
                     let diff = compute_unified_diff(rel_path, "", content);
                     prepared.push(PreparedOp {
                         rel_path: rel_path.clone(),
@@ -468,6 +471,19 @@ impl FsEditCasEngine {
                 } => {
                     let (pre_bytes, actual_hash, perms) =
                         read_and_verify_cas(rel_path, canon_path, expected_blake3)?;
+                    if content.contains("... existing code ...")
+                        || content.contains("... existing code…")
+                    {
+                        return Err(ToolError::PatchMatchFailed {
+                            path: rel_path.clone(),
+                            snippet: "lazy-elision placeholder is not valid replacement content"
+                                .into(),
+                        });
+                    }
+                    let previous = String::from_utf8_lossy(&pre_bytes);
+                    if content.contains('\u{fffd}') && !previous.contains('\u{fffd}') {
+                        return Err(ToolError::BinaryFileUnsupported(canon_path.clone()));
+                    }
                     let pre_text = String::from_utf8_lossy(&pre_bytes);
                     let post_bytes = content.as_bytes().to_vec();
                     let post_blake3 = Some(blake3::hash(&post_bytes).to_hex().to_string());

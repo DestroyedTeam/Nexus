@@ -243,9 +243,13 @@ impl TuiPalette {
     }
 
     pub fn load_custom_from_path(path: &Path) -> Option<Self> {
+        let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+        Self::load_custom_from_path_with_no_color(path, no_color)
+    }
+
+    fn load_custom_from_path_with_no_color(path: &Path, no_color: bool) -> Option<Self> {
         let raw = std::fs::read_to_string(path).ok()?;
         let parsed: CustomThemeJson = serde_json::from_str(&raw).ok()?;
-        let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
         if no_color {
             return Some(Self::from_theme(TuiThemeMode::Custom, true));
         }
@@ -388,9 +392,9 @@ impl TuiPalette {
                 tool_error_bg: Color::Rgb(47, 31, 34),   // #2f1f22
                 diff_add_inline_bg: Color::Rgb(34, 68, 48),
                 diff_del_inline_bg: Color::Rgb(78, 34, 40),
-                mode_plan: Color::Rgb(86, 182, 194),        // #56b6c2
-                mode_ask: Color::Rgb(122, 162, 247),        // #7aa2f7
-                mode_auto_edit: Color::Rgb(224, 175, 104),  // #e0af68
+                mode_plan: Color::Rgb(86, 182, 194), // #56b6c2
+                mode_ask: Color::Rgb(122, 162, 247), // #7aa2f7
+                mode_auto_edit: Color::Rgb(224, 175, 104), // #e0af68
                 mode_full_access: Color::Rgb(247, 118, 142), // #f7768e
                 brand_fg: Color::Rgb(18, 20, 28),
                 brand_bg: Color::Rgb(86, 182, 194),
@@ -422,9 +426,9 @@ impl TuiPalette {
                 tool_error_bg: Color::Rgb(47, 31, 34),   // #2f1f22
                 diff_add_inline_bg: Color::Rgb(34, 72, 50),
                 diff_del_inline_bg: Color::Rgb(82, 36, 42),
-                mode_plan: Color::Rgb(86, 182, 194),        // #56b6c2
-                mode_ask: Color::Rgb(122, 162, 247),        // #7aa2f7
-                mode_auto_edit: Color::Rgb(224, 175, 104),  // #e0af68
+                mode_plan: Color::Rgb(86, 182, 194), // #56b6c2
+                mode_ask: Color::Rgb(122, 162, 247), // #7aa2f7
+                mode_auto_edit: Color::Rgb(224, 175, 104), // #e0af68
                 mode_full_access: Color::Rgb(247, 118, 142), // #f7768e
                 brand_fg: Color::Rgb(15, 17, 23),
                 brand_bg: Color::Rgb(86, 194, 214),
@@ -679,7 +683,10 @@ mod tests {
             }"##,
         )
         .unwrap();
-        let loaded = TuiPalette::load_custom_from_path(&path).expect("load custom json theme");
+        // This test checks parsing/overrides, not terminal accessibility policy; keeping the
+        // NO_COLOR decision explicit makes it deterministic in shells that export NO_COLOR.
+        let loaded = TuiPalette::load_custom_from_path_with_no_color(&path, false)
+            .expect("load custom json theme");
         assert_eq!(loaded.mode, TuiThemeMode::Custom);
         assert_eq!(loaded.user_surface_bg, Color::Rgb(0x2e, 0x34, 0x40));
         assert_eq!(loaded.mode_plan, Color::Rgb(0x88, 0xc0, 0xd0));
