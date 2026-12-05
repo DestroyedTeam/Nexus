@@ -440,7 +440,9 @@ fn expand_field(s: &str, min: u32, max: u32) -> Result<Vec<u32>, String> {
             }
             None => (part, 1),
         };
-        let (lo, hi) = if let Some(dash) = base.find('-') {
+        let (lo, hi) = if base.trim() == "*" {
+            (min, max)
+        } else if let Some(dash) = base.find('-') {
             let lo: u32 = base[..dash]
                 .trim()
                 .parse()

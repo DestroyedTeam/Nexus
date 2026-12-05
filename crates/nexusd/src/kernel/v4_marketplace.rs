@@ -51,7 +51,7 @@ async fn search_online(
         return cached_or_seed(h, query, limit);
     }
     let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(10))
         .build()
     {
         Ok(c) => c,
