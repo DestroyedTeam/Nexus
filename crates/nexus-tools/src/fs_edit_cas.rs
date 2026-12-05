@@ -591,7 +591,7 @@ fn read_and_verify_cas(
     Ok((bytes, actual, perms))
 }
 
-fn validate_new_text(path: &str, old: Option<&str>, new: &str) -> Result<(), ToolError> {
+pub fn validate_new_text(path: &str, old: Option<&str>, new: &str) -> Result<(), ToolError> {
     if new.contains("... existing code ...") || new.contains("... existing code…") {
         return Err(ToolError::PatchMatchFailed { path: path.to_string(), snippet: "lazy-elision placeholder is not valid replacement content".into() });
     }

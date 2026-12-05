@@ -198,7 +198,7 @@ impl NexusEcosystemHub {
                 let client = PtyShimClient::new(socket);
                 let result = client.call(&ShimRpcRequest::Spawn { spec: Box::new(PtySpawnSpec {
                     pty_id: Some(shim_id.clone()), program: shell, args: vec!["-i".into()], cwd: Some(cwd), env: BTreeMap::from([("TERM".into(), "xterm-256color".into())]),
-                    rows: 24, cols: 100, yield_time_ms: 100, buffer_capacity: None, seatbelt: None, resource_guard: None,
+                    rows: 24, cols: 100, yield_time_ms: 100, buffer_capacity: None, seatbelt: None, resource_guard: Some(nexus_types::ResourceGuardConfig { max_tree_rss_bytes: 4 * 1024 * 1024 * 1024, sample_interval_ms: 500, max_open_fds: 512, max_child_procs: 64, reap_detached_sessions: true }),
                 }) }).await;
                 match result {
                     Ok(ShimRpcResponse::Spawned { outcome: PtySpawnOutcome::Running { .. } }) => {

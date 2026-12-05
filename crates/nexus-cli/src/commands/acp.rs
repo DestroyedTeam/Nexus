@@ -308,9 +308,10 @@ async fn handle_acp_method(
                     let idle_ms = std::env::var("NEXUS_ACP_IDLE_TIMEOUT_MS")
                         .ok()
                         .and_then(|s| s.parse::<u64>().ok())
-                        .unwrap_or(15_000)
-                        .clamp(100, 120_000);
+                        .unwrap_or(120_000)
+                        .clamp(100, 300_000);
                     let mut streamed = String::new();
+                    let mut timed_out = false;
                     loop {
                         match tokio::time::timeout(
                             std::time::Duration::from_millis(idle_ms),
@@ -346,18 +347,35 @@ async fn handle_acp_method(
                             }
                             Ok(Ok(_))
                             | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
-                            _ => break,
+                            Err(_) => {
+                                timed_out = true;
+                                break;
+                            }
+                            Ok(Err(_)) => break,
                         }
                     }
-                    JsonRpcResponse {
-                        jsonrpc: "2.0",
-                        id,
-                        result: Some(serde_json::json!({
-                            "command_id": command_id,
-                            "new_state_rev": new_state_rev,
-                            "session_id": session_id,
-                        })),
-                        error: None,
+                    if timed_out {
+                        JsonRpcResponse {
+                            jsonrpc: "2.0",
+                            id,
+                            result: None,
+                            error: Some(serde_json::json!({
+                                "code": -32008,
+                                "message": format!("ACP stream timed out after {idle_ms}ms waiting for turn completion"),
+                                "data": { "session_id": session_id, "command_id": command_id, "new_state_rev": new_state_rev }
+                            })),
+                        }
+                    } else {
+                        JsonRpcResponse {
+                            jsonrpc: "2.0",
+                            id,
+                            result: Some(serde_json::json!({
+                                "command_id": command_id,
+                                "new_state_rev": new_state_rev,
+                                "session_id": session_id,
+                            })),
+                            error: None,
+                        }
                     }
                 }
                 Ok(other) => JsonRpcResponse {

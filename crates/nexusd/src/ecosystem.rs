@@ -104,11 +104,7 @@ fn load_plugin_overrides(vault: &NexusVault) -> BTreeMap<String, bool> {
 /// never observes a torn/partial file, and the write survives daemon restarts.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
-    let tmp = dir.join(format!(".{file_name}.{}.tmp", Ulid::new()));
+    let tmp = dir.join(format!(".nexus-atomic-{}.tmp", Ulid::new()));
     std::fs::write(&tmp, bytes)?;
     match std::fs::rename(&tmp, path) {
         Ok(()) => Ok(()),
@@ -1133,7 +1129,9 @@ impl NexusEcosystemHub {
 
     async fn add_external_resource_reader(&self, server_id: &str, mut tools: Vec<McpToolDescriptor>) -> Vec<McpToolDescriptor> {
         // A successful resources/list round-trip is the protocol-level capability probe.
-        if self.external_mcp.list_resources(server_id).await.is_ok_and(|resources| !resources.is_empty()) {
+        if !tools.iter().any(|t| t.tool_name == "resources_read")
+            && self.external_mcp.list_resources(server_id).await.is_ok_and(|resources| !resources.is_empty())
+        {
             tools.push(McpToolDescriptor::new(server_id, "resources_read", "Read a resource exposed by this MCP server", json!({
                 "type":"object", "properties":{"uri":{"type":"string"}}, "required":["uri"]
             }), true));
@@ -2887,11 +2885,7 @@ impl NexusEcosystemHub {
                 };
                 let glob_root_s = glob_root.to_string_lossy().to_string();
                 match run_glob(&glob_root_s, pattern, workspace_root) {
-                    Ok(mut matches) => {
-                        let base = glob_root;
-                        matches.retain(|rel| !is_nexusignored(workspace_root, &base.join(rel)));
-                        (json!({ "ok": true, "matches": matches }).to_string(), false)
-                    }
+                    Ok(matches) => (json!({ "ok": true, "matches": matches }).to_string(), false),
                     Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
                 }
             }
@@ -2907,15 +2901,7 @@ impl NexusEcosystemHub {
                 };
                 let search_path_s = search_path.to_string_lossy().to_string();
                 match run_grep(&search_path_s, pattern, workspace_root) {
-                    Ok(mut lines) => {
-                        let base = search_path;
-                        lines.retain(|line| {
-                            let filename = line.split_once(": ").map(|(p, _)| p).unwrap_or("");
-                            let candidate = if base.is_dir() { base.join(filename) } else { base.clone() };
-                            !is_nexusignored(workspace_root, &candidate)
-                        });
-                        (json!({ "ok": true, "matches": lines }).to_string(), false)
-                    }
+                    Ok(lines) => (json!({ "ok": true, "matches": lines }).to_string(), false),
                     Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
                 }
             }
@@ -2929,13 +2915,13 @@ impl NexusEcosystemHub {
                 let requested = Path::new(requested_path);
                 // Preserve the tool's existing support for explicit absolute paths outside the
                 // active workspace; .nexusignore is a workspace policy and applies to paths
-                // inside that workspace after canonicalization (including symlink targets).
+                // inside that workspace after deepest-ancestor canonicalization (including symlinks).
                 let target = match resolve_confined_path(workspace_root, requested_path) {
                     Ok(path) => path,
                     Err(_e) if requested.is_absolute() => requested.to_path_buf(),
                     Err(e) => return (json!({ "ok": false, "error": e.to_string() }).to_string(), true),
                 };
-                let canonical_target = std::fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
+                let canonical_target = nexus_tools::fs_read::canonicalize_with_deepest_ancestor(&target);
                 if canonical_target == workspace.join(".nexusignore") {
                     return (json!({ "ok": false, "error": "ERR_NEXUSIGNORE_DENIED: editing .nexusignore is not allowed" }).to_string(), true);
                 }
@@ -2946,6 +2932,10 @@ impl NexusEcosystemHub {
                 }
                 let path = canonical_target.to_string_lossy().to_string();
                 let before = std::fs::read(&canonical_target).ok();
+                let before_text = before.as_deref().and_then(|b| std::str::from_utf8(b).ok());
+                if let Err(e) = nexus_tools::fs_edit_cas::validate_new_text(requested_path, before_text, content) {
+                    return (json!({ "ok": false, "error": e.to_string() }).to_string(), true);
+                }
                 match run_fs_write(&path, content) {
                     Ok(()) => {
                         let after = std::fs::read(&canonical_target).ok();
@@ -3725,17 +3715,11 @@ fn resolve_workspace_or_absolute_path(workspace_root: &Path, candidate: &str) ->
     }
 }
 
-fn is_nexusignored(workspace_root: &Path, target: &Path) -> bool {
-    let Ok(root) = std::fs::canonicalize(workspace_root) else { return false; };
-    let target = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
-    target.starts_with(&root) && nexus_tools::fs_read::check_nexusignore(&root, &target).is_err()
-}
-
 fn collect_glob_matches(
     base: &Path,
     dir: &Path,
     pattern: &str,
-    workspace_root: &Path,
+    matcher: Option<&nexus_tools::fs_read::NexusIgnoreMatcher>,
     out: &mut Vec<String>,
     limit: usize,
 ) {
@@ -3754,12 +3738,14 @@ fn collect_glob_matches(
         let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        if is_nexusignored(workspace_root, &p) { continue; }
+        if matcher.is_some_and(|m| m.is_ignored(&p)) {
+            continue;
+        }
         if p.is_dir() {
             if SKIP_GLOB_DIRS.contains(&name) {
                 continue;
             }
-            collect_glob_matches(base, &p, pattern, workspace_root, out, limit);
+            collect_glob_matches(base, &p, pattern, matcher, out, limit);
         } else {
             let rel = p.strip_prefix(base).unwrap_or(&p);
             let rel_str = rel.to_string_lossy().replace('\\', "/");
@@ -3775,8 +3761,12 @@ fn run_glob(root: &str, pattern: &str, workspace_root: &Path) -> Result<Vec<Stri
     if !root_path.is_dir() {
         return Err(format!("glob root is not a directory: {root}"));
     }
+    let matcher = nexus_tools::fs_read::NexusIgnoreMatcher::load(workspace_root);
+    if matcher.as_ref().is_some_and(|m| m.is_ignored(root_path)) {
+        return Ok(Vec::new());
+    }
     let mut out = Vec::new();
-    collect_glob_matches(root_path, root_path, pattern, workspace_root, &mut out, 10_000);
+    collect_glob_matches(root_path, root_path, pattern, matcher.as_ref(), &mut out, 10_000);
     out.sort();
     Ok(out)
 }
@@ -3804,7 +3794,7 @@ fn collect_grep_matches(
     base: &Path,
     dir: &Path,
     pattern: &str,
-    workspace_root: &Path,
+    matcher: Option<&nexus_tools::fs_read::NexusIgnoreMatcher>,
     out: &mut Vec<String>,
     limit: usize,
 ) {
@@ -3823,12 +3813,14 @@ fn collect_grep_matches(
         let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        if is_nexusignored(workspace_root, &p) { continue; }
+        if matcher.is_some_and(|m| m.is_ignored(&p)) {
+            continue;
+        }
         if p.is_dir() {
             if SKIP_GLOB_DIRS.contains(&name) {
                 continue;
             }
-            collect_grep_matches(base, &p, pattern, workspace_root, out, limit);
+            collect_grep_matches(base, &p, pattern, matcher, out, limit);
         } else if p.is_file() {
             grep_file(base, &p, pattern, out, limit);
         }
@@ -3837,14 +3829,17 @@ fn collect_grep_matches(
 
 fn run_grep(path: &str, pattern: &str, workspace_root: &Path) -> Result<Vec<String>, String> {
     let p = Path::new(path);
+    let matcher = nexus_tools::fs_read::NexusIgnoreMatcher::load(workspace_root);
     let mut out = Vec::new();
     if p.is_file() {
-        if !is_nexusignored(workspace_root, p) {
+        if !matcher.as_ref().is_some_and(|m| m.is_ignored(p)) {
             grep_file(p.parent().unwrap_or(p), p, pattern, &mut out, 10_000);
         }
         Ok(out)
     } else if p.is_dir() {
-        collect_grep_matches(p, p, pattern, workspace_root, &mut out, 10_000);
+        if !matcher.as_ref().is_some_and(|m| m.is_ignored(p)) {
+            collect_grep_matches(p, p, pattern, matcher.as_ref(), &mut out, 10_000);
+        }
         Ok(out)
     } else {
         Err(format!("grep path not found: {path}"))

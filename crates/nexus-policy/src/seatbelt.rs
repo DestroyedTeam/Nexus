@@ -146,21 +146,17 @@ impl SeatbeltCompiler {
             r#"(version 1)
 (deny default)
 
-;; Core OS execution, Mach IPC, sysctl, signals, and PTY operations
+;; Core OS execution, Mach IPC (including trustd & FSEvents), sysctl, signals, and PTY operations
 (allow process*)
 (allow signal (target same-sandbox))
 (allow sysctl-read)
 (allow mach-lookup)
-(allow mach-lookup (global-name "com.apple.trustd"))
 (allow ipc-posix*)
 (allow pseudo-tty)
 (allow file-ioctl)
 
 ;; Broad read access for toolchains, system frameworks, and workspace, followed by explicit secret denies
 (allow file-read*)
-(allow file-read* (subpath "/System/Library/Frameworks/Security.framework")
-    (subpath "/System/Library/PrivateFrameworks/TrustEvaluationAgent.framework")
-    (subpath "/opt/homebrew") (subpath "/usr/local"))
 (deny file-read* file-write*
     (literal (param "VAULT_CFG_PATH"))
     (literal (param "UI_SOCKET_PATH"))

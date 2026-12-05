@@ -148,13 +148,91 @@ pub fn resolve_confined_path(workspace_root: &Path, candidate: &str) -> Result<P
     Ok(resolved)
 }
 
-/// Reject paths matched by workspace-root `.nexusignore` after resolving symlinks.
+/// Canonicalize `path` by resolving its deepest existing ancestor (including symlinks and
+/// macOS `/var` -> `/private/var`), then appending any non-existent normalized tail components.
+pub fn canonicalize_with_deepest_ancestor(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => normalized.push(p.as_os_str()),
+            Component::RootDir => normalized.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::Normal(seg) => normalized.push(seg),
+        }
+    }
+    let mut probe = normalized.as_path();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if std::fs::symlink_metadata(probe).is_ok() {
+            if let Ok(mut resolved) = std::fs::canonicalize(probe) {
+                for seg in tail.into_iter().rev() {
+                    resolved.push(seg);
+                }
+                return resolved;
+            }
+            break;
+        }
+        if let Some(name) = probe.file_name() {
+            tail.push(name.to_os_string());
+        }
+        match probe.parent() {
+            Some(p) if p != probe => probe = p,
+            _ => break,
+        }
+    }
+    normalized
+}
+
+/// Pre-parsed workspace `.nexusignore` matcher so `glob`/`grep` avoid re-reading `.nexusignore`
+/// on every visited entry.
+pub struct NexusIgnoreMatcher {
+    root: PathBuf,
+    patterns: Vec<String>,
+}
+
+impl NexusIgnoreMatcher {
+    pub fn load(workspace_root: &Path) -> Option<Self> {
+        let root = std::fs::canonicalize(workspace_root).ok()?;
+        let patterns = std::fs::read_to_string(root.join(".nexusignore"))
+            .ok()
+            .map(|contents| {
+                contents
+                    .lines()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty() && !p.starts_with('#'))
+                    .map(|p| p.trim_start_matches('/').to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self { root, patterns })
+    }
+
+    pub fn is_ignored(&self, target: &Path) -> bool {
+        if self.patterns.is_empty() {
+            return false;
+        }
+        let canonical_target = canonicalize_with_deepest_ancestor(target);
+        let Ok(rel) = canonical_target.strip_prefix(&self.root) else {
+            return false;
+        };
+        let relative = rel.to_string_lossy().replace('\\', "/");
+        let is_dir = canonical_target.is_dir();
+        self.patterns
+            .iter()
+            .any(|pattern| simple_glob_match(pattern, &relative, is_dir))
+    }
+}
+
+/// Reject paths matched by workspace-root `.nexusignore` after resolving symlinks and ancestors.
 pub fn check_nexusignore(workspace_root: &Path, target: &Path) -> Result<(), ToolError> {
     let root = std::fs::canonicalize(workspace_root).map_err(|_| ToolError::WorkspaceEscape {
         path: target.display().to_string(),
         workspace_root: workspace_root.to_path_buf(),
     })?;
-    let canonical_target = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    let canonical_target = canonicalize_with_deepest_ancestor(target);
     let relative = canonical_target
         .strip_prefix(&root)
         .map_err(|_| ToolError::WorkspaceEscape {

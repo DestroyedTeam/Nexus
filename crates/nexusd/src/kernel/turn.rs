@@ -1450,12 +1450,29 @@ pub(crate) fn restore_shadow_manifest(
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let content = std::fs::read(dir.join(format!("{}.blob", entry.digest))).map_err(|e| e.to_string())?;
-        std::fs::write(&target, content).map_err(|e| e.to_string())?;
-        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&target, std::fs::Permissions::from_mode(entry.mode)).map_err(|e| e.to_string())?; }
+        let blob_path = dir.join(format!("{}.blob", entry.digest));
+        let content = std::fs::read(&blob_path).map_err(|e| e.to_string())?;
+        let actual_digest = blake3::hash(&content).to_hex().to_string();
+        if actual_digest != entry.digest {
+            return Err(format!("shadow snapshot blob digest mismatch for {}", entry.path));
+        }
+        let tmp = target.with_file_name(format!(".nexus-rewind-{}.tmp", ulid::Ulid::new()));
+        std::fs::write(&tmp, &content).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(e) = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(entry.mode)) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e.to_string());
+            }
+        }
+        if let Err(e) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
         restored.push(entry.path);
     }
-    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(restored)
 }
 

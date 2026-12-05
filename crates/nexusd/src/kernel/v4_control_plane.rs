@@ -35,8 +35,7 @@ pub(crate) fn durable_write(path: &std::path::Path, bytes: &[u8]) -> Result<(), 
     use std::io::Write;
     let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("state");
-    let tmp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    let tmp = parent.join(format!(".nexus-atomic-{}.tmp", ulid::Ulid::new()));
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -114,6 +113,9 @@ fn rejected_html(s: &str) -> bool {
         "url(//",
         "<base",
         "http-equiv='refresh'",
+        "http-equiv=\"refresh\"",
+        "http-equiv=refresh",
+        "srcdoc=",
         "<form",
         "<metahttp-equiv=\"refresh\"",
     ]
@@ -144,7 +146,7 @@ pub(crate) async fn handle(
                     .map(|(id, provider, _)| ModelOptionSchema {
                         model_id: (*id).into(),
                         provider: (*provider).into(),
-                        context_window: match *provider { "deepseek" => 1_000_000, "glm" => 200_000, "kimi" => 256_000, _ => 128_000 },
+                        context_window: match *provider { "deepseek" => 1_000_000, "glm" => 200_000, "kimi" => 256_000, "openai" => 400_000, _ => 128_000 },
                         max_output_tokens: 16_384,
                         reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
                         service_tiers: vec!["priority".into()],
@@ -157,11 +159,13 @@ pub(crate) async fn handle(
                     .collect();
             for (provider_id, model_id, family) in h.kernel.router.configured_models() {
                 if items.iter().any(|item| item.model_id == model_id) { continue; }
-                let context_window = match family.to_ascii_lowercase().as_str() { "deepseek" => 1_000_000, "glm" | "zhipu-glm" => 200_000, "kimi" => 256_000, "openai-gpt" | "gpt" => 400_000, _ => 128_000 };
+                let family_lc = family.to_ascii_lowercase();
+                let context_window = match family_lc.as_str() { "deepseek" => 1_000_000, "glm" | "zhipu-glm" => 200_000, "kimi" => 256_000, "openai-gpt" | "gpt" => 400_000, _ => 128_000 };
+                let supports_thinking_budget = !family_lc.contains("openai") && !family_lc.contains("gpt");
                 items.push(ModelOptionSchema {
                     model_id, provider: provider_id, context_window, max_output_tokens: 16_384,
                     reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()], service_tiers: vec!["priority".into()],
-                    verbosities: vec!["low".into(), "medium".into(), "high".into()], supports_thinking_budget: true,
+                    verbosities: vec!["low".into(), "medium".into(), "high".into()], supports_thinking_budget,
                     supports_vision: true, supports_pdf: true, supports_prompt_caching: true,
                 });
             }
@@ -236,7 +240,16 @@ pub(crate) async fn handle(
             })
         }
         ClientRequest::GetPromptXRay { session_id } => {
-            let summary = sessions.get_actor(session_id).ok()?.summary().await.ok()?;
+            let Ok(actor) = sessions.get_actor(session_id) else {
+                return Some(ServerResponse::Error {
+                    code: "SESSION_NOT_FOUND".into(),
+                    message: format!("session not found: {session_id}"),
+                });
+            };
+            let summary = match actor.summary().await {
+                Ok(s) => s,
+                Err(e) => return Some(e.to_server_error_response()),
+            };
             let root = h.session_workspace_root(&summary);
             let route = nexus_types::ComputerUseRouteDecision {
                 computer_use_required: false,

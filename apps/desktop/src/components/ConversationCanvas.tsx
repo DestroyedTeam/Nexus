@@ -457,6 +457,9 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const verbosityOptions = activeModelCapabilities?.verbosities ?? [];
 
   useEffect(() => {
+    setRenderedHtmlCards([]);
+    setPromptXRay(null);
+    setPromptXRayOpen(false);
     void nexusBridge.listModelCapabilities().then(setModelCapabilities).catch(() => setModelCapabilities([]));
     void nexusBridge.listToolIcons().then((items) => setToolIcons(Object.fromEntries(items))).catch(() => {});
     const unsubscribe = nexusBridge.listenSemanticEvents((event) => {
