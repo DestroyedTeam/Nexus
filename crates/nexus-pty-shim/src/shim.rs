@@ -437,7 +437,8 @@ fn process_table() -> Vec<ProcRow> {
             if proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, (&mut info as *mut ProcBsdInfo).cast(), std::mem::size_of::<ProcBsdInfo>() as i32) <= 0 { continue; }
             let mut usage: RusageInfoV2 = std::mem::zeroed();
             let rss = if proc_pid_rusage(pid, RUSAGE_INFO_V2, (&mut usage as *mut RusageInfoV2).cast()) == 0 { usage.physical } else { 0 };
-            let command = String::from_utf8_lossy(&info.comm).trim_end_matches('\0').to_string();
+            let nul = info.comm.iter().position(|&b| b == 0).unwrap_or(info.comm.len());
+            let command = String::from_utf8_lossy(&info.comm[..nul]).to_string();
             rows.push(ProcRow { pid: info.pid, ppid: info.ppid, pgid: info.pgid, uid: info.uid, rss, command, nfiles: 0, start_sec: info.start_sec, start_usec: info.start_usec });
         }
         rows

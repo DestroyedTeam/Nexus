@@ -1,0 +1,81 @@
+{
+  "P1_V4": {
+    "allocator_target_mib": 450,
+    "autonomous_kill_elapsed_s": 1.218,
+    "autonomous_kill_triggered": true,
+    "configured_cap_mib": 256,
+    "peak_ps_rss_mib": 219.34,
+    "peak_watchdog_phys_footprint_mib": 211.44,
+    "pid": 25887,
+    "pressure_event_count": 4,
+    "pressure_events": [
+      {
+        "culprit_cmd": "Python\u0000.9\u00001-p4-",
+        "culprit_pid": 25888,
+        "level": "warning60",
+        "pgid": 25887,
+        "pid": 25887,
+        "slope_bytes_per_sec": 264024150.11297768,
+        "tree_rss_bytes": 179700648
+      },
+      {
+        "culprit_cmd": "Python\u0000.9\u00001-p4-",
+        "culprit_pid": 25888,
+        "level": "paused80",
+        "pgid": 25887,
+        "pid": 25887,
+        "slope_bytes_per_sec": 268834977.2097138,
+        "tree_rss_bytes": 221709272
+      },
+      {
+        "culprit_cmd": "Python\u0000.9\u00001-p4-",
+        "culprit_pid": 25888,
+        "level": "paused80",
+        "pgid": 25887,
+        "pid": 25887,
+        "slope_bytes_per_sec": 0.0,
+        "tree_rss_bytes": 221709272
+      },
+      {
+        "culprit_cmd": "Python\u0000.9\u00001-p4-",
+        "culprit_pid": 25888,
+        "level": "killed95",
+        "pgid": 25887,
+        "pid": 25887,
+        "slope_bytes_per_sec": 0.0,
+        "tree_rss_bytes": 221709272
+      }
+    ],
+    "pressure_levels": [
+      "Warning60",
+      "Paused80",
+      "Paused80",
+      "Killed95"
+    ],
+    "sample_count": 10,
+    "spawn_error": null,
+    "status": "PASS",
+    "survivors_after_autonomous_kill": 0,
+    "survivors_after_cleanup": 0
+  },
+  "P3_PTY_V4": {
+    "cycles": 20,
+    "errors": [],
+    "fd_baseline": 17,
+    "fd_delta": 0,
+    "fd_peak": 21,
+    "fd_post_settle": 17,
+    "pid": 25885,
+    "status": "PASS"
+  },
+  "P4_V4": {
+    "detached_escapee_survived": false,
+    "kill_rpc_succeeded": true,
+    "orphans_after_cleanup": 0,
+    "orphans_leaked_by_v4": 0,
+    "pty_root_pid": 26570,
+    "spawned_tagged_processes": 11,
+    "status": "PASS",
+    "survivors_after_1s": []
+  }
+}

@@ -58,7 +58,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use ulid::Ulid;
 
-pub(crate) const MAX_AGENT_TOOL_ITERATIONS: usize = 8;
+pub(crate) const MAX_AGENT_TOOL_ITERATIONS: usize = 32;
 
 /// Returns `true` when a qualified MCP tool name is one of the `nexus-artifacts` publish tools that
 /// produce an `ArtifactRecord` (and therefore warrant an `ArtifactPublished` semantic event).

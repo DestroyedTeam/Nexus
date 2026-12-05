@@ -1,0 +1,215 @@
+{
+  "timestamp": "2026-12-05T13:17:00+0800",
+  "H1_V4_ARENA": {
+    "model": "auto/deepseek-v4.1-flash",
+    "timeout_sec_per_run": 180,
+    "red_baseline_gate": {
+      "passed_gate": true
+    },
+    "golden_fixture_sha256_verified": true,
+    "runs": [
+      {
+        "harness": "pi",
+        "task": "H1-A",
+        "model": "auto/deepseek-v4.1-flash",
+        "exit": 0,
+        "timed_out": false,
+        "wall_clock_sec": 56.03,
+        "peak_rss_mib": 258.41,
+        "rss_samples": 99,
+        "leftover_processes": [],
+        "input_tokens": 75363,
+        "output_tokens": 44596,
+        "cached_tokens": 672256,
+        "tool_calls": 12,
+        "turns": 31,
+        "evaluation": {
+          "visible": {
+            "exit": 0,
+            "stdout": "..........                                                               [100%]\n10 passed in 0.07s"
+          },
+          "hidden": {
+            "exit": 0,
+            "stdout": "...                                                                      [100%]\n3 passed in 0.06s"
+          },
+          "eval_timed_out": false,
+          "passed": true,
+          "git_diff_numstat": "1\t1\tcli.py\n28\t3\tledger.py",
+          "git_diff_lines": 33
+        },
+        "stderr_tail": ""
+      },
+      {
+        "harness": "pi",
+        "task": "H1-B",
+        "model": "auto/deepseek-v4.1-flash",
+        "exit": 143,
+        "timed_out": true,
+        "wall_clock_sec": 180.15,
+        "peak_rss_mib": 196.83,
+        "rss_samples": 319,
+        "leftover_processes": [],
+        "input_tokens": 166898,
+        "output_tokens": 114352,
+        "cached_tokens": 833024,
+        "tool_calls": 14,
+        "turns": 35,
+        "evaluation": {
+          "tests": {
+            "exit": 0,
+            "stdout": "bun test v1.2.21 (7c45ed97)\n\n\ntests/router.test.ts:\n(pass) router and middleware > static route beats a preceding parameter route [0.28ms]\n(pass) router and middleware > extracts route parameters [0.03ms]\n(pass) router and middleware > awaits middleware and propagates async errors [0.68ms]\n(pass) router and middleware > executes the terminal once [0.06ms]\n\n 4 pass\n 0 fail\n 4 expect() calls\nRan 4 tests across 1 file. [7.00ms]"
+          },
+          "typecheck": {
+            "exit": 0,
+            "stdout": ""
+          },
+          "eval_timed_out": false,
+          "passed": true,
+          "typecheck_passed": true,
+          "git_diff_numstat": "89\t3\tsrc/middleware.ts\n17\t1\tsrc/router.ts",
+          "git_diff_lines": 110
+        },
+        "stderr_tail": ""
+      },
+      {
+        "harness": "goose",
+        "task": "H1-A",
+        "model": "auto/deepseek-v4.1-flash",
+        "exit": 0,
+        "timed_out": false,
+        "wall_clock_sec": 54.3,
+        "peak_rss_mib": 308.19,
+        "rss_samples": 96,
+        "leftover_processes": [],
+        "input_tokens": 552571,
+        "output_tokens": 7528,
+        "cached_tokens": 0,
+        "tool_calls": null,
+        "turns": null,
+        "evaluation": {
+          "visible": {
+            "exit": 0,
+            "stdout": "..........                                                               [100%]\n10 passed in 0.07s"
+          },
+          "hidden": {
+            "exit": 0,
+            "stdout": "...                                                                      [100%]\n3 passed in 0.06s"
+          },
+          "eval_timed_out": false,
+          "passed": true,
+          "git_diff_numstat": "3\t2\tcli.py\n46\t4\tledger.py\n13\t1\tparser.py",
+          "git_diff_lines": 69
+        },
+        "stderr_tail": ""
+      },
+      {
+        "harness": "goose",
+        "task": "H1-B",
+        "model": "auto/deepseek-v4.1-flash",
+        "exit": -15,
+        "timed_out": true,
+        "wall_clock_sec": 180.22,
+        "peak_rss_mib": 437.67,
+        "rss_samples": 324,
+        "leftover_processes": [
+          {
+            "pid": 32582,
+            "command": "/opt/anaconda3/bin/python3 /Volumes/ChatGPT/UI OS PLUGIN/scripts/uios_mcp_server.py"
+          },
+          {
+            "pid": 33875,
+            "command": "bash -c cd /private/tmp/nx_v4_goose_b_c3ikm6n9 && sed -i '' 's|r.add(\"/:x/:y\", \"both-params\");|r.add(\"/:x/:y\", () => \"both-params\");|' /tmp/verify_router.ts && bun run /tmp/verify_router.ts"
+          },
+          {
+            "pid": 33877,
+            "command": "bun run /tmp/verify_router.ts"
+          }
+        ],
+        "input_tokens": null,
+        "output_tokens": null,
+        "cached_tokens": null,
+        "tool_calls": null,
+        "turns": null,
+        "evaluation": {
+          "tests": {
+            "exit": 0,
+            "stdout": "bun test v1.2.21 (7c45ed97)\n\n\ntests/router.test.ts:\n(pass) router and middleware > static route beats a preceding parameter route [0.27ms]\n(pass) router and middleware > extracts route parameters [0.03ms]\n(pass) router and middleware > awaits middleware and propagates async errors [0.28ms]\n(pass) router and middleware > executes the terminal once [0.20ms]\n\n 4 pass\n 0 fail\n 4 expect() calls\nRan 4 tests across 1 file. [7.00ms]"
+          },
+          "typecheck": {
+            "exit": 0,
+            "stdout": ""
+          },
+          "eval_timed_out": false,
+          "passed": true,
+          "typecheck_passed": true,
+          "git_diff_numstat": "43\t2\tsrc/middleware.ts\n28\t9\tsrc/router.ts",
+          "git_diff_lines": 82
+        },
+        "stderr_tail": ""
+      },
+      {
+        "harness": "aider",
+        "task": "H1-A",
+        "model": "auto/deepseek-v4.1-flash",
+        "exit": 0,
+        "timed_out": false,
+        "wall_clock_sec": 72.63,
+        "peak_rss_mib": 319.86,
+        "rss_samples": 133,
+        "leftover_processes": [],
+        "input_tokens": null,
+        "output_tokens": null,
+        "cached_tokens": null,
+        "tool_calls": null,
+        "turns": null,
+        "evaluation": {
+          "visible": {
+            "exit": 0,
+            "stdout": "..........                                                               [100%]\n10 passed in 0.08s"
+          },
+          "hidden": {
+            "exit": 0,
+            "stdout": "...                                                                      [100%]\n3 passed in 0.06s"
+          },
+          "eval_timed_out": false,
+          "passed": true,
+          "git_diff_numstat": "1\t1\tcli.py\n21\t3\tledger.py\n2\t2\tparser.py",
+          "git_diff_lines": 30
+        },
+        "stderr_tail": ""
+      },
+      {
+        "harness": "aider",
+        "task": "H1-B",
+        "model": "auto/deepseek-v4.1-flash",
+        "exit": 0,
+        "timed_out": false,
+        "wall_clock_sec": 51.91,
+        "peak_rss_mib": 275.23,
+        "rss_samples": 95,
+        "leftover_processes": [],
+        "input_tokens": null,
+        "output_tokens": null,
+        "cached_tokens": null,
+        "tool_calls": null,
+        "turns": null,
+        "evaluation": {
+          "tests": {
+            "exit": 0,
+            "stdout": "bun test v1.2.21 (7c45ed97)\n\n\ntests/router.test.ts:\n(pass) router and middleware > static route beats a preceding parameter route [0.15ms]\n(pass) router and middleware > extracts route parameters [0.02ms]\n(pass) router and middleware > awaits middleware and propagates async errors [0.24ms]\n(pass) router and middleware > executes the terminal once [0.06ms]\n\n 4 pass\n 0 fail\n 4 expect() calls\nRan 4 tests across 1 file. [9.00ms]"
+          },
+          "typecheck": {
+            "exit": 0,
+            "stdout": ""
+          },
+          "eval_timed_out": false,
+          "passed": true,
+          "typecheck_passed": true,
+          "git_diff_numstat": "3\t2\tsrc/middleware.ts\n13\t1\tsrc/router.ts\n1\t1\ttests/router.test.ts",
+          "git_diff_lines": 21
+        },
+        "stderr_tail": ""
+      }
+    ]
+  }
+}

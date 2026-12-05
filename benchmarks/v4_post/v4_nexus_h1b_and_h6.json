@@ -1,0 +1,85 @@
+{
+  "timestamp": "2026-12-05T13:27:58+0800",
+  "H1_V4_ARENA": {
+    "model": "auto/deepseek-v4.1-flash",
+    "timeout_sec_per_run": 180,
+    "red_baseline_gate": {
+      "passed_gate": true
+    },
+    "golden_fixture_sha256_verified": true,
+    "runs": [
+      {
+        "harness": "nexus_v4",
+        "task": "H1-B",
+        "model": "auto/deepseek-v4.1-flash",
+        "exit": 0,
+        "timed_out": false,
+        "wall_clock_sec": 90.2,
+        "peak_rss_mib": 24.64,
+        "rss_samples": 153,
+        "leftover_processes": [],
+        "input_tokens": null,
+        "output_tokens": null,
+        "cached_tokens": null,
+        "tool_calls": 20,
+        "turns": null,
+        "evaluation": {
+          "tests": {
+            "exit": 1,
+            "stdout": "c () => {})).rejects.toBe(err);\n                                                                                                                ^\nerror: \n\nExpected promise that rejects\nReceived promise that resolved: Promise { <resolved> }\n\n      at <anonymous> (/private/tmp/nx_v4_nexus_v4_b_vmmqyz82/tests/router.test.ts:19:108)\n      at <anonymous> (/private/tmp/nx_v4_nexus_v4_b_vmmqyz82/tests/router.test.ts:17:57)\n-------------------------------\n\n(pass) router and middleware > executes the terminal once [0.06ms]\n\n 2 pass\n 2 fail\n 1 error\n 4 expect() calls\nRan 4 tests across 1 file. [10.00ms]"
+          },
+          "typecheck": {
+            "exit": 1,
+            "stdout": "src/router.ts(24,5): error TS2322: Type 'undefined' is not assignable to type 'string'."
+          },
+          "eval_timed_out": false,
+          "passed": false,
+          "typecheck_passed": false,
+          "git_diff_numstat": "",
+          "git_diff_lines": 0
+        },
+        "stderr_tail": ""
+      }
+    ]
+  },
+  "H6_V4_PROBES": {
+    "H6_ACP_V4": {
+      "initialize_ms": 3.17,
+      "capabilities": {
+        "sessions": true,
+        "streaming": true
+      },
+      "session_new_ms": 13.19,
+      "session_id": "ses_01M92AVKM3VEEMF4EZWAJQM2N4",
+      "session_list_count": 1,
+      "session_list_ms": 0.3,
+      "prompt_ms": 1452.67,
+      "stream_update_count": 6,
+      "streamed_text": "ACP_V4_STREAM_OK",
+      "prompt_error": null,
+      "passed": true
+    },
+    "H6_MCP_SERVER_V4": {
+      "initialize_ms": 2.63,
+      "tools_list_ms": 0.1,
+      "tool_count": 10,
+      "tools": [
+        "config_get",
+        "config_set",
+        "theme_set",
+        "permission_list",
+        "session_create",
+        "session_list",
+        "mcp_list",
+        "skill_list",
+        "project_list",
+        "scheduled_task_list"
+      ],
+      "config_get_ok": false,
+      "project_list_ok": true,
+      "l2_secret_config_blocked": true,
+      "l2_whitespace_bypass_blocked": true,
+      "passed": false
+    }
+  }
+}

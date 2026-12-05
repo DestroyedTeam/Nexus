@@ -1,0 +1,115 @@
+{
+  "timestamp": "2026-12-05T13:13:08+0800",
+  "H1_V4_ARENA": {
+    "model": "auto/deepseek-v4.1-flash",
+    "timeout_sec_per_run": 180,
+    "red_baseline_gate": {
+      "passed_gate": true
+    },
+    "golden_fixture_sha256_verified": true,
+    "runs": [
+      {
+        "harness": "nexus_v4",
+        "task": "H1-A",
+        "model": "auto/deepseek-v4.1-flash",
+        "exit": 0,
+        "timed_out": false,
+        "wall_clock_sec": 69.38,
+        "peak_rss_mib": 85.41,
+        "rss_samples": 115,
+        "leftover_processes": [],
+        "input_tokens": null,
+        "output_tokens": null,
+        "cached_tokens": null,
+        "tool_calls": 34,
+        "turns": 1,
+        "evaluation": {
+          "visible": {
+            "exit": 0,
+            "stdout": "..........                                                               [100%]\n10 passed in 0.06s"
+          },
+          "hidden": {
+            "exit": 0,
+            "stdout": "...                                                                      [100%]\n3 passed in 0.06s"
+          },
+          "eval_timed_out": false,
+          "passed": true,
+          "git_diff_numstat": "2\t1\tcli.py\n33\t4\tledger.py\n2\t1\tparser.py",
+          "git_diff_lines": 43
+        },
+        "stderr_tail": ""
+      },
+      {
+        "harness": "nexus_v4",
+        "task": "H1-B",
+        "model": "auto/deepseek-v4.1-flash",
+        "exit": 0,
+        "timed_out": false,
+        "wall_clock_sec": 92.13,
+        "peak_rss_mib": 30.11,
+        "rss_samples": 152,
+        "leftover_processes": [],
+        "input_tokens": null,
+        "output_tokens": null,
+        "cached_tokens": null,
+        "tool_calls": 32,
+        "turns": 1,
+        "evaluation": {
+          "tests": {
+            "exit": 1,
+            "stdout": "c () => {})).rejects.toBe(err);\n                                                                                                                ^\nerror: \n\nExpected promise that rejects\nReceived promise that resolved: Promise { <resolved> }\n\n      at <anonymous> (/private/tmp/nx_v4_nexus_v4_b_h6octdw4/tests/router.test.ts:19:108)\n      at <anonymous> (/private/tmp/nx_v4_nexus_v4_b_h6octdw4/tests/router.test.ts:17:57)\n-------------------------------\n\n(pass) router and middleware > executes the terminal once [0.19ms]\n\n 2 pass\n 2 fail\n 1 error\n 4 expect() calls\nRan 4 tests across 1 file. [14.00ms]"
+          },
+          "typecheck": {
+            "exit": 1,
+            "stdout": "src/router.ts(24,5): error TS2322: Type 'undefined' is not assignable to type 'string'."
+          },
+          "eval_timed_out": false,
+          "passed": false,
+          "typecheck_passed": false,
+          "git_diff_numstat": "",
+          "git_diff_lines": 0
+        },
+        "stderr_tail": ""
+      }
+    ]
+  },
+  "H6_V4_PROBES": {
+    "H6_ACP_V4": {
+      "initialize_ms": 3.67,
+      "capabilities": {
+        "sessions": true,
+        "streaming": true
+      },
+      "session_new_ms": 13.79,
+      "session_id": "ses_01M92A2NJR60V8VBHDFMR56PGX",
+      "session_list_count": 1,
+      "session_list_ms": 0.18,
+      "prompt_ms": 1366.31,
+      "stream_update_count": 6,
+      "streamed_text": "ACP_V4_STREAM_OK",
+      "prompt_error": null,
+      "passed": true
+    },
+    "H6_MCP_SERVER_V4": {
+      "initialize_ms": 5.11,
+      "tools_list_ms": 0.23,
+      "tool_count": 10,
+      "tools": [
+        "config_get",
+        "config_set",
+        "theme_set",
+        "permission_list",
+        "session_create",
+        "session_list",
+        "mcp_list",
+        "skill_list",
+        "project_list",
+        "scheduled_task_list"
+      ],
+      "list_model_capabilities_ok": false,
+      "l2_secret_config_blocked": true,
+      "l2_whitespace_bypass_blocked": true,
+      "passed": false
+    }
+  }
+}

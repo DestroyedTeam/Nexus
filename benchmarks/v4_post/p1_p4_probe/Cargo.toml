@@ -1,0 +1,13 @@
+[package]
+name = "nexus-v4-p1-p4-probe"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+nexus-pty-shim = { path = "../../../crates/nexus-pty-shim" }
+nexus-types = { path = "../../../crates/nexus-types" }
+tokio = { version = "1", features = ["full"] }
+serde_json = "1"
+libc = "0.2"
