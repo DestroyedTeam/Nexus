@@ -935,6 +935,8 @@ pub async fn dispatch_tui_action(
                     parent_session_id: sid,
                     at_ledger_seq: None,
                     title,
+                    target_project_id: None,
+                    target_section_id: None,
                 })
                 .await?;
             state.apply_server_response(resp);

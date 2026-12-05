@@ -10,12 +10,16 @@ use nexus_graph::CancellationToken;
 use nexus_protocol::{ClientRequest, SemanticEvent, SemanticEventPayload, ServerResponse};
 use nexus_pty_shim::{PtySpawnOutcome, PtySpawnSpec, ShimRpcRequest, ShimRpcResponse, PtyShimClient};
 use nexus_session::SessionManager;
+use nexus_tools::GitWorktreePrEngine;
 use nexus_types::{
-    CallerOrigin, CommandId, SessionId, SessionSearchHit, SessionSummary, SubAgentRequest, SubAgentRunId,
+    CallerOrigin, CommandId, GitBranchInfo, GitChangedFile, GitWorkspaceStatus, GitWorktreeEntry,
+    SessionId, SessionSearchHit, SessionSummary, SubAgentRequest, SubAgentRunId,
     SubAgentRunSummary,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 const MAX_FINISHED_SUBAGENT_RUNS: usize = 128;
@@ -27,6 +31,228 @@ fn err(code: &str, message: impl Into<String>) -> ServerResponse {
         code: code.to_string(),
         message: message.into(),
     }
+}
+
+fn resolve_git_bin() -> PathBuf {
+    if Path::new("/usr/bin/git").exists() {
+        PathBuf::from("/usr/bin/git")
+    } else {
+        PathBuf::from("git")
+    }
+}
+
+fn run_git_args(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new(resolve_git_bin())
+        .current_dir(cwd)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|e| format!("failed to spawn git {args:?}: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "git {args:?} exited with {:?}: {}",
+            out.status.code(),
+            stderr.trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn git_status_label(ch: char) -> &'static str {
+    match ch {
+        'A' => "added",
+        'M' => "modified",
+        'D' => "deleted",
+        'R' => "renamed",
+        'C' => "copied",
+        'U' => "conflicted",
+        'T' => "typechange",
+        '?' => "untracked",
+        _ => "modified",
+    }
+}
+
+fn parse_ahead_behind(track: &str) -> (u32, u32) {
+    let mut ahead = 0u32;
+    let mut behind = 0u32;
+    let inner = track.trim().trim_start_matches('[').trim_end_matches(']');
+    for part in inner.split(',') {
+        let p = part.trim();
+        if let Some(n) = p.strip_prefix("ahead ") {
+            ahead = n.trim().parse::<u32>().unwrap_or(0);
+        } else if let Some(n) = p.strip_prefix("behind ") {
+            behind = n.trim().parse::<u32>().unwrap_or(0);
+        }
+    }
+    (ahead, behind)
+}
+
+fn collect_git_workspace_status(workspace_root: &Path) -> GitWorkspaceStatus {
+    let requested = workspace_root.display().to_string();
+    if !workspace_root.is_dir() {
+        return GitWorkspaceStatus {
+            workspace_root: requested,
+            is_git_repo: false,
+            branch: None,
+            head_short: None,
+            is_dirty: false,
+            staged_count: 0,
+            unstaged_count: 0,
+            untracked_count: 0,
+            branches: Vec::new(),
+            worktrees: Vec::new(),
+            changed_files: Vec::new(),
+        };
+    }
+
+    let Ok(toplevel_raw) = run_git_args(workspace_root, &["rev-parse", "--show-toplevel"]) else {
+        return GitWorkspaceStatus {
+            workspace_root: requested,
+            is_git_repo: false,
+            branch: None,
+            head_short: None,
+            is_dirty: false,
+            staged_count: 0,
+            unstaged_count: 0,
+            untracked_count: 0,
+            branches: Vec::new(),
+            worktrees: Vec::new(),
+            changed_files: Vec::new(),
+        };
+    };
+    let repo_root = PathBuf::from(toplevel_raw.trim());
+    let head_short = run_git_args(&repo_root, &["rev-parse", "--short", "HEAD"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let branch = run_git_args(&repo_root, &["symbolic-ref", "--short", "HEAD"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let mut staged_count = 0usize;
+    let mut unstaged_count = 0usize;
+    let mut untracked_count = 0usize;
+    let mut changed_files = Vec::new();
+    if let Ok(porcelain) = run_git_args(&repo_root, &["status", "--porcelain=v1", "-uall"]) {
+        for line in porcelain.lines() {
+            if line.len() < 4 {
+                continue;
+            }
+            let bytes = line.as_bytes();
+            let x = bytes[0] as char;
+            let y = bytes[1] as char;
+            let path = line[3..].trim_matches('"').to_string();
+            if x == '?' && y == '?' {
+                untracked_count += 1;
+                changed_files.push(GitChangedFile {
+                    path,
+                    status: "untracked".into(),
+                    staged: false,
+                });
+            } else {
+                if x != ' ' && x != '!' {
+                    staged_count += 1;
+                    changed_files.push(GitChangedFile {
+                        path: path.clone(),
+                        status: git_status_label(x).into(),
+                        staged: true,
+                    });
+                }
+                if y != ' ' && y != '!' {
+                    unstaged_count += 1;
+                    changed_files.push(GitChangedFile {
+                        path,
+                        status: git_status_label(y).into(),
+                        staged: false,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut branches = Vec::new();
+    if let Ok(raw_branches) = run_git_args(
+        &repo_root,
+        &[
+            "for-each-ref",
+            "--format=%(HEAD)\t%(refname:short)\t%(upstream:short)\t%(upstream:track)",
+            "refs/heads",
+        ],
+    ) {
+        for line in raw_branches.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let mut parts = line.splitn(4, '\t');
+            let head_mark = parts.next().unwrap_or("").trim();
+            let name = parts.next().unwrap_or("").trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let upstream = parts
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let track = parts.next().unwrap_or("");
+            let (ahead, behind) = parse_ahead_behind(track);
+            branches.push(GitBranchInfo {
+                name,
+                is_current: head_mark == "*",
+                upstream,
+                ahead,
+                behind,
+            });
+        }
+    }
+
+    let engine = GitWorktreePrEngine::new();
+    let worktrees = engine
+        .list_worktrees(&repo_root)
+        .unwrap_or_default()
+        .into_iter()
+        .enumerate()
+        .map(|(idx, wt)| GitWorktreeEntry {
+            path: wt.path.to_string_lossy().into_owned(),
+            branch: wt.branch,
+            head: wt.head_oid,
+            is_main: idx == 0,
+            is_detached: wt.is_detached,
+        })
+        .collect();
+
+    let is_dirty = staged_count > 0 || unstaged_count > 0 || untracked_count > 0;
+    GitWorkspaceStatus {
+        workspace_root: repo_root.to_string_lossy().into_owned(),
+        is_git_repo: true,
+        branch,
+        head_short,
+        is_dirty,
+        staged_count,
+        unstaged_count,
+        untracked_count,
+        branches,
+        worktrees,
+        changed_files,
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn validate_git_ref_name(name: &str, label: &str) -> Result<String, ServerResponse> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(err("ERR_INVALID_GIT_REF", format!("{label} must not be empty")));
+    }
+    if trimmed.starts_with('-') || trimmed.contains('\0') || trimmed.contains("..") {
+        return Err(err(
+            "ERR_INVALID_GIT_REF",
+            format!("invalid {label}: `{trimmed}`"),
+        ));
+    }
+    Ok(trimmed.to_string())
 }
 
 /// Renders a session transcript from its semantic ledger as Markdown.
@@ -432,6 +658,182 @@ impl NexusEcosystemHub {
                 ServerResponse::CommandApplied {
                     command_id: command_id.clone(),
                     new_state_rev: rev,
+                }
+            }
+            ClientRequest::GitStatus { workspace_root } => {
+                let root = workspace_root.clone();
+                match tokio::task::spawn_blocking(move || collect_git_workspace_status(&root)).await
+                {
+                    Ok(status) => ServerResponse::GitStatusResult { status },
+                    Err(e) => err("ERR_GIT_STATUS", format!("git status join error: {e}")),
+                }
+            }
+            ClientRequest::GitCheckoutBranch {
+                command_id,
+                workspace_root,
+                branch,
+                create,
+            } => {
+                if !matches!(
+                    caller_origin,
+                    CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness
+                ) {
+                    return Some(err(
+                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "git checkout requires a verified human surface",
+                    ));
+                }
+                let branch = match validate_git_ref_name(branch, "branch") {
+                    Ok(b) => b,
+                    Err(resp) => return Some(resp),
+                };
+                let root = workspace_root.clone();
+                let create = *create;
+                match tokio::task::spawn_blocking(move || {
+                    if create {
+                        run_git_args(&root, &["checkout", "-b", &branch])
+                    } else {
+                        run_git_args(&root, &["checkout", &branch])
+                    }
+                })
+                .await
+                {
+                    Ok(Ok(_)) => ServerResponse::CommandApplied {
+                        command_id: command_id.clone(),
+                        new_state_rev: 1,
+                    },
+                    Ok(Err(e)) => err("ERR_GIT_CHECKOUT", e),
+                    Err(e) => err("ERR_GIT_CHECKOUT", format!("git checkout join error: {e}")),
+                }
+            }
+            ClientRequest::GitCreateWorktree {
+                command_id,
+                workspace_root,
+                worktree_path,
+                branch,
+                base_ref,
+            } => {
+                if !matches!(
+                    caller_origin,
+                    CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness
+                ) {
+                    return Some(err(
+                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "git worktree creation requires a verified human surface",
+                    ));
+                }
+                let branch = match validate_git_ref_name(branch, "branch") {
+                    Ok(b) => b,
+                    Err(resp) => return Some(resp),
+                };
+                let base_ref = match base_ref {
+                    Some(raw) if !raw.trim().is_empty() => {
+                        match validate_git_ref_name(raw, "base_ref") {
+                            Ok(b) => Some(b),
+                            Err(resp) => return Some(resp),
+                        }
+                    }
+                    _ => None,
+                };
+                let root = workspace_root.clone();
+                let wt = worktree_path.clone();
+                match tokio::task::spawn_blocking(move || {
+                    GitWorktreePrEngine::new().create_worktree(
+                        &root,
+                        &wt,
+                        &branch,
+                        base_ref.as_deref(),
+                    )
+                })
+                .await
+                {
+                    Ok(Ok(_)) => ServerResponse::CommandApplied {
+                        command_id: command_id.clone(),
+                        new_state_rev: 1,
+                    },
+                    Ok(Err(e)) => err("ERR_GIT_WORKTREE", e.to_string()),
+                    Err(e) => err("ERR_GIT_WORKTREE", format!("git worktree join error: {e}")),
+                }
+            }
+            ClientRequest::GitRemoveWorktree {
+                command_id,
+                workspace_root,
+                worktree_path,
+                force,
+            } => {
+                if !matches!(
+                    caller_origin,
+                    CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness
+                ) {
+                    return Some(err(
+                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "git worktree removal requires a verified human surface",
+                    ));
+                }
+                let root = workspace_root.clone();
+                let wt = worktree_path.clone();
+                let force = *force;
+                match tokio::task::spawn_blocking(move || {
+                    GitWorktreePrEngine::new().remove_worktree(&root, &wt, force)
+                })
+                .await
+                {
+                    Ok(Ok(())) => ServerResponse::CommandApplied {
+                        command_id: command_id.clone(),
+                        new_state_rev: 1,
+                    },
+                    Ok(Err(e)) => err("ERR_GIT_WORKTREE", e.to_string()),
+                    Err(e) => err("ERR_GIT_WORKTREE", format!("git worktree join error: {e}")),
+                }
+            }
+            ClientRequest::GitStageAndCommit {
+                command_id,
+                workspace_root,
+                paths,
+                message,
+            } => {
+                if !matches!(
+                    caller_origin,
+                    CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness
+                ) {
+                    return Some(err(
+                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "git commit requires a verified human surface",
+                    ));
+                }
+                let msg = message.trim().to_string();
+                if msg.is_empty() {
+                    return Some(err(
+                        "ERR_INVALID_COMMIT_MESSAGE",
+                        "commit message must not be empty",
+                    ));
+                }
+                let root = workspace_root.clone();
+                let paths = paths.clone();
+                match tokio::task::spawn_blocking(move || -> Result<String, String> {
+                    if paths.is_empty() {
+                        run_git_args(&root, &["add", "-A"])?;
+                    } else {
+                        let mut args: Vec<&str> = Vec::with_capacity(paths.len() + 2);
+                        args.push("add");
+                        args.push("--");
+                        for p in &paths {
+                            args.push(p.as_str());
+                        }
+                        run_git_args(&root, &args)?;
+                    }
+                    GitWorktreePrEngine::new()
+                        .commit_staged(&root, &msg, false)
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                {
+                    Ok(Ok(_commit_oid)) => ServerResponse::CommandApplied {
+                        command_id: command_id.clone(),
+                        new_state_rev: 1,
+                    },
+                    Ok(Err(e)) => err("ERR_GIT_COMMIT", e),
+                    Err(e) => err("ERR_GIT_COMMIT", format!("git commit join error: {e}")),
                 }
             }
             _ => return None,

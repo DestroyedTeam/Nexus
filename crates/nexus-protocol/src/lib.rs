@@ -7,19 +7,19 @@ use nexus_types::{
     AnnotationId, ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactId, ArtifactKind,
     ArtifactRecord, BackgroundTaskSummary, CommandId, ComputerUseRouteDecision,
     ComputerUseSubstrateStatus, ConfigFieldMeta, ConfigPatchOp, ConfigRevisionSummary,
-    ConfigRiskLevel, ContextWindowBreakdown, DiffBatchId, ExternalMcpServerConfig, GoalSpec,
-    GraphNodeStatus, HtmlCardSpec, MarketplaceSearchQuery, McpPromptDescriptor,
-    McpResourceDescriptor, McpServerStatusSummary, ModelOptionSchema, ModelRole,
-    ModelRuntimeOptions, ObserverInterventionEvent, OutputDisclosureLevel, PROTOCOL_VERSION,
-    PermissionMode, PermissionRuleId, PlanDraftRecord, PlanId, PlanStatus, PluginStatusSummary,
-    ProjectId, ProjectRecord, PromptAttachment, PromptXRayReport, ProviderHealthEntry, QuestionId,
-    QueuedPromptId, QueuedPromptRecord, RagHitSummary, RagIndexStats, RewindScope,
-    ScheduledTaskRecord, SecretSidecarSummary, SectionId, SectionRecord, SessionAnnotation,
-    SessionBudget, SessionCostSummary, SessionId, SessionOrganizationMeta, SessionSearchHit,
-    SessionStatus, SessionSummary, SkillSummary, StagedDiffBatchSummary, SubAgentRequest,
-    SubAgentRunId, SubAgentRunSummary, SupplyChainAuditReport, TodoStepItem, ToolCallTrace,
-    ToolIconSpec, ToolPermissionRule, TurnUsageSummary, UserQuestionAnswer, UserQuestionRequest,
-    WebSearchResultItem,
+    ConfigRiskLevel, ContextWindowBreakdown, DiffBatchId, ExternalMcpServerConfig,
+    GitWorkspaceStatus, GoalSpec, GraphNodeStatus, HtmlCardSpec, MarketplaceSearchQuery,
+    McpPromptDescriptor, McpResourceDescriptor, McpServerStatusSummary, ModelOptionSchema,
+    ModelRole, ModelRuntimeOptions, ObserverInterventionEvent, OutputDisclosureLevel,
+    PROTOCOL_VERSION, PermissionMode, PermissionRuleId, PlanDraftRecord, PlanId, PlanStatus,
+    PluginStatusSummary, ProjectId, ProjectRecord, PromptAttachment, PromptXRayReport,
+    ProviderHealthEntry, QuestionId, QueuedPromptId, QueuedPromptRecord, RagHitSummary,
+    RagIndexStats, RewindScope, ScheduledTaskRecord, SecretSidecarSummary, SectionId,
+    SectionRecord, SessionAnnotation, SessionBudget, SessionCostSummary, SessionId,
+    SessionOrganizationMeta, SessionSearchHit, SessionStatus, SessionSummary, SkillSummary,
+    StagedDiffBatchSummary, SubAgentRequest, SubAgentRunId, SubAgentRunSummary,
+    SupplyChainAuditReport, TodoStepItem, ToolCallTrace, ToolIconSpec, ToolPermissionRule,
+    TurnUsageSummary, UserQuestionAnswer, UserQuestionRequest, WebSearchResultItem,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -315,12 +315,58 @@ pub enum ClientRequest {
         session_id: SessionId,
         section_id: Option<SectionId>,
         pinned: Option<bool>,
+        #[serde(default)]
+        target_project_id: Option<ProjectId>,
     },
     ForkSession {
         command_id: CommandId,
         parent_session_id: SessionId,
         at_ledger_seq: Option<u64>,
         title: Option<String>,
+        #[serde(default)]
+        target_project_id: Option<ProjectId>,
+        #[serde(default)]
+        target_section_id: Option<String>,
+    },
+    DeleteSession {
+        command_id: CommandId,
+        session_id: SessionId,
+    },
+    ArchiveSession {
+        command_id: CommandId,
+        session_id: SessionId,
+        archived: bool,
+    },
+    GitStatus {
+        workspace_root: std::path::PathBuf,
+    },
+    GitCheckoutBranch {
+        command_id: CommandId,
+        workspace_root: std::path::PathBuf,
+        branch: String,
+        #[serde(default)]
+        create: bool,
+    },
+    GitCreateWorktree {
+        command_id: CommandId,
+        workspace_root: std::path::PathBuf,
+        worktree_path: std::path::PathBuf,
+        branch: String,
+        #[serde(default)]
+        base_ref: Option<String>,
+    },
+    GitRemoveWorktree {
+        command_id: CommandId,
+        workspace_root: std::path::PathBuf,
+        worktree_path: std::path::PathBuf,
+        #[serde(default)]
+        force: bool,
+    },
+    GitStageAndCommit {
+        command_id: CommandId,
+        workspace_root: std::path::PathBuf,
+        paths: Vec<String>,
+        message: String,
     },
     SetSessionPermissionMode {
         command_id: CommandId,
@@ -918,6 +964,9 @@ pub enum ServerResponse {
         format: String,
         content: String,
     },
+    GitStatusResult {
+        status: GitWorkspaceStatus,
+    },
     Error {
         code: String,
         message: String,
@@ -1468,6 +1517,7 @@ impl LoopbackDaemon {
                                 forked_from_ledger_seq: None,
                                 permission_mode: PermissionMode::Ask,
                                 pinned: false,
+                                archived: false,
                                 active_subagents: Vec::new(),
                             })
                     })
@@ -1479,6 +1529,60 @@ impl LoopbackDaemon {
                 session_id,
                 section_id,
                 pinned,
+                target_project_id,
+            } => {
+                let mut guard = self.state.write().await;
+                let rev = {
+                    let rec = guard
+                        .sessions
+                        .get_mut(&session_id)
+                        .ok_or_else(|| ProtocolError::SessionNotFound(session_id.clone()))?;
+                    if let Some(pid) = target_project_id {
+                        rec.summary.project_id = pid;
+                    }
+                    rec.summary.state_rev
+                };
+                let entry = guard
+                    .session_meta
+                    .entry(session_id.clone())
+                    .or_insert_with(|| SessionOrganizationMeta {
+                        session_id,
+                        section_id: None,
+                        parent_session_id: None,
+                        forked_from_ledger_seq: None,
+                        permission_mode: PermissionMode::Ask,
+                        pinned: false,
+                        archived: false,
+                        active_subagents: Vec::new(),
+                    });
+                entry.section_id = section_id;
+                if let Some(p) = pinned {
+                    entry.pinned = p;
+                }
+                Ok(ServerResponse::CommandApplied {
+                    command_id,
+                    new_state_rev: rev,
+                })
+            }
+            ClientRequest::DeleteSession {
+                command_id,
+                session_id,
+            } => {
+                let mut guard = self.state.write().await;
+                let rec = guard
+                    .sessions
+                    .remove(&session_id)
+                    .ok_or_else(|| ProtocolError::SessionNotFound(session_id.clone()))?;
+                guard.session_meta.remove(&session_id);
+                Ok(ServerResponse::CommandApplied {
+                    command_id,
+                    new_state_rev: rec.summary.state_rev,
+                })
+            }
+            ClientRequest::ArchiveSession {
+                command_id,
+                session_id,
+                archived,
             } => {
                 let mut guard = self.state.write().await;
                 let rev = guard
@@ -1497,21 +1601,36 @@ impl LoopbackDaemon {
                         forked_from_ledger_seq: None,
                         permission_mode: PermissionMode::Ask,
                         pinned: false,
+                        archived: false,
                         active_subagents: Vec::new(),
                     });
-                entry.section_id = section_id;
-                if let Some(p) = pinned {
-                    entry.pinned = p;
-                }
+                entry.archived = archived;
                 Ok(ServerResponse::CommandApplied {
                     command_id,
                     new_state_rev: rev,
                 })
             }
+            ClientRequest::GitStatus { workspace_root } => Ok(ServerResponse::GitStatusResult {
+                status: GitWorkspaceStatus {
+                    workspace_root: workspace_root.display().to_string(),
+                    is_git_repo: false,
+                    branch: None,
+                    head_short: None,
+                    is_dirty: false,
+                    staged_count: 0,
+                    unstaged_count: 0,
+                    untracked_count: 0,
+                    branches: Vec::new(),
+                    worktrees: Vec::new(),
+                    changed_files: Vec::new(),
+                },
+            }),
             ClientRequest::ForkSession {
                 parent_session_id,
                 at_ledger_seq,
                 title,
+                target_project_id,
+                target_section_id,
                 ..
             } => {
                 let mut guard = self.state.write().await;
@@ -1533,9 +1652,11 @@ impl LoopbackDaemon {
                     })
                     .collect();
                 let last_seq = ledger.last().map(|e| e.ledger_seq).unwrap_or(0);
+                let target_pid = target_project_id.unwrap_or_else(|| parent.summary.project_id.clone());
+                let same_project = target_pid == parent.summary.project_id;
                 let summary = SessionSummary {
                     session_id: new_id.clone(),
-                    project_id: parent.summary.project_id.clone(),
+                    project_id: target_pid,
                     title: new_title.clone(),
                     worktree_path: parent.summary.worktree_path.clone(),
                     branch: parent.summary.branch.clone(),
@@ -1554,15 +1675,28 @@ impl LoopbackDaemon {
                     });
                 }
                 let parent_meta = guard.session_meta.get(&parent_session_id).cloned();
+                let resolved_section = match target_section_id {
+                    Some(raw) => {
+                        let trimmed = raw.trim();
+                        if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(SectionId(trimmed.to_string()))
+                        }
+                    }
+                    None if same_project => parent_meta.as_ref().and_then(|m| m.section_id.clone()),
+                    None => None,
+                };
                 let meta = SessionOrganizationMeta {
                     session_id: new_id.clone(),
-                    section_id: parent_meta.as_ref().and_then(|m| m.section_id.clone()),
+                    section_id: resolved_section,
                     parent_session_id: Some(parent_session_id),
                     forked_from_ledger_seq: Some(cutoff),
                     permission_mode: parent_meta
                         .map(|m| m.permission_mode)
                         .unwrap_or(PermissionMode::Ask),
                     pinned: false,
+                    archived: false,
                     active_subagents: Vec::new(),
                 };
                 guard.sessions.insert(
@@ -1614,6 +1748,7 @@ impl LoopbackDaemon {
                         forked_from_ledger_seq: None,
                         permission_mode: mode,
                         pinned: false,
+                        archived: false,
                         active_subagents: Vec::new(),
                     });
                 entry.permission_mode = mode;
@@ -1943,7 +2078,11 @@ impl LoopbackDaemon {
             | ClientRequest::KillBackgroundTask { .. }
             | ClientRequest::MessageSubAgent { .. }
             | ClientRequest::KillSubAgent { .. }
-            | ClientRequest::RenameSession { .. } => Ok(ServerResponse::Error {
+            | ClientRequest::RenameSession { .. }
+            | ClientRequest::GitCheckoutBranch { .. }
+            | ClientRequest::GitCreateWorktree { .. }
+            | ClientRequest::GitRemoveWorktree { .. }
+            | ClientRequest::GitStageAndCommit { .. } => Ok(ServerResponse::Error {
                 code: "NOT_IMPLEMENTED_IN_LOOPBACK".to_string(),
                 message: "V3 runtime control, skills, and MCP standards run in live nexusd"
                     .to_string(),

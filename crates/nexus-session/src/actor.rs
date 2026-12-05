@@ -13,7 +13,7 @@ use nexus_protocol::{
 use nexus_storage::SqliteStorage;
 use nexus_types::{
     ApprovalDecision, ApprovalId, ApprovalRequest, CallerOrigin, CommandId, ConfigRiskLevel,
-    SessionId, SessionStatus, SessionSummary, TurnUsageSummary,
+    ProjectId, SessionId, SessionStatus, SessionSummary, TurnUsageSummary,
 };
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -90,6 +90,13 @@ enum ActorMsg {
         title: String,
         reply: oneshot::Sender<Result<SessionSummary, SessionError>>,
     },
+    SetProjectId {
+        project_id: ProjectId,
+        worktree_path: Option<Option<String>>,
+        branch: Option<Option<String>>,
+        reply: oneshot::Sender<Result<SessionSummary, SessionError>>,
+    },
+    Shutdown,
 }
 
 #[derive(Clone)]
@@ -331,6 +338,32 @@ impl SessionActorHandle {
             .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))?;
         rx.await
             .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))?
+    }
+
+    /// Moves the session to another project and durably persists the updated summary.
+    pub async fn set_project_id(
+        &self,
+        project_id: ProjectId,
+        worktree_path: Option<Option<String>>,
+        branch: Option<Option<String>>,
+    ) -> Result<SessionSummary, SessionError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(ActorMsg::SetProjectId {
+                project_id,
+                worktree_path,
+                branch,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))?;
+        rx.await
+            .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))?
+    }
+
+    /// Stops the actor task immediately (used when deleting a session).
+    pub async fn shutdown(&self) {
+        let _ = self.cmd_tx.send(ActorMsg::Shutdown).await;
     }
 }
 
@@ -736,6 +769,30 @@ pub(crate) fn spawn_session_actor(
                         .map(|()| summary.clone())
                         .map_err(SessionError::from);
                     let _ = reply.send(res);
+                }
+                ActorMsg::SetProjectId {
+                    project_id,
+                    worktree_path,
+                    branch,
+                    reply,
+                } => {
+                    summary.project_id = project_id;
+                    if let Some(wp) = worktree_path {
+                        summary.worktree_path = wp;
+                    }
+                    if let Some(br) = branch {
+                        summary.branch = br;
+                    }
+                    summary.updated_at_ms = now_epoch_ms();
+                    let res = storage
+                        .upsert_session(&summary, &pinned_constraints, &rolling_summary)
+                        .await
+                        .map(|()| summary.clone())
+                        .map_err(SessionError::from);
+                    let _ = reply.send(res);
+                }
+                ActorMsg::Shutdown => {
+                    break;
                 }
                 ActorMsg::CommitEvent {
                     payload,

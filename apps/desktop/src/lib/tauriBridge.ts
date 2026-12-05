@@ -14,6 +14,7 @@ import {
   type DecodedWireFrame,
   type ExternalMcpServerConfig,
   FrameTag,
+  type GitWorkspaceStatus,
   type GoalSpec,
   type HtmlCardSpec,
   type ModelOptionSchema,
@@ -354,6 +355,13 @@ class BrowserPreviewFallbackDaemon {
   private scheduledTasks: ScheduledTaskRecord[] = [];
   private toolIcons = new Map<string, ToolIconSpec>();
   private nextPtyId = 1;
+  private gitBranches: { name: string; is_current: boolean; upstream: string | null; ahead: number; behind: number }[] = [
+    { name: "main", is_current: true, upstream: "origin/main", ahead: 0, behind: 0 },
+  ];
+  private gitWorktrees: { path: string; branch: string | null; head: string; is_main: boolean; is_detached: boolean }[] = [
+    { path: "/workspace/nexus", branch: "main", head: "0000000", is_main: true, is_detached: false },
+  ];
+  private gitChangedFiles: { path: string; status: string; staged: boolean }[] = [];
 
   private approvals = new Map<string, ApprovalRequest>();
   private resolvedBy = new Map<string, string>();
@@ -566,6 +574,7 @@ class BrowserPreviewFallbackDaemon {
           forked_from_ledger_seq: null,
           permission_mode: (this.configState["permissions.default_mode"] as PermissionMode) || "ask",
           pinned: false,
+          archived: false,
           active_subagents: [],
         }
     );
@@ -575,8 +584,14 @@ class BrowserPreviewFallbackDaemon {
   moveSessionToSection(
     sessionId: string,
     sectionId: string | null,
-    pinned?: boolean | null
+    pinned?: boolean | null,
+    targetProjectId?: string | null
   ): ServerResponse {
+    const ses = this.sessions.find((s) => s.session_id === sessionId);
+    if (ses && targetProjectId) {
+      ses.project_id = targetProjectId;
+      ses.updated_at_ms = Date.now();
+    }
     const cur = this.sessionMeta.get(sessionId) ?? {
       session_id: sessionId,
       section_id: null,
@@ -584,6 +599,7 @@ class BrowserPreviewFallbackDaemon {
       forked_from_ledger_seq: null,
       permission_mode: "ask" as PermissionMode,
       pinned: false,
+      archived: false,
       active_subagents: [],
     };
     const next: SessionOrganizationMeta = {
@@ -592,23 +608,142 @@ class BrowserPreviewFallbackDaemon {
       pinned: pinned !== undefined && pinned !== null ? pinned : cur.pinned,
     };
     this.sessionMeta.set(sessionId, next);
-    const ses = this.sessions.find((s) => s.session_id === sessionId);
     return { kind: "command_applied", command_id: "cmd_move", new_state_rev: ses?.state_rev ?? 1 };
+  }
+
+  deleteSession(sessionId: string): ServerResponse {
+    const ses = this.sessions.find((s) => s.session_id === sessionId);
+    if (!ses) {
+      return { kind: "error", code: "SESSION_NOT_FOUND", message: `Session not found: ${sessionId}` };
+    }
+    this.sessions = this.sessions.filter((s) => s.session_id !== sessionId);
+    this.sessionMeta.delete(sessionId);
+    this.queuedPromptsBySession.delete(sessionId);
+    this.annotationsBySession.delete(sessionId);
+    this.contextBudgetBySession.delete(sessionId);
+    this.sessionCostBySession.delete(sessionId);
+    this.planBySession.delete(sessionId);
+    this.todosBySession.delete(sessionId);
+    this.goalBySession.delete(sessionId);
+    return { kind: "command_applied", command_id: "cmd_delete", new_state_rev: ses.state_rev };
+  }
+
+  archiveSession(sessionId: string, archived: boolean): ServerResponse {
+    const ses = this.sessions.find((s) => s.session_id === sessionId);
+    if (!ses) {
+      return { kind: "error", code: "SESSION_NOT_FOUND", message: `Session not found: ${sessionId}` };
+    }
+    ses.archived = archived;
+    const cur = this.sessionMeta.get(sessionId) ?? {
+      session_id: sessionId,
+      section_id: null,
+      parent_session_id: null,
+      forked_from_ledger_seq: null,
+      permission_mode: "ask" as PermissionMode,
+      pinned: false,
+      archived,
+      active_subagents: [],
+    };
+    this.sessionMeta.set(sessionId, { ...cur, archived });
+    return { kind: "command_applied", command_id: "cmd_archive", new_state_rev: ses.state_rev };
+  }
+
+  gitStatus(workspaceRoot: string): ServerResponse {
+    const current = this.gitBranches.find((b) => b.is_current)?.name ?? "main";
+    const stagedCount = this.gitChangedFiles.filter((f) => f.staged).length;
+    const untrackedCount = this.gitChangedFiles.filter((f) => f.status === "untracked").length;
+    const unstagedCount = this.gitChangedFiles.filter(
+      (f) => !f.staged && f.status !== "untracked"
+    ).length;
+    const status: GitWorkspaceStatus = {
+      workspace_root: workspaceRoot || "/workspace/nexus",
+      is_git_repo: true,
+      branch: current,
+      head_short: "0000000",
+      is_dirty: this.gitChangedFiles.length > 0,
+      staged_count: stagedCount,
+      unstaged_count: unstagedCount,
+      untracked_count: untrackedCount,
+      branches: structuredClone(this.gitBranches),
+      worktrees: structuredClone(this.gitWorktrees),
+      changed_files: structuredClone(this.gitChangedFiles),
+    };
+    return { kind: "git_status_result", status };
+  }
+
+  gitCheckoutBranch(branch: string, create = false): ServerResponse {
+    const trimmed = branch.trim();
+    if (!trimmed) {
+      return { kind: "error", code: "ERR_INVALID_GIT_REF", message: "Branch must not be empty" };
+    }
+    const exists = this.gitBranches.some((b) => b.name === trimmed);
+    if (!exists && !create) {
+      return { kind: "error", code: "ERR_GIT_CHECKOUT", message: `Branch not found: ${trimmed}` };
+    }
+    if (!exists) {
+      this.gitBranches = [
+        ...this.gitBranches.map((b) => ({ ...b, is_current: false })),
+        { name: trimmed, is_current: true, upstream: null, ahead: 0, behind: 0 },
+      ];
+    } else {
+      this.gitBranches = this.gitBranches.map((b) => ({ ...b, is_current: b.name === trimmed }));
+    }
+    this.gitWorktrees = this.gitWorktrees.map((w) => (w.is_main ? { ...w, branch: trimmed } : w));
+    return { kind: "command_applied", command_id: "cmd_git_checkout", new_state_rev: 1 };
+  }
+
+  gitCreateWorktree(worktreePath: string, branch: string): ServerResponse {
+    const trimmed = branch.trim();
+    if (!trimmed || !worktreePath.trim()) {
+      return { kind: "error", code: "ERR_GIT_WORKTREE", message: "Invalid worktree arguments" };
+    }
+    this.gitWorktrees = [
+      ...this.gitWorktrees,
+      { path: worktreePath, branch: trimmed, head: "0000000", is_main: false, is_detached: false },
+    ];
+    if (!this.gitBranches.some((b) => b.name === trimmed)) {
+      this.gitBranches = [
+        ...this.gitBranches,
+        { name: trimmed, is_current: false, upstream: null, ahead: 0, behind: 0 },
+      ];
+    }
+    return { kind: "command_applied", command_id: "cmd_git_wt_add", new_state_rev: 1 };
+  }
+
+  gitRemoveWorktree(worktreePath: string): ServerResponse {
+    this.gitWorktrees = this.gitWorktrees.filter((w) => w.path !== worktreePath);
+    return { kind: "command_applied", command_id: "cmd_git_wt_rm", new_state_rev: 1 };
+  }
+
+  gitStageAndCommit(paths: string[], message: string): ServerResponse {
+    if (!message.trim()) {
+      return { kind: "error", code: "ERR_INVALID_COMMIT_MESSAGE", message: "Commit message required" };
+    }
+    if (paths.length === 0) {
+      this.gitChangedFiles = [];
+    } else {
+      const set = new Set(paths);
+      this.gitChangedFiles = this.gitChangedFiles.filter((f) => !set.has(f.path));
+    }
+    return { kind: "command_applied", command_id: "cmd_git_commit", new_state_rev: 1 };
   }
 
   forkSession(
     parentSessionId: string,
     atLedgerSeq?: number | null,
-    title?: string | null
+    title?: string | null,
+    opts?: { targetProjectId?: string | null; targetSectionId?: string | null }
   ): ServerResponse {
     const parent = this.sessions.find((s) => s.session_id === parentSessionId);
     if (!parent) {
       return { kind: "error", code: "NOT_FOUND", message: "Parent session not found" };
     }
     const sid = `ses_01JNXS${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
+    const targetProjectId = opts?.targetProjectId || parent.project_id;
+    const sameProject = targetProjectId === parent.project_id;
     const summary: SessionSummary = {
       session_id: sid,
-      project_id: parent.project_id,
+      project_id: targetProjectId,
       title: title || `${parent.title} (Fork)`,
       worktree_path: parent.worktree_path,
       branch: parent.branch,
@@ -617,15 +752,23 @@ class BrowserPreviewFallbackDaemon {
       last_ledger_seq: atLedgerSeq ?? parent.last_ledger_seq,
       last_stream_seq: 0,
       updated_at_ms: Date.now(),
+      archived: false,
     };
     const parentMeta = this.sessionMeta.get(parentSessionId);
+    const resolvedSectionId =
+      opts && opts.targetSectionId !== undefined
+        ? opts.targetSectionId || null
+        : sameProject
+          ? (parentMeta?.section_id ?? null)
+          : null;
     const meta: SessionOrganizationMeta = {
       session_id: sid,
-      section_id: parentMeta?.section_id ?? null,
+      section_id: resolvedSectionId,
       parent_session_id: parentSessionId,
       forked_from_ledger_seq: atLedgerSeq ?? parent.last_ledger_seq,
       permission_mode: parentMeta?.permission_mode ?? "ask",
       pinned: false,
+      archived: false,
       active_subagents: [],
     };
     this.sessions = [summary, ...this.sessions];
@@ -897,19 +1040,27 @@ class BrowserPreviewFallbackDaemon {
     return { kind: "session_list", sessions: structuredClone(this.sessions) };
   }
 
-  createSession(projectId: string, title: string): ServerResponse {
+  createSession(
+    projectId: string,
+    title: string,
+    workspaceRoot?: string | null,
+    branch?: string | null
+  ): ServerResponse {
     const sid = `ses_01JNXS${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
+    const project = this.projects.find((p) => p.project_id === projectId);
+    const currentBranch = this.gitBranches.find((b) => b.is_current)?.name ?? "main";
     const summary: SessionSummary = {
       session_id: sid,
       project_id: projectId,
       title,
-      worktree_path: "/workspace/nexus",
-      branch: "main",
+      worktree_path: workspaceRoot || project?.root_path || "/workspace/nexus",
+      branch: branch || project?.git_branch || currentBranch,
       status: "idle",
       state_rev: 1,
       last_ledger_seq: 1,
       last_stream_seq: 0,
       updated_at_ms: Date.now(),
+      archived: false,
     };
     this.sessions = [summary, ...this.sessions];
     this.sessionMeta.set(sid, {
@@ -2098,12 +2249,12 @@ class BrowserPreviewFallbackDaemon {
     return { kind: "plugin_catalog", plugins: structuredClone(list) };
   }
 
-  writePty(data: string) {
+  writePty(data: string, channelId = 1) {
     const suffix =
       data === "\r" || data === "\n"
         ? "\r\n\x1b[32m✓ ok\x1b[0m\r\n\x1b[32mnexus@macos\x1b[0m:\x1b[34mmain\x1b[0m$ "
         : data;
-    this.broadcast(FrameTag.PtyStream, 1, utf8Encoder.encode(suffix));
+    this.broadcast(FrameTag.PtyStream, channelId, utf8Encoder.encode(suffix));
   }
 
   unlockTouchId(reason: string): TouchIdUnlockReceipt {
@@ -2154,6 +2305,10 @@ class BrowserPreviewFallbackDaemon {
     this.toolIcons.set(toolName, structuredClone(icon));
   }
 
+  seedGitChangedFiles(files: { path: string; status: string; staged: boolean }[]): void {
+    this.gitChangedFiles = structuredClone(files);
+  }
+
   listIcons(): [string, ToolIconSpec][] {
     return [...this.toolIcons.entries()].map(([name, icon]) => [name, structuredClone(icon)]);
   }
@@ -2163,6 +2318,12 @@ let previewFallback = new BrowserPreviewFallbackDaemon();
 
 export function __resetPreviewFallbackForTests(): void {
   previewFallback = new BrowserPreviewFallbackDaemon();
+}
+
+export function __seedPreviewGitChangedFilesForTests(
+  files: { path: string; status: string; staged: boolean }[]
+): void {
+  previewFallback.seedGitChangedFiles(files);
 }
 
 export const nexusBridge = {
@@ -2312,31 +2473,127 @@ export const nexusBridge = {
   async moveSessionToSection(
     sessionId: string,
     sectionId: string | null,
-    pinned?: boolean | null
+    pinned?: boolean | null,
+    targetProjectId?: string | null
   ): Promise<ServerResponse> {
     if (isTauriRuntime()) {
       return invoke<ServerResponse>("move_session_to_section", {
         sessionId,
         sectionId,
         pinned: pinned ?? null,
+        targetProjectId: targetProjectId ?? null,
       });
     }
-    return previewFallback.moveSessionToSection(sessionId, sectionId, pinned);
+    return previewFallback.moveSessionToSection(sessionId, sectionId, pinned, targetProjectId);
+  },
+
+  async moveSession(
+    sessionId: string,
+    opts: { targetProjectId?: string; sectionId?: string | null; pinned?: boolean }
+  ): Promise<ServerResponse> {
+    return this.moveSessionToSection(
+      sessionId,
+      opts.sectionId ?? null,
+      opts.pinned ?? null,
+      opts.targetProjectId ?? null
+    );
+  },
+
+  async deleteSession(sessionId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_delete_session", { sessionId });
+    }
+    return previewFallback.deleteSession(sessionId);
+  },
+
+  async archiveSession(sessionId: string, archived: boolean): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_archive_session", { sessionId, archived });
+    }
+    return previewFallback.archiveSession(sessionId, archived);
   },
 
   async forkSession(
     parentSessionId: string,
     atLedgerSeq?: number | null,
-    title?: string | null
+    title?: string | null,
+    opts?: { targetProjectId?: string; targetSectionId?: string | null }
   ): Promise<ServerResponse> {
     if (isTauriRuntime()) {
       return invoke<ServerResponse>("fork_session", {
         parentSessionId,
         atLedgerSeq: atLedgerSeq ?? null,
         title: title ?? null,
+        targetProjectId: opts?.targetProjectId ?? null,
+        targetSectionId: opts?.targetSectionId ?? null,
       });
     }
-    return previewFallback.forkSession(parentSessionId, atLedgerSeq, title);
+    return previewFallback.forkSession(parentSessionId, atLedgerSeq, title, opts);
+  },
+
+  async gitStatus(workspaceRoot: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_git_status", { workspaceRoot });
+    }
+    return previewFallback.gitStatus(workspaceRoot);
+  },
+
+  async gitCheckoutBranch(
+    workspaceRoot: string,
+    branch: string,
+    create = false
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_git_checkout_branch", { workspaceRoot, branch, create });
+    }
+    return previewFallback.gitCheckoutBranch(branch, create);
+  },
+
+  async gitCreateWorktree(
+    workspaceRoot: string,
+    worktreePath: string,
+    branch: string,
+    baseRef?: string
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_git_create_worktree", {
+        workspaceRoot,
+        worktreePath,
+        branch,
+        baseRef: baseRef ?? null,
+      });
+    }
+    return previewFallback.gitCreateWorktree(worktreePath, branch);
+  },
+
+  async gitRemoveWorktree(
+    workspaceRoot: string,
+    worktreePath: string,
+    force = false
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_git_remove_worktree", {
+        workspaceRoot,
+        worktreePath,
+        force,
+      });
+    }
+    return previewFallback.gitRemoveWorktree(worktreePath);
+  },
+
+  async gitStageAndCommit(
+    workspaceRoot: string,
+    paths: string[],
+    message: string
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_git_stage_and_commit", {
+        workspaceRoot,
+        paths,
+        message,
+      });
+    }
+    return previewFallback.gitStageAndCommit(paths, message);
   },
 
   async listSessions(): Promise<ServerResponse> {
@@ -2344,9 +2601,20 @@ export const nexusBridge = {
     return previewFallback.listSessions();
   },
 
-  async createSession(projectId: string, title: string): Promise<ServerResponse> {
-    if (isTauriRuntime()) return invoke<ServerResponse>("rpc_create_session", { projectId, title });
-    return previewFallback.createSession(projectId, title);
+  async createSession(
+    projectId: string,
+    title: string,
+    workspaceRoot?: string | null,
+    branch?: string | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_create_session", {
+        projectId,
+        title,
+        workspaceRoot: workspaceRoot ?? null,
+      });
+    }
+    return previewFallback.createSession(projectId, title, workspaceRoot, branch);
   },
 
   async attachSession(
@@ -2395,7 +2663,11 @@ export const nexusBridge = {
   },
 
   async writeSessionPtyStdin(sessionId: string, ptyId: number, data: string): Promise<void> {
-    if (isTauriRuntime()) await invoke("write_session_pty_stdin", { sessionId, ptyId, data });
+    if (isTauriRuntime()) {
+      await invoke("write_session_pty_stdin", { sessionId, ptyId, data });
+      return;
+    }
+    previewFallback.writePty(data, ptyId);
   },
 
   async listModelCapabilities(): Promise<ModelOptionSchema[]> {

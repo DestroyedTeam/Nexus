@@ -104,7 +104,7 @@ fn json_decode<T: serde::de::DeserializeOwned>(raw: &str) -> rusqlite::Result<T>
 const PROJECT_COLUMNS: &str = "project_id, name, root_path, git_branch, updated_at_ms";
 const SECTION_COLUMNS: &str = "section_id, project_id, name, sort_order, collapsed, updated_at_ms";
 const SESSION_META_COLUMNS: &str =
-    "session_id, section_id, parent_session_id, forked_from_ledger_seq, permission_mode, pinned";
+    "session_id, section_id, parent_session_id, forked_from_ledger_seq, permission_mode, pinned, archived";
 const PERMISSION_RULE_COLUMNS: &str =
     "rule_id, tool_pattern, argument_pattern, decision, scope, note, created_at_ms";
 const ARTIFACT_COLUMNS: &str =
@@ -609,6 +609,7 @@ fn decode_session_meta(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionOrgan
         forked_from_ledger_seq: row.get::<_, Option<i64>>(3)?.map(|seq| seq as u64),
         permission_mode,
         pinned: row.get::<_, i64>(5)? != 0,
+        archived: row.get::<_, i64>(6)? != 0,
         active_subagents: Vec::new(),
     })
 }
@@ -732,14 +733,15 @@ pub(super) fn execute_v2_op(conn: &Connection, op: V2WriteOp) -> Result<WriteRep
             conn.execute(
                 "INSERT INTO session_meta (
                      session_id, section_id, parent_session_id, forked_from_ledger_seq,
-                     permission_mode, pinned, updated_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     permission_mode, pinned, archived, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(session_id) DO UPDATE SET
                      section_id = excluded.section_id,
                      parent_session_id = excluded.parent_session_id,
                      forked_from_ledger_seq = excluded.forked_from_ledger_seq,
                      permission_mode = excluded.permission_mode,
                      pinned = excluded.pinned,
+                     archived = excluded.archived,
                      updated_at_ms = excluded.updated_at_ms",
                 params![
                     meta.session_id.as_str(),
@@ -748,6 +750,7 @@ pub(super) fn execute_v2_op(conn: &Connection, op: V2WriteOp) -> Result<WriteRep
                     meta.forked_from_ledger_seq.map(|seq| seq as i64),
                     mode_str,
                     i64::from(meta.pinned),
+                    i64::from(meta.archived),
                     updated_at_ms,
                 ],
             )?;

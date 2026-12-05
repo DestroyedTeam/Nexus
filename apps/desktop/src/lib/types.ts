@@ -5,3 +5,12 @@
  */
 
 export * from "./wireProtocol";
+
+export type InspectorTab =
+  | "git"
+  | "diff"
+  | "terminal"
+  | "artifacts"
+  | "preview"
+  | "rwi"
+  | "trace";

@@ -229,6 +229,19 @@ impl SessionManager {
         at_ledger_seq: Option<u64>,
         title: Option<String>,
     ) -> Result<(SessionSummary, u64), SessionError> {
+        self.fork_session_into(command_id, parent_session_id, at_ledger_seq, title, None)
+            .await
+    }
+
+    /// Forks `parent_session_id` into a brand-new session, optionally targeting a different project.
+    pub async fn fork_session_into(
+        &self,
+        command_id: CommandId,
+        parent_session_id: &SessionId,
+        at_ledger_seq: Option<u64>,
+        title: Option<String>,
+        target_project_id: Option<ProjectId>,
+    ) -> Result<(SessionSummary, u64), SessionError> {
         if let Some(existing) = self.create_dedup.read().get(&command_id).cloned() {
             let cutoff = existing.last_ledger_seq;
             return Ok((existing, cutoff));
@@ -280,12 +293,28 @@ impl SessionManager {
             .unwrap_or(1)
             .max(last_seq);
 
+        let (resolved_project_id, resolved_worktree_path, resolved_branch) =
+            match target_project_id {
+                Some(pid) if pid != parent.project_id => {
+                    if let Ok(Some(proj)) = self.storage.get_workspace_project(&pid) {
+                        (pid, Some(proj.root_path), proj.git_branch)
+                    } else {
+                        (pid, parent.worktree_path.clone(), parent.branch.clone())
+                    }
+                }
+                _ => (
+                    parent.project_id.clone(),
+                    parent.worktree_path.clone(),
+                    parent.branch.clone(),
+                ),
+            };
+
         let summary = SessionSummary {
             session_id: new_id.clone(),
-            project_id: parent.project_id.clone(),
+            project_id: resolved_project_id,
             title: new_title,
-            worktree_path: parent.worktree_path.clone(),
-            branch: parent.branch.clone(),
+            worktree_path: resolved_worktree_path,
+            branch: resolved_branch,
             status: SessionStatus::Idle,
             state_rev: last_rev,
             last_ledger_seq: last_seq,
@@ -311,6 +340,20 @@ impl SessionManager {
             .write()
             .insert(command_id, summary.clone());
         Ok((summary, cutoff))
+    }
+
+    /// Stops and removes the live `SessionActor` and purges all persisted SQLite rows for `session_id`.
+    pub async fn delete_session(&self, session_id: &SessionId) -> Result<u64, SessionError> {
+        let actor = self.actors.write().remove(session_id).ok_or_else(|| {
+            SessionError::Protocol(ProtocolError::SessionNotFound(session_id.clone()))
+        })?;
+        let state_rev = actor.summary().await.map(|s| s.state_rev).unwrap_or(0);
+        actor.shutdown().await;
+        self.create_dedup
+            .write()
+            .retain(|_, summary| &summary.session_id != session_id);
+        let _ = self.storage.delete_session(session_id).await?;
+        Ok(state_rev)
     }
 
     pub async fn attach_full(
@@ -683,6 +726,13 @@ impl SessionManager {
             | ClientRequest::ListSessionMeta { .. }
             | ClientRequest::MoveSessionToSection { .. }
             | ClientRequest::ForkSession { .. }
+            | ClientRequest::DeleteSession { .. }
+            | ClientRequest::ArchiveSession { .. }
+            | ClientRequest::GitStatus { .. }
+            | ClientRequest::GitCheckoutBranch { .. }
+            | ClientRequest::GitCreateWorktree { .. }
+            | ClientRequest::GitRemoveWorktree { .. }
+            | ClientRequest::GitStageAndCommit { .. }
             | ClientRequest::SetSessionPermissionMode { .. }
             | ClientRequest::ListPermissionRules
             | ClientRequest::UpsertPermissionRule { .. }

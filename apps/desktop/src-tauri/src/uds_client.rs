@@ -1121,6 +1121,7 @@ mod tests {
                 session_id: created.session_id.clone(),
                 section_id: Some(sec.section_id.clone()),
                 pinned: Some(true),
+                target_project_id: None,
             })
             .await
             .unwrap();
@@ -1155,6 +1156,8 @@ mod tests {
                 parent_session_id: created.session_id.clone(),
                 at_ledger_seq: None,
                 title: Some("V2 Fork".into()),
+                target_project_id: None,
+                target_section_id: None,
             })
             .await
             .unwrap();

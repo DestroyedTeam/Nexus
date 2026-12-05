@@ -93,8 +93,24 @@ export interface Dictionary {
     forkThreadAria: string;
     pinThread: string;
     unpinThread: string;
+    renameThread: string;
+    renameInputAria: string;
+    renameSaveBtn: string;
+    renameCancelBtn: string;
+    forkHere: string;
+    forkToTarget: string;
+    moveToTarget: string;
+    projectRoot: string;
     moveToSection: string;
     removeFromSection: string;
+    copyCliRelay: string;
+    archiveThread: string;
+    unarchiveThread: string;
+    deleteThread: string;
+    confirmDeleteThread: string;
+    archivedSection: (count: number) => string;
+    restoreThreadAria: string;
+    moreActionsAria: string;
     subagentsBadge: (count: number) => string;
     marketplace: string;
     marketplaceAria: string;
@@ -129,6 +145,12 @@ export interface Dictionary {
     toggleRwi: string;
     toggleRwiAria: string;
     toggleTrace: string;
+    gitCapsuleLabel: string;
+    gitCapsuleAria: string;
+    branchSwitchAria: string;
+    morePanelsAria: string;
+    moreGroupDrawers: string;
+    moreGroupInspector: string;
   };
   canvas: {
     regionAria: string;
@@ -176,11 +198,24 @@ export interface Dictionary {
     rwiStandbyTooltip: string;
     reasoningEffort: string;
     serviceTier: string;
+    serviceTierDefault: string;
+    serviceTierPriority: string;
     verbosity: string;
     outputDisclosure: string;
     disclosureLevels: Record<"compact" | "balanced" | "verbose", string>;
     scheduledTasks: string;
     promptXRay: string;
+    modelPopoverAria: string;
+    modelPopoverModelLabel: string;
+    modelPopoverGroupModel: string;
+    modelPopoverGroupWorkflow: string;
+    htmlCardLabel: string;
+    htmlCardAria: string;
+    htmlCardTitleAria: string;
+    htmlCardSourceAria: string;
+    htmlCardPreviewBtn: string;
+    htmlCardDefaultTitle: string;
+    rwiSwitchLabel: string;
     close: string;
     addScheduledTask: string;
     newScheduledTask: string;
@@ -195,6 +230,7 @@ export interface Dictionary {
     regionAria: string;
     tablistAria: string;
     closeAria: string;
+    tabGit: string;
     tabArtifacts: string;
     tabPreview: string;
     tabDiff: string;
@@ -423,6 +459,7 @@ export interface Dictionary {
     actionOpenSettings: string;
     actionOpenMarketplace: string;
     actionOpenRag: string;
+    actionToggleGit: string;
     actionToggleArtifacts: string;
     actionTogglePreview: string;
     actionToggleDiff: string;
@@ -437,6 +474,11 @@ export interface Dictionary {
   toasts: {
     threadCreated: (title: string) => string;
     threadForked: (title: string) => string;
+    threadRenamed: (title: string) => string;
+    threadDeleted: (title: string) => string;
+    threadArchived: (title: string) => string;
+    threadRestored: (title: string) => string;
+    threadMoved: (target: string) => string;
     sectionCreated: (name: string) => string;
     permissionModeUpdated: (modeLabel: string) => string;
     questionSubmitted: string;
@@ -453,6 +495,58 @@ export interface Dictionary {
     approvalIdempotent: (by: string, rev: number) => string;
     ragIndexed: (docs: number, chunks: number) => string;
     pluginToggled: (id: string, enabled: boolean) => string;
+    gitCheckedOut: (branch: string, created: boolean) => string;
+    gitWorktreeCreated: (branch: string) => string;
+    gitWorktreeRemoved: (path: string) => string;
+    gitCommitted: (count: number) => string;
+    worktreeSessionCreated: (label: string) => string;
+  };
+  git: {
+    regionAria: string;
+    refreshAria: string;
+    refreshBtn: string;
+    detachedHead: string;
+    cleanBadge: string;
+    dirtySummary: (staged: number, unstaged: number, untracked: number) => string;
+    branchSectionTitle: string;
+    branchSelectAria: string;
+    newBranchToggle: string;
+    newBranchPlaceholder: string;
+    newBranchInputAria: string;
+    newBranchSubmit: string;
+    cancelBtn: string;
+    worktreeSectionTitle: string;
+    worktreeMainBadge: string;
+    worktreeLinkedBadge: string;
+    worktreeDetachedBadge: string;
+    worktreeNewSessionBtn: string;
+    worktreeNewSessionAria: (label: string) => string;
+    worktreeRemoveBtn: string;
+    worktreeRemoveAria: (path: string) => string;
+    worktreeAddToggle: string;
+    worktreeBranchPlaceholder: string;
+    worktreeBranchInputAria: string;
+    worktreePathPlaceholder: string;
+    worktreePathInputAria: string;
+    worktreeOpenSessionCheck: string;
+    worktreeCreateSubmit: string;
+    worktreeEmpty: string;
+    changesSectionTitle: (count: number) => string;
+    selectAllBtn: string;
+    clearSelectionBtn: string;
+    openDiffBtn: string;
+    stagedLabel: string;
+    unstagedLabel: string;
+    untrackedLabel: string;
+    noChangesTitle: string;
+    noChangesSub: string;
+    commitPlaceholder: string;
+    commitInputAria: string;
+    commitSubmitBtn: string;
+    commitSelectedHint: (selected: number, total: number) => string;
+    notRepoTitle: string;
+    notRepoSub: (path: string) => string;
+    loadingText: string;
   };
   v3: {
     contextBtnLabel: string;
@@ -623,8 +717,24 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       forkThreadAria: "分叉此会话",
       pinThread: "置顶",
       unpinThread: "取消置顶",
+      renameThread: "重命名",
+      renameInputAria: "会话名称",
+      renameSaveBtn: "保存",
+      renameCancelBtn: "取消",
+      forkHere: "在当前位置分叉",
+      forkToTarget: "分叉到其他项目/分组…",
+      moveToTarget: "移动到…",
+      projectRoot: "项目根目录",
       moveToSection: "移动到分组",
       removeFromSection: "移出分组",
+      copyCliRelay: "复制 CLI 接力命令",
+      archiveThread: "归档会话",
+      unarchiveThread: "取消归档",
+      deleteThread: "删除会话",
+      confirmDeleteThread: "确认删除",
+      archivedSection: (count) => `已归档会话 (${count})`,
+      restoreThreadAria: "恢复此会话",
+      moreActionsAria: "会话更多操作",
       subagentsBadge: (count) => `${count} 子代理`,
       marketplace: "扩展市场",
       marketplaceAria: "打开扩展市场（Skills / Plugins / MCP）",
@@ -659,6 +769,12 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       toggleRwi: "操控",
       toggleRwiAria: "展开或收起 RWI 操控面板",
       toggleTrace: "追踪",
+      gitCapsuleLabel: "Git",
+      gitCapsuleAria: "打开 Git 与 Worktree 面板",
+      branchSwitchAria: "查看当前分支与 Worktree",
+      morePanelsAria: "更多工作台面板",
+      moreGroupDrawers: "辅助工具",
+      moreGroupInspector: "工作台检查器",
     },
     canvas: {
       regionAria: "对话工作区",
@@ -734,11 +850,24 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       rwiStandbyTooltip: "启用后将在本轮对话中优先路由至 RWI 原生桌面操控底座",
       reasoningEffort: "推理强度",
       serviceTier: "输出速度",
+      serviceTierDefault: "标准",
+      serviceTierPriority: "极速",
       verbosity: "详细程度",
       outputDisclosure: "输出披露",
       disclosureLevels: { compact: "精简", balanced: "标准", verbose: "全量" },
       scheduledTasks: "调度台",
       promptXRay: "提示词 X-Ray",
+      modelPopoverAria: "模型与工作流控制中心",
+      modelPopoverModelLabel: "模型",
+      modelPopoverGroupModel: "模型与推理",
+      modelPopoverGroupWorkflow: "输出与工作流",
+      htmlCardLabel: "HTML 卡片",
+      htmlCardAria: "新建 HTML 卡片",
+      htmlCardTitleAria: "HTML 卡片标题",
+      htmlCardSourceAria: "HTML 卡片内容",
+      htmlCardPreviewBtn: "预览并生成",
+      htmlCardDefaultTitle: "HTML 预览",
+      rwiSwitchLabel: "RWI 桌面操控",
       close: "关闭",
       addScheduledTask: "新增任务",
       newScheduledTask: "每小时任务",
@@ -753,6 +882,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       regionAria: "右侧工作台检查器",
       tablistAria: "右侧检查器视图切换",
       closeAria: "关闭右侧检查器",
+      tabGit: "Git 与 Worktree",
       tabArtifacts: "制品",
       tabPreview: "内置预览",
       tabDiff: "变更与回滚",
@@ -1003,6 +1133,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       actionOpenSettings: "打开设置",
       actionOpenMarketplace: "打开扩展市场",
       actionOpenRag: "打开知识库 RAG",
+      actionToggleGit: "打开 Git 与 Worktree 面板",
       actionToggleArtifacts: "打开制品面板",
       actionTogglePreview: "打开内置预览浏览器",
       actionToggleDiff: "打开变更与 2PC 回滚面板",
@@ -1017,6 +1148,11 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
     toasts: {
       threadCreated: (title) => `已新建会话「${title}」`,
       threadForked: (title) => `已分叉会话「${title}」`,
+      threadRenamed: (title) => `会话已重命名为「${title}」`,
+      threadDeleted: (title) => `已删除会话「${title}」`,
+      threadArchived: (title) => `已归档会话「${title}」`,
+      threadRestored: (title) => `已恢复会话「${title}」`,
+      threadMoved: (target) => `会话已移动至「${target}」`,
       sectionCreated: (name) => `已创建分组「${name}」`,
       permissionModeUpdated: (modeLabel) => `权限模式已切换为 ${modeLabel}`,
       questionSubmitted: "已提交回答并恢复代理执行",
@@ -1033,6 +1169,62 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       approvalIdempotent: (by, rev) => `该审批已由 ${by} 处理（版本 #${rev}）`,
       ragIndexed: (docs, chunks) => `知识库索引完成：${docs} 篇文档，${chunks} 个切片`,
       pluginToggled: (id, enabled) => `扩展 ${id} 已${enabled ? "启用" : "停用"}`,
+      gitCheckedOut: (branch, created) =>
+        created ? `已创建并签出分支「${branch}」` : `已切换至分支「${branch}」`,
+      gitWorktreeCreated: (branch) => `已创建隔离 Worktree（分支 ${branch}）`,
+      gitWorktreeRemoved: (path) => `已移除 Worktree：${path}`,
+      gitCommitted: (count) =>
+        count > 0 ? `已暂存并提交 ${count} 个文件` : "已完成工作区暂存并提交",
+      worktreeSessionCreated: (label) => `已在 Worktree「${label}」中新建会话`,
+    },
+    git: {
+      regionAria: "Git 与 Worktree 工作台",
+      refreshAria: "刷新 Git 与 Worktree 状态",
+      refreshBtn: "刷新",
+      detachedHead: "游离 HEAD",
+      cleanBadge: "工作区干净",
+      dirtySummary: (staged, unstaged, untracked) =>
+        `暂存 ${staged} · 修改 ${unstaged} · 未跟踪 ${untracked}`,
+      branchSectionTitle: "分支切换与新建",
+      branchSelectAria: "切换本地 Git 分支",
+      newBranchToggle: "+ 新建分支",
+      newBranchPlaceholder: "输入新分支名，例如 feat/liquid-glass",
+      newBranchInputAria: "新建分支名称",
+      newBranchSubmit: "创建并签出",
+      cancelBtn: "取消",
+      worktreeSectionTitle: "Worktree 隔离工作区",
+      worktreeMainBadge: "主工作区",
+      worktreeLinkedBadge: "关联工作区",
+      worktreeDetachedBadge: "游离",
+      worktreeNewSessionBtn: "在此新建会话",
+      worktreeNewSessionAria: (label) => `在 Worktree ${label} 中新建会话`,
+      worktreeRemoveBtn: "移除",
+      worktreeRemoveAria: (path) => `移除 Worktree ${path}`,
+      worktreeAddToggle: "+ 新建 Worktree",
+      worktreeBranchPlaceholder: "目标分支名（必填，如 feat/wt-demo）",
+      worktreeBranchInputAria: "Worktree 分支名",
+      worktreePathPlaceholder: "工作区路径（可选，留空自动生成）",
+      worktreePathInputAria: "Worktree 路径",
+      worktreeOpenSessionCheck: "创建后立即在此 Worktree 新建会话",
+      worktreeCreateSubmit: "创建 Worktree",
+      worktreeEmpty: "暂未检测到关联 Worktree。",
+      changesSectionTitle: (count) => `工作区改动 (${count})`,
+      selectAllBtn: "全选",
+      clearSelectionBtn: "取消全选",
+      openDiffBtn: "前往 Diff 审阅",
+      stagedLabel: "已暂存",
+      unstagedLabel: "未暂存",
+      untrackedLabel: "未跟踪",
+      noChangesTitle: "当前没有未提交的改动",
+      noChangesSub: "工作树与最新提交完全一致，随时可切换分支或创建隔离 Worktree。",
+      commitPlaceholder: "输入提交说明…（⌘Enter 快速提交）",
+      commitInputAria: "Git 提交说明输入框",
+      commitSubmitBtn: "暂存并提交",
+      commitSelectedHint: (selected, total) => `已选 ${selected}/${total} 个文件`,
+      notRepoTitle: "当前目录不是 Git 仓库",
+      notRepoSub: (path) =>
+        `路径「${path}」下未检测到 .git 目录。请在终端执行 git init 或切换至已受控的代码仓库。`,
+      loadingText: "正在读取 Git 与 Worktree 状态…",
     },
     v3: {
       contextBtnLabel: "上下文",
@@ -1208,8 +1400,24 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       forkThreadAria: "Fork thread",
       pinThread: "Pin",
       unpinThread: "Unpin",
+      renameThread: "Rename",
+      renameInputAria: "Thread title",
+      renameSaveBtn: "Save",
+      renameCancelBtn: "Cancel",
+      forkHere: "Fork here",
+      forkToTarget: "Fork to project/section…",
+      moveToTarget: "Move to…",
+      projectRoot: "Project root",
       moveToSection: "Move to section",
       removeFromSection: "Ungroup",
+      copyCliRelay: "Copy CLI relay command",
+      archiveThread: "Archive thread",
+      unarchiveThread: "Unarchive thread",
+      deleteThread: "Delete thread",
+      confirmDeleteThread: "Confirm delete",
+      archivedSection: (count) => `Archived (${count})`,
+      restoreThreadAria: "Restore thread",
+      moreActionsAria: "Thread actions",
       subagentsBadge: (count) => `${count} subagent${count > 1 ? "s" : ""}`,
       marketplace: "Marketplace",
       marketplaceAria: "Open Extensions Marketplace (Skills / Plugins / MCP)",
@@ -1244,6 +1452,12 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       toggleRwi: "RWI",
       toggleRwiAria: "Toggle RWI Computer Use inspector",
       toggleTrace: "Trace",
+      gitCapsuleLabel: "Git",
+      gitCapsuleAria: "Open Git & Worktree panel",
+      branchSwitchAria: "Inspect current branch and worktrees",
+      morePanelsAria: "More workbench panels",
+      moreGroupDrawers: "Utilities",
+      moreGroupInspector: "Workbench Inspector",
     },
     canvas: {
       regionAria: "Conversation workspace",
@@ -1319,11 +1533,24 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       rwiStandbyTooltip: "Enable to route desktop actions through native RWI substrate",
       reasoningEffort: "Reasoning effort",
       serviceTier: "Service tier",
+      serviceTierDefault: "Standard",
+      serviceTierPriority: "Priority",
       verbosity: "Verbosity",
       outputDisclosure: "Output disclosure",
       disclosureLevels: { compact: "Compact", balanced: "Balanced", verbose: "Verbose" },
       scheduledTasks: "Scheduled tasks",
       promptXRay: "Prompt X-Ray",
+      modelPopoverAria: "Model & Workflow Controls",
+      modelPopoverModelLabel: "Model",
+      modelPopoverGroupModel: "Model & Reasoning",
+      modelPopoverGroupWorkflow: "Output & Workflow",
+      htmlCardLabel: "HTML Card",
+      htmlCardAria: "New HTML Card",
+      htmlCardTitleAria: "HTML Card title",
+      htmlCardSourceAria: "HTML Card source",
+      htmlCardPreviewBtn: "Preview & Render",
+      htmlCardDefaultTitle: "HTML Preview",
+      rwiSwitchLabel: "RWI Desktop Control",
       close: "Close",
       addScheduledTask: "Add task",
       newScheduledTask: "Hourly task",
@@ -1338,6 +1565,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       regionAria: "Right workbench inspector",
       tablistAria: "Right inspector tabs",
       closeAria: "Close right inspector",
+      tabGit: "Git & Worktree",
       tabArtifacts: "Artifacts",
       tabPreview: "Preview",
       tabDiff: "Diff & 2PC",
@@ -1588,6 +1816,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       actionOpenSettings: "Open Settings",
       actionOpenMarketplace: "Open Marketplace",
       actionOpenRag: "Open Knowledge Base RAG",
+      actionToggleGit: "Open Git & Worktree Panel",
       actionToggleArtifacts: "Open Artifacts Panel",
       actionTogglePreview: "Open Builtin Preview",
       actionToggleDiff: "Open Diff & 2PC Panel",
@@ -1602,6 +1831,11 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
     toasts: {
       threadCreated: (title) => `Created thread "${title}"`,
       threadForked: (title) => `Forked thread "${title}"`,
+      threadRenamed: (title) => `Renamed thread to "${title}"`,
+      threadDeleted: (title) => `Deleted thread "${title}"`,
+      threadArchived: (title) => `Archived thread "${title}"`,
+      threadRestored: (title) => `Restored thread "${title}"`,
+      threadMoved: (target) => `Moved thread to "${target}"`,
       sectionCreated: (name) => `Created section "${name}"`,
       permissionModeUpdated: (modeLabel) => `Permission mode set to ${modeLabel}`,
       questionSubmitted: "Submitted clarification answers",
@@ -1618,6 +1852,62 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       approvalIdempotent: (by, rev) => `Already resolved by ${by} (rev #${rev})`,
       ragIndexed: (docs, chunks) => `Indexed ${docs} documents (${chunks} chunks)`,
       pluginToggled: (id, enabled) => `Extension ${id} ${enabled ? "enabled" : "disabled"}`,
+      gitCheckedOut: (branch, created) =>
+        created ? `Created and checked out branch "${branch}"` : `Switched to branch "${branch}"`,
+      gitWorktreeCreated: (branch) => `Created worktree on branch "${branch}"`,
+      gitWorktreeRemoved: (path) => `Removed worktree: ${path}`,
+      gitCommitted: (count) =>
+        count > 0 ? `Staged & committed ${count} file(s)` : "Staged & committed workspace changes",
+      worktreeSessionCreated: (label) => `Started new thread in worktree "${label}"`,
+    },
+    git: {
+      regionAria: "Git & Worktree Panel",
+      refreshAria: "Refresh Git & Worktree status",
+      refreshBtn: "Refresh",
+      detachedHead: "Detached HEAD",
+      cleanBadge: "Clean",
+      dirtySummary: (staged, unstaged, untracked) =>
+        `${staged} staged · ${unstaged} modified · ${untracked} untracked`,
+      branchSectionTitle: "Branches",
+      branchSelectAria: "Switch local Git branch",
+      newBranchToggle: "+ New Branch",
+      newBranchPlaceholder: "New branch name, e.g. feat/liquid-glass",
+      newBranchInputAria: "New branch name",
+      newBranchSubmit: "Create & Checkout",
+      cancelBtn: "Cancel",
+      worktreeSectionTitle: "Worktree Workspaces",
+      worktreeMainBadge: "Main",
+      worktreeLinkedBadge: "Linked",
+      worktreeDetachedBadge: "Detached",
+      worktreeNewSessionBtn: "New Thread Here",
+      worktreeNewSessionAria: (label) => `Create new thread in worktree ${label}`,
+      worktreeRemoveBtn: "Remove",
+      worktreeRemoveAria: (path) => `Remove worktree ${path}`,
+      worktreeAddToggle: "+ New Worktree",
+      worktreeBranchPlaceholder: "Branch name (required, e.g. feat/wt-demo)",
+      worktreeBranchInputAria: "Worktree branch name",
+      worktreePathPlaceholder: "Worktree path (optional, auto-derived if empty)",
+      worktreePathInputAria: "Worktree path",
+      worktreeOpenSessionCheck: "Start a new thread in this worktree right away",
+      worktreeCreateSubmit: "Create Worktree",
+      worktreeEmpty: "No linked worktrees detected.",
+      changesSectionTitle: (count) => `Workspace Changes (${count})`,
+      selectAllBtn: "Select All",
+      clearSelectionBtn: "Clear",
+      openDiffBtn: "Review in Diff",
+      stagedLabel: "Staged",
+      unstagedLabel: "Unstaged",
+      untrackedLabel: "Untracked",
+      noChangesTitle: "Working tree clean",
+      noChangesSub: "No uncommitted changes. Switch branches or spin up a parallel worktree anytime.",
+      commitPlaceholder: "Commit message… (⌘Enter to commit)",
+      commitInputAria: "Git commit message input",
+      commitSubmitBtn: "Stage & Commit",
+      commitSelectedHint: (selected, total) => `${selected}/${total} selected`,
+      notRepoTitle: "Not a Git repository",
+      notRepoSub: (path) =>
+        `No .git directory found at "${path}". Initialize Git in the terminal or switch to a Git project.`,
+      loadingText: "Loading Git & Worktree status…",
     },
     v3: {
       contextBtnLabel: "Context",

@@ -1,11 +1,16 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  Archive,
+  ArchiveRestore,
   Blocks,
   Bot,
+  Check,
   ChevronDown,
   ChevronRight,
   Database,
   FolderGit2,
+  FolderInput,
+  FolderMinus,
   FolderPlus,
   GitBranch,
   GitFork,
@@ -14,12 +19,15 @@ import {
   Moon,
   MoreHorizontal,
   PanelLeftClose,
+  Pencil,
   Pin,
   PinOff,
   Search,
   Settings,
   SquarePen,
   Sun,
+  Terminal,
+  Trash2,
   X,
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
@@ -46,6 +54,7 @@ export interface SidebarNavProps {
   sessionMetaById: Record<string, SessionOrganizationMeta>;
   activeSessionId: string;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
+  archivedSessionIds?: string[];
   onToggleSidebar: () => void;
   onSelectSession: (sessionId: string) => void;
   onCreateSession: (projectId?: string) => void;
@@ -59,9 +68,25 @@ export interface SidebarNavProps {
   onOpenSettings: () => void;
   onToggleLocale: () => void;
   onSelectTheme: (mode: ThemePreference) => void;
+  onRenameSession?: (sessionId: string, nextTitle: string) => Promise<void> | void;
+  onForkSessionToTarget?: (
+    session: SessionSummary,
+    targetProjectId: string,
+    targetSectionId: string | null
+  ) => Promise<void> | void;
+  onMoveSessionToProject?: (
+    sessionId: string,
+    projectId: string,
+    sectionId: string | null
+  ) => Promise<void> | void;
+  onCopyCliRelay?: (sessionId: string) => void;
+  onArchiveSession?: (sessionId: string, archived: boolean) => Promise<void> | void;
+  onDeleteSession?: (sessionId: string) => Promise<void> | void;
 }
 
 const THEME_MODES: ReadonlyArray<ThemePreference> = ["auto", "dark", "light"];
+const CONTEXT_MENU_WIDTH = 256;
+const CONTEXT_MENU_ESTIMATED_HEIGHT = 360;
 
 export const SidebarNav: React.FC<SidebarNavProps> = ({
   collapsed,
@@ -76,6 +101,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   sessionMetaById,
   activeSessionId,
   searchInputRef,
+  archivedSessionIds,
   onToggleSidebar,
   onSelectSession,
   onCreateSession,
@@ -89,31 +115,114 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   onOpenSettings,
   onToggleLocale,
   onSelectTheme,
+  onRenameSession,
+  onForkSessionToTarget,
+  onMoveSessionToProject,
+  onCopyCliRelay,
+  onArchiveSession,
+  onDeleteSession,
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
   const [addingSectionForProject, setAddingSectionForProject] = useState<string | null>(null);
   const [newSectionName, setNewSectionName] = useState("");
+
+  // Unified right-click + `...` context menu state
   const [openMenuSessionId, setOpenMenuSessionId] = useState<string | null>(null);
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 });
+  const [expandedSubmenu, setExpandedSubmenu] = useState<"fork" | "move" | null>(null);
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Collapsible archived section + resilient local state when parent hasn't wired controlled archive/delete/rename yet
+  const [archivedExpanded, setArchivedExpanded] = useState(false);
+  const [localArchivedMap, setLocalArchivedMap] = useState<Record<string, boolean>>({});
+  const [localDeletedMap, setLocalDeletedMap] = useState<Record<string, boolean>>({});
+  const [localTitleMap, setLocalTitleMap] = useState<Record<string, string>>({});
+
+  const closeMenu = () => {
+    setOpenMenuSessionId(null);
+    setExpandedSubmenu(null);
+    setRenameId(null);
+    setConfirmDeleteId(null);
+  };
 
   useEffect(() => {
     if (!openMenuSessionId) return;
-    const outside = (event: PointerEvent) => { if (event.target instanceof Element && !event.target.closest(".nx-thread-context-menu,.nx-thread-action-btn")) setOpenMenuSessionId(null); };
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") { setOpenMenuSessionId(null); setRenameId(null); } };
-    document.addEventListener("pointerdown", outside); document.addEventListener("keydown", escape);
-    return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
+    const outside = (event: PointerEvent) => {
+      if (
+        event.target instanceof Element &&
+        !event.target.closest(".nx-thread-context-menu, .nx-thread-menu-trigger")
+      ) {
+        closeMenu();
+      }
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        closeMenu();
+      }
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
+    };
   }, [openMenuSessionId]);
 
+  const openContextMenuAt = (sessionId: string, clientX: number, clientY: number) => {
+    const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+    const clampedLeft = Math.max(8, Math.min(clientX, vw - CONTEXT_MENU_WIDTH - 10));
+    const clampedTop = Math.max(8, Math.min(clientY, vh - CONTEXT_MENU_ESTIMATED_HEIGHT - 10));
+    setMenuPosition({ top: clampedTop, left: clampedLeft });
+    setOpenMenuSessionId(sessionId);
+    setExpandedSubmenu(null);
+    setRenameId(null);
+    setConfirmDeleteId(null);
+  };
+
   const query = searchQuery.trim().toLowerCase();
+
+  // Apply local fallback deletion & rename overrides smoothly
+  const effectiveSessions = useMemo<SessionSummary[]>(() => {
+    return sessions
+      .filter((s) => !localDeletedMap[s.session_id])
+      .map((s) =>
+        localTitleMap[s.session_id] ? { ...s, title: localTitleMap[s.session_id] } : s
+      );
+  }, [sessions, localDeletedMap, localTitleMap]);
+
+  const archivedIdSet = useMemo(() => {
+    const set = new Set<string>(archivedSessionIds ?? []);
+    for (const [id, isArch] of Object.entries(localArchivedMap)) {
+      if (isArch) set.add(id);
+      else if (archivedSessionIds === undefined) set.delete(id);
+    }
+    return set;
+  }, [archivedSessionIds, localArchivedMap]);
+
+  const activeSessions = useMemo(
+    () => effectiveSessions.filter((s) => !archivedIdSet.has(s.session_id)),
+    [effectiveSessions, archivedIdSet]
+  );
+
+  const archivedSessions = useMemo(
+    () =>
+      effectiveSessions.filter(
+        (s) =>
+          archivedIdSet.has(s.session_id) &&
+          (!query || s.title.toLowerCase().includes(query))
+      ),
+    [effectiveSessions, archivedIdSet, query]
+  );
 
   // Build effective projects list (fallback to synthetic project from sessions if none registered yet)
   const effectiveProjects = useMemo<ProjectRecord[]>(() => {
     if (projects.length > 0) return projects;
     const seen = new Map<string, ProjectRecord>();
-    for (const s of sessions) {
+    for (const s of effectiveSessions) {
       if (!seen.has(s.project_id)) {
         seen.set(s.project_id, {
           project_id: s.project_id,
@@ -136,13 +245,13 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       ];
     }
     return Array.from(seen.values());
-  }, [projects, sessions]);
+  }, [projects, effectiveSessions]);
 
-  // Index child forks by parent_session_id
+  // Index child forks by parent_session_id (among active sessions)
   const childrenByParent = useMemo(() => {
     const map: Record<string, SessionSummary[]> = {};
-    const validIds = new Set(sessions.map((s) => s.session_id));
-    for (const s of sessions) {
+    const validIds = new Set(activeSessions.map((s) => s.session_id));
+    for (const s of activeSessions) {
       const parentId = sessionMetaById[s.session_id]?.parent_session_id;
       if (parentId && validIds.has(parentId) && parentId !== s.session_id) {
         if (!map[parentId]) map[parentId] = [];
@@ -150,11 +259,11 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       }
     }
     return map;
-  }, [sessions, sessionMetaById]);
+  }, [activeSessions, sessionMetaById]);
 
   const isForkChild = (sessionId: string): boolean => {
     const parentId = sessionMetaById[sessionId]?.parent_session_id;
-    return Boolean(parentId && sessions.some((s) => s.session_id === parentId));
+    return Boolean(parentId && activeSessions.some((s) => s.session_id === parentId));
   };
 
   const sessionMatchesQuery = (
@@ -182,21 +291,94 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     setAddingSectionForProject(null);
   };
 
+  const handleCommitRename = async (sessionId: string) => {
+    const title = renameDraft.trim();
+    if (!title) return;
+    if (onRenameSession) {
+      await onRenameSession(sessionId, title);
+    } else {
+      setLocalTitleMap((prev) => ({ ...prev, [sessionId]: title }));
+      await nexusBridge.renameSession(sessionId, title).catch(() => {});
+    }
+    closeMenu();
+  };
+
+  const handleCopyCliRelay = (sessionId: string) => {
+    if (onCopyCliRelay) {
+      onCopyCliRelay(sessionId);
+    } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(`nexus attach ${sessionId}`).catch(() => {});
+    }
+    closeMenu();
+  };
+
+  const handleToggleArchive = (sessionId: string, nextArchived: boolean) => {
+    if (archivedSessionIds === undefined) {
+      setLocalArchivedMap((prev) => ({ ...prev, [sessionId]: nextArchived }));
+    }
+    if (onArchiveSession) {
+      void onArchiveSession(sessionId, nextArchived);
+    }
+    closeMenu();
+  };
+
+  const handleConfirmDelete = (sessionId: string) => {
+    if (onDeleteSession) {
+      void onDeleteSession(sessionId);
+    } else {
+      setLocalDeletedMap((prev) => ({ ...prev, [sessionId]: true }));
+    }
+    closeMenu();
+  };
+
+  const handleMoveToTarget = (
+    session: SessionSummary,
+    targetProjectId: string,
+    targetSectionId: string | null
+  ) => {
+    if (onMoveSessionToProject) {
+      void onMoveSessionToProject(session.session_id, targetProjectId, targetSectionId);
+    } else {
+      onMoveSessionToSection(session.session_id, targetSectionId);
+    }
+    closeMenu();
+  };
+
+  const handleForkToTarget = (
+    session: SessionSummary,
+    targetProjectId: string,
+    targetSectionId: string | null
+  ) => {
+    if (onForkSessionToTarget) {
+      void onForkSessionToTarget(session, targetProjectId, targetSectionId);
+    } else {
+      onForkSession(session);
+    }
+    closeMenu();
+  };
+
   if (collapsed) {
     return null;
   }
 
+  const menuSession = openMenuSessionId
+    ? effectiveSessions.find((s) => s.session_id === openMenuSessionId) ?? null
+    : null;
+  const menuMeta = menuSession ? sessionMetaById[menuSession.session_id] : undefined;
+  const menuPinned = Boolean(menuMeta?.pinned);
+  const menuArchived = menuSession ? archivedIdSet.has(menuSession.session_id) : false;
+
   const renderSessionRow = (
     session: SessionSummary,
-    projectSections: SectionRecord[],
-    depth: number
+    depth: number,
+    isArchivedRow = false
   ) => {
     const selected = session.session_id === activeSessionId;
     const slug = session.session_id.toLowerCase().replace(/[^a-z0-9-]/g, "-");
     const meta = sessionMetaById[session.session_id];
     const pinned = Boolean(meta?.pinned);
     const activeSubagents = meta?.active_subagents ?? [];
-    const childForks = childrenByParent[session.session_id] ?? [];
+    const childForks = isArchivedRow ? [] : (childrenByParent[session.session_id] ?? []);
     const menuOpen = openMenuSessionId === session.session_id;
 
     const statusClass =
@@ -216,10 +398,21 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       <li
         key={session.session_id}
         role="listitem"
-        className={`nx-tree-node ${depth > 0 ? "is-fork-child" : ""}`}
+        className={`nx-tree-node ${depth > 0 ? "is-fork-child" : ""} ${
+          isArchivedRow ? "is-archived" : ""
+        }`}
         {...axProps(`nx-sidebar-item-${slug}`, `${session.title} (${statusLabel})`)}
       >
-        <div className={`nx-thread-row ${selected ? "is-selected" : ""}`}>
+        <div
+          className={`nx-thread-row ${selected ? "is-selected" : ""} ${
+            menuOpen ? "is-menu-open" : ""
+          }`}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openContextMenuAt(session.session_id, e.clientX, e.clientY);
+          }}
+        >
           <button
             type="button"
             className="nx-thread-select-btn"
@@ -230,7 +423,15 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               `${session.title} · ${statusLabel}`
             )}
           >
-            {depth > 0 ? (
+            {isArchivedRow ? (
+              <Archive
+                size={11}
+                strokeWidth={1.8}
+                className="nx-fork-glyph"
+                aria-hidden="true"
+                focusable="false"
+              />
+            ) : depth > 0 ? (
               <GitFork
                 size={11}
                 strokeWidth={1.8}
@@ -242,7 +443,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               <span className={`nx-status-dot ${statusClass}`} aria-hidden="true" />
             )}
             <span className="nx-thread-title">{session.title}</span>
-            {pinned && (
+            {pinned && !isArchivedRow && (
               <Pin
                 size={10}
                 strokeWidth={2}
@@ -251,7 +452,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                 focusable="false"
               />
             )}
-            {activeSubagents.length > 0 && (
+            {activeSubagents.length > 0 && !isArchivedRow && (
               <span className="nx-subagent-pill">
                 <Bot size={10} strokeWidth={1.8} aria-hidden="true" focusable="false" />
                 <span>{dict.sidebar.subagentsBadge(activeSubagents.length)}</span>
@@ -260,37 +461,57 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           </button>
 
           <div className="nx-thread-hover-actions">
+            {isArchivedRow ? (
+              <button
+                type="button"
+                className="nx-thread-action-btn"
+                title={dict.sidebar.restoreThreadAria}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleToggleArchive(session.session_id, false);
+                }}
+                {...axProps(
+                  `nx-sidebar-btn-restore-${slug}`,
+                  `${dict.sidebar.restoreThreadAria}: ${session.title}`
+                )}
+              >
+                <ArchiveRestore size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="nx-thread-action-btn"
+                title={dict.sidebar.forkThreadAria}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onForkSession(session);
+                }}
+                {...axProps(
+                  `nx-sidebar-btn-fork-${slug}`,
+                  `${dict.sidebar.forkThreadAria}: ${session.title}`
+                )}
+              >
+                <GitFork size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+              </button>
+            )}
+
             <button
               type="button"
-              className="nx-thread-action-btn"
-              title={dict.sidebar.forkThreadAria}
-              onClick={(e) => {
-                e.stopPropagation();
-                onForkSession(session);
-              }}
-              {...axProps(
-                `nx-sidebar-btn-fork-${slug}`,
-                `${dict.sidebar.forkThreadAria}: ${session.title}`
-              )}
-            >
-              <GitFork size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-            </button>
-            <button
-              type="button"
-              className="nx-thread-action-btn"
-              title={dict.sidebar.moveToSection}
+              className="nx-thread-action-btn nx-thread-menu-trigger"
+              title={dict.sidebar.moreActionsAria}
               aria-expanded={menuOpen}
               onClick={(e) => {
                 e.stopPropagation();
-                const rect = e.currentTarget.getBoundingClientRect();
-                setMenuPosition({ top: Math.min(rect.bottom + 4, window.innerHeight - 240), left: Math.min(rect.right + 6, window.innerWidth - 250) });
-                setOpenMenuSessionId((curr) =>
-                  curr === session.session_id ? null : session.session_id
-                );
+                if (menuOpen) {
+                  closeMenu();
+                } else {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  openContextMenuAt(session.session_id, rect.right + 6, rect.top);
+                }
               }}
               {...axProps(
                 `nx-sidebar-btn-menu-${slug}`,
-                `${dict.sidebar.moveToSection}: ${session.title}`
+                `${dict.sidebar.moreActionsAria}: ${session.title}`
               )}
             >
               <MoreHorizontal size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
@@ -298,62 +519,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           </div>
         </div>
 
-        {menuOpen && (
-          <div className="nx-thread-context-menu" role="menu" style={{ top: menuPosition.top, left: menuPosition.left }}>
-            <button
-              type="button"
-              role="menuitem"
-              className="nx-context-menu-item"
-              onClick={() => {
-                onTogglePinSession(session.session_id, !pinned);
-                setOpenMenuSessionId(null);
-              }}
-            >
-              {pinned ? (
-                <PinOff size={12} strokeWidth={1.75} aria-hidden="true" />
-              ) : (
-                <Pin size={12} strokeWidth={1.75} aria-hidden="true" />
-              )}
-              <span>{pinned ? dict.sidebar.unpinThread : dict.sidebar.pinThread}</span>
-            </button>
-            <button type="button" role="menuitem" className="nx-context-menu-item" onClick={() => { setRenameId(session.session_id); setRenameDraft(session.title); }}><SquarePen size={12} aria-hidden="true" /><span>重命名</span></button>
-            {renameId === session.session_id && <form className="nx-context-rename-form" onSubmit={(event) => { event.preventDefault(); const title = renameDraft.trim(); if (title) void nexusBridge.renameSession(session.session_id, title).then(() => setOpenMenuSessionId(null)); }}><input aria-label="会话名称" value={renameDraft} onChange={(event) => setRenameDraft(event.target.value)} autoFocus /><button type="submit" aria-label="保存名称">保存</button></form>}
-            {projectSections.map((sec) => (
-              <button
-                key={sec.section_id}
-                type="button"
-                role="menuitem"
-                className="nx-context-menu-item"
-                onClick={() => {
-                  onMoveSessionToSection(session.session_id, sec.section_id);
-                  setOpenMenuSessionId(null);
-                }}
-              >
-                <FolderPlus size={12} strokeWidth={1.75} aria-hidden="true" />
-                <span>
-                  {dict.sidebar.moveToSection}: {sec.name}
-                </span>
-              </button>
-            ))}
-            {meta?.section_id && (
-              <button
-                type="button"
-                role="menuitem"
-                className="nx-context-menu-item"
-                onClick={() => {
-                  onMoveSessionToSection(session.session_id, null);
-                  setOpenMenuSessionId(null);
-                }}
-              >
-                <X size={12} strokeWidth={1.75} aria-hidden="true" />
-                <span>{dict.sidebar.removeFromSection}</span>
-              </button>
-            )}
-          </div>
-        )}
-
         {/* Level 4: Nested Forked Child Sessions + Active Subagent Rows with branch connector hairline */}
-        {(childForks.length > 0 || activeSubagents.length > 0) && (
+        {(childForks.length > 0 || activeSubagents.length > 0) && !isArchivedRow && (
           <ul role="list" className="nx-tree-children">
             {activeSubagents.map((runId) => (
               <li key={runId} className="nx-subagent-tree-row">
@@ -362,7 +529,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                 <span className="nx-status-dot is-running" aria-hidden="true" />
               </li>
             ))}
-            {childForks.map((child) => renderSessionRow(child, projectSections, depth + 1))}
+            {childForks.map((child) => renderSessionRow(child, depth + 1))}
           </ul>
         )}
       </li>
@@ -457,7 +624,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             .filter((sec) => sec.project_id === project.project_id)
             .sort((a, b) => a.sort_order - b.sort_order);
 
-          const projectRootSessions = sessions.filter(
+          const projectRootSessions = activeSessions.filter(
             (s) =>
               !isForkChild(s.session_id) &&
               (s.project_id === project.project_id ||
@@ -597,7 +764,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                         <span>{dict.sidebar.pinnedSection}</span>
                       </div>
                       <ul role="list" className="nx-thread-list">
-                        {pinnedSessions.map((s) => renderSessionRow(s, projectSections, 0))}
+                        {pinnedSessions.map((s) => renderSessionRow(s, 0))}
                       </ul>
                     </div>
                   )}
@@ -629,7 +796,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                         </button>
                         {!section.collapsed && items.length > 0 && (
                           <ul role="list" className="nx-thread-list">
-                            {items.map((s) => renderSessionRow(s, projectSections, 0))}
+                            {items.map((s) => renderSessionRow(s, 0))}
                           </ul>
                         )}
                       </div>
@@ -645,7 +812,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                         </div>
                       )}
                       <ul role="list" className="nx-thread-list">
-                        {ungroupedSessions.map((s) => renderSessionRow(s, projectSections, 0))}
+                        {ungroupedSessions.map((s) => renderSessionRow(s, 0))}
                       </ul>
                     </div>
                   )}
@@ -655,21 +822,335 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           );
         })}
 
-        {sessions.length === 0 && !query && (
+        {/* Collapsible Archived Sessions Section */}
+        {archivedSessions.length > 0 && (
+          <section className="nx-archived-section">
+            <button
+              type="button"
+              className="nx-section-toggle nx-archived-toggle"
+              aria-expanded={archivedExpanded}
+              onClick={() => setArchivedExpanded((open) => !open)}
+              {...axProps(
+                "nx-sidebar-btn-archived-toggle",
+                dict.sidebar.archivedSection(archivedSessions.length)
+              )}
+            >
+              {archivedExpanded ? (
+                <ChevronDown size={11} strokeWidth={1.75} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={11} strokeWidth={1.75} aria-hidden="true" />
+              )}
+              <Archive size={11} strokeWidth={1.75} aria-hidden="true" />
+              <span>{dict.sidebar.archivedSection(archivedSessions.length)}</span>
+            </button>
+            {archivedExpanded && (
+              <ul role="list" className="nx-thread-list nx-archived-list">
+                {archivedSessions.map((s) => renderSessionRow(s, 0, true))}
+              </ul>
+            )}
+          </section>
+        )}
+
+        {activeSessions.length === 0 && archivedSessions.length === 0 && !query && (
           <div className="nx-sidebar-empty">
             <p className="nx-sidebar-empty-title">{dict.sidebar.emptyTitle}</p>
             <p className="nx-sidebar-empty-sub">{dict.sidebar.emptySubtitle}</p>
           </div>
         )}
 
-        {query && totalVisibleSessions === 0 && (
+        {query && totalVisibleSessions === 0 && archivedSessions.length === 0 && (
           <div className="nx-sidebar-empty">
             <p className="nx-sidebar-empty-sub">{dict.sidebar.noMatches}</p>
           </div>
         )}
       </div>
 
-      {/* Single Ultra-Clean Bottom Rail (ZERO stacked cards!) */}
+      {/* Unified Right-Click + `...` Liquid Glass Session Context Menu */}
+      {menuSession && (
+        <div
+          className="nx-thread-context-menu"
+          role="menu"
+          style={{ top: menuPosition.top, left: menuPosition.left }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* 1. Pin / Unpin */}
+          <button
+            type="button"
+            role="menuitem"
+            className="nx-context-menu-item"
+            onClick={() => {
+              onTogglePinSession(menuSession.session_id, !menuPinned);
+              closeMenu();
+            }}
+          >
+            {menuPinned ? (
+              <PinOff size={13} strokeWidth={1.8} aria-hidden="true" />
+            ) : (
+              <Pin size={13} strokeWidth={1.8} aria-hidden="true" />
+            )}
+            <span>{menuPinned ? dict.sidebar.unpinThread : dict.sidebar.pinThread}</span>
+          </button>
+
+          {/* 2. Rename */}
+          <button
+            type="button"
+            role="menuitem"
+            className="nx-context-menu-item"
+            onClick={() => {
+              setRenameId(menuSession.session_id);
+              setRenameDraft(menuSession.title);
+              setExpandedSubmenu(null);
+              setConfirmDeleteId(null);
+            }}
+          >
+            <Pencil size={13} strokeWidth={1.8} aria-hidden="true" />
+            <span>{dict.sidebar.renameThread}</span>
+          </button>
+
+          {renameId === menuSession.session_id && (
+            <form
+              className="nx-context-rename-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void handleCommitRename(menuSession.session_id);
+              }}
+            >
+              <input
+                aria-label={dict.sidebar.renameInputAria}
+                value={renameDraft}
+                onChange={(event) => setRenameDraft(event.target.value)}
+                autoFocus
+              />
+              <button type="submit" className="nx-mini-btn" aria-label={dict.sidebar.renameSaveBtn}>
+                {dict.sidebar.renameSaveBtn}
+              </button>
+            </form>
+          )}
+
+          <div className="nx-context-menu-divider" role="separator" />
+
+          {/* 3. Fork: here + to other project/section */}
+          <button
+            type="button"
+            role="menuitem"
+            className="nx-context-menu-item"
+            onClick={() => {
+              onForkSession(menuSession);
+              closeMenu();
+            }}
+          >
+            <GitFork size={13} strokeWidth={1.8} aria-hidden="true" />
+            <span>{dict.sidebar.forkHere}</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            aria-expanded={expandedSubmenu === "fork"}
+            className={`nx-context-menu-item ${expandedSubmenu === "fork" ? "is-expanded" : ""}`}
+            onClick={() =>
+              setExpandedSubmenu((curr) => (curr === "fork" ? null : "fork"))
+            }
+          >
+            <FolderGit2 size={13} strokeWidth={1.8} aria-hidden="true" />
+            <span className="nx-context-menu-flex">{dict.sidebar.forkToTarget}</span>
+            {expandedSubmenu === "fork" ? (
+              <ChevronDown size={12} aria-hidden="true" />
+            ) : (
+              <ChevronRight size={12} aria-hidden="true" />
+            )}
+          </button>
+
+          {expandedSubmenu === "fork" && (
+            <div className="nx-context-submenu">
+              {effectiveProjects.map((proj) => {
+                const projSections = sections
+                  .filter((sec) => sec.project_id === proj.project_id)
+                  .sort((a, b) => a.sort_order - b.sort_order);
+                return (
+                  <div key={`fork-${proj.project_id}`} className="nx-context-submenu-group">
+                    <div className="nx-context-submenu-project">{proj.name}</div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="nx-context-menu-item is-sub"
+                      onClick={() => handleForkToTarget(menuSession, proj.project_id, null)}
+                    >
+                      <GitFork size={11} strokeWidth={1.8} aria-hidden="true" />
+                      <span>{dict.sidebar.projectRoot}</span>
+                    </button>
+                    {projSections.map((sec) => (
+                      <button
+                        key={`fork-sec-${sec.section_id}`}
+                        type="button"
+                        role="menuitem"
+                        className="nx-context-menu-item is-sub"
+                        onClick={() =>
+                          handleForkToTarget(menuSession, proj.project_id, sec.section_id)
+                        }
+                      >
+                        <FolderPlus size={11} strokeWidth={1.8} aria-hidden="true" />
+                        <span>{sec.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 4. Move to... (Any Project & Any Section or Root) */}
+          <button
+            type="button"
+            role="menuitem"
+            aria-expanded={expandedSubmenu === "move"}
+            className={`nx-context-menu-item ${expandedSubmenu === "move" ? "is-expanded" : ""}`}
+            onClick={() =>
+              setExpandedSubmenu((curr) => (curr === "move" ? null : "move"))
+            }
+          >
+            <FolderInput size={13} strokeWidth={1.8} aria-hidden="true" />
+            <span className="nx-context-menu-flex">{dict.sidebar.moveToTarget}</span>
+            {expandedSubmenu === "move" ? (
+              <ChevronDown size={12} aria-hidden="true" />
+            ) : (
+              <ChevronRight size={12} aria-hidden="true" />
+            )}
+          </button>
+
+          {expandedSubmenu === "move" && (
+            <div className="nx-context-submenu">
+              {effectiveProjects.map((proj) => {
+                const projSections = sections
+                  .filter((sec) => sec.project_id === proj.project_id)
+                  .sort((a, b) => a.sort_order - b.sort_order);
+                const isSameProjectRoot =
+                  menuSession.project_id === proj.project_id && !menuMeta?.section_id;
+                return (
+                  <div key={`move-${proj.project_id}`} className="nx-context-submenu-group">
+                    <div className="nx-context-submenu-project">{proj.name}</div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={`nx-context-menu-item is-sub ${
+                        isSameProjectRoot ? "is-current" : ""
+                      }`}
+                      onClick={() => handleMoveToTarget(menuSession, proj.project_id, null)}
+                    >
+                      <FolderGit2 size={11} strokeWidth={1.8} aria-hidden="true" />
+                      <span className="nx-context-menu-flex">{dict.sidebar.projectRoot}</span>
+                      {isSameProjectRoot && <Check size={11} aria-hidden="true" />}
+                    </button>
+                    {projSections.map((sec) => {
+                      const isCurrentSec = menuMeta?.section_id === sec.section_id;
+                      return (
+                        <button
+                          key={`move-sec-${sec.section_id}`}
+                          type="button"
+                          role="menuitem"
+                          className={`nx-context-menu-item is-sub ${
+                            isCurrentSec ? "is-current" : ""
+                          }`}
+                          onClick={() =>
+                            handleMoveToTarget(menuSession, proj.project_id, sec.section_id)
+                          }
+                        >
+                          <FolderPlus size={11} strokeWidth={1.8} aria-hidden="true" />
+                          <span className="nx-context-menu-flex">{sec.name}</span>
+                          {isCurrentSec && <Check size={11} aria-hidden="true" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {menuMeta?.section_id && (
+            <button
+              type="button"
+              role="menuitem"
+              className="nx-context-menu-item"
+              onClick={() => {
+                onMoveSessionToSection(menuSession.session_id, null);
+                closeMenu();
+              }}
+            >
+              <FolderMinus size={13} strokeWidth={1.8} aria-hidden="true" />
+              <span>{dict.sidebar.removeFromSection}</span>
+            </button>
+          )}
+
+          <div className="nx-context-menu-divider" role="separator" />
+
+          {/* 5. Copy CLI Relay Command */}
+          <button
+            type="button"
+            role="menuitem"
+            className="nx-context-menu-item"
+            onClick={() => handleCopyCliRelay(menuSession.session_id)}
+          >
+            <Terminal size={13} strokeWidth={1.8} aria-hidden="true" />
+            <span>{dict.sidebar.copyCliRelay}</span>
+          </button>
+
+          {/* 6. Archive / Unarchive */}
+          <button
+            type="button"
+            role="menuitem"
+            className="nx-context-menu-item"
+            onClick={() => handleToggleArchive(menuSession.session_id, !menuArchived)}
+          >
+            {menuArchived ? (
+              <ArchiveRestore size={13} strokeWidth={1.8} aria-hidden="true" />
+            ) : (
+              <Archive size={13} strokeWidth={1.8} aria-hidden="true" />
+            )}
+            <span>{menuArchived ? dict.sidebar.unarchiveThread : dict.sidebar.archiveThread}</span>
+          </button>
+
+          <div className="nx-context-menu-divider is-danger" role="separator" />
+
+          {/* 7. Delete Session with inline confirmation */}
+          {confirmDeleteId === menuSession.session_id ? (
+            <div className="nx-context-delete-confirm">
+              <button
+                type="button"
+                role="menuitem"
+                className="nx-context-menu-item is-danger is-confirm"
+                onClick={() => handleConfirmDelete(menuSession.session_id)}
+              >
+                <Trash2 size={13} strokeWidth={1.8} aria-hidden="true" />
+                <span>{dict.sidebar.confirmDeleteThread}</span>
+              </button>
+              <button
+                type="button"
+                className="nx-mini-btn"
+                onClick={() => setConfirmDeleteId(null)}
+              >
+                {dict.sidebar.renameCancelBtn}
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              role="menuitem"
+              className="nx-context-menu-item is-danger"
+              onClick={() => {
+                setConfirmDeleteId(menuSession.session_id);
+                setExpandedSubmenu(null);
+                setRenameId(null);
+              }}
+            >
+              <Trash2 size={13} strokeWidth={1.8} aria-hidden="true" />
+              <span>{dict.sidebar.deleteThread}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Single Ultra-Clean Sidebar Bottom Rail (ZERO stacked cards!) */}
       <footer className="nx-sidebar-rail">
         <div className="nx-sidebar-rail-nav">
           <button

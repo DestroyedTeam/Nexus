@@ -171,6 +171,7 @@ fn spawn_v3_recording_uds_server(
                                         forked_from_ledger_seq: Some(at_ledger_seq.unwrap_or(2)),
                                         permission_mode: PermissionMode::Ask,
                                         pinned: false,
+                                        archived: false,
                                         active_subagents: Vec::new(),
                                     },
                                 }

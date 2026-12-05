@@ -227,6 +227,14 @@ async fn call_tool(client: Option<&NexusClient>, params: &Value) -> Value {
                     parent_session_id: serde_json::from_value(args["session_id"].clone()).ok()?,
                     at_ledger_seq: args.get("at_ledger_seq").and_then(Value::as_u64),
                     title: args.get("title").and_then(Value::as_str).map(str::to_owned),
+                    target_project_id: args
+                        .get("target_project_id")
+                        .and_then(Value::as_str)
+                        .map(|s| ProjectId(s.to_owned())),
+                    target_section_id: args
+                        .get("target_section_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                 }),
                 "prompt_xray" => Some(ClientRequest::GetPromptXRay {
                     session_id: serde_json::from_value(args["session_id"].clone()).ok()?,

@@ -275,6 +275,7 @@ async fn session_meta_crud_and_persistence() {
         forked_from_ledger_seq: Some(42),
         permission_mode: PermissionMode::AutoEdit,
         pinned: true,
+        archived: false,
         active_subagents: vec![SubAgentRunId::new()],
     };
     let bare = SessionOrganizationMeta {
@@ -284,6 +285,7 @@ async fn session_meta_crud_and_persistence() {
         forked_from_ledger_seq: None,
         permission_mode: PermissionMode::default(),
         pinned: false,
+        archived: true,
         active_subagents: Vec::new(),
     };
     let expected = SessionOrganizationMeta {

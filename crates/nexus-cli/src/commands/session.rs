@@ -141,6 +141,8 @@ pub async fn execute_session_command(
                     parent_session_id: source_sid.clone(),
                     at_ledger_seq: *at_seq,
                     title: title.clone(),
+                    target_project_id: None,
+                    target_section_id: None,
                 })
                 .await?;
             match forked {

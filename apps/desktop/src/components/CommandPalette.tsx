@@ -4,6 +4,7 @@ import {
   Blocks,
   Database,
   FileDiff,
+  GitBranch,
   Globe,
   Languages,
   Layers,
@@ -22,7 +23,7 @@ import type { Dictionary } from "../lib/i18n";
 import { useWkWebViewImeGuard } from "../lib/imeGuard";
 import type { ThemePreference } from "../lib/useAppearance";
 import type { SessionSummary } from "../lib/wireProtocol";
-import type { InspectorTab } from "./TopHeaderBar";
+import type { InspectorTab } from "../lib/types";
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -101,6 +102,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         label: dict.palette.actionOpenRag,
         icon: <Database size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: onOpenRag,
+      },
+      {
+        id: "open-git",
+        group: "actions",
+        label: dict.palette.actionToggleGit,
+        icon: <GitBranch size={14} strokeWidth={1.75} aria-hidden="true" />,
+        run: () => onOpenInspector("git"),
       },
       {
         id: "open-artifacts",

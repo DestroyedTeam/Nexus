@@ -489,6 +489,26 @@ async fn serve_connection(
                     }
                     _ => None,
                 };
+                let deleted_target = match &req {
+                    ClientRequest::DeleteSession { session_id, .. } => Some(session_id.clone()),
+                    _ => None,
+                };
+                // B2 root-cause fix: ensure hot-stream forwarder (PtyStream + TokenDelta) is
+                // subscribed BEFORE SpawnSessionPty emits `initial_output`!
+                if let ClientRequest::SpawnSessionPty { session_id } = &req {
+                    ensure_session_forwarders(
+                        session_id,
+                        None,
+                        false,
+                        &sessions,
+                        &mut attached_session_id,
+                        &mut attached_forwarders,
+                        &tx_sem,
+                        &tx_tok,
+                        &tx_pty,
+                    )
+                    .await;
+                }
                 let mut submitted_turn = match &req {
                     ClientRequest::SubmitPrompt {
                         session_id, prompt, ..
@@ -555,71 +575,64 @@ async fn serve_connection(
                     );
                 }
 
-                if let Some((sid, cursor)) = attach_target
-                    && let Ok(actor) = sessions.get_actor(&sid)
-                {
-                    attached_session_id = Some(sid.clone());
-                    if let Some(prev_list) = attached_forwarders.remove(&sid) {
-                        for prev in prev_list {
-                            prev.abort();
+                if let Some((sid, cursor)) = attach_target {
+                    ensure_session_forwarders(
+                        &sid,
+                        Some(cursor),
+                        true,
+                        &sessions,
+                        &mut attached_session_id,
+                        &mut attached_forwarders,
+                        &tx_sem,
+                        &tx_tok,
+                        &tx_pty,
+                    )
+                    .await;
+                } else {
+                    match &resp {
+                        ServerResponse::SessionCreated { summary }
+                        | ServerResponse::SessionForked { summary, .. } => {
+                            ensure_session_forwarders(
+                                &summary.session_id,
+                                None,
+                                false,
+                                &sessions,
+                                &mut attached_session_id,
+                                &mut attached_forwarders,
+                                &tx_sem,
+                                &tx_tok,
+                                &tx_pty,
+                            )
+                            .await;
                         }
+                        ServerResponse::SessionPtySpawned { session_id, .. } => {
+                            ensure_session_forwarders(
+                                session_id,
+                                None,
+                                false,
+                                &sessions,
+                                &mut attached_session_id,
+                                &mut attached_forwarders,
+                                &tx_sem,
+                                &tx_tok,
+                                &tx_pty,
+                            )
+                            .await;
+                        }
+                        ServerResponse::CommandApplied { .. } => {
+                            if let Some(sid) = deleted_target {
+                                if let Some(prev_list) = attached_forwarders.remove(&sid) {
+                                    for prev in prev_list {
+                                        prev.abort();
+                                    }
+                                }
+                                if attached_session_id.as_ref() == Some(&sid) {
+                                    attached_session_id = None;
+                                }
+                            }
+                        }
+                        _ => {}
                     }
-                    let hot_catch_up = actor.attach(cursor).await.ok().map(|snap| snap.hot_catch_up);
-
-                    let mut sem_rx = actor.subscribe_semantic();
-                    let mut hot_rx = actor.subscribe_hot();
-                    let tx_sem_clone = tx_sem.clone();
-                    let tx_tok_clone = tx_tok.clone();
-                    let tx_pty_clone = tx_pty.clone();
-                    let catchup_tok = tx_tok.clone();
-                    let catchup_pty = tx_pty.clone();
-                    let fwd_sem = tokio::spawn(async move {
-                        loop {
-                            let ev = match sem_rx.recv().await {
-                                Ok(ev) => ev,
-                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                            };
-                            if let Ok(vec) = serde_json::to_vec(&ev)
-                                && tx_sem_clone
-                                    .send(WireFrame {
-                                        tag: FrameTag::SemanticEvent,
-                                        channel_id: 0,
-                                        payload: Bytes::from(vec),
-                                    })
-                                    .await
-                                    .is_err()
-                            {
-                                break;
-                            }
-                        }
-                    });
-                    let fwd_hot = tokio::spawn(async move {
-                        if let Some(catchup) = hot_catch_up {
-                            if let Some(vt_bytes) = catchup.vt_ansi_snapshot {
-                                if catchup_pty.send(WireFrame { tag: FrameTag::PtyStream, channel_id: 0, payload: Bytes::from(vt_bytes) }).await.is_err() { return; }
-                            } else {
-                                for chunk in catchup.chunks {
-                                    let lane = match chunk.tag { FrameTag::TokenDelta => &catchup_tok, _ => &catchup_pty };
-                                    if lane.send(chunk.to_wire_frame()).await.is_err() { return; }
-                                }
-                            }
-                        }
-                        loop {
-                            match hot_rx.recv().await {
-                                Ok(chunk) => {
-                                    let target = match chunk.tag {
-                                        FrameTag::TokenDelta => &tx_tok_clone,
-                                        _ => &tx_pty_clone,
-                                    };
-                                    if target.send(chunk.to_wire_frame()).await.is_err() { break; }
-                                }
-                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                            }
-                        }
-                    });
-                    attached_forwarders.insert(sid, vec![fwd_sem, fwd_hot]);
                 }
             }
         }
@@ -653,4 +666,517 @@ fn validate_sun_len(path: &Path) -> Result<(), NexusdError> {
         });
     }
     Ok(())
+}
+
+/// Ensures the current UDS connection has active `SemanticEvent` + hot-stream (`PtyStream` /
+/// `TokenDelta`) forwarder tasks for `sid`, deduplicating unless `replace_existing` is true
+/// (explicit `AttachSession` re-attach with a catch-up cursor).
+#[allow(clippy::too_many_arguments)]
+async fn ensure_session_forwarders(
+    sid: &nexus_types::SessionId,
+    catchup_cursor: Option<nexus_protocol::AttachCursor>,
+    replace_existing: bool,
+    sessions: &SessionManager,
+    attached_session_id: &mut Option<nexus_types::SessionId>,
+    attached_forwarders: &mut std::collections::HashMap<
+        nexus_types::SessionId,
+        Vec<tokio::task::JoinHandle<()>>,
+    >,
+    tx_sem: &mpsc::Sender<WireFrame>,
+    tx_tok: &mpsc::Sender<WireFrame>,
+    tx_pty: &mpsc::Sender<WireFrame>,
+) {
+    if !replace_existing && attached_forwarders.contains_key(sid) {
+        *attached_session_id = Some(sid.clone());
+        return;
+    }
+    let Ok(actor) = sessions.get_actor(sid) else {
+        return;
+    };
+    *attached_session_id = Some(sid.clone());
+    if let Some(prev_list) = attached_forwarders.remove(sid) {
+        for prev in prev_list {
+            prev.abort();
+        }
+    }
+
+    // Subscribe BEFORE fetching hot catch-up so zero chunks can fall in the gap.
+    let mut sem_rx = actor.subscribe_semantic();
+    let mut hot_rx = actor.subscribe_hot();
+    let hot_catch_up = match catchup_cursor {
+        Some(cursor) => actor.attach(cursor).await.ok().map(|snap| snap.hot_catch_up),
+        None => None,
+    };
+
+    let tx_sem_clone = tx_sem.clone();
+    let tx_tok_clone = tx_tok.clone();
+    let tx_pty_clone = tx_pty.clone();
+    let catchup_tok = tx_tok.clone();
+    let catchup_pty = tx_pty.clone();
+
+    let fwd_sem = tokio::spawn(async move {
+        loop {
+            let ev = match sem_rx.recv().await {
+                Ok(ev) => ev,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            if let Ok(vec) = serde_json::to_vec(&ev)
+                && tx_sem_clone
+                    .send(WireFrame {
+                        tag: FrameTag::SemanticEvent,
+                        channel_id: 0,
+                        payload: Bytes::from(vec),
+                    })
+                    .await
+                    .is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let fwd_hot = tokio::spawn(async move {
+        let mut last_catchup_seq = 0u64;
+        if let Some(catchup) = hot_catch_up {
+            last_catchup_seq = catchup.last_stream_seq;
+            if let Some(vt_bytes) = catchup.vt_ansi_snapshot {
+                if catchup_pty
+                    .send(WireFrame {
+                        tag: FrameTag::PtyStream,
+                        channel_id: 0,
+                        payload: Bytes::from(vt_bytes),
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            } else {
+                for chunk in catchup.chunks {
+                    let lane = match chunk.tag {
+                        FrameTag::TokenDelta => &catchup_tok,
+                        _ => &catchup_pty,
+                    };
+                    if lane.send(chunk.to_wire_frame()).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+        loop {
+            match hot_rx.recv().await {
+                Ok(chunk) => {
+                    if chunk.stream_seq <= last_catchup_seq {
+                        continue;
+                    }
+                    let target = match chunk.tag {
+                        FrameTag::TokenDelta => &tx_tok_clone,
+                        _ => &tx_pty_clone,
+                    };
+                    if target.send(chunk.to_wire_frame()).await.is_err() {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    attached_forwarders.insert(sid.clone(), vec![fwd_sem, fwd_hot]);
+}
+
+#[cfg(test)]
+mod lifecycle_and_pty_wire_tests {
+    use super::*;
+    use nexus_protocol::ClientKind;
+    use nexus_types::{CommandId, ProjectId};
+    use nexus_vault::InMemoryKeyProvider;
+    use std::process::Command as StdCommand;
+    use std::time::Duration;
+    use tempfile::TempDir;
+
+    async fn send_rpc_on_uds(
+        stream: &mut UnixStream,
+        read_buf: &mut BytesMut,
+        channel_id: u32,
+        req: &ClientRequest,
+        pty_out: &mut Vec<u8>,
+    ) -> ServerResponse {
+        let frame = WireFrame {
+            tag: FrameTag::ControlRpc,
+            channel_id,
+            payload: Bytes::from(serde_json::to_vec(req).unwrap()),
+        };
+        stream.write_all(&frame.encode().unwrap()).await.unwrap();
+        let mut scratch = [0u8; 8192];
+        loop {
+            while let Some(f) = WireFrame::try_decode(read_buf).unwrap() {
+                match f.tag {
+                    FrameTag::ControlRpc if f.channel_id == channel_id => {
+                        return serde_json::from_slice(&f.payload).unwrap();
+                    }
+                    FrameTag::PtyStream => {
+                        pty_out.extend_from_slice(&f.payload);
+                    }
+                    _ => {}
+                }
+            }
+            let n = stream.read(&mut scratch).await.unwrap();
+            assert!(n > 0, "UDS connection closed unexpectedly");
+            read_buf.extend_from_slice(&scratch[..n]);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn b2_uds_create_and_spawn_pty_forwards_pty_stream_without_attach() {
+        let data_dir = TempDir::new().unwrap();
+        let sock_dir = TempDir::new_in("/tmp").unwrap();
+        let mut cfg = DaemonConfig::new(data_dir.path(), sock_dir.path());
+        cfg.enforce_apfs = false;
+        let ui_sock = cfg.ui_socket_path();
+
+        let daemon = NexusDaemon::boot(
+            cfg,
+            Arc::new(InMemoryKeyProvider::new()),
+            None,
+        )
+        .await
+        .unwrap();
+        let shutdown = daemon.shutdown_handle();
+        let server_task = tokio::spawn(async move {
+            let _ = daemon.run().await;
+        });
+
+        let mut stream = UnixStream::connect(&ui_sock).await.unwrap();
+        let mut read_buf = BytesMut::with_capacity(8192);
+        let mut pty_out = Vec::new();
+
+        let hello = send_rpc_on_uds(
+            &mut stream,
+            &mut read_buf,
+            1,
+            &ClientRequest::Hello {
+                protocol_version: nexus_types::PROTOCOL_VERSION,
+                client_kind: ClientKind::MacOsDesktop,
+                client_version: "0.1.0-test".into(),
+            },
+            &mut pty_out,
+        )
+        .await;
+        assert!(matches!(hello, ServerResponse::HelloAck { .. }));
+
+        // CreateSession WITHOUT calling AttachSession afterwards
+        let created = send_rpc_on_uds(
+            &mut stream,
+            &mut read_buf,
+            2,
+            &ClientRequest::CreateSession {
+                command_id: CommandId::new(),
+                project_id: ProjectId::new(),
+                title: "B2 PTY Wire Proof".into(),
+                workspace_root: Some(data_dir.path().to_path_buf()),
+                permission_mode: None,
+            },
+            &mut pty_out,
+        )
+        .await;
+        let session_id = match created {
+            ServerResponse::SessionCreated { summary } => summary.session_id,
+            other => panic!("expected SessionCreated, got {other:?}"),
+        };
+
+        let spawned = send_rpc_on_uds(
+            &mut stream,
+            &mut read_buf,
+            3,
+            &ClientRequest::SpawnSessionPty {
+                session_id: session_id.clone(),
+            },
+            &mut pty_out,
+        )
+        .await;
+        let pty_id = match spawned {
+            ServerResponse::SessionPtySpawned { pty_id, .. } => pty_id,
+            other => panic!("expected SessionPtySpawned, got {other:?}"),
+        };
+
+        let written = send_rpc_on_uds(
+            &mut stream,
+            &mut read_buf,
+            4,
+            &ClientRequest::WriteSessionPtyStdin {
+                session_id: session_id.clone(),
+                pty_id,
+                data: "printf 'B2_UDS_PTY_ECHO_PROOF\\n'\r".into(),
+            },
+            &mut pty_out,
+        )
+        .await;
+        assert!(matches!(written, ServerResponse::CommandApplied { .. }));
+
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let mut scratch = [0u8; 8192];
+            while !String::from_utf8_lossy(&pty_out).contains("B2_UDS_PTY_ECHO_PROOF") {
+                while let Some(f) = WireFrame::try_decode(&mut read_buf).unwrap() {
+                    if f.tag == FrameTag::PtyStream {
+                        pty_out.extend_from_slice(&f.payload);
+                    }
+                }
+                if String::from_utf8_lossy(&pty_out).contains("B2_UDS_PTY_ECHO_PROOF") {
+                    break;
+                }
+                let n = stream.read(&mut scratch).await.unwrap();
+                assert!(n > 0, "UDS closed before PTY output arrived");
+                read_buf.extend_from_slice(&scratch[..n]);
+            }
+        })
+        .await
+        .expect("PTY output must stream over live UDS without prior AttachSession");
+
+        let _ = send_rpc_on_uds(
+            &mut stream,
+            &mut read_buf,
+            5,
+            &ClientRequest::CloseSessionPty { session_id, pty_id },
+            &mut pty_out,
+        )
+        .await;
+        let _ = shutdown.send(true);
+        let _ = server_task.await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn session_lifecycle_and_git_worktree_rpcs_end_to_end() {
+        let data_dir = TempDir::new().unwrap();
+        let sock_dir = TempDir::new_in("/tmp").unwrap();
+        let repo_dir = TempDir::new().unwrap();
+        let wt_parent = TempDir::new().unwrap();
+
+        let mut cfg = DaemonConfig::new(data_dir.path(), sock_dir.path());
+        cfg.enforce_apfs = false;
+        let daemon = NexusDaemon::boot(
+            cfg,
+            Arc::new(InMemoryKeyProvider::new()),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let call = |req: ClientRequest| {
+            let eco = daemon.ecosystem().clone();
+            let sess = daemon.sessions().clone();
+            async move {
+                if let Some(r) = eco
+                    .handle_client_request(
+                        &sess,
+                        CallerOrigin::VerifiedHumanSurface,
+                        "test-human",
+                        None,
+                        &req,
+                    )
+                    .await
+                {
+                    r
+                } else {
+                    sess.handle_client_request(
+                        CallerOrigin::VerifiedHumanSurface,
+                        1,
+                        "test-human",
+                        req,
+                    )
+                    .await
+                }
+            }
+        };
+
+        // 1. Register two projects + section in project B
+        let p_a = match call(ClientRequest::RegisterProject {
+            command_id: CommandId::new(),
+            name: "ProjA".into(),
+            root_path: data_dir.path().to_string_lossy().into_owned(),
+        })
+        .await
+        {
+            ServerResponse::ProjectRegistered { project } => project,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let p_b = match call(ClientRequest::RegisterProject {
+            command_id: CommandId::new(),
+            name: "ProjB".into(),
+            root_path: repo_dir.path().to_string_lossy().into_owned(),
+        })
+        .await
+        {
+            ServerResponse::ProjectRegistered { project } => project,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let sec_b = match call(ClientRequest::UpsertSection {
+            command_id: CommandId::new(),
+            section_id: None,
+            project_id: p_b.project_id.clone(),
+            name: "SecB".into(),
+            sort_order: 1,
+            collapsed: false,
+        })
+        .await
+        {
+            ServerResponse::SectionUpserted { section } => section,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        // 2. Create session in ProjA, archive it, move it to ProjB + SecB, fork into ProjA
+        let ses = match call(ClientRequest::CreateSession {
+            command_id: CommandId::new(),
+            project_id: p_a.project_id.clone(),
+            title: "Original".into(),
+            workspace_root: None,
+            permission_mode: None,
+        })
+        .await
+        {
+            ServerResponse::SessionCreated { summary } => summary,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        assert!(matches!(
+            call(ClientRequest::ArchiveSession {
+                command_id: CommandId::new(),
+                session_id: ses.session_id.clone(),
+                archived: true,
+            })
+            .await,
+            ServerResponse::CommandApplied { .. }
+        ));
+        let meta_after_archive = match call(ClientRequest::ListSessionMeta { project_id: None }).await {
+            ServerResponse::SessionMetaList { items } => items
+                .into_iter()
+                .find(|m| m.session_id == ses.session_id)
+                .unwrap(),
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(meta_after_archive.archived);
+
+        assert!(matches!(
+            call(ClientRequest::MoveSessionToSection {
+                command_id: CommandId::new(),
+                session_id: ses.session_id.clone(),
+                section_id: Some(sec_b.section_id.clone()),
+                pinned: Some(true),
+                target_project_id: Some(p_b.project_id.clone()),
+            })
+            .await,
+            ServerResponse::CommandApplied { .. }
+        ));
+        let moved_actor = daemon.sessions().get_actor(&ses.session_id).unwrap();
+        assert_eq!(moved_actor.summary().await.unwrap().project_id, p_b.project_id);
+
+        let (fork_sum, fork_meta) = match call(ClientRequest::ForkSession {
+            command_id: CommandId::new(),
+            parent_session_id: ses.session_id.clone(),
+            at_ledger_seq: None,
+            title: Some("Forked Into B".into()),
+            target_project_id: Some(p_b.project_id.clone()),
+            target_section_id: Some(sec_b.section_id.as_str().to_string()),
+        })
+        .await
+        {
+            ServerResponse::SessionForked { summary, meta } => (summary, meta),
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(fork_sum.project_id, p_b.project_id);
+        assert_eq!(fork_meta.section_id.as_ref(), Some(&sec_b.section_id));
+
+        assert!(matches!(
+            call(ClientRequest::DeleteSession {
+                command_id: CommandId::new(),
+                session_id: ses.session_id.clone(),
+            })
+            .await,
+            ServerResponse::CommandApplied { .. }
+        ));
+        assert!(daemon.sessions().get_actor(&ses.session_id).is_err());
+        assert!(daemon.storage().get_session(&ses.session_id).unwrap().is_none());
+
+        // 3. Real Git & Worktree RPCs
+        StdCommand::new("git").args(["init", "-b", "main"]).current_dir(repo_dir.path()).output().unwrap();
+        StdCommand::new("git").args(["config", "user.name", "Nexus Test"]).current_dir(repo_dir.path()).output().unwrap();
+        StdCommand::new("git").args(["config", "user.email", "test@nexus.local"]).current_dir(repo_dir.path()).output().unwrap();
+        fs::write(repo_dir.path().join("README.md"), "# init\n").unwrap();
+
+        assert!(matches!(
+            call(ClientRequest::GitStageAndCommit {
+                command_id: CommandId::new(),
+                workspace_root: repo_dir.path().to_path_buf(),
+                paths: vec!["README.md".into()],
+                message: "initial commit".into(),
+            })
+            .await,
+            ServerResponse::CommandApplied { .. }
+        ));
+
+        fs::write(repo_dir.path().join("dirty.txt"), "hello\n").unwrap();
+        let st = match call(ClientRequest::GitStatus {
+            workspace_root: repo_dir.path().to_path_buf(),
+        })
+        .await
+        {
+            ServerResponse::GitStatusResult { status } => status,
+            other => panic!("expected GitStatusResult, got {other:?}"),
+        };
+        assert!(st.is_git_repo);
+        assert_eq!(st.branch.as_deref(), Some("main"));
+        assert!(st.is_dirty);
+        assert_eq!(st.untracked_count, 1);
+        assert!(st.branches.iter().any(|b| b.name == "main" && b.is_current));
+        assert_eq!(st.worktrees.len(), 1);
+        assert!(st.worktrees[0].is_main);
+
+        assert!(matches!(
+            call(ClientRequest::GitCheckoutBranch {
+                command_id: CommandId::new(),
+                workspace_root: repo_dir.path().to_path_buf(),
+                branch: "feat/demo".into(),
+                create: true,
+            })
+            .await,
+            ServerResponse::CommandApplied { .. }
+        ));
+
+        let wt_path = wt_parent.path().join("wt-sub");
+        assert!(matches!(
+            call(ClientRequest::GitCreateWorktree {
+                command_id: CommandId::new(),
+                workspace_root: repo_dir.path().to_path_buf(),
+                worktree_path: wt_path.clone(),
+                branch: "feat/wt".into(),
+                base_ref: Some("main".into()),
+            })
+            .await,
+            ServerResponse::CommandApplied { .. }
+        ));
+
+        let st2 = match call(ClientRequest::GitStatus {
+            workspace_root: repo_dir.path().to_path_buf(),
+        })
+        .await
+        {
+            ServerResponse::GitStatusResult { status } => status,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(st2.branch.as_deref(), Some("feat/demo"));
+        assert_eq!(st2.worktrees.len(), 2);
+
+        assert!(matches!(
+            call(ClientRequest::GitRemoveWorktree {
+                command_id: CommandId::new(),
+                workspace_root: repo_dir.path().to_path_buf(),
+                worktree_path: wt_path,
+                force: true,
+            })
+            .await,
+            ServerResponse::CommandApplied { .. }
+        ));
+    }
 }

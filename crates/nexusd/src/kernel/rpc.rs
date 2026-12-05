@@ -3,6 +3,7 @@
 use crate::ecosystem::{NexusEcosystemHub, now_epoch_ms};
 use crate::kernel::{is_human_origin, sha256_hex};
 use nexus_protocol::{ClientRequest, SemanticEventPayload, ServerResponse};
+use nexus_pty_shim::{PtyShimClient, ShimRpcRequest};
 use nexus_session::SessionManager;
 use nexus_storage::SqliteStorage;
 use nexus_tools::resolve_confined_path;
@@ -193,6 +194,7 @@ impl NexusEcosystemHub {
             forked_from_ledger_seq: None,
             permission_mode: Self::default_permission_mode(&cfg_view),
             pinned: false,
+            archived: false,
             active_subagents: Vec::new(),
         }
     }
@@ -398,6 +400,7 @@ impl NexusEcosystemHub {
                 session_id,
                 section_id,
                 pinned,
+                target_project_id,
             } => match storage {
                 None => storage_unavailable(),
                 Some(s) => {
@@ -415,6 +418,18 @@ impl NexusEcosystemHub {
                             format!("section not found: {sec}"),
                         ));
                     }
+                    if let Some(target_pid) = target_project_id {
+                        let (next_wp, next_branch) = match s.get_workspace_project(target_pid) {
+                            Ok(Some(proj)) => (Some(Some(proj.root_path)), Some(proj.git_branch)),
+                            _ => (None, None),
+                        };
+                        if let Err(e) = actor
+                            .set_project_id(target_pid.clone(), next_wp, next_branch)
+                            .await
+                        {
+                            return Some(e.to_server_error_response());
+                        }
+                    }
                     let mut meta = self.load_session_meta(s, session_id);
                     meta.section_id = section_id.clone();
                     if let Some(p) = pinned {
@@ -430,41 +445,147 @@ impl NexusEcosystemHub {
                     }
                 }
             },
+            ClientRequest::DeleteSession {
+                command_id,
+                session_id,
+            } => {
+                if !is_human_origin(caller_origin) {
+                    return Some(human_required("delete_session"));
+                }
+                let ptys_to_kill: Vec<(u64, String)> = {
+                    let mut guard = self.session_ptys.lock();
+                    let keys: Vec<(SessionId, u64)> = guard
+                        .keys()
+                        .filter(|(sid, _)| sid == session_id)
+                        .cloned()
+                        .collect();
+                    keys.into_iter()
+                        .filter_map(|k| guard.remove(&k).map(|shim| (k.1, shim)))
+                        .collect()
+                };
+                if let Some(socket) = self.pty_shim_socket.as_ref() {
+                    let client = PtyShimClient::new(socket);
+                    for (_, shim_id) in ptys_to_kill {
+                        let _ = client.call(&ShimRpcRequest::Kill { pty_id: shim_id }).await;
+                    }
+                }
+                self.kernel.v3.permission_modes.lock().remove(session_id);
+                self.kernel.v3.budgets.lock().remove(session_id);
+                self.kernel.v3.sse_policies.lock().remove(session_id);
+                self.kernel.active_subagents.lock().remove(session_id);
+                match sessions.delete_session(session_id).await {
+                    Ok(rev) => ServerResponse::CommandApplied {
+                        command_id: command_id.clone(),
+                        new_state_rev: rev,
+                    },
+                    Err(e) => e.to_server_error_response(),
+                }
+            }
+            ClientRequest::ArchiveSession {
+                command_id,
+                session_id,
+                archived,
+            } => {
+                if !is_human_origin(caller_origin) {
+                    return Some(human_required("archive_session"));
+                }
+                match storage {
+                    None => storage_unavailable(),
+                    Some(s) => {
+                        let Ok(actor) = sessions.get_actor(session_id) else {
+                            return Some(err(
+                                "SESSION_NOT_FOUND",
+                                format!("session not found: {session_id}"),
+                            ));
+                        };
+                        let mut meta = self.load_session_meta(s, session_id);
+                        meta.archived = *archived;
+                        if let Err(e) = s.upsert_session_meta(&meta, now_epoch_ms()).await {
+                            return Some(err("ERR_STORAGE", e.to_string()));
+                        }
+                        let rev = actor.summary().await.map(|x| x.state_rev).unwrap_or(0);
+                        ServerResponse::CommandApplied {
+                            command_id: command_id.clone(),
+                            new_state_rev: rev,
+                        }
+                    }
+                }
+            }
             ClientRequest::ForkSession {
                 command_id,
                 parent_session_id,
                 at_ledger_seq,
                 title,
+                target_project_id,
+                target_section_id,
             } => match storage {
                 None => storage_unavailable(),
-                Some(s) => match sessions
-                    .fork_session(
-                        command_id.clone(),
-                        parent_session_id,
-                        *at_ledger_seq,
-                        title.clone(),
-                    )
-                    .await
-                {
-                    Ok((summary, cutoff)) => {
-                        let parent_meta = self.load_session_meta(s, parent_session_id);
-                        let meta = SessionOrganizationMeta {
-                            session_id: summary.session_id.clone(),
-                            section_id: parent_meta.section_id.clone(),
-                            parent_session_id: Some(parent_session_id.clone()),
-                            forked_from_ledger_seq: Some(cutoff),
-                            permission_mode: parent_meta.permission_mode,
-                            pinned: false,
-                            active_subagents: Vec::new(),
-                        };
-                        self.kernel.v3.permission_modes.lock().insert(summary.session_id.clone(), meta.permission_mode);
-                        if let Err(e) = s.upsert_session_meta(&meta, now_epoch_ms()).await {
-                            return Some(err("ERR_STORAGE", e.to_string()));
+                Some(s) => {
+                    let parsed_target_section = match target_section_id {
+                        Some(raw) => {
+                            let trimmed = raw.trim();
+                            if trimmed.is_empty() {
+                                Some(None)
+                            } else {
+                                let sec_id = SectionId(trimmed.to_string());
+                                if s.get_section(&sec_id).ok().flatten().is_none() {
+                                    return Some(err(
+                                        "ERR_SECTION_NOT_FOUND",
+                                        format!("section not found: {sec_id}"),
+                                    ));
+                                }
+                                Some(Some(sec_id))
+                            }
                         }
-                        ServerResponse::SessionForked { summary, meta }
+                        None => None,
+                    };
+                    let parent_project_id = match sessions.get_actor(parent_session_id) {
+                        Ok(a) => a.summary().await.ok().map(|sum| sum.project_id),
+                        Err(_) => None,
+                    };
+                    match sessions
+                        .fork_session_into(
+                            command_id.clone(),
+                            parent_session_id,
+                            *at_ledger_seq,
+                            title.clone(),
+                            target_project_id.clone(),
+                        )
+                        .await
+                    {
+                        Ok((summary, cutoff)) => {
+                            let parent_meta = self.load_session_meta(s, parent_session_id);
+                            let same_project = parent_project_id
+                                .as_ref()
+                                .is_none_or(|pid| pid == &summary.project_id);
+                            let resolved_section = match parsed_target_section {
+                                Some(explicit) => explicit,
+                                None if same_project => parent_meta.section_id.clone(),
+                                None => None,
+                            };
+                            let meta = SessionOrganizationMeta {
+                                session_id: summary.session_id.clone(),
+                                section_id: resolved_section,
+                                parent_session_id: Some(parent_session_id.clone()),
+                                forked_from_ledger_seq: Some(cutoff),
+                                permission_mode: parent_meta.permission_mode,
+                                pinned: false,
+                                archived: false,
+                                active_subagents: Vec::new(),
+                            };
+                            self.kernel
+                                .v3
+                                .permission_modes
+                                .lock()
+                                .insert(summary.session_id.clone(), meta.permission_mode);
+                            if let Err(e) = s.upsert_session_meta(&meta, now_epoch_ms()).await {
+                                return Some(err("ERR_STORAGE", e.to_string()));
+                            }
+                            ServerResponse::SessionForked { summary, meta }
+                        }
+                        Err(e) => e.to_server_error_response(),
                     }
-                    Err(e) => e.to_server_error_response(),
-                },
+                }
             },
             ClientRequest::SetSessionPermissionMode {
                 command_id,

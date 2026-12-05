@@ -22,6 +22,7 @@ import {
   type DecodedWireFrame,
   type ExternalMcpServerConfig,
   FrameTag,
+  type GitWorkspaceStatus,
   type GoalSpec,
   type L2SecurityPolicyState,
   type McpPromptDescriptor,
@@ -59,7 +60,8 @@ import {
   parseFlexibleTokenDelta,
 } from "./lib/wireProtocol";
 import { SidebarNav } from "./components/SidebarNav";
-import { type InspectorTab, TopHeaderBar } from "./components/TopHeaderBar";
+import { TopHeaderBar } from "./components/TopHeaderBar";
+import type { InspectorTab } from "./lib/types";
 import {
   type ConversationMessage,
   ConversationCanvas,
@@ -296,6 +298,9 @@ export const App: React.FC = () => {
 
   const [rwiModeEnabled, setRwiModeEnabled] = useState(false);
   const [rwiStatus, setRwiStatus] = useState<ComputerUseSubstrateStatus | null>(null);
+  const [gitStatus, setGitStatus] = useState<GitWorkspaceStatus | null>(null);
+  const [gitBusy, setGitBusy] = useState(false);
+  const activeWorkspaceRootRef = useRef<string>(".");
 
   const [sidecars, setSidecars] = useState<SecretSidecarSummary[]>([]);
   const [configHistory, setConfigHistory] = useState<ConfigRevisionSummary[]>([]);
@@ -449,6 +454,19 @@ export const App: React.FC = () => {
         setRwiStatus(resp.status);
       }
     });
+  }, []);
+
+  const refreshGitStatus = useCallback(async (rootOverride?: string) => {
+    const root = rootOverride ?? activeWorkspaceRootRef.current;
+    if (!root) return;
+    try {
+      const resp = await nexusBridge.gitStatus(root);
+      if (resp.kind === "git_status_result") {
+        setGitStatus(resp.status);
+      }
+    } catch {
+      // Retain last known Git snapshot on transient read failure
+    }
   }, []);
 
   const refreshTasksAndSubAgents = useCallback(() => {
@@ -674,6 +692,7 @@ export const App: React.FC = () => {
               } };
             });
           }
+          void refreshGitStatus();
           break;
         }
         case "observer_intervention":
@@ -798,6 +817,7 @@ export const App: React.FC = () => {
             ...converted,
             ...prev.filter((file) => !converted.some((next) => next.fileKey === file.fileKey)),
           ]);
+          void refreshGitStatus();
           break;
         }
         case "artifact_published": {
@@ -907,6 +927,7 @@ export const App: React.FC = () => {
         }
         case "turn_rewound": {
           showToast(dictRef.current.v3.toastTurnRewound(ev.payload.restored_files.length));
+          void refreshGitStatus();
           break;
         }
         case "skill_activated": {
@@ -948,7 +969,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [showToast, refreshVaultAndEcosystem]
+    [showToast, refreshVaultAndEcosystem, refreshGitStatus]
   );
 
   const handleIncomingWireFrame = useCallback(
@@ -1292,10 +1313,30 @@ export const App: React.FC = () => {
     };
   }, [openApprovalId, paletteOpen, settingsOpen, marketplaceOpen, ragOpen, contextPopoverOpen, btwOpen]);
 
-  const activeSession = useMemo(
-    () => sessions.find((s) => s.session_id === activeSessionId) ?? sessions[0] ?? null,
-    [sessions, activeSessionId]
+  const archivedSessionIds = useMemo(
+    () =>
+      sessions
+        .filter((s) => Boolean(s.archived || sessionMetaById[s.session_id]?.archived))
+        .map((s) => s.session_id),
+    [sessions, sessionMetaById]
   );
+
+  const activeSession = useMemo(() => {
+    const exact = sessions.find((s) => s.session_id === activeSessionId);
+    if (exact) return exact;
+    const firstNonArchived = sessions.find(
+      (s) => !(s.archived || sessionMetaById[s.session_id]?.archived)
+    );
+    return firstNonArchived ?? sessions[0] ?? null;
+  }, [sessions, activeSessionId, sessionMetaById]);
+
+  // Keep activeSessionRef synchronously up-to-date during render for incoming WireFrames
+  if (activeSession) {
+    activeSessionRef.current = {
+      id: activeSession.session_id,
+      stateRev: activeSession.state_rev,
+    };
+  }
 
   const activeProject = useMemo(() => {
     if (activeSession) {
@@ -1305,6 +1346,16 @@ export const App: React.FC = () => {
     }
     return projects[0] ?? null;
   }, [projects, activeSession]);
+
+  const activeWorkspaceRoot = useMemo(() => {
+    return activeSession?.worktree_path || activeProject?.root_path || ".";
+  }, [activeSession?.worktree_path, activeProject?.root_path]);
+
+  activeWorkspaceRootRef.current = activeWorkspaceRoot;
+
+  useEffect(() => {
+    void refreshGitStatus(activeWorkspaceRoot);
+  }, [activeWorkspaceRoot, refreshGitStatus]);
 
   const activePermissionMode: PermissionMode = activeSession
     ? (sessionMetaById[activeSession.session_id]?.permission_mode ?? defaultPermissionMode)
@@ -1372,24 +1423,27 @@ export const App: React.FC = () => {
       const title = fallbackTitle?.trim().slice(0, 32) || dictRef.current.app.newThreadTitlePrefix;
       const created = await nexusBridge.createSession(projectId, title);
       if (created.kind !== "session_created") return null;
+      const sidCreated = created.summary.session_id;
       setSessions((prev) => [created.summary, ...prev]);
-      setActiveSessionId(created.summary.session_id);
+      setActiveSessionId(sidCreated);
       setSessionMetaById((prev) => ({
         ...prev,
-        [created.summary.session_id]: {
-          session_id: created.summary.session_id,
+        [sidCreated]: {
+          session_id: sidCreated,
           section_id: null,
           parent_session_id: null,
           forked_from_ledger_seq: null,
           permission_mode: defaultPermissionMode,
           pinned: false,
+          archived: false,
           active_subagents: [],
         },
       }));
       activeSessionRef.current = {
-        id: created.summary.session_id,
+        id: sidCreated,
         stateRev: created.summary.state_rev,
       };
+      void nexusBridge.attachSession(sidCreated, 0, 0).catch(() => {});
       return created.summary;
     },
     [activeSession, activeProject, defaultPermissionMode]
@@ -1401,20 +1455,27 @@ export const App: React.FC = () => {
       const title = `${dictRef.current.app.newThreadTitlePrefix} #${sessions.length + 1}`;
       const resp = await nexusBridge.createSession(targetProject, title);
       if (resp.kind === "session_created") {
+        const sidCreated = resp.summary.session_id;
         setSessions((prev) => [resp.summary, ...prev]);
-        setActiveSessionId(resp.summary.session_id);
+        setActiveSessionId(sidCreated);
+        activeSessionRef.current = {
+          id: sidCreated,
+          stateRev: resp.summary.state_rev,
+        };
         setSessionMetaById((prev) => ({
           ...prev,
-          [resp.summary.session_id]: {
-            session_id: resp.summary.session_id,
+          [sidCreated]: {
+            session_id: sidCreated,
             section_id: null,
             parent_session_id: null,
             forked_from_ledger_seq: null,
             permission_mode: defaultPermissionMode,
             pinned: false,
+            archived: false,
             active_subagents: [],
           },
         }));
+        void nexusBridge.attachSession(sidCreated, 0, 0).catch(() => {});
         showToast(dictRef.current.toasts.threadCreated(title));
         requestAnimationFrame(() => composerInputRef.current?.focus());
       }
@@ -1422,28 +1483,407 @@ export const App: React.FC = () => {
     [activeProject, sessions.length, defaultPermissionMode, showToast]
   );
 
+  const handleCreateSessionInWorktree = useCallback(
+    async (worktreePath: string, branch: string | null) => {
+      const targetProject = activeProject?.project_id ?? DEFAULT_PROJECT_ID;
+      const wtLabel = branch || worktreePath.split("/").filter(Boolean).pop() || "worktree";
+      const title = `${wtLabel} · ${dictRef.current.app.newThreadTitlePrefix}`;
+      const resp = await nexusBridge.createSession(targetProject, title, worktreePath, branch);
+      if (resp.kind === "session_created") {
+        const summary: SessionSummary = {
+          ...resp.summary,
+          worktree_path: resp.summary.worktree_path || worktreePath,
+          branch: resp.summary.branch || branch || null,
+        };
+        const sidCreated = summary.session_id;
+        setSessions((prev) => [summary, ...prev]);
+        setActiveSessionId(sidCreated);
+        activeSessionRef.current = {
+          id: sidCreated,
+          stateRev: summary.state_rev,
+        };
+        setSessionMetaById((prev) => ({
+          ...prev,
+          [sidCreated]: {
+            session_id: sidCreated,
+            section_id: null,
+            parent_session_id: null,
+            forked_from_ledger_seq: null,
+            permission_mode: defaultPermissionMode,
+            pinned: false,
+            archived: false,
+            active_subagents: [],
+          },
+        }));
+        void nexusBridge.attachSession(sidCreated, 0, 0).catch(() => {});
+        showToast(dictRef.current.toasts.worktreeSessionCreated(wtLabel));
+        requestAnimationFrame(() => composerInputRef.current?.focus());
+      } else if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+      }
+    },
+    [activeProject, defaultPermissionMode, showToast]
+  );
+
   const handleForkSession = useCallback(
-    async (source: SessionSummary, atLedgerSeq?: number) => {
+    async (
+      source: SessionSummary,
+      atLedgerSeq?: number,
+      opts?: { targetProjectId?: string; targetSectionId?: string | null }
+    ) => {
       const title = `${source.title} (Fork)`;
-      const resp = await nexusBridge.forkSession(source.session_id, atLedgerSeq ?? null, title);
+      const resp = await nexusBridge.forkSession(
+        source.session_id,
+        atLedgerSeq ?? null,
+        title,
+        opts
+      );
       if (resp.kind === "session_forked") {
+        const sidForked = resp.summary.session_id;
         const sourceMsgs = messagesBySession[source.session_id] ?? [];
         setSessions((prev) => [resp.summary, ...prev]);
-        setSessionMetaById((prev) => ({ ...prev, [resp.summary.session_id]: resp.meta }));
-        setActiveSessionId(resp.summary.session_id);
+        setSessionMetaById((prev) => ({ ...prev, [sidForked]: resp.meta }));
+        setActiveSessionId(sidForked);
+        activeSessionRef.current = {
+          id: sidForked,
+          stateRev: resp.summary.state_rev,
+        };
         if (sourceMsgs.length > 0) {
           setMessagesBySession((prev) => ({
             ...prev,
-            [resp.summary.session_id]: sourceMsgs.map((m, i) => ({
+            [sidForked]: sourceMsgs.map((m, i) => ({
               ...m,
-              id: `fork-${resp.summary.session_id}-${i}`,
+              id: `fork-${sidForked}-${i}`,
             })),
           }));
         }
+        void nexusBridge.attachSession(sidForked, 0, 0).catch(() => {});
         showToast(dictRef.current.toasts.threadForked(resp.summary.title));
+      } else if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
       }
     },
     [messagesBySession, showToast]
+  );
+
+  const handleRenameSession = useCallback(
+    async (sessionId: string, nextTitle: string) => {
+      const trimmed = nextTitle.trim();
+      if (!trimmed) return;
+      const resp = await nexusBridge.renameSession(sessionId, trimmed);
+      if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+        return;
+      }
+      setSessions((prev) =>
+        prev.map((s) => (s.session_id === sessionId ? { ...s, title: trimmed } : s))
+      );
+      showToast(dictRef.current.toasts.threadRenamed(trimmed));
+    },
+    [showToast]
+  );
+
+  const handleDeleteSession = useCallback(
+    async (sessionId: string) => {
+      const target = sessions.find((s) => s.session_id === sessionId);
+      const resp = await nexusBridge.deleteSession(sessionId);
+      if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+        return;
+      }
+      const remaining = sessions.filter((s) => s.session_id !== sessionId);
+      setSessions(remaining);
+      setSessionMetaById((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setMessagesBySession((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setToolTracesBySession((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setStagedBatchesBySession((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setQuestionsBySession((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setArtifactsBySession((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setGraphTransitionsBySession((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setSubAgentRunsBySession((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setQueuedBySession((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setAnnotationsBySession((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setContextBudgetBySession((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setSessionCostBySession((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setPlanBySession((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setTodosBySession((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setGoalBySession((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      const nextPtyTabs = { ...ptyTabsRef.current };
+      delete nextPtyTabs[sessionId];
+      ptyTabsRef.current = nextPtyTabs;
+      setPtyTabsBySession(nextPtyTabs);
+      setActivePtyIdsBySession((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+
+      if (activeSessionId === sessionId || activeSession?.session_id === sessionId) {
+        const nextActive =
+          remaining.find((s) => !(s.archived || sessionMetaById[s.session_id]?.archived)) ??
+          remaining[0] ??
+          null;
+        const nextId = nextActive?.session_id ?? "";
+        setActiveSessionId(nextId);
+        activeSessionRef.current = {
+          id: nextId,
+          stateRev: nextActive?.state_rev ?? 1,
+        };
+      }
+      showToast(dictRef.current.toasts.threadDeleted(target?.title ?? sessionId));
+    },
+    [sessions, sessionMetaById, activeSessionId, activeSession, showToast]
+  );
+
+  const handleArchiveSession = useCallback(
+    async (sessionId: string, archived: boolean) => {
+      const target = sessions.find((s) => s.session_id === sessionId);
+      const resp = await nexusBridge.archiveSession(sessionId, archived);
+      if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+        return;
+      }
+      setSessions((prev) =>
+        prev.map((s) => (s.session_id === sessionId ? { ...s, archived } : s))
+      );
+      setSessionMetaById((prev) => {
+        const cur = prev[sessionId] ?? {
+          session_id: sessionId,
+          section_id: null,
+          parent_session_id: null,
+          forked_from_ledger_seq: null,
+          permission_mode: defaultPermissionMode,
+          pinned: false,
+          archived,
+          active_subagents: [],
+        };
+        return { ...prev, [sessionId]: { ...cur, archived } };
+      });
+      if (archived && (activeSessionId === sessionId || activeSession?.session_id === sessionId)) {
+        const nextActive = sessions.find(
+          (s) =>
+            s.session_id !== sessionId &&
+            !(s.archived || sessionMetaById[s.session_id]?.archived)
+        );
+        if (nextActive) {
+          setActiveSessionId(nextActive.session_id);
+          activeSessionRef.current = {
+            id: nextActive.session_id,
+            stateRev: nextActive.state_rev,
+          };
+        }
+      }
+      showToast(
+        archived
+          ? dictRef.current.toasts.threadArchived(target?.title ?? sessionId)
+          : dictRef.current.toasts.threadRestored(target?.title ?? sessionId)
+      );
+    },
+    [sessions, sessionMetaById, activeSessionId, activeSession, defaultPermissionMode, showToast]
+  );
+
+  const handleMoveSessionToProject = useCallback(
+    async (sessionId: string, targetProjectId: string, sectionId: string | null) => {
+      const curPinned = sessionMetaById[sessionId]?.pinned ?? false;
+      const resp = await nexusBridge.moveSession(sessionId, {
+        targetProjectId,
+        sectionId,
+        pinned: curPinned,
+      });
+      if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+        return;
+      }
+      setSessions((prev) =>
+        prev.map((s) => (s.session_id === sessionId ? { ...s, project_id: targetProjectId } : s))
+      );
+      setSessionMetaById((prev) => {
+        const cur = prev[sessionId] ?? {
+          session_id: sessionId,
+          section_id: sectionId,
+          parent_session_id: null,
+          forked_from_ledger_seq: null,
+          permission_mode: defaultPermissionMode,
+          pinned: curPinned,
+          archived: false,
+          active_subagents: [],
+        };
+        return { ...prev, [sessionId]: { ...cur, section_id: sectionId } };
+      });
+      const targetProj = projects.find((p) => p.project_id === targetProjectId);
+      const targetSec = sectionId ? sections.find((sec) => sec.section_id === sectionId) : null;
+      const targetLabel = targetSec
+        ? `${targetProj?.name ?? targetProjectId} / ${targetSec.name}`
+        : targetProj?.name ?? targetProjectId;
+      showToast(dictRef.current.toasts.threadMoved(targetLabel));
+    },
+    [sessionMetaById, defaultPermissionMode, projects, sections, showToast]
+  );
+
+  const handleCopyCliRelay = useCallback(
+    (sessionId: string) => {
+      const cmd = `nexus --session ${sessionId}`;
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(cmd).catch(() => {});
+      }
+      showToast(`${dictRef.current.toasts.cliRelayCopied} (${cmd})`);
+    },
+    [showToast]
+  );
+
+  const handleGitCheckoutBranch = useCallback(
+    async (branch: string, create: boolean) => {
+      setGitBusy(true);
+      try {
+        const resp = await nexusBridge.gitCheckoutBranch(activeWorkspaceRoot, branch, create);
+        if (resp.kind === "error") {
+          showToast(`${resp.code}: ${resp.message}`);
+          return;
+        }
+        setProjects((prev) =>
+          prev.map((p) =>
+            p.project_id === activeProject?.project_id ? { ...p, git_branch: branch } : p
+          )
+        );
+        if (activeSession) {
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.session_id === activeSession.session_id ? { ...s, branch } : s
+            )
+          );
+        }
+        await refreshGitStatus(activeWorkspaceRoot);
+        showToast(dictRef.current.toasts.gitCheckedOut(branch, create));
+      } catch (err) {
+        showToast(String(err));
+      } finally {
+        setGitBusy(false);
+      }
+    },
+    [activeWorkspaceRoot, activeProject?.project_id, activeSession, refreshGitStatus, showToast]
+  );
+
+  const handleGitCreateWorktree = useCallback(
+    async (worktreePath: string, branch: string, openSession = false) => {
+      setGitBusy(true);
+      try {
+        const resp = await nexusBridge.gitCreateWorktree(activeWorkspaceRoot, worktreePath, branch);
+        if (resp.kind === "error") {
+          showToast(`${resp.code}: ${resp.message}`);
+          return;
+        }
+        await refreshGitStatus(activeWorkspaceRoot);
+        showToast(dictRef.current.toasts.gitWorktreeCreated(branch));
+        if (openSession) {
+          await handleCreateSessionInWorktree(worktreePath, branch);
+        }
+      } catch (err) {
+        showToast(String(err));
+      } finally {
+        setGitBusy(false);
+      }
+    },
+    [activeWorkspaceRoot, refreshGitStatus, showToast, handleCreateSessionInWorktree]
+  );
+
+  const handleGitRemoveWorktree = useCallback(
+    async (worktreePath: string) => {
+      setGitBusy(true);
+      try {
+        const resp = await nexusBridge.gitRemoveWorktree(activeWorkspaceRoot, worktreePath, false);
+        if (resp.kind === "error") {
+          showToast(`${resp.code}: ${resp.message}`);
+          return;
+        }
+        await refreshGitStatus(activeWorkspaceRoot);
+        showToast(dictRef.current.toasts.gitWorktreeRemoved(worktreePath));
+      } catch (err) {
+        showToast(String(err));
+      } finally {
+        setGitBusy(false);
+      }
+    },
+    [activeWorkspaceRoot, refreshGitStatus, showToast]
+  );
+
+  const handleGitStageAndCommit = useCallback(
+    async (paths: string[], message: string) => {
+      setGitBusy(true);
+      try {
+        const resp = await nexusBridge.gitStageAndCommit(activeWorkspaceRoot, paths, message);
+        if (resp.kind === "error") {
+          showToast(`${resp.code}: ${resp.message}`);
+          return;
+        }
+        await refreshGitStatus(activeWorkspaceRoot);
+        showToast(dictRef.current.toasts.gitCommitted(paths.length));
+      } catch (err) {
+        showToast(String(err));
+      } finally {
+        setGitBusy(false);
+      }
+    },
+    [activeWorkspaceRoot, refreshGitStatus, showToast]
   );
 
   const handleTogglePinSession = useCallback(
@@ -2033,6 +2473,7 @@ export const App: React.FC = () => {
       } else {
         setInspectorTab(tab);
         setInspectorOpen(true);
+        if (tab === "git") void refreshGitStatus();
         if (tab === "rwi") refreshRwiStatus();
         if (tab === "trace") {
           refreshHealthStatus();
@@ -2040,20 +2481,28 @@ export const App: React.FC = () => {
         }
       }
     },
-    [inspectorOpen, inspectorTab, refreshRwiStatus, refreshHealthStatus, refreshTasksAndSubAgents]
+    [
+      inspectorOpen,
+      inspectorTab,
+      refreshGitStatus,
+      refreshRwiStatus,
+      refreshHealthStatus,
+      refreshTasksAndSubAgents,
+    ]
   );
 
   const handleOpenInspectorTab = useCallback(
     (tab: InspectorTab) => {
       setInspectorTab(tab);
       setInspectorOpen(true);
+      if (tab === "git") void refreshGitStatus();
       if (tab === "rwi") refreshRwiStatus();
       if (tab === "trace") {
         refreshHealthStatus();
         refreshTasksAndSubAgents();
       }
     },
-    [refreshRwiStatus, refreshHealthStatus, refreshTasksAndSubAgents]
+    [refreshGitStatus, refreshRwiStatus, refreshHealthStatus, refreshTasksAndSubAgents]
   );
 
   const handleEmergencyStopRwi = useCallback(() => {
@@ -2145,45 +2594,71 @@ export const App: React.FC = () => {
   };
 
   const handleTerminalStdin = async (data: string) => {
-    if (!activeSessionId) return;
     try {
-      const ptyId = activePtyIdsBySession[activeSessionId] ?? await ensureTerminalPty(activeSessionId);
-      if (ptyId !== null && ptyId !== undefined) {
-        await nexusBridge.writeSessionPtyStdin(activeSessionId, ptyId, data);
+      let targetSid = activeSessionId || activeSession?.session_id || activeSessionRef.current.id;
+      if (!targetSid) {
+        const ensured = await ensureActiveSession();
+        targetSid = ensured?.session_id ?? "";
       }
+      if (!targetSid) {
+        showToast("终端输入失败：当前无可用会话");
+        return;
+      }
+      const ptyId = activePtyIdsBySession[targetSid] ?? (await ensureTerminalPty(targetSid));
+      if (ptyId === null || ptyId === undefined) {
+        showToast("终端输入失败：PTY 通道尚未就绪");
+        return;
+      }
+      await nexusBridge.writeSessionPtyStdin(targetSid, ptyId, data);
     } catch (error) {
       showToast(`终端输入失败：${String(error)}`);
     }
   };
 
   const handleCreateTerminalPty = () => {
-    if (!activeSessionId) return;
-    const title = `终端 ${(ptyTabsRef.current[activeSessionId]?.length ?? 0) + 1}`;
-    void spawnTerminalPty(activeSessionId, title).catch((error) => showToast(`终端创建失败：${String(error)}`));
+    void (async () => {
+      try {
+        let targetSid = activeSessionId || activeSession?.session_id || activeSessionRef.current.id;
+        if (!targetSid) {
+          const ensured = await ensureActiveSession();
+          targetSid = ensured?.session_id ?? "";
+        }
+        if (!targetSid) return;
+        const title = `终端 ${(ptyTabsRef.current[targetSid]?.length ?? 0) + 1}`;
+        await spawnTerminalPty(targetSid, title);
+      } catch (error) {
+        showToast(`终端创建失败：${String(error)}`);
+      }
+    })();
   };
 
   const handleSelectTerminalPty = (ptyId: number) => {
-    if (!activeSessionId) return;
+    const targetSid = activeSessionId || activeSession?.session_id || activeSessionRef.current.id;
+    if (!targetSid) return;
     activePtyIdRef.current = ptyId;
-    setActivePtyIdsBySession((prev) => ({ ...prev, [activeSessionId]: ptyId }));
+    setActivePtyIdsBySession((prev) => ({ ...prev, [targetSid]: ptyId }));
   };
 
   const handleCloseTerminalPty = (ptyId: number) => {
-    if (!activeSessionId) return;
-    const tabs = ptyTabsRef.current[activeSessionId] ?? [];
+    const targetSid = activeSessionId || activeSession?.session_id || activeSessionRef.current.id;
+    if (!targetSid) return;
+    const tabs = ptyTabsRef.current[targetSid] ?? [];
     if (tabs.length <= 1) return;
     const index = tabs.findIndex((tab) => tab.ptyId === ptyId);
     const nextTabs = tabs.filter((tab) => tab.ptyId !== ptyId);
-    const nextActive = activePtyIdsBySession[activeSessionId] === ptyId
-      ? nextTabs[Math.min(index, nextTabs.length - 1)].ptyId
-      : activePtyIdsBySession[activeSessionId];
-    ptyTabsRef.current = { ...ptyTabsRef.current, [activeSessionId]: nextTabs };
-    setPtyTabsBySession((prev) => ({ ...prev, [activeSessionId]: nextTabs }));
+    const nextActive =
+      activePtyIdsBySession[targetSid] === ptyId
+        ? nextTabs[Math.min(index, nextTabs.length - 1)].ptyId
+        : activePtyIdsBySession[targetSid];
+    ptyTabsRef.current = { ...ptyTabsRef.current, [targetSid]: nextTabs };
+    setPtyTabsBySession((prev) => ({ ...prev, [targetSid]: nextTabs }));
     if (nextActive !== undefined && nextActive !== null) {
       activePtyIdRef.current = nextActive;
-      setActivePtyIdsBySession((prev) => ({ ...prev, [activeSessionId]: nextActive }));
+      setActivePtyIdsBySession((prev) => ({ ...prev, [targetSid]: nextActive }));
     }
-    void nexusBridge.closeSessionPty(activeSessionId, ptyId).catch((error) => showToast(`终端关闭失败：${String(error)}`));
+    void nexusBridge
+      .closeSessionPty(targetSid, ptyId)
+      .catch((error) => showToast(`终端关闭失败：${String(error)}`));
   };
 
   const handleRollbackConfig = async (targetRev: number) => {
@@ -2270,12 +2745,29 @@ export const App: React.FC = () => {
   const activeTodos = sid ? (todosBySession[sid] ?? []) : [];
   const _activeGoal = sid ? (goalBySession[sid] ?? null) : null;
   void _activeGoal;
-  const branchLabel = activeSession?.branch ?? activeProject?.git_branch ?? "main";
+  const branchLabel =
+    (gitStatus?.is_git_repo && gitStatus.branch) ||
+    activeSession?.branch ||
+    activeProject?.git_branch ||
+    "main";
 
   useEffect(() => {
-    if (inspectorOpen && inspectorTab === "terminal" && sid) {
-      void ensureTerminalPty(sid).catch((error) => showToast(`终端启动失败：${String(error)}`));
-    }
+    if (!inspectorOpen || inspectorTab !== "terminal") return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const targetSid = sid || (await ensureActiveSession())?.session_id || "";
+        if (!cancelled && targetSid) {
+          await ensureTerminalPty(targetSid);
+        }
+      } catch (error) {
+        if (!cancelled) showToast(`终端启动失败：${String(error)}`);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inspectorOpen, inspectorTab, sid]);
 
   return (
@@ -2293,11 +2785,20 @@ export const App: React.FC = () => {
           sessions={sessions}
           sessionMetaById={sessionMetaById}
           activeSessionId={sid}
+          archivedSessionIds={archivedSessionIds}
           searchInputRef={sidebarSearchInputRef}
           onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
           onSelectSession={(id) => setActiveSessionId(id)}
           onCreateSession={(prjId) => void handleCreateSession(prjId)}
           onForkSession={(s) => void handleForkSession(s)}
+          onForkSessionToTarget={(s, targetProjectId, targetSectionId) =>
+            handleForkSession(s, undefined, { targetProjectId, targetSectionId })
+          }
+          onRenameSession={handleRenameSession}
+          onDeleteSession={handleDeleteSession}
+          onArchiveSession={handleArchiveSession}
+          onMoveSessionToProject={handleMoveSessionToProject}
+          onCopyCliRelay={handleCopyCliRelay}
           onTogglePinSession={handleTogglePinSession}
           onMoveSessionToSection={handleMoveSessionToSection}
           onCreateSection={handleCreateSection}
@@ -2337,6 +2838,13 @@ export const App: React.FC = () => {
             sessionCost={activeSessionCost}
             selectedModel={modelRoles.session_primary}
             btwOpen={btwOpen}
+            gitChangedCount={gitStatus?.is_git_repo ? gitStatus.changed_files.length : undefined}
+            worktreeCount={gitStatus?.is_git_repo ? gitStatus.worktrees.length : undefined}
+            onOpenGitPanel={() => {
+              setInspectorTab("git");
+              setInspectorOpen(true);
+              void refreshGitStatus();
+            }}
             onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
             onToggleInspector={() => setInspectorOpen((v) => !v)}
             onEmergencyStopRwi={handleEmergencyStopRwi}
@@ -2409,11 +2917,7 @@ export const App: React.FC = () => {
               }}
               onSaveMessageAsArtifact={handleSaveMessageAsArtifact}
               onCopyCliRelay={() => {
-                const cmd = `nexus attach ${sid}`;
-                if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-                  void navigator.clipboard.writeText(cmd).catch(() => {});
-                }
-                showToast(dict.toasts.cliRelayCopied);
+                if (sid) handleCopyCliRelay(sid);
               }}
               onInspectDiffBatch={() => handleOpenInspectorTab("diff")}
               onRollbackDiffBatch={handleRollbackDiffBatch}
@@ -2461,8 +2965,18 @@ export const App: React.FC = () => {
               terminalRef={terminalRef}
               terminalTabs={activePtyTabs}
               activePtyId={activePtyId}
+              gitStatus={gitStatus}
+              gitBusy={gitBusy}
+              activeWorkspaceRoot={activeWorkspaceRoot}
+              onRefreshGit={() => void refreshGitStatus()}
+              onCheckoutBranch={handleGitCheckoutBranch}
+              onCreateWorktree={handleGitCreateWorktree}
+              onRemoveWorktree={handleGitRemoveWorktree}
+              onStageAndCommit={handleGitStageAndCommit}
+              onCreateSessionInWorktree={handleCreateSessionInWorktree}
               onSelectTab={(tab) => {
                 setInspectorTab(tab);
+                if (tab === "git") void refreshGitStatus();
                 if (tab === "rwi") refreshRwiStatus();
                 if (tab === "trace") {
                   refreshHealthStatus();

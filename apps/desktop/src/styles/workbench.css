@@ -244,13 +244,30 @@ button {
 
 button:active:not(:disabled) {
   transform: scale(0.975);
-  transition: transform 100ms var(--nx-ease-out);
+  transition: transform 80ms var(--nx-ease-out);
+}
+
+input:focus,
+textarea:focus,
+input:focus-visible,
+textarea:focus-visible {
+  outline: none;
 }
 
 button:focus-visible,
 select:focus-visible {
-  outline: 2px solid var(--nx-accent);
+  outline: 2px solid color-mix(in srgb, var(--nx-accent) 72%, transparent);
   outline-offset: 1px;
+}
+
+/* Ghost Rail Auto-Hiding Thin Scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+*:hover {
+  scrollbar-color: rgba(128, 136, 150, 0.28) transparent;
 }
 
 ::-webkit-scrollbar {
@@ -263,12 +280,17 @@ select:focus-visible {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(128, 136, 150, 0.24);
+  background: transparent;
   border-radius: 999px;
+  transition: background-color 180ms ease;
+}
+
+*:hover::-webkit-scrollbar-thumb {
+  background: rgba(128, 136, 150, 0.24);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 136, 150, 0.44);
+  background: rgba(128, 136, 150, 0.48) !important;
 }
 
 .nx-spin {
@@ -4409,63 +4431,1675 @@ select:focus-visible {
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  .nx-sidebar {
-    background: var(--nx-sidebar-solid);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
+  .nx-sidebar,
+  .nx-topbar,
+  .nx-modal-scrim,
+  .nx-settings-modal,
+  .nx-settings-rail,
+  .nx-sheet-modal,
+  .nx-palette-dialog,
+  .nx-approval-dialog,
+  .nx-inspector-drawer,
+  .nx-btw-drawer,
+  .nx-scheduled-tasks-drawer,
+  .nx-prompt-xray-drawer,
+  .nx-html-card,
+  .nx-composer-card,
+  .nx-composer-popover,
+  .nx-composer-model-popover,
+  .nx-context-popover,
+  .nx-perm-popover,
+  .nx-topbar-more-popover,
+  .nx-thread-context-menu,
+  .nx-queue-drawer,
+  .nx-todo-strip,
+  .nx-toast {
+    background: var(--nx-sidebar-solid) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
 }
 
-/* Dual material and motion preferences */
-:root { --nx-ui-ease: cubic-bezier(.23,1,.32,1); --nx-ui-duration: 160ms; }
-:root[data-material="liquid-glass"][data-theme="dark"] { --nx-canvas-bg: radial-gradient(ellipse at 50% -22%,rgba(83,105,148,.17),transparent 58%),#101217; --nx-sidebar-bg: rgba(25,28,35,.78); --nx-modal-bg: rgba(27,30,38,.88); --nx-surface-elevated: rgba(32,36,45,.82); }
-:root[data-material="liquid-glass"][data-theme="light"] { --nx-canvas-bg: radial-gradient(ellipse at 50% -25%,rgba(166,190,229,.36),transparent 58%),#f4f6fa; --nx-sidebar-bg: rgba(249,250,253,.78); --nx-modal-bg: rgba(255,255,255,.84); --nx-surface-elevated: rgba(255,255,255,.76); }
-:root[data-material="liquid-glass"] .nx-sidebar { margin: 8px 0 8px 8px; border: 1px solid var(--nx-border); border-radius: 16px; overflow: visible; backdrop-filter: blur(26px) saturate(185%); -webkit-backdrop-filter: blur(26px) saturate(185%); box-shadow: inset 0 1px 0 var(--nx-specular-rim),0 12px 36px rgba(0,0,0,.12); }
-:root[data-material="liquid-glass"] .nx-topbar { margin: 7px 12px 0; border: 1px solid var(--nx-border); border-radius: 999px; background: var(--nx-modal-bg); backdrop-filter: blur(20px) saturate(165%); }
-:root[data-material="liquid-glass"] .nx-composer-card,:root[data-material="liquid-glass"] .nx-composer-model-popover,:root[data-material="liquid-glass"] .nx-context-popover,:root[data-material="liquid-glass"] .nx-perm-popover { background: var(--nx-modal-bg); backdrop-filter: blur(24px) saturate(175%); -webkit-backdrop-filter: blur(24px) saturate(175%); box-shadow: var(--nx-shadow-composer),inset 0 1px 0 var(--nx-specular-rim); }
-:root[data-material="neural-console"] { --nx-sidebar-bg: var(--nx-sidebar-solid); --nx-modal-bg: var(--nx-surface-elevated); }
-:root[data-material="neural-console"] .nx-sidebar,:root[data-material="neural-console"] .nx-topbar,:root[data-material="neural-console"] .nx-composer-card,:root[data-material="neural-console"] .nx-context-popover,:root[data-material="neural-console"] .nx-perm-popover { backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: none; border: 1px solid var(--nx-border); }
-:root[data-theme="light"][data-material="neural-console"] .nx-main-column { background: #f2f3f5; }
-:root[data-theme="dark"][data-material="neural-console"] .nx-main-column { background: #111216; }
-.nx-composer-card { border: 1px solid var(--nx-border); transition: border-color 160ms var(--nx-ui-ease),box-shadow 160ms var(--nx-ui-ease),background-color 160ms var(--nx-ui-ease); }
-:root[data-focus-style="soft"] .nx-composer-card:focus-within { border-color: color-mix(in srgb,var(--nx-fg-secondary) 36%,var(--nx-border)); box-shadow: var(--nx-shadow-composer),0 0 0 3px color-mix(in srgb,var(--nx-fg-secondary) 7%,transparent),inset 0 1px 0 var(--nx-specular-rim); }
-:root[data-focus-style="minimal"] .nx-composer-card:focus-within { border-color: color-mix(in srgb,var(--nx-fg-secondary) 48%,var(--nx-border)); box-shadow: 0 0 0 1px color-mix(in srgb,var(--nx-fg-secondary) 15%,transparent); }
-:root[data-focus-style="a11y"] .nx-composer-card:focus-within { outline: 3px solid var(--nx-accent); outline-offset: 3px; border-color: var(--nx-accent); }
-@media (forced-colors: active) { :root[data-focus-style="a11y"] .nx-composer-card:focus-within { outline: 3px solid CanvasText; } }
-:root[data-composer-density="compact"] .nx-composer-textarea { min-height: 44px; }
-:root[data-composer-density="comfortable"] .nx-composer-textarea { min-height: 68px; }
-:root[data-composer-density="spacious"] .nx-composer-textarea { min-height: 96px; }
-.nx-composer-toolbar,.nx-composer-controls-left,.nx-composer-controls-right,.nx-composer-controls-right button,.nx-midturn-btn,.nx-mcp-badges,.nx-rwi-pill { white-space: nowrap; }
-.nx-composer-controls-left { flex-wrap: nowrap; min-width: 0; overflow-x: auto; scrollbar-width: none; }
-.nx-composer-controls-left > *,.nx-composer-controls-right > * { flex-shrink: 0; }
-.nx-composer-controls-right { flex-shrink: 0; }
-.nx-model-popover-anchor { position: relative; display: inline-flex; flex: 0 0 auto; }
-.nx-model-trigger { display: inline-flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 9px; border: 1px solid var(--nx-border); border-radius: 999px; background: var(--nx-surface-subtle); color: var(--nx-fg-secondary); white-space: nowrap; }
-.nx-composer-model-popover { position: absolute; bottom: calc(100% + 8px); left: 0; right: auto; z-index: 70; display: flex; flex-direction: column; gap: 8px; width: min(340px,calc(100vw - 32px)); padding: 12px; opacity: 0; pointer-events: none; transform: translateY(6px) scale(.97); transition: opacity 160ms cubic-bezier(.23,1,.32,1),transform 160ms cubic-bezier(.23,1,.32,1); }
-.nx-composer-model-popover.is-open { opacity: 1; pointer-events: auto; transform: translateY(0) scale(1); }
-.nx-model-option-control { display: grid; grid-template-columns: 1fr 1.2fr; align-items: center; gap: 8px; color: var(--nx-fg-secondary); }
-.nx-model-option-control select { min-width: 0; height: 28px; border: 1px solid var(--nx-border); border-radius: 7px; background: var(--nx-surface-subtle); }
-.nx-disclosure-wrap { position: relative; flex-shrink: 0; }
-.nx-disclosure-wrap > div { position: absolute; z-index: 70; bottom: calc(100% + 6px); left: 0; display: flex; flex-direction: column; min-width: 120px; padding: 5px; border: 1px solid var(--nx-border-strong); border-radius: 10px; background: var(--nx-modal-bg); box-shadow: var(--nx-shadow-popover); }
-.nx-disclosure-wrap > div button { white-space: nowrap; text-align: left; }
-.nx-html-card-draft { display: grid; grid-template-columns: 1fr auto; gap: 6px; padding: 8px; border-top: 1px solid var(--nx-border); }
-.nx-html-card-draft input,.nx-html-card-draft textarea { min-width: 0; border: 1px solid var(--nx-border); border-radius: 7px; background: var(--nx-canvas-bg); padding: 6px 8px; }
-.nx-html-card-draft textarea { grid-column: 1 / -1; min-height: 96px; resize: vertical; font-family: var(--nx-font-mono); }
-.nx-html-card { max-width: 100%; overflow: hidden; border: 1px solid var(--nx-border); border-radius: 12px; background: var(--nx-surface-elevated); }
-.nx-html-card h3 { margin: 0; padding: 10px 12px; border-bottom: 1px solid var(--nx-border); white-space: normal; overflow-wrap: anywhere; }
-.nx-html-card iframe { display: block; width: 100%; min-height: 220px; max-height: 70vh; border: 0; overflow: auto; }
-.nx-tool-balanced-preview { display: -webkit-box; margin: 4px 0 8px 30px; overflow: hidden; color: var(--nx-fg-muted); font: 10.5px/1.45 var(--nx-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
-.nx-read-capsule summary { display: flex; align-items: center; gap: 6px; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.nx-read-capsule .nx-inline-file-chip { flex-shrink: 0; }
-.nx-scheduled-tasks-drawer,.nx-prompt-xray-drawer { position: fixed; z-index: 75; inset: 58px 24px auto auto; width: min(520px,calc(100vw - 48px)); max-height: min(72vh,680px); overflow: auto; padding: 14px; border: 1px solid var(--nx-border-strong); border-radius: 14px; background: var(--nx-modal-bg); box-shadow: var(--nx-shadow-modal); backdrop-filter: blur(20px); }
-.nx-scheduled-tasks-drawer header,.nx-prompt-xray-drawer header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
-.nx-scheduled-task-row { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 6px 0; border-bottom: 1px solid var(--nx-border); }
-.nx-scheduled-task-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.nx-prompt-xray-drawer pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
-.nx-terminal-tabs { display: flex; align-items: center; gap: 4px; min-height: 32px; overflow-x: auto; border-bottom: 1px solid var(--nx-border); }
-.nx-terminal-tab { display: inline-flex; align-items: center; min-height: 28px; padding: 0 9px; flex-shrink: 0; white-space: nowrap; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--nx-fg-secondary); }
-.nx-terminal-tab.is-active { border-color: var(--nx-border); background: var(--nx-surface-elevated); color: var(--nx-fg-primary); }
-.nx-xterm-host { min-height: 220px; }
-.nx-approval-badges { gap: 10px; }
-:root[data-reduce-motion="true"] *, :root[data-reduce-motion="true"] *::before, :root[data-reduce-motion="true"] *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
-@media (prefers-reduced-motion: reduce) { *,*::before,*::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+/* ============================================================================
+ * 6. Unified macOS Tahoe Liquid Glass & Neural Console Material Architecture
+ *    (Full 17-Surface Coverage + Dark/Light Refractive Depth + WCAG AA Contrast)
+ * ============================================================================ */
+
+:root {
+  --nx-ui-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --nx-ui-duration: 160ms;
+}
+
+/* --- Liquid Glass Token Ladder: Dark Mode --- */
+:root[data-material="liquid-glass"],
+:root[data-material="liquid-glass"][data-theme="dark"] {
+  --nx-glass-ambient:
+    radial-gradient(ellipse 68% 54% at 14% -8%, rgba(56, 130, 214, 0.11), transparent 62%),
+    radial-gradient(ellipse 56% 48% at 86% 6%, rgba(118, 92, 216, 0.095), transparent 60%),
+    radial-gradient(ellipse 62% 44% at 50% 108%, rgba(42, 168, 178, 0.08), transparent 62%),
+    #0b0e14;
+  --nx-glass-tint-1: rgba(20, 24, 34, 0.64);
+  --nx-glass-tint-2: rgba(24, 29, 41, 0.72);
+  --nx-glass-tint-3: rgba(26, 31, 45, 0.82);
+  --nx-glass-tint-rail: rgba(15, 19, 28, 0.56);
+  --nx-glass-scrim: rgba(5, 8, 14, 0.46);
+  --nx-glass-border: rgba(255, 255, 255, 0.1);
+  --nx-glass-border-strong: rgba(255, 255, 255, 0.16);
+  --nx-glass-specular: rgba(255, 255, 255, 0.15);
+  --nx-glass-specular-soft: rgba(255, 255, 255, 0.08);
+  --nx-glass-blur-sm: blur(20px) saturate(175%);
+  --nx-glass-blur-md: blur(28px) saturate(190%);
+  --nx-glass-blur-lg: blur(36px) saturate(200%);
+  --nx-glass-shadow-panel:
+    inset 0 1px 0 var(--nx-glass-specular),
+    0 12px 32px rgba(0, 0, 0, 0.34);
+  --nx-glass-shadow-float:
+    inset 0 1px 0 var(--nx-glass-specular),
+    0 16px 42px rgba(0, 0, 0, 0.46);
+  --nx-glass-shadow-modal:
+    inset 0 1px 0 var(--nx-glass-specular),
+    0 28px 72px rgba(0, 0, 0, 0.58);
+
+  --nx-canvas-bg: var(--nx-glass-ambient);
+  --nx-sidebar-bg: var(--nx-glass-tint-1);
+  --nx-modal-bg: var(--nx-glass-tint-3);
+  --nx-surface-elevated: rgba(30, 36, 49, 0.68);
+  --nx-surface-subtle: rgba(38, 45, 60, 0.58);
+  --nx-fg-primary: #f1f4f9;
+  --nx-fg-secondary: #a8b2c4;
+  --nx-fg-muted: #798399;
+}
+
+/* --- Liquid Glass Token Ladder: Light Mode --- */
+:root[data-material="liquid-glass"][data-theme="light"] {
+  --nx-glass-ambient:
+    radial-gradient(ellipse 68% 54% at 12% -10%, rgba(147, 197, 253, 0.28), transparent 60%),
+    radial-gradient(ellipse 58% 50% at 88% 4%, rgba(196, 181, 253, 0.22), transparent 58%),
+    radial-gradient(ellipse 62% 44% at 50% 108%, rgba(186, 230, 253, 0.22), transparent 62%),
+    #f3f5fa;
+  --nx-glass-tint-1: rgba(248, 250, 255, 0.68);
+  --nx-glass-tint-2: rgba(255, 255, 255, 0.76);
+  --nx-glass-tint-3: rgba(255, 255, 255, 0.86);
+  --nx-glass-tint-rail: rgba(240, 244, 252, 0.64);
+  --nx-glass-scrim: rgba(15, 23, 42, 0.22);
+  --nx-glass-border: rgba(15, 23, 42, 0.09);
+  --nx-glass-border-strong: rgba(15, 23, 42, 0.14);
+  --nx-glass-specular: rgba(255, 255, 255, 0.88);
+  --nx-glass-specular-soft: rgba(255, 255, 255, 0.6);
+  --nx-glass-blur-sm: blur(20px) saturate(175%);
+  --nx-glass-blur-md: blur(28px) saturate(190%);
+  --nx-glass-blur-lg: blur(36px) saturate(200%);
+  --nx-glass-shadow-panel:
+    inset 0 1px 0 var(--nx-glass-specular),
+    0 12px 32px rgba(15, 23, 42, 0.09);
+  --nx-glass-shadow-float:
+    inset 0 1px 0 var(--nx-glass-specular),
+    0 16px 40px rgba(15, 23, 42, 0.14);
+  --nx-glass-shadow-modal:
+    inset 0 1px 0 var(--nx-glass-specular),
+    0 26px 64px rgba(15, 23, 42, 0.19);
+
+  --nx-canvas-bg: var(--nx-glass-ambient);
+  --nx-sidebar-bg: var(--nx-glass-tint-1);
+  --nx-modal-bg: var(--nx-glass-tint-3);
+  --nx-surface-elevated: rgba(255, 255, 255, 0.74);
+  --nx-surface-subtle: rgba(238, 242, 249, 0.72);
+  --nx-fg-primary: #121620;
+  --nx-fg-secondary: #434d60;
+  --nx-fg-muted: #667085;
+}
+
+/* 1. Root Shell Ambient Canvas (Refractive Medium) */
+:root[data-material="liquid-glass"] .nx-app-shell,
+:root[data-material="liquid-glass"] .nx-workbench {
+  background: var(--nx-glass-ambient);
+}
+
+:root[data-material="liquid-glass"] .nx-main-column {
+  background: transparent;
+}
+
+:root[data-material="liquid-glass"] .nx-resizer::after {
+  top: 12px;
+  bottom: 12px;
+  background: transparent;
+}
+
+:root[data-material="liquid-glass"] .nx-resizer:hover::after {
+  background: var(--nx-accent);
+}
+
+/* 2. Floating Liquid Glass Sidebar */
+:root[data-material="liquid-glass"] .nx-sidebar {
+  margin: 8px 0 8px 8px;
+  height: calc(100% - 16px);
+  border-radius: 18px;
+  background: var(--nx-glass-tint-1);
+  backdrop-filter: var(--nx-glass-blur-md);
+  -webkit-backdrop-filter: var(--nx-glass-blur-md);
+  border: 1px solid var(--nx-glass-border);
+  box-shadow: var(--nx-glass-shadow-panel);
+  overflow: hidden;
+}
+
+/* 3. Floating Liquid Glass Topbar Pill */
+:root[data-material="liquid-glass"] .nx-topbar {
+  margin: 8px 10px 4px;
+  height: 42px;
+  border-radius: 16px;
+  background: var(--nx-glass-tint-2);
+  backdrop-filter: var(--nx-glass-blur-md);
+  -webkit-backdrop-filter: var(--nx-glass-blur-md);
+  border: 1px solid var(--nx-glass-border);
+  box-shadow: var(--nx-glass-shadow-panel);
+}
+
+/* 4. Modal Scrim */
+:root[data-material="liquid-glass"] .nx-modal-scrim {
+  background: var(--nx-glass-scrim);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 5-8. All Dialogs: Settings + Rail, Sheet Modals (Marketplace & RAG), Command Palette, L1 Approval */
+:root[data-material="liquid-glass"] .nx-settings-modal,
+:root[data-material="liquid-glass"] .nx-sheet-modal,
+:root[data-material="liquid-glass"] .nx-palette-dialog,
+:root[data-material="liquid-glass"] .nx-approval-dialog {
+  background: var(--nx-glass-tint-3);
+  backdrop-filter: var(--nx-glass-blur-lg);
+  -webkit-backdrop-filter: var(--nx-glass-blur-lg);
+  border: 1px solid var(--nx-glass-border-strong);
+  box-shadow: var(--nx-glass-shadow-modal);
+}
+
+:root[data-material="liquid-glass"] .nx-settings-modal,
+:root[data-material="liquid-glass"] .nx-sheet-modal {
+  border-radius: 20px;
+}
+
+:root[data-material="liquid-glass"] .nx-palette-dialog {
+  border-radius: 18px;
+}
+
+:root[data-material="liquid-glass"] .nx-approval-dialog {
+  border-radius: 20px;
+  margin: auto;
+}
+
+:root[data-material="liquid-glass"] .nx-settings-rail {
+  background: var(--nx-glass-tint-rail);
+  backdrop-filter: var(--nx-glass-blur-sm);
+  -webkit-backdrop-filter: var(--nx-glass-blur-sm);
+  border-right: 1px solid var(--nx-glass-border);
+}
+
+/* 9-10. Floating Right Inspector & /btw Side Drawer */
+:root[data-material="liquid-glass"] .nx-inspector-drawer,
+:root[data-material="liquid-glass"] .nx-btw-drawer {
+  margin: 4px 10px 10px 4px;
+  height: calc(100% - 14px);
+  border-radius: 18px;
+  background: var(--nx-glass-tint-1);
+  backdrop-filter: var(--nx-glass-blur-md);
+  -webkit-backdrop-filter: var(--nx-glass-blur-md);
+  border: 1px solid var(--nx-glass-border);
+  box-shadow: var(--nx-glass-shadow-panel);
+  overflow: hidden;
+}
+
+/* 11-12. Scheduled Tasks, Prompt X-Ray & HtmlCard */
+:root[data-material="liquid-glass"] .nx-scheduled-tasks-drawer,
+:root[data-material="liquid-glass"] .nx-prompt-xray-drawer {
+  border-radius: 18px;
+  background: var(--nx-glass-tint-3);
+  backdrop-filter: var(--nx-glass-blur-md);
+  -webkit-backdrop-filter: var(--nx-glass-blur-md);
+  border: 1px solid var(--nx-glass-border-strong);
+  box-shadow: var(--nx-glass-shadow-modal);
+}
+
+:root[data-material="liquid-glass"] .nx-html-card {
+  border-radius: 16px;
+  background: var(--nx-glass-tint-2);
+  backdrop-filter: var(--nx-glass-blur-sm);
+  -webkit-backdrop-filter: var(--nx-glass-blur-sm);
+  border: 1px solid var(--nx-glass-border);
+  box-shadow: var(--nx-glass-shadow-panel);
+}
+
+/* 13-17. Composer, Popovers, Context Menus, Queue Drawer, Todo Strip & Toast */
+:root[data-material="liquid-glass"] .nx-composer-card {
+  border-radius: 20px;
+  background: var(--nx-glass-tint-2);
+  backdrop-filter: var(--nx-glass-blur-md);
+  -webkit-backdrop-filter: var(--nx-glass-blur-md);
+  border: 1px solid var(--nx-glass-border-strong);
+  box-shadow: var(--nx-glass-shadow-panel);
+}
+
+:root[data-material="liquid-glass"] .nx-composer-popover,
+:root[data-material="liquid-glass"] .nx-composer-model-popover,
+:root[data-material="liquid-glass"] .nx-context-popover,
+:root[data-material="liquid-glass"] .nx-perm-popover,
+:root[data-material="liquid-glass"] .nx-topbar-more-popover,
+:root[data-material="liquid-glass"] .nx-thread-context-menu {
+  border-radius: 16px;
+  background: var(--nx-glass-tint-3);
+  backdrop-filter: var(--nx-glass-blur-md);
+  -webkit-backdrop-filter: var(--nx-glass-blur-md);
+  border: 1px solid var(--nx-glass-border-strong);
+  box-shadow: var(--nx-glass-shadow-float);
+}
+
+:root[data-material="liquid-glass"] .nx-queue-drawer,
+:root[data-material="liquid-glass"] .nx-todo-strip,
+:root[data-material="liquid-glass"] .nx-toast {
+  border-radius: 14px;
+  background: var(--nx-glass-tint-2);
+  backdrop-filter: var(--nx-glass-blur-sm);
+  -webkit-backdrop-filter: var(--nx-glass-blur-sm);
+  border: 1px solid var(--nx-glass-border);
+  box-shadow: var(--nx-glass-shadow-panel);
+}
+
+:root[data-material="liquid-glass"] .nx-toast {
+  background: var(--nx-glass-tint-3);
+  box-shadow: var(--nx-glass-shadow-float);
+}
+
+/* --- Neural Console Mode (Full 17-Surface Solid Precision Parity) --- */
+:root[data-material="neural-console"][data-theme="dark"] {
+  --nx-canvas-bg: #101115;
+  --nx-sidebar-bg: #14161b;
+  --nx-sidebar-solid: #14161b;
+  --nx-modal-bg: #181a20;
+  --nx-surface-elevated: #17191f;
+  --nx-surface-subtle: #1e2129;
+}
+
+:root[data-material="neural-console"][data-theme="light"] {
+  --nx-canvas-bg: #f6f7f9;
+  --nx-sidebar-bg: #efeff2;
+  --nx-sidebar-solid: #efeff2;
+  --nx-modal-bg: #ffffff;
+  --nx-surface-elevated: #ffffff;
+  --nx-surface-subtle: #f1f2f5;
+}
+
+:root[data-material="neural-console"] .nx-app-shell,
+:root[data-material="neural-console"] .nx-workbench,
+:root[data-material="neural-console"] .nx-main-column {
+  background: var(--nx-canvas-bg);
+}
+
+:root[data-material="neural-console"] .nx-sidebar {
+  margin: 0;
+  height: 100%;
+  border-radius: 0;
+  border: none;
+  border-right: 1px solid var(--nx-border);
+  background: var(--nx-sidebar-solid);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+:root[data-material="neural-console"] .nx-topbar {
+  margin: 0;
+  border-radius: 0;
+  border: none;
+  border-bottom: 1px solid var(--nx-border);
+  background: var(--nx-canvas-bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+:root[data-material="neural-console"] .nx-inspector-drawer,
+:root[data-material="neural-console"] .nx-btw-drawer {
+  margin: 0;
+  height: 100%;
+  border-radius: 0;
+  border: none;
+  border-left: 1px solid var(--nx-border);
+  background: var(--nx-surface-elevated);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+:root[data-material="neural-console"] .nx-modal-scrim {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+:root[data-material="neural-console"] .nx-settings-modal,
+:root[data-material="neural-console"] .nx-settings-rail,
+:root[data-material="neural-console"] .nx-sheet-modal,
+:root[data-material="neural-console"] .nx-palette-dialog,
+:root[data-material="neural-console"] .nx-approval-dialog,
+:root[data-material="neural-console"] .nx-scheduled-tasks-drawer,
+:root[data-material="neural-console"] .nx-prompt-xray-drawer,
+:root[data-material="neural-console"] .nx-html-card,
+:root[data-material="neural-console"] .nx-composer-card,
+:root[data-material="neural-console"] .nx-composer-popover,
+:root[data-material="neural-console"] .nx-composer-model-popover,
+:root[data-material="neural-console"] .nx-context-popover,
+:root[data-material="neural-console"] .nx-perm-popover,
+:root[data-material="neural-console"] .nx-topbar-more-popover,
+:root[data-material="neural-console"] .nx-thread-context-menu,
+:root[data-material="neural-console"] .nx-queue-drawer,
+:root[data-material="neural-console"] .nx-todo-strip,
+:root[data-material="neural-console"] .nx-toast {
+  background: var(--nx-modal-bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--nx-border-strong);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+
+:root[data-material="neural-console"] .nx-settings-rail {
+  background: var(--nx-surface-subtle);
+  box-shadow: none;
+  border: none;
+  border-right: 1px solid var(--nx-border);
+}
+
+:root[data-material="neural-console"] .nx-composer-card {
+  background: var(--nx-surface-elevated);
+  box-shadow: none;
+}
+
+/* ============================================================================
+ * 7. Minimalist TopHeaderBar & Overflow Glass Popover
+ * ============================================================================ */
+
+.nx-branch-badge.is-clickable {
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.nx-branch-badge.is-clickable:hover {
+  background: var(--nx-surface-active);
+  border-color: var(--nx-border-strong);
+  color: var(--nx-fg-primary);
+}
+
+.nx-branch-wt-badge {
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--nx-surface-subtle);
+  color: var(--nx-fg-secondary);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.nx-topbar-capsule-btn {
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  border: 1px solid var(--nx-border);
+  border-radius: 999px;
+  background: var(--nx-surface-hover);
+  color: var(--nx-fg-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.nx-topbar-capsule-btn:hover {
+  background: var(--nx-surface-active);
+  border-color: var(--nx-border-strong);
+  color: var(--nx-fg-primary);
+}
+
+.nx-topbar-capsule-btn.is-active {
+  background: var(--nx-surface-active);
+  border-color: var(--nx-border-strong);
+  color: var(--nx-fg-primary);
+  font-weight: 600;
+}
+
+.nx-context-ring {
+  flex-shrink: 0;
+  color: var(--nx-accent);
+}
+
+.nx-context-pill-btn.is-warn .nx-context-ring {
+  color: var(--nx-warn);
+}
+
+.nx-context-pct-text {
+  font-family: var(--nx-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.nx-topbar-more-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.nx-topbar-more-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 65;
+  width: 212px;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-modal-bg);
+  box-shadow: var(--nx-shadow-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transform-origin: top right;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-6px) scale(0.97);
+  transition:
+    opacity 150ms var(--nx-ui-ease),
+    transform 150ms var(--nx-ui-ease);
+}
+
+.nx-topbar-more-popover.is-open {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+
+.nx-topbar-more-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nx-topbar-more-heading {
+  padding: 3px 8px 2px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--nx-fg-muted);
+}
+
+.nx-topbar-more-divider {
+  height: 1px;
+  margin: 2px 4px;
+  background: var(--nx-border);
+}
+
+.nx-topbar-more-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--nx-fg-secondary);
+  font-size: 12px;
+  text-align: left;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.nx-topbar-more-item:hover {
+  background: var(--nx-surface-hover);
+  color: var(--nx-fg-primary);
+}
+
+.nx-topbar-more-item.is-active {
+  background: var(--nx-surface-active);
+  color: var(--nx-fg-primary);
+  font-weight: 600;
+}
+
+.nx-topbar-more-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ============================================================================
+ * 8. Purified Composer & Unified Liquid Glass Control Center Popover
+ * ============================================================================ */
+
+.nx-composer-card {
+  border: 1px solid var(--nx-border);
+  transition:
+    border-color 160ms var(--nx-ui-ease),
+    box-shadow 160ms var(--nx-ui-ease),
+    background-color 160ms var(--nx-ui-ease);
+}
+
+:root[data-focus-style="soft"] .nx-composer-card:focus-within {
+  border-color: color-mix(in srgb, var(--nx-fg-secondary) 34%, var(--nx-border-strong));
+  box-shadow:
+    inset 0 1px 0 var(--nx-specular-rim),
+    0 14px 36px rgba(0, 0, 0, 0.24),
+    0 0 0 3px color-mix(in srgb, var(--nx-fg-secondary) 7%, transparent);
+}
+
+:root[data-focus-style="minimal"] .nx-composer-card:focus-within {
+  border-color: color-mix(in srgb, var(--nx-fg-secondary) 48%, var(--nx-border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--nx-fg-secondary) 14%, transparent);
+}
+
+:root[data-focus-style="a11y"] .nx-composer-card:focus-within {
+  outline: 3px solid var(--nx-accent);
+  outline-offset: 3px;
+  border-color: var(--nx-accent);
+}
+
+@media (forced-colors: active) {
+  :root[data-focus-style="a11y"] .nx-composer-card:focus-within {
+    outline: 3px solid CanvasText;
+  }
+}
+
+:root[data-composer-density="compact"] .nx-composer-textarea {
+  min-height: 44px;
+}
+
+:root[data-composer-density="comfortable"] .nx-composer-textarea {
+  min-height: 68px;
+}
+
+:root[data-composer-density="spacious"] .nx-composer-textarea {
+  min-height: 96px;
+}
+
+.nx-composer-toolbar,
+.nx-composer-controls-left,
+.nx-composer-controls-right,
+.nx-composer-controls-right button,
+.nx-midturn-btn,
+.nx-mcp-badges,
+.nx-rwi-pill {
+  white-space: nowrap;
+}
+
+.nx-composer-controls-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-width: 0;
+  overflow: visible;
+}
+
+.nx-composer-controls-left > *,
+.nx-composer-controls-right > * {
+  flex-shrink: 0;
+}
+
+.nx-composer-controls-right {
+  flex-shrink: 0;
+}
+
+.nx-composer-icon-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--nx-surface-hover);
+  border: 1px solid var(--nx-border);
+}
+
+.nx-composer-icon-pill {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--nx-fg-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.nx-composer-icon-pill:hover {
+  background: var(--nx-surface-active);
+  color: var(--nx-fg-primary);
+}
+
+.nx-model-popover-anchor {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.nx-model-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--nx-border);
+  border-radius: 999px;
+  background: var(--nx-surface-hover);
+  color: var(--nx-fg-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.nx-model-trigger:hover,
+.nx-model-trigger.is-active {
+  background: var(--nx-surface-active);
+  border-color: var(--nx-border-strong);
+  color: var(--nx-fg-primary);
+}
+
+.nx-model-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--nx-accent);
+  flex-shrink: 0;
+}
+
+.nx-model-dot.is-rwi {
+  background: var(--nx-ok);
+  box-shadow: 0 0 0 2px var(--nx-ok-soft);
+}
+
+.nx-model-trigger-label {
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nx-composer-model-popover {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  right: auto;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(352px, calc(100vw - 32px));
+  max-height: min(72vh, 460px);
+  overflow-y: auto;
+  padding: 12px;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(6px) scale(0.97);
+  transform-origin: bottom left;
+  transition:
+    opacity 160ms var(--nx-ui-ease),
+    transform 160ms var(--nx-ui-ease);
+}
+
+.nx-composer-model-popover.is-open {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+
+.nx-popover-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nx-popover-section-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--nx-fg-muted);
+}
+
+.nx-popover-divider {
+  height: 1px;
+  background: var(--nx-border);
+}
+
+.nx-model-option-control {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-model-option-control select {
+  min-width: 0;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--nx-border);
+  border-radius: 8px;
+  background: var(--nx-surface-subtle);
+  color: var(--nx-fg-primary);
+  font-size: 11.5px;
+}
+
+.nx-popover-disclosure-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nx-popover-disclosure-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  font-size: 12px;
+  color: var(--nx-fg-secondary);
+  text-align: left;
+}
+
+.nx-popover-disclosure-head:hover {
+  color: var(--nx-fg-primary);
+}
+
+.nx-popover-disclosure-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--nx-fg-muted);
+}
+
+.nx-disclosure-segment {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--nx-surface-hover);
+  border: 1px solid var(--nx-border);
+}
+
+.nx-disclosure-seg-btn {
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--nx-fg-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.nx-disclosure-seg-btn:hover {
+  color: var(--nx-fg-primary);
+}
+
+.nx-disclosure-seg-btn.is-selected {
+  background: var(--nx-surface-active);
+  color: var(--nx-fg-primary);
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 var(--nx-specular-rim);
+}
+
+.nx-popover-switch-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--nx-border);
+  border-radius: 9px;
+  background: var(--nx-surface-hover);
+  color: var(--nx-fg-secondary);
+  font-size: 12px;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.nx-popover-switch-row:hover {
+  background: var(--nx-surface-active);
+  color: var(--nx-fg-primary);
+}
+
+.nx-popover-switch-row.is-enabled {
+  background: var(--nx-ok-soft);
+  border-color: rgba(52, 211, 153, 0.3);
+  color: var(--nx-ok);
+  font-weight: 600;
+}
+
+.nx-popover-switch-ident {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nx-mini-switch {
+  width: 30px;
+  height: 17px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--nx-surface-subtle);
+  border: 1px solid var(--nx-border-strong);
+  display: inline-flex;
+  align-items: center;
+  transition: background-color 140ms ease;
+}
+
+.nx-mini-switch.is-on {
+  background: var(--nx-ok);
+  border-color: var(--nx-ok);
+  justify-content: flex-end;
+}
+
+.nx-mini-switch-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: #ffffff;
+}
+
+.nx-popover-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.nx-popover-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 7px;
+  border: 1px solid var(--nx-border);
+  border-radius: 8px;
+  background: var(--nx-surface-hover);
+  color: var(--nx-fg-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.nx-popover-tool-btn:hover {
+  background: var(--nx-surface-active);
+  border-color: var(--nx-border-strong);
+  color: var(--nx-fg-primary);
+}
+
+.nx-perm-pill {
+  height: 28px;
+  border-radius: 999px;
+  padding: 0 10px;
+}
+
+/* ============================================================================
+ * 9. Sidebar Context Menu, Submenus & Collapsible Archived Section
+ * ============================================================================ */
+
+.nx-thread-row.is-menu-open {
+  background: var(--nx-surface-active);
+}
+
+.nx-tree-node.is-archived .nx-thread-select-btn {
+  opacity: 0.72;
+}
+
+.nx-archived-section {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--nx-border);
+}
+
+.nx-archived-toggle {
+  color: var(--nx-fg-muted);
+}
+
+.nx-archived-list {
+  margin-top: 3px;
+}
+
+.nx-thread-context-menu {
+  position: fixed;
+  z-index: 120;
+  width: 252px;
+  max-height: min(74vh, 460px);
+  overflow-y: auto;
+  margin: 0;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-modal-bg);
+  box-shadow: var(--nx-shadow-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nx-context-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 12px;
+  color: var(--nx-fg-secondary);
+  text-align: left;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.nx-context-menu-item:hover,
+.nx-context-menu-item.is-expanded {
+  background: var(--nx-surface-hover);
+  color: var(--nx-fg-primary);
+}
+
+.nx-context-menu-item.is-sub {
+  min-height: 25px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+
+.nx-context-menu-item.is-current {
+  color: var(--nx-accent);
+  font-weight: 600;
+}
+
+.nx-context-menu-item.is-danger {
+  color: var(--nx-danger);
+}
+
+.nx-context-menu-item.is-danger:hover {
+  background: var(--nx-danger-soft);
+  color: var(--nx-danger);
+}
+
+.nx-context-menu-item.is-confirm {
+  background: var(--nx-danger-soft);
+  font-weight: 600;
+  flex: 1;
+}
+
+.nx-context-menu-flex {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-context-menu-divider {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--nx-border);
+}
+
+.nx-context-menu-divider.is-danger {
+  background: rgba(248, 113, 113, 0.22);
+}
+
+.nx-context-submenu {
+  margin: 2px 0 4px 12px;
+  padding: 4px 0 4px 8px;
+  border-left: 1px solid var(--nx-border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.nx-context-submenu-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nx-context-submenu-project {
+  padding: 2px 8px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--nx-fg-muted);
+}
+
+.nx-context-delete-confirm {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* ============================================================================
+ * 10. HtmlCard, Scheduled Tasks, Prompt X-Ray & Terminal Tabs
+ * ============================================================================ */
+
+.nx-html-card-draft {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid var(--nx-border);
+}
+
+.nx-html-card-draft input,
+.nx-html-card-draft textarea {
+  min-width: 0;
+  border: 1px solid var(--nx-border);
+  border-radius: 8px;
+  background: var(--nx-surface-subtle);
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.nx-html-card-draft textarea {
+  grid-column: 1 / -1;
+  min-height: 96px;
+  resize: vertical;
+  font-family: var(--nx-font-mono);
+}
+
+.nx-html-card {
+  max-width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--nx-border);
+  border-radius: 14px;
+  background: var(--nx-surface-elevated);
+}
+
+.nx-html-card h3 {
+  margin: 0;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--nx-border);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.nx-html-card iframe {
+  display: block;
+  width: 100%;
+  min-height: 220px;
+  max-height: 70vh;
+  border: 0;
+  overflow: auto;
+}
+
+.nx-tool-balanced-preview {
+  display: -webkit-box;
+  margin: 4px 0 8px 30px;
+  overflow: hidden;
+  color: var(--nx-fg-muted);
+  font: 10.5px/1.45 var(--nx-font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.nx-read-capsule summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.nx-read-capsule .nx-inline-file-chip {
+  flex-shrink: 0;
+}
+
+.nx-scheduled-tasks-drawer,
+.nx-prompt-xray-drawer {
+  position: fixed;
+  z-index: 75;
+  inset: 58px 24px auto auto;
+  width: min(520px, calc(100vw - 48px));
+  max-height: min(72vh, 680px);
+  overflow: auto;
+  padding: 14px 16px;
+  border: 1px solid var(--nx-border-strong);
+  border-radius: 16px;
+  background: var(--nx-modal-bg);
+  box-shadow: var(--nx-shadow-modal);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+}
+
+.nx-scheduled-tasks-drawer header,
+.nx-prompt-xray-drawer header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.nx-scheduled-tasks-drawer header h2,
+.nx-prompt-xray-drawer header h2 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.nx-scheduled-task-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--nx-border);
+}
+
+.nx-scheduled-task-row > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nx-prompt-xray-drawer pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--nx-code-bg);
+  border: 1px solid var(--nx-border);
+  font-family: var(--nx-font-mono);
+  font-size: 11px;
+}
+
+.nx-terminal-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--nx-border);
+}
+
+.nx-terminal-tab {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 9px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-terminal-tab.is-active {
+  border-color: var(--nx-border);
+  background: var(--nx-surface-elevated);
+  color: var(--nx-fg-primary);
+}
+
+.nx-xterm-host {
+  min-height: 220px;
+  position: relative;
+}
+
+.nx-xterm-host .xterm .xterm-helper-textarea {
+  left: 8px;
+  top: 8px;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  opacity: 0.01;
+  z-index: 1;
+  pointer-events: none;
+  caret-color: transparent;
+  color: transparent;
+  background: transparent;
+  border: 0;
+}
+
+.nx-approval-badges {
+  gap: 10px;
+}
+
+/* ============================================================================
+ * 11. Pre-Built `.nx-git-panel` Style Family (Git & Worktree Inspector Panel)
+ * ============================================================================ */
+
+.nx-git-panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.nx-git-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nx-git-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nx-git-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-git-branch-card,
+.nx-git-worktree-card,
+.nx-git-commit-box {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+:root[data-material="liquid-glass"] .nx-git-branch-card,
+:root[data-material="liquid-glass"] .nx-git-worktree-card,
+:root[data-material="liquid-glass"] .nx-git-commit-box {
+  background: var(--nx-glass-tint-2);
+  border-color: var(--nx-glass-border);
+  box-shadow: inset 0 1px 0 var(--nx-glass-specular-soft);
+}
+
+.nx-git-branch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nx-git-branch-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--nx-font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--nx-fg-primary);
+}
+
+.nx-git-sync-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.nx-git-worktree-list,
+.nx-git-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nx-git-worktree-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-subtle);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.nx-git-worktree-item.is-active {
+  border-color: var(--nx-accent);
+  background: var(--nx-accent-soft);
+}
+
+.nx-git-worktree-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nx-git-worktree-path {
+  font-family: var(--nx-font-mono);
+  font-size: 10.5px;
+  color: var(--nx-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-git-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 11.5px;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.nx-git-file-row:hover {
+  background: var(--nx-surface-hover);
+  border-color: var(--nx-border);
+}
+
+.nx-git-file-path {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--nx-font-mono);
+  font-size: 11px;
+  color: var(--nx-fg-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-git-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.nx-git-status-dot.is-modified {
+  background: var(--nx-warn);
+}
+
+.nx-git-status-dot.is-added,
+.nx-git-status-dot.is-staged {
+  background: var(--nx-ok);
+}
+
+.nx-git-status-dot.is-deleted,
+.nx-git-status-dot.is-conflict {
+  background: var(--nx-danger);
+}
+
+.nx-git-status-dot.is-untracked {
+  background: var(--nx-accent);
+}
+
+.nx-git-status-badge {
+  font-family: var(--nx-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.nx-git-status-badge.is-modified {
+  background: var(--nx-warn-soft);
+  color: var(--nx-warn);
+}
+
+.nx-git-status-badge.is-added {
+  background: var(--nx-ok-soft);
+  color: var(--nx-ok);
+}
+
+.nx-git-status-badge.is-deleted {
+  background: var(--nx-danger-soft);
+  color: var(--nx-danger);
+}
+
+.nx-git-status-badge.is-untracked {
+  background: var(--nx-accent-soft);
+  color: var(--nx-accent);
+}
+
+.nx-git-commit-input {
+  width: 100%;
+  min-height: 58px;
+  resize: vertical;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-surface-subtle);
+  color: var(--nx-fg-primary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.nx-git-commit-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nx-git-head-chip {
+  font-family: var(--nx-font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-subtle);
+  color: var(--nx-fg-muted);
+}
+
+.nx-git-dirty-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  background: var(--nx-warn-soft);
+  color: var(--nx-warn);
+}
+
+.nx-git-select,
+.nx-git-inline-input {
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-surface-subtle);
+  color: var(--nx-fg-primary);
+  font-size: 12px;
+  font-family: var(--nx-font-mono);
+}
+
+.nx-git-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--nx-border);
+}
+
+.nx-git-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nx-git-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--nx-fg-secondary);
+  cursor: pointer;
+}
+
+.nx-git-wt-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nx-git-role-chip {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-elevated);
+  color: var(--nx-fg-muted);
+}
+
+.nx-git-role-chip.is-main {
+  border-color: var(--nx-accent);
+  background: var(--nx-accent-soft);
+  color: var(--nx-accent);
+}
+
+.nx-git-wt-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.nx-git-stage-chip {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--nx-surface-subtle);
+  color: var(--nx-fg-muted);
+  flex-shrink: 0;
+}
+
+.nx-git-stage-chip.is-staged {
+  background: var(--nx-ok-soft);
+  color: var(--nx-ok);
+}
+
+.nx-git-selected-hint {
+  font-size: 11px;
+  color: var(--nx-fg-muted);
+}
+
+.nx-git-empty-card,
+.nx-git-clean-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 18px 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--nx-border);
+  color: var(--nx-fg-muted);
+}
+
+.nx-git-empty-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--nx-fg-primary);
+}
+
+.nx-git-empty-sub {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--nx-fg-muted);
+}
+
+.nx-primary-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--nx-accent);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 120ms ease, filter 120ms ease;
+}
+
+.nx-primary-mini-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.nx-primary-mini-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.nx-mini-btn.is-danger {
+  color: var(--nx-danger);
+}
+
+.nx-mini-btn.is-danger:hover:not(:disabled) {
+  background: var(--nx-danger-soft);
+  border-color: var(--nx-danger);
+}
+
+/* Reduced Motion Guard */
+:root[data-reduce-motion="true"] *,
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  scroll-behavior: auto !important;
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

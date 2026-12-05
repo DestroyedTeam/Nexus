@@ -199,6 +199,9 @@ enum WriteOp {
         pinned_constraints: Vec<String>,
         rolling_summary: String,
     },
+    DeleteSession {
+        session_id: SessionId,
+    },
     AppendSemanticEvent {
         event: SemanticEvent,
         index_text: Option<String>,
@@ -555,6 +558,20 @@ impl SqliteStorage {
             rolling_summary: rolling_summary.to_owned(),
         })?;
         Ok(())
+    }
+
+    /// Permanently deletes a session and all of its dependent metadata, ledger, FTS, checkpoints,
+    /// effects, artifacts, diff batches, and V3 documents in a single SQLite transaction.
+    pub async fn delete_session(&self, session_id: &SessionId) -> Result<bool, StorageError> {
+        match self
+            .submit_async(WriteOp::DeleteSession {
+                session_id: session_id.clone(),
+            })
+            .await?
+        {
+            WriteReply::Changed(changed) => Ok(changed),
+            _ => unreachable!("DeleteSession returns Changed"),
+        }
     }
 
     pub fn get_session(&self, session_id: &SessionId) -> Result<Option<StoredSession>, StorageError> {
@@ -1699,6 +1716,31 @@ fn execute_single_op(conn: &Connection, op: WriteOp) -> Result<WriteReply, Stora
                 ],
             )?;
             Ok(WriteReply::Unit)
+        }
+        WriteOp::DeleteSession { session_id } => {
+            let sid = session_id.as_str();
+            let changed = conn.execute("DELETE FROM sessions WHERE session_id = ?1", params![sid])?;
+            conn.execute("DELETE FROM session_meta WHERE session_id = ?1", params![sid])?;
+            conn.execute("DELETE FROM semantic_ledger WHERE session_id = ?1", params![sid])?;
+            conn.execute("DELETE FROM session_fts WHERE session_id = ?1", params![sid])?;
+            conn.execute("DELETE FROM effect_journal WHERE session_id = ?1", params![sid])?;
+            conn.execute("DELETE FROM checkpoints WHERE session_id = ?1", params![sid])?;
+            conn.execute(
+                "DELETE FROM session_mailbox WHERE from_session_id = ?1 OR to_session_id = ?1",
+                params![sid],
+            )?;
+            conn.execute("DELETE FROM artifacts WHERE session_id = ?1", params![sid])?;
+            conn.execute(
+                "DELETE FROM staged_diff_batches WHERE session_id = ?1",
+                params![sid],
+            )?;
+            for kind in SessionDocKind::ALL {
+                conn.execute(
+                    &format!("DELETE FROM {} WHERE session_id = ?1", kind.table()),
+                    params![sid],
+                )?;
+            }
+            Ok(WriteReply::Changed(changed > 0))
         }
         WriteOp::AppendSemanticEvent { event, index_text } => {
             let hash = append_event_in_tx(conn, &event, index_text.as_deref())?;

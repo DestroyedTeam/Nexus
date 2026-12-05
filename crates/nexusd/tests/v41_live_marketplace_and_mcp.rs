@@ -108,6 +108,8 @@ async fn new_control_plane_rpc_operations_reach_live_handlers() {
                 parent_session_id: session.session_id.clone(),
                 at_ledger_seq: None,
                 title: Some("forked".into()),
+                target_project_id: None,
+                target_section_id: None,
             }
         )
         .await,

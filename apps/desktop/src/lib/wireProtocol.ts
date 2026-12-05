@@ -65,6 +65,7 @@ export interface SessionSummary {
   last_ledger_seq: number;
   last_stream_seq: number;
   updated_at_ms: number;
+  archived?: boolean;
 }
 
 export interface ProjectRecord {
@@ -91,7 +92,44 @@ export interface SessionOrganizationMeta {
   forked_from_ledger_seq: number | null;
   permission_mode: PermissionMode;
   pinned: boolean;
+  archived?: boolean;
   active_subagents: string[];
+}
+
+export interface GitBranchInfo {
+  name: string;
+  is_current: boolean;
+  upstream?: string | null;
+  ahead: number;
+  behind: number;
+}
+
+export interface GitWorktreeEntry {
+  path: string;
+  branch?: string | null;
+  head: string;
+  is_main: boolean;
+  is_detached: boolean;
+}
+
+export interface GitChangedFile {
+  path: string;
+  status: string;
+  staged: boolean;
+}
+
+export interface GitWorkspaceStatus {
+  workspace_root: string;
+  is_git_repo: boolean;
+  branch?: string | null;
+  head_short?: string | null;
+  is_dirty: boolean;
+  staged_count: number;
+  unstaged_count: number;
+  untracked_count: number;
+  branches: GitBranchInfo[];
+  worktrees: GitWorktreeEntry[];
+  changed_files: GitChangedFile[];
 }
 
 export interface ToolPermissionRule {
@@ -908,6 +946,7 @@ export type ServerResponse =
   | { kind: "sub_agent_list"; runs: SubAgentRunSummary[] }
   | { kind: "session_search_results"; hits: SessionSearchHit[] }
   | { kind: "session_exported"; session_id: string; format: string; content: string }
+  | { kind: "git_status_result"; status: GitWorkspaceStatus }
   | { kind: "error"; code: string; message: string };
 
 export interface BiometricCapabilityInfo {

@@ -524,7 +524,62 @@ pub struct SessionOrganizationMeta {
     pub forked_from_ledger_seq: Option<u64>,
     pub permission_mode: PermissionMode,
     pub pinned: bool,
+    #[serde(default)]
+    pub archived: bool,
     pub active_subagents: Vec<SubAgentRunId>,
+}
+
+/// Local Git branch descriptor returned inside `GitWorkspaceStatus`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitBranchInfo {
+    pub name: String,
+    pub is_current: bool,
+    #[serde(default)]
+    pub upstream: Option<String>,
+    #[serde(default)]
+    pub ahead: u32,
+    #[serde(default)]
+    pub behind: u32,
+}
+
+/// Active Git worktree entry returned inside `GitWorkspaceStatus`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitWorktreeEntry {
+    pub path: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+    pub head: String,
+    pub is_main: bool,
+    pub is_detached: bool,
+}
+
+/// Single changed working-tree / staged file entry returned inside `GitWorkspaceStatus`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitChangedFile {
+    pub path: String,
+    pub status: String,
+    pub staged: bool,
+}
+
+/// Aggregated workspace Git status, branch list, worktree list, and changed files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitWorkspaceStatus {
+    pub workspace_root: String,
+    pub is_git_repo: bool,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub head_short: Option<String>,
+    pub is_dirty: bool,
+    pub staged_count: usize,
+    pub unstaged_count: usize,
+    pub untracked_count: usize,
+    #[serde(default)]
+    pub branches: Vec<GitBranchInfo>,
+    #[serde(default)]
+    pub worktrees: Vec<GitWorktreeEntry>,
+    #[serde(default)]
+    pub changed_files: Vec<GitChangedFile>,
 }
 
 /// Single option in an interactive `AskUserQuestion` clarification prompt.

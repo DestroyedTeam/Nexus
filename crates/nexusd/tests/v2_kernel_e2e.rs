@@ -1041,6 +1041,8 @@ async fn v2_fork_session_replays_parent_ledger_up_to_seq() {
             parent_session_id: parent.clone(),
             at_ledger_seq: Some(3),
             title: Some("Forked at artifact".into()),
+            target_project_id: None,
+            target_section_id: None,
         })
         .await
     {
@@ -1193,6 +1195,7 @@ async fn v2_projects_sections_meta_artifacts_persist_across_daemon_restart() {
             session_id: sid.clone(),
             section_id: Some(section.section_id.clone()),
             pinned: Some(true),
+            target_project_id: None,
         })
         .await;
     assert!(

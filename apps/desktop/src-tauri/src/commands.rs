@@ -157,6 +157,7 @@ pub async fn rpc_list_sessions(
 pub async fn rpc_create_session(
     project_id: String,
     title: String,
+    workspace_root: Option<String>,
     state: State<'_, Arc<DesktopShellState>>,
 ) -> Result<ServerResponse, String> {
     let uds = state.uds.read().await.clone();
@@ -164,7 +165,10 @@ pub async fn rpc_create_session(
         command_id: CommandId::new(),
         project_id: ProjectId(project_id),
         title,
-        workspace_root: None,
+        workspace_root: workspace_root
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from),
         permission_mode: None,
     })
     .await
@@ -232,11 +236,23 @@ pub async fn close_session_pty(
 
 #[tauri::command]
 pub async fn write_session_pty_stdin(
-    state: State<'_, Arc<DesktopShellState>>, session_id: String, pty_id: u64, data: String,
+    state: State<'_, Arc<DesktopShellState>>,
+    session_id: String,
+    pty_id: u64,
+    data: String,
 ) -> Result<(), String> {
     let uds = state.uds.read().await.clone();
-    uds.send_rpc(ClientRequest::WriteSessionPtyStdin { session_id: SessionId(session_id), pty_id, data }).await?;
-    Ok(())
+    match uds
+        .send_rpc(ClientRequest::WriteSessionPtyStdin {
+            session_id: SessionId(session_id),
+            pty_id,
+            data,
+        })
+        .await?
+    {
+        ServerResponse::Error { code, message } => Err(format!("{code}: {message}")),
+        _ => Ok(()),
+    }
 }
 
 #[tauri::command]
@@ -769,6 +785,7 @@ pub async fn move_session_to_section(
     session_id: String,
     section_id: Option<String>,
     pinned: Option<bool>,
+    target_project_id: Option<String>,
     state: State<'_, Arc<DesktopShellState>>,
 ) -> Result<ServerResponse, String> {
     let uds = state.uds.read().await.clone();
@@ -777,6 +794,7 @@ pub async fn move_session_to_section(
         session_id: SessionId(session_id),
         section_id: section_id.map(SectionId),
         pinned,
+        target_project_id: target_project_id.map(ProjectId),
     })
     .await
 }
@@ -786,6 +804,8 @@ pub async fn fork_session(
     parent_session_id: String,
     at_ledger_seq: Option<u64>,
     title: Option<String>,
+    target_project_id: Option<String>,
+    target_section_id: Option<String>,
     state: State<'_, Arc<DesktopShellState>>,
 ) -> Result<ServerResponse, String> {
     let uds = state.uds.read().await.clone();
@@ -794,6 +814,118 @@ pub async fn fork_session(
         parent_session_id: SessionId(parent_session_id),
         at_ledger_seq,
         title,
+        target_project_id: target_project_id.map(ProjectId),
+        target_section_id,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_delete_session(
+    session_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::DeleteSession {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_archive_session(
+    session_id: String,
+    archived: bool,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ArchiveSession {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        archived,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_git_status(
+    workspace_root: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GitStatus {
+        workspace_root: PathBuf::from(workspace_root),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_git_checkout_branch(
+    workspace_root: String,
+    branch: String,
+    create: Option<bool>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GitCheckoutBranch {
+        command_id: CommandId::new(),
+        workspace_root: PathBuf::from(workspace_root),
+        branch,
+        create: create.unwrap_or(false),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_git_create_worktree(
+    workspace_root: String,
+    worktree_path: String,
+    branch: String,
+    base_ref: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GitCreateWorktree {
+        command_id: CommandId::new(),
+        workspace_root: PathBuf::from(workspace_root),
+        worktree_path: PathBuf::from(worktree_path),
+        branch,
+        base_ref,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_git_remove_worktree(
+    workspace_root: String,
+    worktree_path: String,
+    force: Option<bool>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GitRemoveWorktree {
+        command_id: CommandId::new(),
+        workspace_root: PathBuf::from(workspace_root),
+        worktree_path: PathBuf::from(worktree_path),
+        force: force.unwrap_or(false),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_git_stage_and_commit(
+    workspace_root: String,
+    paths: Vec<String>,
+    message: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GitStageAndCommit {
+        command_id: CommandId::new(),
+        workspace_root: PathBuf::from(workspace_root),
+        paths,
+        message,
     })
     .await
 }

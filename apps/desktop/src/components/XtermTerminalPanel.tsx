@@ -52,6 +52,25 @@ const LIGHT_XTERM_THEME = {
   red: "#dc2626",
 };
 
+function hardenWkWebViewTextareaLayout(textarea: HTMLTextAreaElement) {
+  textarea.style.position = "absolute";
+  textarea.style.left = "8px";
+  textarea.style.top = "8px";
+  textarea.style.width = "24px";
+  textarea.style.height = "24px";
+  textarea.style.minWidth = "24px";
+  textarea.style.minHeight = "24px";
+  textarea.style.opacity = "0.01";
+  textarea.style.zIndex = "1";
+  textarea.style.pointerEvents = "none";
+  textarea.style.caretColor = "transparent";
+  textarea.style.color = "transparent";
+  textarea.style.background = "transparent";
+  textarea.style.border = "0";
+  textarea.style.resize = "none";
+  textarea.style.overflow = "hidden";
+}
+
 export const XtermTerminalPanel: React.FC<XtermTerminalPanelProps> = ({
   dict,
   terminalRef,
@@ -67,29 +86,23 @@ export const XtermTerminalPanel: React.FC<XtermTerminalPanelProps> = ({
   const xtermInstanceRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const onPtyStdinRef = useRef(onPtyStdin);
+  const tabsRef = useRef(tabs);
+  const activePtyIdRef = useRef(activePtyId);
   const replayedPtyIdRef = useRef<number | null>(null);
-  onPtyStdinRef.current = onPtyStdin;
+  const replayedChunkCountRef = useRef<number>(0);
 
-  useEffect(() => {
-    if (activePtyId === null || replayedPtyIdRef.current === activePtyId) return;
-    const tab = tabs.find((item) => item.ptyId === activePtyId);
-    if (!tab || !xtermInstanceRef.current) return;
-    xtermInstanceRef.current.clear();
-    for (const chunk of tab.outputChunks) xtermInstanceRef.current.write(chunk);
-    replayedPtyIdRef.current = activePtyId;
-    requestAnimationFrame(() => {
-      try {
-        fitAddonRef.current?.fit();
-        xtermInstanceRef.current?.focus();
-      } catch {
-        // Ignore a terminal that has not completed layout yet.
-      }
-    });
-  }, [activePtyId, tabs]);
+  onPtyStdinRef.current = onPtyStdin;
+  tabsRef.current = tabs;
+  activePtyIdRef.current = activePtyId;
 
   useImperativeHandle(terminalRef, () => ({
     writeRawBytes: (bytes: Uint8Array) => {
-      xtermInstanceRef.current?.write(bytes);
+      const term = xtermInstanceRef.current;
+      if (!term) return;
+      term.write(bytes);
+      if (replayedPtyIdRef.current !== null && replayedPtyIdRef.current === activePtyIdRef.current) {
+        replayedChunkCountRef.current += 1;
+      }
     },
     clearTerminal: () => {
       xtermInstanceRef.current?.clear();
@@ -103,17 +116,7 @@ export const XtermTerminalPanel: React.FC<XtermTerminalPanelProps> = ({
     },
   }));
 
-  useEffect(() => {
-    try {
-      if (xtermInstanceRef.current) {
-        xtermInstanceRef.current.options.theme =
-          resolvedTheme === "light" ? LIGHT_XTERM_THEME : DARK_XTERM_THEME;
-      }
-    } catch {
-      // Guard against headless renderer transitions
-    }
-  }, [resolvedTheme]);
-
+  // 1. Mount xterm.js instance FIRST, then immediately replay current active tab outputChunks
   useEffect(() => {
     const container = hostRef.current;
     if (!container) return;
@@ -138,13 +141,10 @@ export const XtermTerminalPanel: React.FC<XtermTerminalPanelProps> = ({
     container.style.flex = "1 1 auto";
     container.style.minHeight = "180px";
     container.style.height = "100%";
-    if (term.textarea) {
-      term.textarea.style.minWidth = "1px";
-      term.textarea.style.minHeight = "1px";
-    }
 
     let detachImeListener = () => {};
     if (term.textarea) {
+      hardenWkWebViewTextareaLayout(term.textarea);
       detachImeListener = imeBridge.hardenHelperTextarea(
         term.textarea,
         "nx-terminal-input-main",
@@ -196,6 +196,28 @@ export const XtermTerminalPanel: React.FC<XtermTerminalPanelProps> = ({
 
     xtermInstanceRef.current = term;
 
+    // Immediately replay active tab's buffered chunks synchronously right after open + fit
+    const initialPtyId = activePtyIdRef.current;
+    if (initialPtyId !== null) {
+      const activeTab = tabsRef.current.find((item) => item.ptyId === initialPtyId);
+      if (activeTab) {
+        for (const chunk of activeTab.outputChunks) {
+          term.write(chunk);
+        }
+        replayedPtyIdRef.current = initialPtyId;
+        replayedChunkCountRef.current = activeTab.outputChunks.length;
+      }
+    }
+
+    requestAnimationFrame(() => {
+      try {
+        fitAddon.fit();
+        term.focus();
+      } catch {
+        // Ignore a terminal that has not completed layout yet.
+      }
+    });
+
     return () => {
       resizeObserver?.disconnect();
       dataSub.dispose();
@@ -203,13 +225,70 @@ export const XtermTerminalPanel: React.FC<XtermTerminalPanelProps> = ({
       term.dispose();
       xtermInstanceRef.current = null;
       fitAddonRef.current = null;
+      replayedPtyIdRef.current = null;
+      replayedChunkCountRef.current = 0;
     };
-    // Mount once; theme updates via dedicated effect above
+    // Mount once; theme updates via dedicated effect below
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // 2. Sync xterm theme when resolvedTheme changes
+  useEffect(() => {
+    try {
+      if (xtermInstanceRef.current) {
+        xtermInstanceRef.current.options.theme =
+          resolvedTheme === "light" ? LIGHT_XTERM_THEME : DARK_XTERM_THEME;
+      }
+    } catch {
+      // Guard against headless renderer transitions
+    }
+  }, [resolvedTheme]);
+
+  // 3. Replay output buffer AFTER terminal mount when activePtyId switches or buffered chunks arrive
+  useEffect(() => {
+    const term = xtermInstanceRef.current;
+    if (!term || activePtyId === null) return;
+    const tab = tabs.find((item) => item.ptyId === activePtyId);
+    if (!tab) return;
+
+    if (replayedPtyIdRef.current !== activePtyId) {
+      term.reset();
+      for (const chunk of tab.outputChunks) {
+        term.write(chunk);
+      }
+      replayedPtyIdRef.current = activePtyId;
+      replayedChunkCountRef.current = tab.outputChunks.length;
+      requestAnimationFrame(() => {
+        try {
+          fitAddonRef.current?.fit();
+          xtermInstanceRef.current?.focus();
+        } catch {
+          // Ignore a terminal that has not completed layout yet.
+        }
+      });
+      return;
+    }
+
+    // Flush any chunks buffered into tab.outputChunks before writeRawBytes was active
+    if (tab.outputChunks.length > replayedChunkCountRef.current) {
+      for (let i = replayedChunkCountRef.current; i < tab.outputChunks.length; i++) {
+        term.write(tab.outputChunks[i]);
+      }
+      replayedChunkCountRef.current = tab.outputChunks.length;
+    }
+  }, [activePtyId, tabs]);
+
+  const focusTerminal = () => {
+    try {
+      xtermInstanceRef.current?.focus();
+    } catch {
+      // ignore focus failures in detached/headless trees
+    }
+  };
+
   const runQuickCommand = (cmd: string) => {
     onPtyStdin(`${cmd}\r`);
+    focusTerminal();
   };
 
   return (
@@ -249,26 +328,54 @@ export const XtermTerminalPanel: React.FC<XtermTerminalPanelProps> = ({
       <div className="nx-terminal-tabs" role="tablist" aria-label={dict.inspector.terminalTabsAria}>
         {tabs.map((tab) => (
           <div key={tab.ptyId} className={`nx-terminal-tab ${tab.ptyId === activePtyId ? "is-active" : ""}`}>
-            <button type="button" role="tab" aria-selected={tab.ptyId === activePtyId}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab.ptyId === activePtyId}
               style={{ border: 0, background: "transparent", color: "inherit", padding: 0 }}
-              onClick={() => onSelectPty(tab.ptyId)} {...axProps(`nx-terminal-tab-${tab.ptyId}`, tab.title)}>
+              onClick={() => onSelectPty(tab.ptyId)}
+              {...axProps(`nx-terminal-tab-${tab.ptyId}`, tab.title)}
+            >
               {tab.title}
             </button>
             {tabs.length > 1 && (
-              <button type="button" className="nx-terminal-tab-close" style={{ border: 0, background: "transparent", color: "inherit", padding: 2 }}
-                onClick={() => onClosePty(tab.ptyId)} {...axProps(`nx-terminal-tab-close-${tab.ptyId}`, dict.inspector.terminalCloseTab)}>
+              <button
+                type="button"
+                className="nx-terminal-tab-close"
+                style={{ border: 0, background: "transparent", color: "inherit", padding: 2 }}
+                onClick={() => onClosePty(tab.ptyId)}
+                {...axProps(`nx-terminal-tab-close-${tab.ptyId}`, dict.inspector.terminalCloseTab)}
+              >
                 <X size={10} aria-hidden="true" />
               </button>
             )}
           </div>
         ))}
-        <button type="button" className="nx-terminal-btn-new-tab" style={{ display: "inline-flex", alignItems: "center", gap: 4, border: 0, background: "transparent", color: "inherit" }}
-          onClick={onCreatePty} {...axProps("nx-terminal-btn-new-tab", dict.inspector.terminalNewTab)}>
-          <Plus size={11} aria-hidden="true" /><span>{dict.inspector.terminalNewTab}</span>
+        <button
+          type="button"
+          className="nx-terminal-btn-new-tab"
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 4,
+            border: 0,
+            background: "transparent",
+            color: "inherit",
+          }}
+          onClick={onCreatePty}
+          {...axProps("nx-terminal-btn-new-tab", dict.inspector.terminalNewTab)}
+        >
+          <Plus size={11} aria-hidden="true" />
+          <span>{dict.inspector.terminalNewTab}</span>
         </button>
       </div>
 
-      <div ref={hostRef} className="nx-xterm-host" />
+      <div
+        ref={hostRef}
+        className="nx-xterm-host"
+        onMouseDown={focusTerminal}
+        onClick={focusTerminal}
+      />
     </div>
   );
 };

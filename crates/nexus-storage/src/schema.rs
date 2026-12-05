@@ -192,6 +192,7 @@ pub fn initialize_schema(conn: &Connection) -> Result<(), StorageError> {
              forked_from_ledger_seq INTEGER,
              permission_mode TEXT NOT NULL,
              pinned INTEGER NOT NULL,
+             archived INTEGER NOT NULL DEFAULT 0,
              updated_at_ms INTEGER NOT NULL
          );
 
@@ -240,6 +241,16 @@ pub fn initialize_schema(conn: &Connection) -> Result<(), StorageError> {
         && let Err(err) = conn.execute_batch("ALTER TABLE projects ADD COLUMN git_branch TEXT")
         // Tolerate a concurrent opener having added the column between check and ALTER.
         && !table_has_column(conn, "projects", "git_branch")?
+    {
+        return Err(err.into());
+    }
+
+    // V4.1 migration: legacy `session_meta` rows gain a non-null `archived` flag (default 0).
+    if !table_has_column(conn, "session_meta", "archived")?
+        && let Err(err) = conn.execute_batch(
+            "ALTER TABLE session_meta ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+        )
+        && !table_has_column(conn, "session_meta", "archived")?
     {
         return Err(err.into());
     }

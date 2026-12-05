@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import {
   Activity,
   FileDiff,
+  GitBranch,
   Globe,
   Layers,
   MonitorSmartphone,
@@ -19,15 +20,17 @@ import type {
   ArtifactRecord,
   BackgroundTaskSummary,
   ComputerUseSubstrateStatus,
+  GitWorkspaceStatus,
+  InspectorTab,
   ProviderHealthEntry,
   SessionAnnotation,
   StagedDiffBatchSummary,
   StagedFileDiff,
   SubAgentRunSummary,
-} from "../lib/wireProtocol";
-import type { InspectorTab } from "./TopHeaderBar";
+} from "../lib/types";
 import { ArtifactsPanel } from "./ArtifactsPanel";
 import { BuiltinPreviewPanel } from "./BuiltinPreviewPanel";
+import { GitWorktreePanel } from "./GitWorktreePanel";
 import {
   type GraphTransitionRecord,
   type SubAgentRunRecord,
@@ -58,8 +61,21 @@ export interface InspectorDrawerProps {
   terminalRef: React.Ref<XtermHandle>;
   terminalTabs: Array<{ ptyId: number; title: string; outputChunks: Uint8Array[] }>;
   activePtyId: number | null;
+  gitStatus?: GitWorkspaceStatus | null;
+  gitBusy?: boolean;
+  activeWorkspaceRoot?: string | null;
   onSelectTab: (tab: InspectorTab) => void;
   onClose: () => void;
+  onRefreshGit?: () => void;
+  onCheckoutBranch?: (branch: string, create: boolean) => Promise<void>;
+  onCreateWorktree?: (
+    worktreePath: string,
+    branch: string,
+    openSession?: boolean
+  ) => Promise<void>;
+  onRemoveWorktree?: (worktreePath: string) => Promise<void>;
+  onStageAndCommit?: (paths: string[], message: string) => Promise<void>;
+  onCreateSessionInWorktree?: (worktreePath: string, branch: string | null) => Promise<void>;
   onSelectArtifact: (artifactId: string) => void;
   onCreateArtifact: (
     title: string,
@@ -117,8 +133,17 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   terminalRef,
   terminalTabs,
   activePtyId,
+  gitStatus = null,
+  gitBusy = false,
+  activeWorkspaceRoot = null,
   onSelectTab,
   onClose,
+  onRefreshGit,
+  onCheckoutBranch,
+  onCreateWorktree,
+  onRemoveWorktree,
+  onStageAndCommit,
+  onCreateSessionInWorktree,
   onSelectArtifact,
   onCreateArtifact,
   onOpenHtmlInPreview,
@@ -158,16 +183,10 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
     icon: React.ReactNode;
   }> = [
     {
-      id: "artifacts",
-      label: dict.inspector.tabArtifacts,
-      shortLabel: dict.topbar.toggleArtifacts,
-      icon: <Layers size={12} strokeWidth={1.75} aria-hidden="true" />,
-    },
-    {
-      id: "preview",
-      label: dict.inspector.tabPreview,
-      shortLabel: dict.topbar.togglePreview,
-      icon: <Globe size={12} strokeWidth={1.75} aria-hidden="true" />,
+      id: "git",
+      label: dict.inspector.tabGit,
+      shortLabel: dict.topbar.gitCapsuleLabel,
+      icon: <GitBranch size={12} strokeWidth={1.85} aria-hidden="true" />,
     },
     {
       id: "diff",
@@ -182,6 +201,18 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
       icon: <TerminalSquare size={12} strokeWidth={1.75} aria-hidden="true" />,
     },
     {
+      id: "artifacts",
+      label: dict.inspector.tabArtifacts,
+      shortLabel: dict.topbar.toggleArtifacts,
+      icon: <Layers size={12} strokeWidth={1.75} aria-hidden="true" />,
+    },
+    {
+      id: "preview",
+      label: dict.inspector.tabPreview,
+      shortLabel: dict.topbar.togglePreview,
+      icon: <Globe size={12} strokeWidth={1.75} aria-hidden="true" />,
+    },
+    {
       id: "rwi",
       label: dict.inspector.tabRwi,
       shortLabel: dict.topbar.toggleRwi,
@@ -194,7 +225,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
       icon: <Activity size={12} strokeWidth={1.75} aria-hidden="true" />,
     },
   ];
-  const activeTabLabel = tabs.find((tab) => tab.id === activeTab)?.label ?? dict.inspector.tabArtifacts;
+  const activeTabLabel = tabs.find((tab) => tab.id === activeTab)?.label ?? dict.inspector.tabGit;
 
   return (
     <aside
@@ -240,6 +271,32 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
       </header>
 
       <div className="nx-inspector-body">
+        {activeTab === "git" && (
+          <GitWorktreePanel
+            dict={dict}
+            status={gitStatus}
+            busy={gitBusy}
+            activeWorkspaceRoot={activeWorkspaceRoot}
+            onRefresh={() => onRefreshGit?.()}
+            onCheckoutBranch={async (branch, create) => {
+              await onCheckoutBranch?.(branch, create);
+            }}
+            onCreateWorktree={async (worktreePath, branch, openSession) => {
+              await onCreateWorktree?.(worktreePath, branch, openSession);
+            }}
+            onRemoveWorktree={async (worktreePath) => {
+              await onRemoveWorktree?.(worktreePath);
+            }}
+            onStageAndCommit={async (paths, message) => {
+              await onStageAndCommit?.(paths, message);
+            }}
+            onCreateSessionInWorktree={async (worktreePath, branch) => {
+              await onCreateSessionInWorktree?.(worktreePath, branch);
+            }}
+            onOpenDiffTab={() => onSelectTab("diff")}
+          />
+        )}
+
         {activeTab === "artifacts" && (
           <ArtifactsPanel
             dict={dict}

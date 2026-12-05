@@ -4,12 +4,14 @@ import {
   ArrowUp,
   AtSign,
   BookmarkPlus,
+  CalendarClock,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Circle,
   ClipboardList,
+  Code2,
   Compass,
   Copy,
   Edit3,
@@ -23,8 +25,10 @@ import {
   Paperclip,
   Pin,
   RotateCcw,
+  ScanEye,
   Shield,
   Slash,
+  SlidersHorizontal,
   Square,
   Terminal,
   Trash2,
@@ -457,6 +461,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const appearance = useAppearance();
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const modelPopoverRef = useRef<HTMLDivElement | null>(null);
+  const permMenuRef = useRef<HTMLDivElement | null>(null);
 
   const isRunning = sessionStatus === "running";
 
@@ -499,6 +504,27 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     document.addEventListener("pointerdown", outside);
     return () => { window.removeEventListener("keydown", close); document.removeEventListener("pointerdown", outside); };
   }, [modelPopoverOpen]);
+
+  useEffect(() => {
+    if (!permMenuOpen) return;
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setPermMenuOpen(false); };
+    const outside = (event: PointerEvent) => { if (event.target instanceof Node && !permMenuRef.current?.contains(event.target)) setPermMenuOpen(false); };
+    window.addEventListener("keydown", close);
+    document.addEventListener("pointerdown", outside);
+    return () => { window.removeEventListener("keydown", close); document.removeEventListener("pointerdown", outside); };
+  }, [permMenuOpen]);
+
+  useEffect(() => {
+    if (!scheduledTasksOpen && !promptXRayOpen) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setScheduledTasksOpen(false);
+        setPromptXRayOpen(false);
+      }
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [scheduledTasksOpen, promptXRayOpen]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -726,6 +752,9 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     : dict.canvas.rwiStandbyTooltip;
 
   const currentPermInfo = dict.permissions[permissionMode];
+  const currentModelFullLabel =
+    MODEL_OPTIONS.find((item) => item.id === selectedModel)?.label ?? selectedModel;
+  const currentModelShortLabel = currentModelFullLabel.split(" · ")[0] ?? currentModelFullLabel;
 
   const todoCompletedCount = todoSteps.filter((s) => s.status === "completed").length;
 
@@ -994,98 +1023,354 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
           {...axProps("nx-composer-input-prompt", dict.canvas.composerAria)}
         />
 
-        {htmlDraftOpen && <form className="nx-html-card-draft" onSubmit={(event) => {
-          event.preventDefault();
-          const spec = { title: htmlTitleDraft.trim() || "HTML 预览", html: htmlSourceDraft, height_px: 360, sandbox_policy: "scripts" };
-          void nexusBridge.previewHtmlCard(spec).then((preview) => {
-            if (preview.kind !== "html_card_previewed" || !preview.accepted) return;
-            return nexusBridge.renderHtmlCard(sessionId, spec).then(() => {
-              const card = { id: `${spec.title}:${spec.html}`, title: spec.title, html: spec.html, height: spec.height_px };
-              setRenderedHtmlCards((cards) => {
-                const next = [...(htmlCardsBySession.get(sessionId) ?? cards)];
-                if (!next.some((item) => item.id === card.id)) next.push(card);
-                htmlCardsBySession.set(sessionId, next);
-                return next;
+        {htmlDraftOpen && (
+          <form
+            className="nx-html-card-draft"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const spec = {
+                title: htmlTitleDraft.trim() || dict.canvas.htmlCardDefaultTitle,
+                html: htmlSourceDraft,
+                height_px: 360,
+                sandbox_policy: "scripts",
+              };
+              void nexusBridge.previewHtmlCard(spec).then((preview) => {
+                if (preview.kind !== "html_card_previewed" || !preview.accepted) return;
+                return nexusBridge.renderHtmlCard(sessionId, spec).then(() => {
+                  const card = {
+                    id: `${spec.title}:${spec.html}`,
+                    title: spec.title,
+                    html: spec.html,
+                    height: spec.height_px,
+                  };
+                  setRenderedHtmlCards((cards) => {
+                    const next = [...(htmlCardsBySession.get(sessionId) ?? cards)];
+                    if (!next.some((item) => item.id === card.id)) next.push(card);
+                    htmlCardsBySession.set(sessionId, next);
+                    return next;
+                  });
+                  setHtmlDraftOpen(false);
+                });
               });
-              setHtmlDraftOpen(false);
-            });
-          });
-        }}>
-          <input aria-label="HTML 卡片标题" value={htmlTitleDraft} onChange={(event) => setHtmlTitleDraft(event.target.value)} />
-          <textarea aria-label="HTML 卡片内容" value={htmlSourceDraft} onChange={(event) => setHtmlSourceDraft(event.target.value)} />
-          <button type="submit">预览并生成</button>
-        </form>}
+            }}
+          >
+            <input
+              aria-label={dict.canvas.htmlCardTitleAria}
+              value={htmlTitleDraft}
+              onChange={(event) => setHtmlTitleDraft(event.target.value)}
+            />
+            <button type="submit" className="nx-mini-btn">
+              {dict.canvas.htmlCardPreviewBtn}
+            </button>
+            <button
+              type="button"
+              className="nx-icon-btn"
+              aria-label={dict.canvas.close}
+              onClick={() => setHtmlDraftOpen(false)}
+            >
+              <X size={12} aria-hidden="true" />
+            </button>
+            <textarea
+              aria-label={dict.canvas.htmlCardSourceAria}
+              value={htmlSourceDraft}
+              onChange={(event) => setHtmlSourceDraft(event.target.value)}
+            />
+          </form>
+        )}
 
         <div className="nx-composer-toolbar">
           <div className="nx-composer-controls-left">
-            <button
-              type="button"
-              className="nx-composer-icon-pill"
-              title={dict.v3.attachMediaAria}
-              onClick={() => filePickerRef.current?.click()}
-              {...axProps("nx-composer-btn-attach-media", dict.v3.attachMediaAria)}
-            >
-              <Paperclip size={13} strokeWidth={1.8} aria-hidden="true" />
-            </button>
+            {/* Group 1: Compact Icon Group (+ Attach, @file, /skill) */}
+            <div className="nx-composer-icon-group">
+              <button
+                type="button"
+                className="nx-composer-icon-pill"
+                title={dict.v3.attachMediaAria}
+                onClick={() => filePickerRef.current?.click()}
+                {...axProps("nx-composer-btn-attach-media", dict.v3.attachMediaAria)}
+              >
+                <Paperclip size={13} strokeWidth={1.8} aria-hidden="true" />
+              </button>
 
-            <button
-              type="button"
-              className="nx-composer-icon-pill"
-              title={dict.canvas.attachFileAria}
-              onClick={() => {
-                setDraft((prev) => `${prev}${prev && !prev.endsWith(" ") ? " " : ""}@`);
-                setPopoverMode("file");
-                setPopoverQuery("");
-                requestAnimationFrame(() => composerInputRef.current?.focus());
-              }}
-              {...axProps("nx-composer-btn-at-file", dict.canvas.attachFileAria)}
-            >
-              <AtSign size={13} strokeWidth={1.8} aria-hidden="true" />
-            </button>
+              <button
+                type="button"
+                className="nx-composer-icon-pill"
+                title={dict.canvas.attachFileAria}
+                onClick={() => {
+                  setDraft((prev) => `${prev}${prev && !prev.endsWith(" ") ? " " : ""}@`);
+                  setPopoverMode("file");
+                  setPopoverQuery("");
+                  requestAnimationFrame(() => composerInputRef.current?.focus());
+                }}
+                {...axProps("nx-composer-btn-at-file", dict.canvas.attachFileAria)}
+              >
+                <AtSign size={13} strokeWidth={1.8} aria-hidden="true" />
+              </button>
 
-            <button
-              type="button"
-              className="nx-composer-icon-pill"
-              title={dict.canvas.insertSkillAria}
-              onClick={() => {
-                setDraft((prev) => `${prev}${prev && !prev.endsWith(" ") ? " " : ""}/`);
-                setPopoverMode("skill");
-                setPopoverQuery("");
-                requestAnimationFrame(() => composerInputRef.current?.focus());
-              }}
-              {...axProps("nx-composer-btn-slash-skill", dict.canvas.insertSkillAria)}
-            >
-              <Slash size={13} strokeWidth={1.8} aria-hidden="true" />
-            </button>
+              <button
+                type="button"
+                className="nx-composer-icon-pill"
+                title={dict.canvas.insertSkillAria}
+                onClick={() => {
+                  setDraft((prev) => `${prev}${prev && !prev.endsWith(" ") ? " " : ""}/`);
+                  setPopoverMode("skill");
+                  setPopoverQuery("");
+                  requestAnimationFrame(() => composerInputRef.current?.focus());
+                }}
+                {...axProps("nx-composer-btn-slash-skill", dict.canvas.insertSkillAria)}
+              >
+                <Slash size={13} strokeWidth={1.8} aria-hidden="true" />
+              </button>
+            </div>
 
+            {/* Group 2: Unified Model, Reasoning & Workflow Liquid Glass Control Center */}
             <div className="nx-model-popover-anchor" ref={modelPopoverRef}>
-              <button type="button" className="nx-model-trigger" aria-expanded={modelPopoverOpen} onClick={() => setModelPopoverOpen((open) => !open)}><span>●</span><span>{MODEL_OPTIONS.find((item) => item.id === selectedModel)?.label ?? selectedModel} · {modelOptions.reasoning_effort}</span><ChevronDown size={11} aria-hidden="true" /></button>
-              <div className={`nx-composer-popover nx-composer-model-popover ${modelPopoverOpen ? "is-open" : ""}`} role="group" aria-label="模型参数">
-                <label className="nx-model-option-control"><span>模型</span><select value={selectedModel} onChange={(e) => onSelectModel(e.target.value)} className="nx-model-select" {...axProps("nx-composer-select-model", dict.canvas.modelSelectAria)}>{MODEL_OPTIONS.map((opt) => <option key={opt.id} value={opt.id}>{opt.label}</option>)}</select></label>
-                <label className="nx-model-option-control"><span>{dict.canvas.reasoningEffort}</span><select aria-label={dict.canvas.reasoningEffort} value={modelOptions.reasoning_effort} onChange={(event) => setModelOptions((current) => ({ ...current, reasoning_effort: event.target.value }))}>{reasoningOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select></label>
-                <label className="nx-model-option-control"><span>{dict.canvas.serviceTier}</span><select aria-label={dict.canvas.serviceTier} value={serviceTierOptions.includes(modelOptions.service_tier) ? modelOptions.service_tier : "default"} onChange={(event) => setModelOptions((current) => ({ ...current, service_tier: event.target.value }))}>{[...new Set(["default", "priority", ...serviceTierOptions])].map((option) => <option key={option} value={option}>{option === "default" ? "标准" : option === "priority" ? "极速" : option}</option>)}</select></label>
-                {verbosityOptions.length > 0 && <label className="nx-model-option-control"><span>{dict.canvas.verbosity}</span><select aria-label={dict.canvas.verbosity} value={verbosityOptions.includes(modelOptions.verbosity) ? modelOptions.verbosity : verbosityOptions[0]} onChange={(event) => setModelOptions((current) => ({ ...current, verbosity: event.target.value }))}>{verbosityOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select></label>}
+              <button
+                type="button"
+                className={`nx-model-trigger ${modelPopoverOpen ? "is-active" : ""}`}
+                aria-expanded={modelPopoverOpen}
+                onClick={() => {
+                  setPermMenuOpen(false);
+                  setModelPopoverOpen((open) => !open);
+                }}
+                {...axProps("nx-composer-btn-model-controls", dict.canvas.modelPopoverAria)}
+              >
+                <span className={`nx-model-dot ${rwiModeEnabled ? "is-rwi" : ""}`} aria-hidden="true" />
+                <span className="nx-model-trigger-label">
+                  {currentModelShortLabel} · {modelOptions.reasoning_effort}
+                </span>
+                <ChevronDown size={11} strokeWidth={1.9} aria-hidden="true" />
+              </button>
+
+              <div
+                className={`nx-composer-popover nx-composer-model-popover ${
+                  modelPopoverOpen ? "is-open" : ""
+                }`}
+                role="group"
+                aria-label={dict.canvas.modelPopoverAria}
+              >
+                {/* Section 1: Model & Reasoning */}
+                <div className="nx-popover-section">
+                  <div className="nx-popover-section-head">
+                    <SlidersHorizontal size={11} strokeWidth={1.9} aria-hidden="true" />
+                    <span>{dict.canvas.modelPopoverGroupModel}</span>
+                  </div>
+
+                  <label className="nx-model-option-control">
+                    <span>{dict.canvas.modelPopoverModelLabel}</span>
+                    <select
+                      value={selectedModel}
+                      onChange={(e) => onSelectModel(e.target.value)}
+                      className="nx-model-select"
+                      {...axProps("nx-composer-select-model", dict.canvas.modelSelectAria)}
+                    >
+                      {MODEL_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="nx-model-option-control">
+                    <span>{dict.canvas.reasoningEffort}</span>
+                    <select
+                      aria-label={dict.canvas.reasoningEffort}
+                      value={modelOptions.reasoning_effort}
+                      onChange={(event) =>
+                        setModelOptions((current) => ({
+                          ...current,
+                          reasoning_effort: event.target.value,
+                        }))
+                      }
+                    >
+                      {reasoningOptions.map((option) => (
+                        <option key={option} value={option}>
+                          {option}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="nx-model-option-control">
+                    <span>{dict.canvas.serviceTier}</span>
+                    <select
+                      aria-label={dict.canvas.serviceTier}
+                      value={
+                        serviceTierOptions.includes(modelOptions.service_tier)
+                          ? modelOptions.service_tier
+                          : "default"
+                      }
+                      onChange={(event) =>
+                        setModelOptions((current) => ({
+                          ...current,
+                          service_tier: event.target.value,
+                        }))
+                      }
+                    >
+                      {[...new Set(["default", "priority", ...serviceTierOptions])].map((option) => (
+                        <option key={option} value={option}>
+                          {option === "default"
+                            ? dict.canvas.serviceTierDefault
+                            : option === "priority"
+                              ? dict.canvas.serviceTierPriority
+                              : option}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  {verbosityOptions.length > 0 && (
+                    <label className="nx-model-option-control">
+                      <span>{dict.canvas.verbosity}</span>
+                      <select
+                        aria-label={dict.canvas.verbosity}
+                        value={
+                          verbosityOptions.includes(modelOptions.verbosity)
+                            ? modelOptions.verbosity
+                            : verbosityOptions[0]
+                        }
+                        onChange={(event) =>
+                          setModelOptions((current) => ({
+                            ...current,
+                            verbosity: event.target.value,
+                          }))
+                        }
+                      >
+                        {verbosityOptions.map((option) => (
+                          <option key={option} value={option}>
+                            {option}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+
+                <div className="nx-popover-divider" role="separator" />
+
+                {/* Section 2: Output & Workflow */}
+                <div className="nx-popover-section">
+                  <div className="nx-popover-section-head">
+                    <Wrench size={11} strokeWidth={1.9} aria-hidden="true" />
+                    <span>{dict.canvas.modelPopoverGroupWorkflow}</span>
+                  </div>
+
+                  {/* Output Disclosure Control */}
+                  <div className="nx-popover-disclosure-block">
+                    <button
+                      type="button"
+                      className="nx-popover-disclosure-head"
+                      aria-label={dict.canvas.outputDisclosure}
+                      aria-expanded={disclosureOpen}
+                      onClick={() => setDisclosureOpen((open) => !open)}
+                    >
+                      <span>{dict.canvas.outputDisclosure}</span>
+                      <span className="nx-popover-disclosure-meta">
+                        <span>{dict.canvas.disclosureLevels[disclosure]}</span>
+                        <kbd className="nx-kbd">^O</kbd>
+                      </span>
+                    </button>
+                    <div
+                      className="nx-disclosure-segment"
+                      role="group"
+                      aria-label={dict.canvas.outputDisclosure}
+                    >
+                      {(["compact", "balanced", "verbose"] as const).map((level) => (
+                        <button
+                          key={level}
+                          type="button"
+                          aria-pressed={disclosure === level}
+                          className={`nx-disclosure-seg-btn ${disclosure === level ? "is-selected" : ""}`}
+                          onClick={() => {
+                            setDisclosure(level);
+                            setDisclosureOpen(false);
+                            void nexusBridge.setOutputDisclosure(level);
+                          }}
+                        >
+                          {dict.canvas.disclosureLevels[level]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* RWI Desktop Control Switch */}
+                  <button
+                    type="button"
+                    aria-pressed={rwiModeEnabled}
+                    title={rwiTooltip}
+                    className={`nx-popover-switch-row ${rwiModeEnabled ? "is-enabled" : ""}`}
+                    onClick={onToggleRwiMode}
+                    {...axProps("nx-composer-btn-rwi-toggle", dict.canvas.rwiToggleAria)}
+                  >
+                    <span className="nx-popover-switch-ident">
+                      <Zap size={12} strokeWidth={2} aria-hidden="true" focusable="false" />
+                      <span>{dict.canvas.rwiSwitchLabel}</span>
+                    </span>
+                    <span className={`nx-mini-switch ${rwiModeEnabled ? "is-on" : ""}`} aria-hidden="true">
+                      <span className="nx-mini-switch-thumb" />
+                    </span>
+                  </button>
+
+                  {/* Workflow Tool Actions: Scheduled Tasks, Prompt X-Ray, HTML Card */}
+                  <div className="nx-popover-tool-grid">
+                    <button
+                      type="button"
+                      className="nx-popover-tool-btn"
+                      aria-label={dict.canvas.scheduledTasks}
+                      onClick={() => {
+                        setScheduledTasksOpen(true);
+                        setModelPopoverOpen(false);
+                      }}
+                    >
+                      <CalendarClock size={12} strokeWidth={1.85} aria-hidden="true" />
+                      <span>{dict.canvas.scheduledTasks}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="nx-popover-tool-btn"
+                      aria-label={dict.canvas.promptXRay}
+                      onClick={() => {
+                        setModelPopoverOpen(false);
+                        void nexusBridge.getPromptXRay(sessionId).then((response) => {
+                          if (response.kind === "prompt_x_ray") setPromptXRay(response.report);
+                          setPromptXRayOpen(true);
+                        });
+                      }}
+                    >
+                      <ScanEye size={12} strokeWidth={1.85} aria-hidden="true" />
+                      <span>{dict.canvas.promptXRay}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="nx-popover-tool-btn"
+                      aria-label={dict.canvas.htmlCardAria}
+                      onClick={() => {
+                        setHtmlDraftOpen((open) => !open);
+                        setModelPopoverOpen(false);
+                      }}
+                    >
+                      <Code2 size={12} strokeWidth={1.85} aria-hidden="true" />
+                      <span>{dict.canvas.htmlCardLabel}</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div className="nx-disclosure-wrap">
-              <button type="button" aria-label={dict.canvas.outputDisclosure} aria-expanded={disclosureOpen} onClick={() => setDisclosureOpen((open) => !open)}>{dict.canvas.outputDisclosure} · {dict.canvas.disclosureLevels[disclosure]} ▾</button>
-              {disclosureOpen && <div role="group" aria-label={dict.canvas.outputDisclosure}>
-                {(["compact", "balanced", "verbose"] as const).map((level) => <button key={level} type="button" aria-pressed={disclosure === level} onClick={() => { setDisclosure(level); setDisclosureOpen(false); void nexusBridge.setOutputDisclosure(level); }}>{dict.canvas.disclosureLevels[level]}</button>)}
-              </div>}
-            </div>
-            <button type="button" onClick={() => setScheduledTasksOpen(true)} aria-label={dict.canvas.scheduledTasks}>{dict.canvas.scheduledTasks}</button>
-            <button type="button" onClick={() => { void nexusBridge.getPromptXRay(sessionId).then((response) => { if (response.kind === "prompt_x_ray") setPromptXRay(response.report); setPromptXRayOpen(true); }); }} aria-label={dict.canvas.promptXRay}>{dict.canvas.promptXRay}</button>
-            <button type="button" onClick={() => setHtmlDraftOpen((open) => !open)} aria-label="新建 HTML 卡片">HTML 卡片</button>
-
-            {/* 4-Mode Permission Pill */}
-            <div className="nx-perm-menu-wrap">
+            {/* Group 3: 4-Mode Permission Pill */}
+            <div className="nx-perm-menu-wrap" ref={permMenuRef}>
               <button
                 type="button"
                 aria-haspopup="menu"
                 aria-expanded={permMenuOpen}
                 className={`nx-perm-pill is-${permissionMode}`}
-                onClick={() => setPermMenuOpen((v) => !v)}
+                onClick={() => {
+                  setModelPopoverOpen(false);
+                  setPermMenuOpen((v) => !v);
+                }}
                 {...axProps("nx-composer-btn-permission-mode", dict.canvas.permissionModeAria)}
               >
                 <Shield size={12} strokeWidth={1.8} aria-hidden="true" />
@@ -1122,18 +1407,6 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                 </div>
               )}
             </div>
-
-            <button
-              type="button"
-              aria-pressed={rwiModeEnabled}
-              title={rwiTooltip}
-              className={`nx-rwi-toggle-pill ${rwiModeEnabled ? "is-enabled" : ""}`}
-              onClick={onToggleRwiMode}
-              {...axProps("nx-composer-btn-rwi-toggle", dict.canvas.rwiToggleAria)}
-            >
-              <Zap size={12} strokeWidth={2} aria-hidden="true" focusable="false" />
-              <span>{dict.canvas.rwiToggleLabel}</span>
-            </button>
           </div>
 
           {/* Mid-Turn Stop / Steer / Queue Controls + High-Contrast Monochrome Send Button */}
@@ -1655,30 +1928,18 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                   />
                 ))}
 
-                {renderedHtmlCards.map((card) => <section key={card.id} className="nx-html-card">
-                  <h3>{card.title}</h3>
-                  <iframe title={card.title} sandbox="allow-scripts" srcDoc={bridgeHtmlTheme(card.html, appearance.resolvedTheme)} referrerPolicy="no-referrer" style={{ height: `${card.height}px` }} />
-                </section>)}
-
-                {scheduledTasksOpen && <section className="nx-scheduled-tasks-drawer" role="dialog" aria-label={dict.canvas.scheduledTasks}>
-                  <header><h2>{dict.canvas.scheduledTasks}</h2><button type="button" onClick={() => setScheduledTasksOpen(false)}>{dict.canvas.close}</button></header>
-                  <button type="button" onClick={() => {
-                    const task: import("../lib/wireProtocol").ScheduledTaskRecord = { task_id: `task_${Date.now()}`, title: dict.canvas.newScheduledTask, trigger: { kind: "interval", every_ms: 3600000 }, enabled: true };
-                    void nexusBridge.upsertScheduledTask(task).then(() => nexusBridge.listScheduledTasks()).then(setScheduledTasks);
-                  }}>{dict.canvas.addScheduledTask}</button>
-                  {scheduledTasks.map((task) => <div key={task.task_id} className="nx-scheduled-task-row">
-                    <span>{task.title}</span>
-                    <button type="button" aria-pressed={task.enabled} onClick={() => void nexusBridge.upsertScheduledTask({ ...task, enabled: !task.enabled }).then(() => nexusBridge.listScheduledTasks()).then(setScheduledTasks)}>{task.enabled ? dict.canvas.enabled : dict.canvas.disabled}</button>
-                    <button type="button" onClick={() => void nexusBridge.runScheduledTaskNow(task.task_id)}>{dict.canvas.runNow}</button>
-                    <button type="button" onClick={() => void nexusBridge.deleteScheduledTask(task.task_id).then(() => nexusBridge.listScheduledTasks()).then(setScheduledTasks)}>{dict.canvas.delete}</button>
-                  </div>)}
-                </section>}
-
-                {promptXRayOpen && <section className="nx-prompt-xray-drawer" role="dialog" aria-label={dict.canvas.promptXRay}>
-                  <header><h2>{dict.canvas.promptXRay}</h2><button type="button" onClick={() => setPromptXRayOpen(false)}>{dict.canvas.close}</button></header>
-                  {promptXRay?.segments.map((segment, index) => <article key={`${segment.layer}-${index}`}><strong>{segment.layer} · {segment.token_count}</strong><pre>{segment.text}</pre></article>)}
-                  {promptXRay?.truncation_warnings.map((warning) => <p key={warning}>{warning}</p>)}
-                </section>}
+                {renderedHtmlCards.map((card) => (
+                  <section key={card.id} className="nx-html-card">
+                    <h3>{card.title}</h3>
+                    <iframe
+                      title={card.title}
+                      sandbox="allow-scripts"
+                      srcDoc={bridgeHtmlTheme(card.html, appearance.resolvedTheme)}
+                      referrerPolicy="no-referrer"
+                      style={{ height: `${card.height}px` }}
+                    />
+                  </section>
+                ))}
 
                 <div ref={scrollEndRef} />
               </div>
@@ -1687,6 +1948,110 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
 
           <div className="nx-composer-dock">{composerElement}</div>
         </>
+      )}
+
+      {scheduledTasksOpen && (
+        <section
+          className="nx-scheduled-tasks-drawer"
+          role="dialog"
+          aria-label={dict.canvas.scheduledTasks}
+        >
+          <header>
+            <h2>{dict.canvas.scheduledTasks}</h2>
+            <button
+              type="button"
+              className="nx-mini-btn"
+              onClick={() => setScheduledTasksOpen(false)}
+            >
+              {dict.canvas.close}
+            </button>
+          </header>
+          <button
+            type="button"
+            className="nx-secondary-btn"
+            onClick={() => {
+              const task: import("../lib/wireProtocol").ScheduledTaskRecord = {
+                task_id: `task_${Date.now()}`,
+                title: dict.canvas.newScheduledTask,
+                trigger: { kind: "interval", every_ms: 3600000 },
+                enabled: true,
+              };
+              void nexusBridge
+                .upsertScheduledTask(task)
+                .then(() => nexusBridge.listScheduledTasks())
+                .then(setScheduledTasks);
+            }}
+          >
+            {dict.canvas.addScheduledTask}
+          </button>
+          {scheduledTasks.map((task) => (
+            <div key={task.task_id} className="nx-scheduled-task-row">
+              <span>{task.title}</span>
+              <button
+                type="button"
+                className="nx-mini-btn"
+                aria-pressed={task.enabled}
+                onClick={() =>
+                  void nexusBridge
+                    .upsertScheduledTask({ ...task, enabled: !task.enabled })
+                    .then(() => nexusBridge.listScheduledTasks())
+                    .then(setScheduledTasks)
+                }
+              >
+                {task.enabled ? dict.canvas.enabled : dict.canvas.disabled}
+              </button>
+              <button
+                type="button"
+                className="nx-mini-btn"
+                onClick={() => void nexusBridge.runScheduledTaskNow(task.task_id)}
+              >
+                {dict.canvas.runNow}
+              </button>
+              <button
+                type="button"
+                className="nx-mini-btn is-danger"
+                onClick={() =>
+                  void nexusBridge
+                    .deleteScheduledTask(task.task_id)
+                    .then(() => nexusBridge.listScheduledTasks())
+                    .then(setScheduledTasks)
+                }
+              >
+                {dict.canvas.delete}
+              </button>
+            </div>
+          ))}
+        </section>
+      )}
+
+      {promptXRayOpen && (
+        <section
+          className="nx-prompt-xray-drawer"
+          role="dialog"
+          aria-label={dict.canvas.promptXRay}
+        >
+          <header>
+            <h2>{dict.canvas.promptXRay}</h2>
+            <button
+              type="button"
+              className="nx-mini-btn"
+              onClick={() => setPromptXRayOpen(false)}
+            >
+              {dict.canvas.close}
+            </button>
+          </header>
+          {promptXRay?.segments.map((segment, index) => (
+            <article key={`${segment.layer}-${index}`}>
+              <strong>
+                {segment.layer} · {segment.token_count}
+              </strong>
+              <pre>{segment.text}</pre>
+            </article>
+          ))}
+          {promptXRay?.truncation_warnings.map((warning) => (
+            <p key={warning}>{warning}</p>
+          ))}
+        </section>
       )}
     </main>
   );
