@@ -330,6 +330,8 @@ pub fn evaluate_tool_permission(ctx: PermissionContext<'_>) -> PermissionVerdict
         };
     }
 
+    let arg_text = tool_argument_text(ctx.tool_name, ctx.args);
+
     if ctx.mode == PermissionMode::Plan {
         let what = match ctx.class {
             ToolMutationClass::FileWrite | ToolMutationClass::PatchApply => "file writes",
@@ -345,7 +347,21 @@ pub fn evaluate_tool_permission(ctx: PermissionContext<'_>) -> PermissionVerdict
         };
     }
 
-    let arg_text = tool_argument_text(ctx.tool_name, ctx.args);
+    if ctx.mode != PermissionMode::FullAccess && ctx.class == ToolMutationClass::ShellExec {
+        let leaves = split_shell_commands(&arg_text);
+        if leaves.len() > 1 || leaves.first().is_some_and(|leaf| leaf != arg_text.trim()) {
+            let leaf_rules: Vec<_> = leaves.iter().map(|leaf|
+                match_permission_rule(ctx.rules, ctx.scope_ids, ctx.tool_name, leaf)
+            ).collect();
+            if let Some(rule) = leaf_rules.iter().flatten().find(|r| r.decision == PermissionDecision::Deny) {
+                return PermissionVerdict::Deny { reason: format!("blocked by permission rule {} (`{}`)", rule.rule_id, rule.tool_pattern) };
+            }
+            if leaf_rules.iter().all(|rule| rule.is_some_and(|r| r.decision == PermissionDecision::Allow)) {
+                return PermissionVerdict::Allow { source: "rules:all_compound_shell_leaves".into() };
+            }
+            return PermissionVerdict::Ask { reason: format!("compound shell command requires approval ({arg_text})") };
+        }
+    }
     let matched = match_permission_rule(ctx.rules, ctx.scope_ids, ctx.tool_name, &arg_text);
     if let Some(rule) = matched {
         match rule.decision {
@@ -405,6 +421,63 @@ pub fn evaluate_tool_permission(ctx: PermissionContext<'_>) -> PermissionVerdict
     PermissionVerdict::Ask {
         reason: format!("`{}` requires approval ({arg_text})", ctx.tool_name),
     }
+}
+
+fn split_shell_commands(command: &str) -> Vec<String> {
+    let chars: Vec<char> = command.chars().collect();
+    let (mut out, mut leaf, mut i) = (Vec::new(), String::new(), 0usize);
+    let (mut quote, mut escaped) = (None, false);
+    while i < chars.len() {
+        let c = chars[i];
+        if escaped { leaf.push(c); escaped = false; i += 1; continue; }
+        if c == '\\' { leaf.push(c); escaped = true; i += 1; continue; }
+        if quote.is_none() && c == '$' && chars.get(i + 1) == Some(&'(') {
+            let v = leaf.trim(); if !v.is_empty() { out.push(v.to_string()); }
+            leaf.clear(); i += 2; let start = i; let mut depth = 1usize;
+            while i < chars.len() && depth > 0 {
+                if chars[i] == '(' { depth += 1; }
+                if chars[i] == ')' { depth -= 1; }
+                i += 1;
+            }
+            let end = if depth == 0 { i - 1 } else { i };
+            if end > start { out.extend(split_shell_commands(&chars[start..end].iter().collect::<String>())); }
+            continue;
+        }
+        if quote.is_none() && c == '`' {
+            let v = leaf.trim(); if !v.is_empty() { out.push(v.to_string()); }
+            leaf.clear(); i += 1; let start = i; while i < chars.len() && chars[i] != '`' { i += 1; }
+            if i > start { out.extend(split_shell_commands(&chars[start..i].iter().collect::<String>())); }
+            i = (i + 1).min(chars.len()); continue;
+        }
+        if let Some(q) = quote {
+            if q == '"' && c == '$' && chars.get(i + 1) == Some(&'(') {
+                let v = leaf.trim(); if !v.is_empty() { out.push(v.to_string()); }
+                leaf.clear(); i += 2; let start = i; let mut depth = 1usize;
+                while i < chars.len() && depth > 0 {
+                    if chars[i] == '(' { depth += 1; }
+                    if chars[i] == ')' { depth -= 1; }
+                    i += 1;
+                }
+                let end = if depth == 0 { i - 1 } else { i };
+                if end > start { out.extend(split_shell_commands(&chars[start..end].iter().collect::<String>())); }
+                continue;
+            }
+            if q == '"' && c == '`' {
+                let v = leaf.trim(); if !v.is_empty() { out.push(v.to_string()); }
+                leaf.clear(); i += 1; let start = i; while i < chars.len() && chars[i] != '`' { i += 1; }
+                if i > start { out.extend(split_shell_commands(&chars[start..i].iter().collect::<String>())); }
+                i = (i + 1).min(chars.len()); continue;
+            }
+            leaf.push(c); if c == q { quote = None; } i += 1; continue;
+        }
+        if c == '\'' || c == '"' { quote = Some(c); leaf.push(c); i += 1; continue; }
+        let op = if (c == '&' && chars.get(i+1) == Some(&'&')) || (c == '|' && chars.get(i+1) == Some(&'|')) { 2 }
+            else if matches!(c, ';' | '|' | '\n' | '`' | '&' | '>' | '<') { 1 } else { 0 };
+        if op > 0 { let v = leaf.trim(); if !v.is_empty() { out.push(v.to_string()); } leaf.clear(); i += op; continue; }
+        leaf.push(c); i += 1;
+    }
+    let v = leaf.trim_matches(|c: char| c.is_whitespace() || c == '\r'); if !v.is_empty() { out.push(v.to_string()); }
+    if out.is_empty() { vec![command.to_string()] } else { out }
 }
 
 /// Parses a `permissions.default_mode` config string.

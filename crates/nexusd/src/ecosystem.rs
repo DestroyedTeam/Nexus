@@ -3234,11 +3234,16 @@ impl NexusEcosystemHub {
 }
 
 pub(crate) fn resolve_session_workspace_root(summary: &SessionSummary, memory: &MemoryEngine) -> PathBuf {
-    if let Some(ref wt) = summary.worktree_path {
-        let p = Path::new(wt);
-        if p.is_dir() {
-            return p.to_path_buf();
+    if let Some(explicit) = summary.worktree_path.as_deref() {
+        let path = Path::new(explicit);
+        // An explicit workspace is a security boundary: invalid roots remain invalid and
+        // are never broadened to a project root or the daemon's current working directory.
+        if let Ok(canonical) = std::fs::canonicalize(path)
+            && canonical.is_dir()
+        {
+            return canonical;
         }
+        return path.to_path_buf();
     }
     if let Ok(Some(proj)) = memory.get_project(&summary.project_id) {
         let p = Path::new(&proj.root_path);

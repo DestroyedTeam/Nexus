@@ -212,6 +212,8 @@ const NEXUS_SELF_TARGETS: &[&str] = &[
     "l2 security center",
     "nexus security center",
     "nexus [e2e",
+    "t3 code",
+    "t3 code (beta)",
 ];
 
 /// Scans RWI args for any self-tamper target (macOS security dialogs / Nexus's own surface / own

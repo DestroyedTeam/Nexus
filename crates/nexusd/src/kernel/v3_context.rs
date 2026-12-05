@@ -1188,15 +1188,19 @@ impl NexusEcosystemHub {
                 {
                     return Some(err("ERR_STORAGE", "failed to persist annotation"));
                 }
-                let _ = actor
+                let new_state_rev = match actor
                     .commit_event(
                         SemanticEventPayload::AnnotationUpdated {
                             annotations: self.list_annotations(session_id),
                         },
                         None,
                     )
-                    .await;
-                ServerResponse::AnnotationUpserted { annotation, new_state_rev: 0 }
+                    .await
+                {
+                    Ok(event) => event.state_rev,
+                    Err(_) => return Some(err("ERR_STORAGE", "failed to commit annotation state")),
+                };
+                ServerResponse::AnnotationUpserted { annotation, new_state_rev }
             }
             ClientRequest::DeleteAnnotation {
                 command_id,

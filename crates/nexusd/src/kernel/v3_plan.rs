@@ -609,6 +609,7 @@ impl NexusEcosystemHub {
                     .flatten()
                     .unwrap_or_else(|| self.default_session_meta(session_id));
                 meta.permission_mode = mode;
+                self.kernel.v3.permission_modes.lock().insert(session_id.clone(), mode);
                 if let Err(e) = storage.upsert_session_meta(&meta, now_epoch_ms()).await {
                     return Some(err("ERR_STORAGE", e.to_string()));
                 }

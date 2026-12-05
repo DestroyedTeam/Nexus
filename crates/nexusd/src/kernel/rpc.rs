@@ -223,6 +223,109 @@ impl NexusEcosystemHub {
     ) -> Option<ServerResponse> {
         let storage = self.storage.as_ref();
         let resp = match req {
+            ClientRequest::SetSessionBudget { session_id, budget } => {
+                if !is_human_origin(caller_origin) {
+                    return Some(human_required("set_session_budget"));
+                }
+                if sessions.get_actor(session_id).is_err() {
+                    return Some(err(
+                        "SESSION_NOT_FOUND",
+                        format!("session not found: {session_id}"),
+                    ));
+                }
+                if budget
+                    .max_cost_usd
+                    .is_some_and(|cost| !cost.is_finite() || cost < 0.0)
+                {
+                    return Some(err(
+                        "ERR_INVALID_BUDGET",
+                        "max_cost_usd must be finite and non-negative",
+                    ));
+                }
+                self.kernel
+                    .v3
+                    .budgets
+                    .lock()
+                    .insert(session_id.clone(), budget.clone());
+                ServerResponse::SessionBudgetSet {
+                    session_id: session_id.clone(),
+                }
+            }
+            ClientRequest::SetSessionSsePolicy { session_id, policy } => {
+                if !is_human_origin(caller_origin) {
+                    return Some(human_required("set_session_sse_policy"));
+                }
+                if sessions.get_actor(session_id).is_err() {
+                    return Some(err(
+                        "SESSION_NOT_FOUND",
+                        format!("session not found: {session_id}"),
+                    ));
+                }
+                self.kernel
+                    .v3
+                    .sse_policies
+                    .lock()
+                    .insert(session_id.clone(), policy.clone());
+                ServerResponse::SessionSsePolicySet {
+                    session_id: session_id.clone(),
+                }
+            }
+            ClientRequest::CreateSession {
+                command_id,
+                project_id,
+                title,
+                workspace_root,
+                permission_mode,
+            } => {
+                let canonical_root = match workspace_root {
+                    Some(root) => match std::fs::canonicalize(root) {
+                        Ok(path) if path.is_dir() => Some(path),
+                        _ => {
+                            return Some(err(
+                                "ERR_INVALID_WORKSPACE_ROOT",
+                                format!(
+                                    "explicit workspace root is not an existing directory: {}",
+                                    root.display()
+                                ),
+                            ));
+                        }
+                    },
+                    None => None,
+                };
+                match sessions
+                    .create_session_with_workspace(
+                        command_id.clone(),
+                        project_id.clone(),
+                        title.clone(),
+                        Vec::new(),
+                        canonical_root,
+                    )
+                    .await
+                {
+                    Ok(mut summary) => {
+                        if let Some(mode) = permission_mode {
+                            self.kernel.v3.permission_modes.lock().insert(summary.session_id.clone(), *mode);
+                            if let Some(storage) = storage {
+                                let mut meta = self.default_session_meta(&summary.session_id);
+                                meta.permission_mode = *mode;
+                                if let Err(e) =
+                                    storage.upsert_session_meta(&meta, now_epoch_ms()).await
+                                {
+                                    return Some(err("ERR_STORAGE", e.to_string()));
+                                }
+                            }
+                            if let Ok(actor) = sessions.get_actor(&summary.session_id) {
+                                let _ = actor.commit_event(SemanticEventPayload::PermissionModeChanged {
+                                    mode: *mode, changed_by: client_label.to_string(),
+                                }, None).await;
+                                summary = actor.summary().await.unwrap_or(summary);
+                            }
+                        }
+                        ServerResponse::SessionCreated { summary }
+                    }
+                    Err(e) => e.to_server_error_response(),
+                }
+            }
             ClientRequest::ListProjects => match storage {
                 None => storage_unavailable(),
                 Some(s) => {
@@ -351,6 +454,7 @@ impl NexusEcosystemHub {
                             pinned: false,
                             active_subagents: Vec::new(),
                         };
+                        self.kernel.v3.permission_modes.lock().insert(summary.session_id.clone(), meta.permission_mode);
                         if let Err(e) = s.upsert_session_meta(&meta, now_epoch_ms()).await {
                             return Some(err("ERR_STORAGE", e.to_string()));
                         }
@@ -367,6 +471,7 @@ impl NexusEcosystemHub {
                 if !is_human_origin(caller_origin) {
                     return Some(human_required("set_session_permission_mode"));
                 }
+                self.kernel.v3.permission_modes.lock().insert(session_id.clone(), *mode);
                 match storage {
                     None => storage_unavailable(),
                     Some(s) => {
