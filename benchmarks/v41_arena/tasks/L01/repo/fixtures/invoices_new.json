@@ -1,0 +1,4 @@
+[
+  {"id": "INV-100", "customer": "Umbrella", "total": "0.30", "currency": "CNY", "paid": false},
+  {"id": "INV-101", "customer": "Stark", "total": "1234.56", "currency": "USD", "paid": true}
+]

@@ -1,0 +1,5 @@
+[
+  {"id": "INV-001", "customer": "Acme", "total": 1.0, "paid": false},
+  {"id": "INV-002", "customer": "Globex", "total": 250.5, "paid": true},
+  {"id": "INV-003", "customer": "Initech", "total": 0.1, "paid": false}
+]

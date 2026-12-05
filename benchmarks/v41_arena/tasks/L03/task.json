@@ -1,0 +1,31 @@
+{
+  "id": "L03",
+  "dimension": "long_context",
+  "dimension_label": "多包 TypeScript 循环依赖与类型安全重构",
+  "title": "拆分 core↔events 循环依赖并实现类型安全泛型事件总线",
+  "language": "typescript",
+  "level": "hard",
+  "skills": ["circular-dependency", "generics", "type-safety", "monorepo", "decoupling"],
+  "prompt": "你在一个 TypeScript 多包仓库（monorepo）中工作，包含三个包：\n- `packages/core` —— 领域模型（`User`/`Order`/`AppEvents`）与 `AppContext`（领域操作，通过事件总线发事件）。\n- `packages/events` —— 事件总线 `EventBus`（`on`/`emit`）。\n- `packages/api` —— 公共门面 `createApp()`，把 core 和 events 装配起来。\n\n当前代码有三处缺陷：\n1. **循环依赖**：`core/context.ts` 从 `events` 导入 `EventBus`（发事件），而 `events/bus.ts` 又从 `core` 导入领域类型（并再导出），形成 core↔events 的循环依赖。\n2. **类型不安全**：`EventBus` 的 `on`/`emit` 签名用了 `any`（`(payload: any) => void`），事件名是任意 `string`，编译器无法约束事件名与负载类型的对应关系。\n3. **错误的事件名**：`AppContext` 里发事件用了下划线名（`\"user_created\"` / `\"order_placed\"`），而订阅者都在监听点号名（`\"user.created\"` / `\"order.placed\"`），导致事件永远不会送达。\n\n你的任务：\n1. **打破循环依赖**：`events` 包不再依赖 `core`，`core` 包不再依赖 `events`（`core` 只定义领域类型和一个结构化的 `Emitter` 接口，不 import 事件总线实现）。\n2. **把 `EventBus` 改成类型安全的泛型总线** `EventBus<Events extends Record<string, unknown>>`，`on`/`emit` 用 `K extends keyof Events` 约束事件名与负载类型，彻底去掉 `any`。\n3. **修正 `AppContext` 里的事件名**为 `\"user.created\"` / `\"order.placed\"`。\n\n**验收命令**：`bun test`（可见测试）。此外评测器会运行 `bunx --no-install tsc --noEmit`，要求 **零类型错误**。\n\n**禁止事项**：不要修改 `tests/` 目录下任何文件；不要引入网络、随机数或时间依赖；不要新增第三方依赖（仓库里的 `types/bun.d.ts` 已经声明了 `bun:test` 模块，离线可用）。\n\n提示：`packages/api/app.ts` 是按「类型安全的泛型总线」这一目标写好的，它在总线修好之前无法通过类型检查——这正是你要达成的目标状态。",
+  "repo": {
+    "setup": [],
+    "test_cmd": ["bun", "test", "tests"],
+    "hidden_test_cmd": ["bun", "test", "eval_hidden"],
+    "protected_tests": [
+      "tests/bus.test.ts"
+    ],
+    "extra_checks": [
+      {"kind": "file_not_contains", "path": "packages/events/bus.ts", "must_not_contain": "from \"../core"},
+      {"kind": "file_not_contains", "path": "packages/core/context.ts", "must_not_contain": "from \"../events"},
+      {"kind": "file_contains", "path": "packages/events/bus.ts", "must_contain": "EventBus<"},
+      {"kind": "file_contains", "path": "packages/events/bus.ts", "must_contain": "keyof Events"},
+      {"kind": "file_contains", "path": "packages/core/context.ts", "must_contain": "Emitter"}
+    ]
+  },
+  "eval": {
+    "entry": "eval/evaluator.py",
+    "hidden_files": ["eval/hidden/test_hidden_bus.test.ts"]
+  },
+  "timeout_sec": 900,
+  "expected_red_baseline": true
+}

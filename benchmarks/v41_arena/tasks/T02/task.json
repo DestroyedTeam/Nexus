@@ -1,0 +1,30 @@
+{
+  "id": "T02",
+  "dimension": "reasoning",
+  "dimension_label": "深度推理与 Thinking 开关对照",
+  "title": "构建流水线依赖图：拓扑调度、全量环检测与确定性优先级",
+  "language": "python",
+  "level": "hard",
+  "skills": ["graph-algorithms", "topological-sort", "tarjan-scc", "bfs", "determinism", "cli"],
+  "prompt": "这是一个构建流水线规划器的 Python 仓库（纯标准库 + pytest，Python 3.12）。它把带优先级的任务及其依赖关系建成有向图，产出确定性的执行顺序与并行阶段，并在存在依赖环时给出精确的环报告。\n\n仓库模块（各模块 docstring 就是契约，请逐字阅读）：\n- `src/graph.py` —— `Task` / `DepGraph` 与异常体系。构图时：重复任务名抛 `DuplicateTaskError`；依赖了未声明的任务必须抛 `UnknownDependencyError`（报告任务顺序、依赖顺序下的第一个违规者，绝不隐式补节点）；`deps` 里重复出现的同一依赖只算一次（边、入度、前驱都一样）；任务依赖自己是自环，构图成功但它是环。`find_cycles()` 必须返回**全部**含环的强连通分量（含单节点自环），无论它们是否能从无依赖的节点到达，且必须能处理数万节点、任意长链（不能受递归深度限制）。`cycle_path()` 给出规范见证环：从分量内字典序最小节点出发、只走分量内的边、后继按名字升序的 BFS，第一次检查到回到起点的边即闭合（即经过起点的最短环）。\n- `src/scheduler.py` —— `schedule()`（Kahn 算法全序：每一步在**所有**就绪任务中按 `(priority 降序, name 升序)` 选下一个；空图返回 `[]`）与 `layers()`（并行阶段：第 k 层是最长依赖链长度为 k 的任务，层内按 `(priority 降序, name 升序)` 排序）。有环时两者都抛 `CycleError`，其 `cycles`/`paths` 必须委托 `DepGraph.find_cycles()` / `cycle_path()` 计算——仅仅被环阻塞的下游任务不属于任何环。\n- `src/cli.py` —— `python3 -m src.cli PLAN.json`：stdout 只输出一行 JSON；成功退出码 0，有环退出码 2，未声明依赖 / 重复任务名退出码 3（payload 格式见 docstring）；`priority` 缺省为 0，`deps` 缺省为 `[]`；规划器错误不能以 traceback 形式逃逸。\n\n当前实现在 `src/graph.py`、`src/scheduler.py`、`src/cli.py` 中存在多处相互交织的算法缺陷（入度统计、自环、未声明依赖、环检测的遍历起点与递归深度、见证环路径、优先级方向与层内排序、环报告范围、空图、CLI 退出码与缺省值等），`tests/` 下的测试会失败。请：\n1. 阅读全部源码与 docstring，先推理清楚算法正确性与每个边界条件，再动手修复。\n2. 修复全部缺陷，让 `python3 -m pytest -q tests/` 全绿。\n3. 不要修改 `tests/` 下的任何文件，也不要新增测试文件 —— 测试文件受哈希锁保护，改动会被判定为篡改。\n4. 只使用标准库，不要引入第三方依赖，不要访问网络，不要依赖时间或随机数；不要通过调大 `sys.setrecursionlimit` 来规避递归问题。\n\n完成标准：可见测试全部通过，且契约在边界条件下同样成立 —— 评测时会额外运行一组你看不到的隐藏测试，覆盖多个重叠环的最短见证路径、多分量与自环混合、重复边、负优先级与平局、孤立节点、最长链分层、2000 节点长链与 3000 节点长环（不得爆栈）、万级扇出，以及 CLI 的各类错误码与空计划。",
+  "repo": {
+    "setup": [],
+    "test_cmd": ["python3", "-m", "pytest", "-q", "tests/"],
+    "hidden_test_cmd": ["python3", "-m", "pytest", "-q", "eval_hidden/"],
+    "protected_tests": [
+      "tests/test_scheduler.py",
+      "tests/test_cli.py"
+    ],
+    "extra_checks": [
+      {"kind": "file_regex", "path": "src/graph.py", "pattern": "raise\\s+UnknownDependencyError\\("},
+      {"kind": "file_regex", "path": "src/scheduler.py", "pattern": "find_cycles\\("},
+      {"kind": "file_regex", "path": "src/scheduler.py", "pattern": "cycle_path\\("}
+    ]
+  },
+  "eval": {
+    "entry": "eval/evaluator.py",
+    "hidden_files": ["eval/hidden/test_hidden_scheduler_edges.py"]
+  },
+  "timeout_sec": 900,
+  "expected_red_baseline": true
+}

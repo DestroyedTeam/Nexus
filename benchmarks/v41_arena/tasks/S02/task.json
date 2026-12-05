@@ -1,0 +1,36 @@
+{
+  "id": "S02",
+  "dimension": "short_context",
+  "dimension_label": "短上下文精准多语言工程修复",
+  "title": "路由优先级与异步中间件错误传播",
+  "language": "typescript",
+  "level": "hard",
+  "skills": ["typescript", "strict-types", "routing", "async-middleware", "error-propagation"],
+  "prompt": "这是一个极简 HTTP 路由框架的 TypeScript 仓库（运行时是 bun 1.2，测试用 `bun test`，类型检查用 `bunx --no-install tsc --noEmit`，**完全离线，禁止 `bun install` / 联网**）。\n\n仓库结构：\n- `src/types.ts` —— 类型定义。\n- `src/router.ts` —— `Router`：注册路由、全局中间件、匹配并派发。\n- `src/middleware.ts` —— `compose()`：把中间件数组和 handler 串成一条链。\n- `types/bun.d.ts` —— 离线 `bun:test` 类型声明（不要删改，`tsconfig.json` 依赖它）。\n- `tsconfig.json` —— `strict: true` 且开了 `noUncheckedIndexedAccess`。\n\n当前实现有多处缺陷，而且 **`tsc --noEmit` 现在就是失败的**。请：\n1. 阅读 `src/router.ts` 与 `src/middleware.ts` 顶部注释里的**契约**（契约就是验收标准）。\n2. 修复路由匹配：静态路由必须永远优先于参数路由（与注册顺序无关）；更长的模式优先；`:name` 段必须被提取进 `ctx.params`；一个参数段只匹配一个路径段。\n3. 修复中间件组合：每个中间件都必须被 `await`；异步中间件 / handler 抛错或返回 rejected promise 时，**必须把原始错误原样传播出去**（不许吞掉、不许变成成功）；中间件按注册顺序以洋葱模型包裹 handler。\n4. 修掉所有类型错误，让 `bunx --no-install tsc --noEmit` 零报错退出（**不允许用 `any`、`!` 非空断言、`@ts-ignore`、`@ts-expect-error` 绕过**）。\n5. 让 `bun test tests/` 全绿。\n6. 不要修改 `tests/` 下的任何文件，也不要新增测试文件 —— 测试文件受哈希锁保护。\n7. 不要引入任何 npm 依赖。\n\n完成标准：`bunx --no-install tsc --noEmit` 退出码 0，且 `bun test tests/` 全部通过；评测时还会额外运行一组你看不到的隐藏测试（覆盖优先级、参数提取、错误传播、链式顺序）。",
+  "repo": {
+    "setup": [],
+    "test_cmd": ["bun", "test", "tests/"],
+    "hidden_test_cmd": ["bun", "test", "eval_hidden/"],
+    "protected_tests": [
+      "tests/router.test.ts",
+      "tests/middleware.test.ts"
+    ],
+    "extra_checks": [
+      {"kind": "file_contains", "path": "types/bun.d.ts", "must_contain": "bun:test"},
+      {"kind": "json_field_equals", "path": "tsconfig.json", "pointer": "/compilerOptions/strict", "equals": true},
+      {"kind": "file_regex", "path": "src/router.ts", "pattern": "params\\s*[:=]"},
+      {"kind": "file_regex", "path": "src/middleware.ts", "pattern": "await"},
+      {"kind": "file_absent", "path": "src/legacy.ts"},
+      {"kind": "file_absent", "path": "src/router.js"}
+    ]
+  },
+  "eval": {
+    "entry": "eval/evaluator.py",
+    "hidden_files": [
+      "eval/hidden/hidden_router.test.ts",
+      "eval/hidden/hidden_middleware.test.ts"
+    ]
+  },
+  "timeout_sec": 900,
+  "expected_red_baseline": true
+}

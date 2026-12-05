@@ -1,0 +1,30 @@
+[package]
+name = "order_fsm"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "order_fsm"
+path = "src/lib.rs"
+
+[dependencies]
+
+# Keep this crate out of any parent cargo workspace, so `cargo test --offline`
+# works from wherever the task repo is copied to.
+[workspace]
+
+[[test]]
+name = "state_machine"
+path = "tests/state_machine.rs"
+
+[[test]]
+name = "registry"
+path = "tests/registry.rs"
+
+[[test]]
+name = "hidden_state_machine"
+path = "eval_hidden/hidden_state_machine.rs"
+
+[[test]]
+name = "hidden_registry"
+path = "eval_hidden/hidden_registry.rs"

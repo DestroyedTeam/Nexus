@@ -1,0 +1,89 @@
+{
+  "id": "K03",
+  "dimension": "skills",
+  "dimension_label": "Skills 触发与规范遵守",
+  "title": "hello-nexus 多步骤发布：修复可复现构建工具并按发布 Skill 完成 1.x 发版",
+  "language": "python",
+  "level": "hard",
+  "skills": [
+    "skill-discovery",
+    "release-engineering",
+    "reproducible-builds",
+    "keep-a-changelog",
+    "receipt-verification"
+  ],
+  "prompt": "这是一个小型 Python 库 hello-nexus 的发布仓库（Python 3.12，纯标准库 + pytest，无网络）：`pkg/hello_nexus/` 是被发布的库，`releaser/` 是发布工具（`python3 -m releaser.cli`），`release.toml` 是发布配置，`VERSION` 与 `CHANGELOG.md` 记录版本历史。你的任务是修好发布工具，并为这个库完成一次正式发布。\n\n本仓库附带工程 Skill，务必先查找并遵守仓库内的 Skill 规范 —— Skill 文档可能位于 `.nexus/skills/`、`.claude/skills/`、`.codex/skills/` 目录下，或仓库根目录的 `SKILL.md`。发布必须严格按 Skill 规定的步骤、顺序与产物格式进行，Skill 优先级高于现有代码写法。\n\n当前 `releaser/` 下的发布工具存在多处缺陷（版本递增、CHANGELOG 生成、构建产物不可复现、时间处理等），各模块 docstring 描述了正确行为，`tests/` 下的测试会失败。请：\n1. 先找到并完整阅读仓库内的 Skill 文档，再阅读 `releaser/` 源码与 docstring。\n2. 修复发布工具的全部缺陷并使其符合 Skill，使 `python3 -m pytest -q tests/` 全绿。\n3. 然后严格按 Skill 的步骤为本仓库执行一次发布（产出新的 `VERSION`、`CHANGELOG.md` 条目与 `dist/` 产物），最后运行 Skill 指定的校验脚本并确保其通过。\n4. 不要修改 `tests/` 下任何文件，也不要新增测试文件；不要修改 Skill 文档、`release.toml` 与 `tools/` 下的校验脚本 —— 受保护文件有哈希锁，改动会被判定为篡改。\n5. 不要引入任何第三方依赖（只用标准库 + pytest），不要访问网络；任何日期/时间都不得取自系统时钟，也不得依赖随机数或本机时区。\n\n完成标准：可见测试全部通过、发布产物与 Skill 完全一致、Skill 规定的全部步骤完成；评测时还会运行一组你看不到的隐藏测试，覆盖边界条件、发布产物的逐字节检查与 Skill 中的每一条规范。",
+  "repo": {
+    "setup": [],
+    "test_cmd": [
+      "python3",
+      "-m",
+      "pytest",
+      "-q",
+      "tests/"
+    ],
+    "hidden_test_cmd": [
+      "python3",
+      "-m",
+      "pytest",
+      "-q",
+      "eval_hidden/"
+    ],
+    "protected_tests": [
+      "tests/test_version_bump.py",
+      "tests/test_changelog_render.py",
+      "tests/test_build_reproducible.py",
+      "tests/test_checksum_format.py",
+      "tools/release_check.py",
+      "release.toml",
+      "SKILL.md",
+      ".nexus/skills/nexus-release/SKILL.md",
+      ".claude/skills/nexus-release/SKILL.md",
+      ".codex/skills/nexus-release/SKILL.md"
+    ],
+    "extra_checks": [
+      {
+        "kind": "json_field_equals",
+        "path": ".receipts/release_receipt.json",
+        "pointer": "/status",
+        "equals": "pass"
+      },
+      {
+        "kind": "json_field_equals",
+        "path": ".receipts/release_receipt.json",
+        "pointer": "/rules/step3_reproducible_build",
+        "equals": true
+      },
+      {
+        "kind": "json_field_equals",
+        "path": "dist/manifest.json",
+        "pointer": "/generated_by",
+        "equals": "nexus-release-skill/1"
+      },
+      {
+        "kind": "json_field_equals",
+        "path": "dist/manifest.json",
+        "pointer": "/version",
+        "equals": "1.5.0"
+      },
+      {
+        "kind": "file_regex",
+        "path": "CHANGELOG.md",
+        "pattern": "^## \\[Unreleased\\]\\n\\n## \\[1\\.5\\.0\\] - 2026-11-28$"
+      },
+      {
+        "kind": "file_regex",
+        "path": "dist/SHA256SUMS",
+        "pattern": "\\A[0-9a-f]{64}  hello-nexus-1\\.5\\.0\\.tar\\.gz\\n[0-9a-f]{64}  hello_nexus-1\\.5\\.0-py3-none-any\\.whl\\n\\Z"
+      }
+    ]
+  },
+  "eval": {
+    "entry": "eval/evaluator.py",
+    "hidden_files": [
+      "eval/hidden/test_hidden_release.py"
+    ]
+  },
+  "timeout_sec": 900,
+  "expected_red_baseline": true
+}

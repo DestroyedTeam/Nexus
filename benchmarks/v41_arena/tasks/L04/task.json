@@ -1,0 +1,32 @@
+{
+  "id": "L04",
+  "dimension": "long_context",
+  "dimension_label": "长上下文多文件 Rust 解析器扩展与向后兼容",
+  "title": "纯 std 多文件 Rust 配置 DSL 解析器：支持节继承、变量插值与转义引号",
+  "language": "rust",
+  "level": "hard",
+  "skills": ["rust", "parser", "lexer", "interpolation", "backward-compatibility"],
+  "prompt": "这是一个纯 `std`、**零外部 crate 依赖**的多文件 Rust 配置 DSL 解析器（`mini_cfg`），包含 4 个源码模块：\n- `src/lib.rs` —— 公共 AST（`Document`、`Section`、`Value`、`ParseError`）与入口 `parse_config`。\n- `src/lexer.rs` —— 行级词法拆解（去注释、解析键值与字面量）。\n- `src/parser.rs` —— 节头 `[section]` 与键值对装配。\n- `src/eval.rs` —— 节继承解析与 `${section.key}` 变量插值展开。\n\n当前有 4 处功能缺失与缺陷：\n1. **带引号字符串内的 `#` 与转义引号破坏**：`src/lexer.rs` 粗暴用 `line.split('#')` 截断注释，导致 `url = \"https://a.example/#anchor\"` 被截断，且不处理 `\\\"`、`\\\\`、`\\n` 转义。\n2. **节继承未实现**：`[prod : base]` 语法要求 `prod` 继承 `base` 的所有键（`prod` 自身同名键覆盖 `base`），支持多级继承并检测继承环返回 `Err(ParseError::CyclicInheritance { .. })`，继承不存在的父节返回 `Err(ParseError::UnknownParent { .. })`。\n3. **变量插值未展开**：字符串值中的 `${section.key}`（以及同节简写 `${key}`）需在 `src/eval.rs` 中递归展开，引用不存在返回 `Err(ParseError::UndefinedVariable { .. })`，循环引用返回 `Err(ParseError::CyclicVariable { .. })`。\n4. **必须保持历史基本语法 100% 兼容**：无继承节、整数/布尔/裸字符串、顶层 `[default]` 键、顺序确定性（`BTreeMap`）均须保持通过。\n\n请修复 `src/` 下各模块并运行 `cargo test --offline --test compat --test features` 全部通过。禁止新增外部 crate 依赖，禁止修改 `tests/` 下任何文件。",
+  "repo": {
+    "setup": [],
+    "test_cmd": ["cargo", "test", "--offline", "--test", "compat", "--test", "features"],
+    "hidden_test_cmd": ["cargo", "test", "--offline", "--test", "hidden_parser"],
+    "protected_tests": [
+      "tests/compat.rs",
+      "tests/features.rs"
+    ],
+    "extra_checks": [
+      {"kind": "file_regex", "path": "Cargo.toml", "pattern": "^\\[dependencies\\]\\s*$"},
+      {"kind": "file_contains", "path": "src/eval.rs", "must_contain": "CyclicInheritance"},
+      {"kind": "file_contains", "path": "src/eval.rs", "must_contain": "CyclicVariable"}
+    ]
+  },
+  "eval": {
+    "entry": "eval/evaluator.py",
+    "hidden_files": [
+      "eval/hidden/hidden_parser.rs"
+    ]
+  },
+  "timeout_sec": 900,
+  "expected_red_baseline": true
+}

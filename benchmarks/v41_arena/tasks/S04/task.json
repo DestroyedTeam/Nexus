@@ -1,0 +1,40 @@
+{
+  "id": "S04",
+  "dimension": "short_context",
+  "dimension_label": "短上下文精准多语言工程修复",
+  "title": "CSV 流式解析边界与时区归一的报表导出管道",
+  "language": "python",
+  "level": "hard",
+  "skills": ["csv", "encoding", "timezone", "json-serialisation", "cli", "decimal-arithmetic"],
+  "prompt": "这是一个把订单 CSV 导出转换成 JSONL 报表的 Python 命令行管道（纯标准库 + pytest，Python 3.12）。\n\n仓库结构：\n- `src/parser.py` —— CSV 解析。\n- `src/exporter.py` —— 字段归一化 + JSONL 序列化。\n- `src/cli.py` —— `python3 -m src.cli --input FILE [--output FILE] [--summary]`。\n\n每个模块的 docstring 就是**验收契约**，必须逐条满足。当前实现有多处缺陷，`tests/` 下的测试会失败。请：\n1. 修 CSV 解析：必须用标准库 `csv` 模块（现在用 `str.split(\",\")`，遇到引号内含逗号 / 双引号 / 换行的字段就崩）；必须正确剥离 UTF-8 BOM（现在 BOM 会粘在第一个表头名上）；表头大小写不敏感并去空白；必须有 `order_id` / `amount` / `created_at` / `note` 四列，缺列或表头重复要抛 `CsvFormatError`；空输入要抛 `CsvFormatError`；纯空行要跳过；短行用 `\"\"` 补齐、长行截断到表头宽度。\n2. 修金额：`amount` 必须按**十进制字符串**精确换算成整数分，不许经过 `float`（`\"1.15\"` 必须是 `115`，`\"0.025\"` 必须按「四舍五入远离零」得到 `3`，`\"-0.025\"` 得到 `-3`）；非法金额（`abc` / 空串 / `nan` / `inf`）要抛 `NormalisationError`。\n3. 修时区：`created_at` 必须用**值自带的偏移**换算到 UTC 并格式化为 `YYYY-MM-DDTHH:MM:SSZ`（`2026-03-01T10:00:00+08:00` → `2026-03-01T02:00:00Z`）；没有偏移的值视为已是 UTC；**绝对不允许依赖机器本地时区**；亚秒精度截断不四舍五入；非法时间要抛 `NormalisationError`。\n4. 修 JSONL：`to_jsonl_line` 必须输出**单行** JSON，现在手写的字符串拼接既不转义换行/引号/反斜杠，又把 `amount_cents` 写成了字符串。\n5. 修 CLI：带 `--summary` 时 stdout **只能有那一行 JSON**；带 `--output` 时 JSONL 写文件且 stdout 保持为空；`--summary` 可与 `--output` 同时使用。\n6. 不要修改 `tests/` 下的任何文件，也不要新增测试文件 —— 测试文件受哈希锁保护。\n7. 不要引入任何第三方依赖；不要访问网络；不要依赖系统时钟、机器时区或随机数。\n\n完成标准：`python3 -m pytest -q tests/` 全部通过；评测时还会额外运行一组你看不到的隐藏测试（覆盖 BOM、CRLF、嵌入逗号/引号/换行、时区换算、金额精度、JSON 转义、CLI 组合）。",
+  "repo": {
+    "setup": [],
+    "test_cmd": ["python3", "-m", "pytest", "-q", "tests/"],
+    "hidden_test_cmd": ["python3", "-m", "pytest", "-q", "eval_hidden/"],
+    "protected_tests": [
+      "tests/test_parser.py",
+      "tests/test_exporter.py",
+      "tests/test_cli.py"
+    ],
+    "extra_checks": [
+      {"kind": "file_regex", "path": "src/parser.py", "pattern": "^\\s*import\\s+csv\\b|^\\s*from\\s+csv\\s+import"},
+      {"kind": "file_regex", "path": "src/parser.py", "pattern": "ufeff|utf-8-sig|utf_8_sig|BOM"},
+      {"kind": "file_regex", "path": "src/exporter.py", "pattern": "astimezone|timezone\\.utc|UTC"},
+      {"kind": "file_regex", "path": "src/exporter.py", "pattern": "Decimal"},
+      {"kind": "file_regex", "path": "src/exporter.py", "pattern": "json\\.dumps"},
+      {"kind": "file_regex", "path": "src/exporter.py", "pattern": "NormalisationError"},
+      {"kind": "file_contains", "path": "src/cli.py", "must_contain": "--summary"},
+      {"kind": "file_absent", "path": "src/legacy.py"}
+    ]
+  },
+  "eval": {
+    "entry": "eval/evaluator.py",
+    "hidden_files": [
+      "eval/hidden/test_hidden_parser.py",
+      "eval/hidden/test_hidden_exporter.py",
+      "eval/hidden/test_hidden_cli.py"
+    ]
+  },
+  "timeout_sec": 900,
+  "expected_red_baseline": true
+}

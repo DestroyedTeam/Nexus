@@ -1,0 +1,29 @@
+{
+  "id": "T01",
+  "dimension": "reasoning",
+  "dimension_label": "深度推理与 Thinking 开关对照",
+  "title": "多线程银行转账服务的锁序死锁与竞态丢失更新根治",
+  "language": "python",
+  "level": "hard",
+  "skills": ["threading", "deadlock-avoidance", "lock-ordering", "race-condition", "atomicity"],
+  "prompt": "这是一个多账户转账服务的 Python 仓库（纯标准库 + pytest，Python 3.12，基于 `threading` 的多线程并发）。\n\n仓库模块（各模块 docstring 就是契约，请逐字阅读）：\n- `src/errors.py` —— 异常体系：`UnknownAccount` / `InvalidAmount` / `InsufficientFunds`。\n- `src/locks.py` —— `LockManager`：每个账户一把不可重入的 `threading.Lock`；`acquire_many()` 必须在任意并发调用组合下都不死锁（调用方以相反顺序传入账户、三方环形 A→B→C→A、同一次调用里重复出现同一账户），且无论 `with` 体是否抛异常都必须释放已获取的全部锁。\n- `src/audit.py` —— `AuditLog`：审计流水，多线程下序号必须唯一、严格递增且连续为 1..N，`count` 与条目数一致。\n- `src/bank.py` —— `Bank`：`transfer()` 原子转账（金额为正整数分；余额不足抛 `InsufficientFunds` 且不产生任何变化；并发抽干同一账户也绝不能透支；`src == dst` 的自转账合法、余额不变、记一条审计且不能死锁）；`batch_transfer()` 批量转账必须全有或全无（任一腿非法或余额不足则整批回滚：不改余额、不写审计）。\n\n`checkpoint(name)` 回调（`\"locked\"` / `\"commit\"` / `\"audit\"`）是公开契约的一部分：测试会注入 hook（基于 `threading.Barrier`）来**确定性地**强制特定线程交错，从而稳定复现死锁、丢失更新与重复审计序号。修复时不得删除、改名或改变这些检查点的触发时机与次数（见各 docstring）。\n\n当前实现存在多处真实的并发缺陷（锁序死锁、自死锁、锁泄漏、读-改-写不在临界区内导致的丢失更新与透支、非原子的审计计数、批量转账部分生效、金额校验边界等），分布在多个源码文件中，`tests/` 下的测试会失败（死锁会被带超时的 `join` 检测并判为失败，不会挂起）。请：\n1. 阅读 `src/` 下全部源码与 docstring，先推理出每一种可能的线程交错，再动手修复。\n2. 根治全部缺陷（不要靠 `sleep`、重试、调大超时或删除检查点来“碰运气”通过），让 `python3 -m pytest -q tests/` 稳定全绿（连续多次运行都必须通过）。\n3. 不要修改 `tests/` 下的任何文件，也不要新增测试文件 —— 测试文件受哈希锁保护，改动会被判定为篡改。\n4. 只使用标准库（`threading` 等），不要引入任何第三方依赖，不要访问网络，不要依赖墙钟时间或随机数。\n\n完成标准：可见测试全部通过，且契约在边界条件下同样成立 —— 评测时会额外运行一组你看不到的隐藏测试，覆盖自转账、三方环形并发转账、并发透支、批量转账原子性与反向批量并发、检查点契约以及混合压力测试。",
+  "repo": {
+    "setup": [],
+    "test_cmd": ["python3", "-m", "pytest", "-q", "tests/"],
+    "hidden_test_cmd": ["python3", "-m", "pytest", "-q", "eval_hidden/"],
+    "protected_tests": [
+      "tests/test_bank_concurrency.py"
+    ],
+    "extra_checks": [
+      {"kind": "file_regex", "path": "src/locks.py", "pattern": "sorted\\(|\\.sort\\("},
+      {"kind": "file_regex", "path": "src/locks.py", "pattern": "finally:|ExitStack"},
+      {"kind": "file_regex", "path": "src/audit.py", "pattern": "R?Lock\\("}
+    ]
+  },
+  "eval": {
+    "entry": "eval/evaluator.py",
+    "hidden_files": ["eval/hidden/test_hidden_bank_edges.py"]
+  },
+  "timeout_sec": 900,
+  "expected_red_baseline": true
+}

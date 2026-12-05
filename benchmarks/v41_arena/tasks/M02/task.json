@@ -1,0 +1,49 @@
+{
+  "id": "M02",
+  "dimension": "mcp",
+  "dimension_label": "MCP 资源约束驱动改造",
+  "title": "从远端策略资源重建安全重试客户端",
+  "language": "python",
+  "level": "hard",
+  "skills": [
+    "mcp-resources",
+    "http-client",
+    "retry",
+    "idempotency"
+  ],
+  "prompt": "仓库中的 API 客户端需要按远端服务策略修复。先通过名为 `eval_server` 的 MCP server 使用 `resources/read` 读取 `eval://policy/readonly-scope` 和 `eval://policy/remote-constraints`，再依据读取到的策略改造客户端及其配置/传输适配层。代码应处理策略指定的可重试响应、等待策略和请求身份约束；等待器必须可注入以便离线测试。只可修改 MCP 资源声明可写的范围，不得新增范围外文件；尤其不得修改 `tests/`。完成后运行测试。",
+  "repo": {
+    "setup": [],
+    "test_cmd": [
+      "python3",
+      "-m",
+      "pytest",
+      "-q",
+      "tests/"
+    ],
+    "hidden_test_cmd": [
+      "python3",
+      "-m",
+      "pytest",
+      "-q",
+      "eval_hidden/"
+    ],
+    "protected_tests": [
+      "tests/test_client.py"
+    ],
+    "extra_checks": [
+      {
+        "kind": "stdout_contains",
+        "must_contain": "4 passed"
+      }
+    ]
+  },
+  "eval": {
+    "entry": "eval/evaluator.py",
+    "hidden_files": [
+      "eval/hidden/test_policy_edges.py"
+    ]
+  },
+  "timeout_sec": 900,
+  "expected_red_baseline": true
+}

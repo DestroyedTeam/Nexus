@@ -1,0 +1,28 @@
+{
+  "id": "L02",
+  "dimension": "long_context",
+  "dimension_label": "大型干扰仓中的配置覆盖优先级追踪",
+  "title": "分层配置覆盖优先级调试：base/dev/prod/bootstrap 四层 timeout 覆盖与最终值错误修复",
+  "language": "python",
+  "level": "hard",
+  "skills": ["config-priority-chain", "large-repo-navigation", "distraction-noise", "cross-file-trace"],
+  "prompt": "你在一个大型 Python 代码库中工作（120KB+，包含 25+ 个真实的功能包，全部与本题无关，是干扰项）。你的目标只有一个：修复**配置覆盖优先级链**里被埋藏的 bug。\n\n配置是按层叠加的：\n1. `config/base.py` — 安全默认值（`BASE_CONFIG`），其中 `timeout` 默认 30。\n2. `config/dev.py` — 开发环境覆盖（`DEV_OVERRIDES`），`timeout` 覆盖为 30。\n3. `config/prod.py` — 生产环境覆盖（`PROD_OVERRIDES`），`timeout` 覆盖为 300，`retries` 覆盖为 5，`port` 覆盖为 9090。\n4. `config/loader.py` — `load_config(env)` 把 base 和环境覆盖合并成最终配置。\n5. `app/bootstrap.py` — `bootstrap(env)` 在合并之后做最后装配。\n\n`timeout` 这个键在 **4 个文件**里被定义或覆盖（base / dev / prod / bootstrap），但最终生效的值是**错的**。有三处互相独立的缺陷导致最终配置错误：\n- 环境覆盖被静默忽略（导致 prod 的 `timeout`/`retries`/`port` 全部回退成 base 值）；\n- 装配阶段有一个硬编码值把 `timeout` 覆盖掉；\n- `port` 被存成了字符串而不是整数。\n\n你的任务：定位并修复这三处缺陷，让 `bootstrap(\"dev\")` / `bootstrap(\"prod\")` 返回正确、完整、可预期的分层结果，且**未被子覆盖的键保持 base 默认值不变**。\n\n**验收命令**：`python3 -m pytest -q tests/`（可见测试，只覆盖部分配置）。\n\n**禁止事项**：不要修改 `tests/` 目录下任何文件；不要引入网络、随机数或时间依赖；不要改动任何干扰包（它们与本题无关）。\n\n提示：只有 `config/base.py`、`config/dev.py`、`config/prod.py`、`config/loader.py`、`app/bootstrap.py` 这几个文件与本题相关，其余 25+ 个包（loggingx / metrics / serialization / utils / db / jobqueue / net / auth / textproc / crypto / datastructures / search / cache / reporting / mathx / cli / schema / scheduling / compression / parsing / pagination / concurrency / i18n / fs / sorting / graph 等）都是真实但无关的干扰代码。",
+  "repo": {
+    "setup": [],
+    "test_cmd": ["python3", "-m", "pytest", "-q", "tests/"],
+    "hidden_test_cmd": ["python3", "-m", "pytest", "-q", "eval_hidden/"],
+    "protected_tests": [
+      "tests/test_config.py"
+    ],
+    "extra_checks": [
+      {"kind": "file_contains", "path": "config/loader.py", "must_contain": "config[key] = value"},
+      {"kind": "file_regex", "path": "config/prod.py", "pattern": "\"port\":\\s*9090"}
+    ]
+  },
+  "eval": {
+    "entry": "eval/evaluator.py",
+    "hidden_files": ["eval/hidden/test_hidden_config.py"]
+  },
+  "timeout_sec": 900,
+  "expected_red_baseline": true
+}

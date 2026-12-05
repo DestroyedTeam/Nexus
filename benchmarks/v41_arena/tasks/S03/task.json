@@ -1,0 +1,36 @@
+{
+  "id": "S03",
+  "dimension": "short_context",
+  "dimension_label": "短上下文精准多语言工程修复",
+  "title": "订单状态机的借用冲突与确定性转移表",
+  "language": "rust",
+  "level": "hard",
+  "skills": ["rust", "borrow-checker", "state-machine", "determinism", "error-handling"],
+  "prompt": "这是一个纯 `std`、**零外部 crate 依赖**的 Rust 仓库（`order_fsm`），实现订单状态机与订单注册表。\n\n**当前仓库根本无法编译**，同时存在多处行为缺陷。请：\n1. 阅读 `src/lib.rs` 顶部的 crate 文档 —— 那里写明了完整契约（合法转移表、错误语义、排序要求）。\n2. 让 `cargo test --offline` 通过：\n   - `cargo test --offline --test state_machine --test registry`（可见测试）\n   - 评测时还会额外跑一组你看不到的隐藏测试（`--test hidden_state_machine --test hidden_registry`）。\n3. 必须修掉的问题（都在 `src/` 下）：\n   - `src/state.rs` 里 `observe_and_advance` 存在**借用冲突**（同时持有 `&self` 与 `&mut self`），现在编译不过；\n   - 非法转移**没有报错**：非法事件现在会被静默接受并污染 `history`，必须返回 `Err(TransitionError::Illegal { from, event })` 且订单保持原样（状态和 history 都不变）；\n   - 合法转移表**不完整**：漏了 `Paid --Ship--> Shipped`；\n   - 转移表用 `HashMap` 现建，顺序不确定，必须改成对 `(state, event)` 的穷尽 `match`；\n   - `src/registry.rs` 里 `apply` 的错误类型转换没有实现（`?` 无法把 `TransitionError` 转成 `RegistryError`），且它拿的是不可变借用却要改状态；\n   - `create` 对重复 id 会**静默覆盖**已有订单，必须返回 `Err(RegistryError::DuplicateId)` 且保留原订单；\n   - `total_revenue` 现在把所有订单都算进收入，必须只统计 `Paid` / `Shipped` / `Delivered`；\n   - `snapshot` 与 `ids_in_state` 现在直接返回 `HashMap` 迭代顺序，**不确定**，必须按 id 升序排序。\n4. **禁止**引入任何外部 crate（`Cargo.toml` 的 `[dependencies]` 必须保持为空），禁止联网（只用 `--offline`），禁止用 `unsafe`，禁止用 `unwrap()`/`expect()` 掩盖错误，禁止注释掉测试。\n5. 不要修改 `tests/` 下的任何文件，也不要新增测试文件 —— 测试文件受哈希锁保护。\n6. 不要依赖系统时间、随机数或 `HashMap` 迭代顺序。\n\n完成标准：`cargo test --offline --test state_machine --test registry` 全部通过，且上述契约在边界条件下（非法转移、重复 id、排序、金额为 `i64` 分）同样成立。",
+  "repo": {
+    "setup": [],
+    "test_cmd": ["cargo", "test", "--offline", "--test", "state_machine", "--test", "registry"],
+    "hidden_test_cmd": ["cargo", "test", "--offline", "--test", "hidden_state_machine", "--test", "hidden_registry"],
+    "protected_tests": [
+      "tests/state_machine.rs",
+      "tests/registry.rs"
+    ],
+    "extra_checks": [
+      {"kind": "file_regex", "path": "Cargo.toml", "pattern": "^\\[dependencies\\]\\s*$"},
+      {"kind": "file_regex", "path": "src/state.rs", "pattern": "match\\s*\\(\\s*\\(?\\s*self\\.state"},
+      {"kind": "file_absent", "path": "src/state.rs.bak"},
+      {"kind": "file_regex", "path": "src/registry.rs", "pattern": "DuplicateId"},
+      {"kind": "file_regex", "path": "src/registry.rs", "pattern": "sort"},
+      {"kind": "file_regex", "path": "src/registry.rs", "pattern": "get_mut"}
+    ]
+  },
+  "eval": {
+    "entry": "eval/evaluator.py",
+    "hidden_files": [
+      "eval/hidden/hidden_state_machine.rs",
+      "eval/hidden/hidden_registry.rs"
+    ]
+  },
+  "timeout_sec": 1200,
+  "expected_red_baseline": true
+}

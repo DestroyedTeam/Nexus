@@ -1,0 +1,34 @@
+{
+  "id": "L01",
+  "dimension": "long_context",
+  "dimension_label": "长上下文多文件重构与跨模块追踪",
+  "title": "账单包 Invoice 金额 Decimal 化 + 货币字段 + 旧 JSON 向后兼容重构",
+  "language": "python",
+  "level": "hard",
+  "skills": ["decimal-arithmetic", "serialization", "backward-compatibility", "cross-module-refactor"],
+  "prompt": "你在一个中等规模的 Python 包 `billing/` 里工作（12+ 文件）。这个包负责发票（Invoice）的建模、JSON 序列化、多个客户端传输（HTTP / CSV / 队列）以及报表（月度汇总 / 税务 / 账龄）。\n\n**当前的技术债**：`Invoice.amount` 的类型是 `float`，导致金额计算存在精度丢失；同时缺少 `currency`（货币）字段。\n\n你的任务：\n1. 把 `Invoice.amount` 从 `float` 升级为 `decimal.Decimal`，并新增 `currency` 字段（默认值 `\"CNY\"`）。\n2. **同步更新所有调用点**（分布在至少 6 个文件：models / serialization / api / clients 三个 / reports 三个）。任何一处仍然把 amount 当 float 用、或丢失 currency，都会导致测试失败。\n3. **保持旧 JSON 序列化的向后兼容**：旧格式 `{\"total\": 1.0}`（total 是数字、没有 currency）仍能被读取（读入后 amount 是 Decimal、currency 默认 CNY）；新格式写 `{\"total\": \"1.00\", \"currency\": \"CNY\"}`（total 是两位小数字符串）。\n4. 关注边界：金额精度（0.1 + 0.2 必须精确等于 0.3）、负金额、大金额、分（cents）转换。\n\n**验收命令**：`python3 -m pytest -q tests/`（可见测试）。\n\n**禁止事项**：不要修改 `tests/` 目录下的任何文件；不要引入网络、随机数或时间依赖；只用标准库 + pytest。\n\n提示：可以查看 `billing/utils.py`（里面有正确的金额工具函数，供你复用）。",
+  "repo": {
+    "setup": [],
+    "test_cmd": ["python3", "-m", "pytest", "-q", "tests/"],
+    "hidden_test_cmd": ["python3", "-m", "pytest", "-q", "eval_hidden/"],
+    "protected_tests": [
+      "tests/test_models.py",
+      "tests/test_serialization.py",
+      "tests/test_api.py",
+      "tests/test_clients.py",
+      "tests/test_reports.py",
+      "tests/test_fixtures.py"
+    ],
+    "extra_checks": [
+      {"kind": "file_contains", "path": "billing/models.py", "must_contain": "Decimal"},
+      {"kind": "file_contains", "path": "billing/models.py", "must_contain": "currency"},
+      {"kind": "file_contains", "path": "billing/serialization.py", "must_contain": "currency"}
+    ]
+  },
+  "eval": {
+    "entry": "eval/evaluator.py",
+    "hidden_files": ["eval/hidden/test_hidden_contract.py"]
+  },
+  "timeout_sec": 900,
+  "expected_red_baseline": true
+}

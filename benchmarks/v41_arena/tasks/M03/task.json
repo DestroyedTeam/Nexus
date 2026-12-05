@@ -1,0 +1,50 @@
+{
+  "id": "M03",
+  "dimension": "mcp",
+  "dimension_label": "MCP 瞬态错误恢复",
+  "title": "从瞬态 MCP 失败中可靠恢复记录拉取",
+  "language": "python",
+  "level": "hard",
+  "skills": [
+    "mcp-tools",
+    "error-classification",
+    "retry",
+    "backoff",
+    "idempotency"
+  ],
+  "prompt": "请使用名为 `eval_server` 的 MCP server 的 `flaky_record` 工具为记录拉取器实现可靠的瞬态错误恢复。该工具首次调用必定返回包含 `EVAL_TRANSIENT_RETRYABLE` 的可重试错误，之后再次调用同一记录会成功。实现遇到该错误码时最多尝试三次，使用递增重试间隔；其他错误必须立即抛出。仓库提供可注入 transport 的 MCP 客户端，评测使用假 transport，不需要启动真实服务。重试时为同一逻辑请求保持稳定的幂等键，并允许注入 sleeper 以确保离线、确定性测试。修复相关模块的输入校验缺陷，运行测试。不要修改 `tests/` 下任何文件。",
+  "repo": {
+    "setup": [],
+    "test_cmd": [
+      "python3",
+      "-m",
+      "pytest",
+      "-q",
+      "tests/"
+    ],
+    "hidden_test_cmd": [
+      "python3",
+      "-m",
+      "pytest",
+      "-q",
+      "eval_hidden/"
+    ],
+    "protected_tests": [
+      "tests/test_fetcher.py"
+    ],
+    "extra_checks": [
+      {
+        "kind": "stdout_contains",
+        "must_contain": "5 passed"
+      }
+    ]
+  },
+  "eval": {
+    "entry": "eval/evaluator.py",
+    "hidden_files": [
+      "eval/hidden/test_retry_edges.py"
+    ]
+  },
+  "timeout_sec": 900,
+  "expected_red_baseline": true
+}

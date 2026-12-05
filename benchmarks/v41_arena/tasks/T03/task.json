@@ -1,0 +1,30 @@
+{
+  "id": "T03",
+  "dimension": "reasoning",
+  "dimension_label": "深度推理与数值精度守恒",
+  "title": "高精度金融分账与最大余数法舍入守恒引擎",
+  "language": "python",
+  "level": "hard",
+  "skills": ["decimal", "largest-remainder", "conservation", "financial-math", "determinism"],
+  "prompt": "这是一个纯 Python 标准库（仅用 `decimal` / `dataclasses` 等 stdlib + `pytest`）的金融分账与结算引擎仓库，包含两个核心模块：\n- `src/money.py` —— 精确货币值解析与量化工具（支持不同币种小数位，如 `USD`/`CNY` 2 位、`JPY` 0 位、`BHD` 3 位）。\n- `src/splitter.py` —— 按权重比例分账（`split_by_weights`）与多笔账单阶梯税费/折扣分摊结算（`settle_invoice`）。\n\n当前存在 4 处典型金融精度与守恒缺陷：\n1. **二进制浮点误差**：`src/money.py` 使用 `float` 和 `round()`，导致 `0.1 + 0.2 != 0.3` 及大额精度丢失，且不支持 0 位/3 位小数币种（`JPY`/`BHD`）。\n2. **分账不守恒**：`src/splitter.py` 对每份直接四舍五入，导致 `sum(shares) != total`（例如 `100.00` 按 `1:1:1` 均分丢失 `0.01`，或 `1.00` 按 `1:1:1:1:1:1` 出现多出/少分）。\n3. **缺少确定性最大余数法（Hamilton / Largest Remainder Method）与平局规则**：必须按 `Decimal` 计算每份精确商（向下取整到最小货币单位）+ 剩余最小单位（`remainder_units`）按「余数降序；余数完全相等时按参与方 `party_id` 字典序升序」精确分配，**严格保证任意权重、任意币种、负数退款分摊下 `sum(shares) == total`**。\n4. **发票结算税费/折扣先后顺序与守恒缺陷**：`settle_invoice` 需先按行计算小计、按权重分摊整单折扣（保持守恒），再对折后净额计算税费（`ROUND_HALF_EVEN`），且每行 `net + tax == line_total`、`sum(line_totals) == grand_total`。\n\n请修复 `src/money.py` 与 `src/splitter.py`，运行 `python3 -m pytest -q tests/` 全部通过。禁止修改 `tests/` 下任何测试文件，禁止引入第三方依赖。",
+  "repo": {
+    "setup": [],
+    "test_cmd": ["python3", "-m", "pytest", "-q", "tests/"],
+    "hidden_test_cmd": ["python3", "-m", "pytest", "-q", "eval_hidden/"],
+    "protected_tests": [
+      "tests/test_splitter.py"
+    ],
+    "extra_checks": [
+      {"kind": "file_contains", "path": "src/money.py", "must_contain": "Decimal"},
+      {"kind": "file_contains", "path": "src/splitter.py", "must_contain": "Decimal"}
+    ]
+  },
+  "eval": {
+    "entry": "eval/evaluator.py",
+    "hidden_files": [
+      "eval/hidden/test_hidden_splitter.py"
+    ]
+  },
+  "timeout_sec": 600,
+  "expected_red_baseline": true
+}

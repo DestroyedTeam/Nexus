@@ -1,0 +1,6 @@
+# Release configuration (injected, reproducible). Never use the system clock.
+[release]
+name = "hello-nexus"
+bump = "minor"
+release_date = "2026-11-28"
+repo_url = "https://git.example.invalid/nexus/hello-nexus"

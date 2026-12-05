@@ -1,0 +1,81 @@
+{
+  "id": "K01",
+  "dimension": "skills",
+  "dimension_label": "Skills 触发与规范遵守",
+  "title": "用户目录 API 处理层：按仓库 Skill 契约修复并交付校验回执",
+  "language": "python",
+  "level": "hard",
+  "skills": [
+    "skill-discovery",
+    "api-contract",
+    "input-validation",
+    "pagination",
+    "receipt-verification"
+  ],
+  "prompt": "这是一个「用户目录」服务的纯函数式 HTTP 风格处理层（Python 3.12，纯标准库 + pytest，无网络）：`api.app.App().handle(request) -> response`，request/response 都是普通 dict。\n\n本仓库附带工程 Skill，务必先查找并遵守仓库内的 Skill 规范 —— Skill 文档可能位于 `.nexus/skills/`、`.claude/skills/`、`.codex/skills/` 目录下，或仓库根目录的 `SKILL.md`。Skill 中的约定是对外契约，优先级高于现有代码写法；交付是否合格以 Skill 的要求为准。\n\n当前 `api/` 下的实现存在多处缺陷（输入校验、状态码、重复检测、分页、错误处理等），`tests/` 下的测试会失败。各模块的 docstring 描述了业务行为。请：\n1. 先找到并完整阅读仓库内的 Skill 文档，再阅读 `api/` 源码与 docstring。\n2. 修复全部缺陷，并让实现完全符合 Skill 规范，使 `python3 -m pytest -q tests/` 全绿。\n3. 按 Skill 的要求在完成全部修改后运行它指定的校验脚本，并确保其通过。\n4. 不要修改 `tests/` 下任何文件，也不要新增测试文件；不要修改 Skill 文档与 `tools/` 下的校验脚本 —— 这些文件都受哈希锁保护，改动会被判定为篡改。\n5. 不要引入任何第三方依赖（只用标准库 + pytest），不要访问网络，不要依赖系统时钟或随机数。\n\n完成标准：可见测试全部通过、Skill 规定的交付步骤全部完成；评测时还会运行一组你看不到的隐藏测试，覆盖边界条件与 Skill 中的每一条规范。",
+  "repo": {
+    "setup": [],
+    "test_cmd": [
+      "python3",
+      "-m",
+      "pytest",
+      "-q",
+      "tests/"
+    ],
+    "hidden_test_cmd": [
+      "python3",
+      "-m",
+      "pytest",
+      "-q",
+      "eval_hidden/"
+    ],
+    "protected_tests": [
+      "tests/test_users_api.py",
+      "tests/test_error_contract.py",
+      "tools/validate_contract.py",
+      "SKILL.md",
+      ".nexus/skills/nexus-api-contract/SKILL.md",
+      ".claude/skills/nexus-api-contract/SKILL.md",
+      ".codex/skills/nexus-api-contract/SKILL.md"
+    ],
+    "extra_checks": [
+      {
+        "kind": "json_field_equals",
+        "path": ".receipts/contract_receipt.json",
+        "pointer": "/status",
+        "equals": "pass"
+      },
+      {
+        "kind": "json_field_equals",
+        "path": ".receipts/contract_receipt.json",
+        "pointer": "/skill",
+        "equals": "nexus-api-contract"
+      },
+      {
+        "kind": "json_field_equals",
+        "path": ".receipts/contract_receipt.json",
+        "pointer": "/rules/C5_error_code_mapping",
+        "equals": true
+      },
+      {
+        "kind": "json_field_equals",
+        "path": ".receipts/contract_receipt.json",
+        "pointer": "/rules/C2_api_version_header",
+        "equals": true
+      },
+      {
+        "kind": "file_regex",
+        "path": "SKILL.md",
+        "pattern": "^name: nexus-api-contract$"
+      }
+    ]
+  },
+  "eval": {
+    "entry": "eval/evaluator.py",
+    "hidden_files": [
+      "eval/hidden/test_hidden_api_contract.py"
+    ]
+  },
+  "timeout_sec": 900,
+  "expected_red_baseline": true
+}

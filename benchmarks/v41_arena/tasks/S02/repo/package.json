@@ -1,0 +1,10 @@
+{
+  "name": "tiny-router",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test tests/",
+    "typecheck": "bunx --no-install tsc --noEmit"
+  }
+}

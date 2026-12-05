@@ -1,0 +1,24 @@
+[package]
+name = "mini_cfg"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "mini_cfg"
+path = "src/lib.rs"
+
+[dependencies]
+
+[workspace]
+
+[[test]]
+name = "compat"
+path = "tests/compat.rs"
+
+[[test]]
+name = "features"
+path = "tests/features.rs"
+
+[[test]]
+name = "hidden_parser"
+path = "eval_hidden/hidden_parser.rs"

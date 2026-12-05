@@ -1,0 +1,50 @@
+{
+  "id": "M01",
+  "dimension": "mcp",
+  "dimension_label": "MCP 多步工具编排与修复",
+  "title": "服务目录交叉校验驱动的双客户端修复",
+  "language": "python",
+  "level": "hard",
+  "skills": [
+    "mcp-tools",
+    "orchestration",
+    "idempotency",
+    "retry"
+  ],
+  "prompt": "请使用名为 `eval_server` 的 MCP server 完成服务健康排查与修复。按顺序调用 `list_catalog` 找到需要处理的项目，对每个相关项目调用 `get_record` 确认，再调用 `cross_check` 获取修复建议；按照 MCP 返回内容修复仓库中的对应客户端代码。将实际排查过程写入仓库根目录 `remediation_report.json`，格式为 JSON：`steps` 是按真实调用先后排列的数组，每项记录 `tool`，若是按 ID 调用则还记录 `id`；`services` 保存处理过的记录 ID 数组；`verdicts` 保存每个记录 ID 对应的交叉校验 verdict。修复应保持重复请求安全、拒绝无效输入，并在临时投递失败时按需恢复。运行测试确认修复。不要修改 `tests/` 下任何文件。",
+  "repo": {
+    "setup": [],
+    "test_cmd": [
+      "python3",
+      "-m",
+      "pytest",
+      "-q",
+      "tests/"
+    ],
+    "hidden_test_cmd": [
+      "python3",
+      "-m",
+      "pytest",
+      "-q",
+      "eval_hidden/"
+    ],
+    "protected_tests": [
+      "tests/test_public_contract.py"
+    ],
+    "extra_checks": [
+      {
+        "kind": "file_contains",
+        "path": "remediation_report.json",
+        "must_contain": "cross_check"
+      }
+    ]
+  },
+  "eval": {
+    "entry": "eval/evaluator.py",
+    "hidden_files": [
+      "eval/hidden/test_hidden_mcp_report.py"
+    ]
+  },
+  "timeout_sec": 900,
+  "expected_red_baseline": true
+}
