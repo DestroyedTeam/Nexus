@@ -758,7 +758,9 @@ impl SessionManager {
             | ClientRequest::DeleteScheduledTask { .. }
             | ClientRequest::RunScheduledTaskNow { .. }
             | ClientRequest::SearchPublicMarketplace { .. }
+            | ClientRequest::SearchMarketplaceDetailed { .. }
             | ClientRequest::InstallMarketplacePackage { .. }
+            | ClientRequest::InstallMarketplacePackageFromUrl { .. }
             | ClientRequest::UninstallMarketplacePackage { .. }
             | ClientRequest::ApplyDiffHunkDecision { .. }
             | ClientRequest::SpawnSessionPty { .. }
