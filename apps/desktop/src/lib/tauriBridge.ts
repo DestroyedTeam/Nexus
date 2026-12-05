@@ -11,6 +11,7 @@ import {
   type ConfigFieldMeta,
   type ConfigRevisionSummary,
   type ContextWindowBreakdown,
+  type DaemonRestartActionResult,
   type DecodedWireFrame,
   type ExternalMcpServerConfig,
   FrameTag,
@@ -55,6 +56,7 @@ import {
   type SessionOrganizationMeta,
   type SessionSearchHit,
   type SessionSummary,
+  type SettingsPresetSummary,
   type ScheduledTaskRecord,
   type ShellBootstrapInfo,
   type SkillSummary,
@@ -122,6 +124,8 @@ const PREVIEW_CONFIG_CATALOG: ConfigFieldMeta[] = [
     risk_level: "l0_safe",
     is_secret: false,
     volatile_hot_reload: true,
+    apply_mode: "hot_reload",
+    category: "appearance",
   },
   {
     path: ["ui", "theme_preset"],
@@ -132,6 +136,8 @@ const PREVIEW_CONFIG_CATALOG: ConfigFieldMeta[] = [
     risk_level: "l0_safe",
     is_secret: false,
     volatile_hot_reload: true,
+    apply_mode: "hot_reload",
+    category: "appearance",
   },
   {
     path: ["ui", "language"],
@@ -142,6 +148,8 @@ const PREVIEW_CONFIG_CATALOG: ConfigFieldMeta[] = [
     risk_level: "l0_safe",
     is_secret: false,
     volatile_hot_reload: true,
+    apply_mode: "hot_reload",
+    category: "appearance",
   },
   {
     path: ["ui", "font_size"],
@@ -152,6 +160,8 @@ const PREVIEW_CONFIG_CATALOG: ConfigFieldMeta[] = [
     risk_level: "l0_safe",
     is_secret: false,
     volatile_hot_reload: true,
+    apply_mode: "hot_reload",
+    category: "appearance",
   },
   {
     path: ["ui", "density"],
@@ -162,6 +172,56 @@ const PREVIEW_CONFIG_CATALOG: ConfigFieldMeta[] = [
     risk_level: "l0_safe",
     is_secret: false,
     volatile_hot_reload: true,
+    apply_mode: "hot_reload",
+    category: "appearance",
+  },
+  {
+    path: ["ui", "material"],
+    title: "界面视觉材质",
+    title_en: "Surface Material",
+    description_zh: "在 macOS Tahoe Liquid Glass 液态玻璃与 Neural Console 零模糊极速材质间切换。",
+    description_en: "Switch between `liquid-glass` and zero-blur `neural-console` material.",
+    risk_level: "l0_safe",
+    is_secret: false,
+    volatile_hot_reload: true,
+    apply_mode: "hot_reload",
+    category: "appearance",
+  },
+  {
+    path: ["ui", "reduce_motion"],
+    title: "减少动态效果",
+    title_en: "Reduce Motion",
+    description_zh: "开启后立即暂停动态壁纸与高频过渡动效，优先续航与无障碍体验。",
+    description_en: "Pause dynamic wallpapers and high-frequency transitions immediately.",
+    risk_level: "l0_safe",
+    is_secret: false,
+    volatile_hot_reload: true,
+    apply_mode: "hot_reload",
+    category: "appearance",
+  },
+  {
+    path: ["ui", "gpu_budget"],
+    title: "GPU 渲染预算",
+    title_en: "GPU Render Budget",
+    description_zh: "控制三场景壁纸着色器帧率上限（low 静态 / balanced 30fps / high 60fps）。",
+    description_en: "Control wallpaper frame budget (`low` static, `balanced` 30fps, `high` 60fps).",
+    risk_level: "l0_safe",
+    is_secret: false,
+    volatile_hot_reload: true,
+    apply_mode: "hot_reload",
+    category: "appearance",
+  },
+  {
+    path: ["ui", "performance_profile"],
+    title: "画质与性能预设",
+    title_en: "Performance Preset Profile",
+    description_zh: "一键联动材质、动效、GPU 预算与子代理配额的三档游戏预设。",
+    description_en: "Three-tier preset linking material, motion, GPU budget, and SubAgent quotas.",
+    risk_level: "l0_safe",
+    is_secret: false,
+    volatile_hot_reload: true,
+    apply_mode: "hot_reload",
+    category: "appearance",
   },
   {
     path: ["permissions", "default_mode"],
@@ -172,6 +232,8 @@ const PREVIEW_CONFIG_CATALOG: ConfigFieldMeta[] = [
     risk_level: "l0_safe",
     is_secret: false,
     volatile_hot_reload: true,
+    apply_mode: "hot_reload",
+    category: "permissions",
   },
   {
     path: ["routing", "session_primary"],
@@ -182,6 +244,8 @@ const PREVIEW_CONFIG_CATALOG: ConfigFieldMeta[] = [
     risk_level: "l0_safe",
     is_secret: false,
     volatile_hot_reload: true,
+    apply_mode: "hot_reload",
+    category: "models",
   },
   {
     path: ["providers", "magpie", "base_url"],
@@ -192,16 +256,56 @@ const PREVIEW_CONFIG_CATALOG: ConfigFieldMeta[] = [
     risk_level: "l1_sensitive",
     is_secret: false,
     volatile_hot_reload: true,
+    apply_mode: "hot_reload",
+    category: "models",
+  },
+  {
+    path: ["daemon", "socket_dir"],
+    title: "守护进程 Socket 目录",
+    title_en: "Daemon Socket Directory",
+    description_zh: "nexusd Unix Domain Socket 监听目录，修改后需重启守护进程重新绑定。",
+    description_en: "Unix Domain Socket directory for nexusd; requires daemon restart.",
+    risk_level: "l1_sensitive",
+    is_secret: false,
+    volatile_hot_reload: false,
+    apply_mode: "restart_required",
+    category: "daemon",
+  },
+  {
+    path: ["telemetry", "otlp_endpoint"],
+    title: "OpenTelemetry OTLP 上报地址",
+    title_en: "OpenTelemetry OTLP Endpoint",
+    description_zh: "外部 OTLP gRPC/HTTP 遥测采集端点，需重启守护进程重建 Exporter。",
+    description_en: "External OTLP exporter endpoint; requires daemon restart.",
+    risk_level: "l1_sensitive",
+    is_secret: false,
+    volatile_hot_reload: false,
+    apply_mode: "restart_required",
+    category: "daemon",
+  },
+  {
+    path: ["network", "proxy_url"],
+    title: "全局网络代理地址",
+    title_en: "Outbound Network Proxy URL",
+    description_zh: "守护进程出站 HTTP/SOCKS 代理地址，变更后需重启守护进程重建连接池。",
+    description_en: "Outbound proxy URL for daemon HTTP pools; requires daemon restart.",
+    risk_level: "l1_sensitive",
+    is_secret: false,
+    volatile_hot_reload: false,
+    apply_mode: "restart_required",
+    category: "daemon",
   },
   {
     path: ["security", "sandbox_enabled"],
     title: "macOS Seatbelt 强隔离沙箱开关",
     title_en: "macOS Seatbelt Mandatory Sandbox",
-    description_zh: "核心安全底线：严禁任何 AI/MCP 关闭沙箱，仅限人类在安全中心刷 Touch ID 修改。",
-    description_en: "L2 baseline: AI/MCP can never disable Seatbelt sandboxing; requires Touch ID in Nexus.app.",
+    description_zh: "核心安全底线：严禁任何 AI/MCP 关闭沙箱，仅限人类在安全中心刷 Touch ID 修改，且需重启生效。",
+    description_en: "L2 baseline: AI/MCP can never disable Seatbelt sandboxing; requires Touch ID & daemon restart.",
     risk_level: "l2_forbidden",
     is_secret: false,
     volatile_hot_reload: false,
+    apply_mode: "restart_required",
+    category: "security",
   },
   {
     path: ["security", "computer_use_self_tamper_lock"],
@@ -212,8 +316,95 @@ const PREVIEW_CONFIG_CATALOG: ConfigFieldMeta[] = [
     risk_level: "l2_forbidden",
     is_secret: false,
     volatile_hot_reload: false,
+    apply_mode: "restart_required",
+    category: "security",
   },
 ];
+
+const PREVIEW_SETTINGS_PRESETS: SettingsPresetSummary[] = [
+  {
+    id: "eco_battery",
+    name: "轻量省电 (Eco Battery)",
+    description: "降低 GPU 动效与背景渲染开销，优先紧凑排版与轻量 SubAgent 配额，适合续航与低噪办公。",
+    apply_mode: "hot_reload",
+    patches: [
+      ["ui.material", "neural-console"],
+      ["ui.reduce_motion", true],
+      ["ui.gpu_budget", "low"],
+      ["ui.performance_profile", "eco_battery"],
+      ["ui.composer_density", "compact"],
+      ["context.compaction_threshold_pct", 70],
+    ],
+    subagent_governance: {
+      max_depth: 2,
+      max_concurrent_per_session: 2,
+      max_total_per_session: 8,
+    },
+  },
+  {
+    id: "balanced_flagship",
+    name: "均衡旗舰 (Balanced Flagship)",
+    description: "Liquid Glass 材质、流畅过渡动效与均衡多代理并发配额，兼顾观感与工程吞吐。",
+    apply_mode: "hot_reload",
+    patches: [
+      ["ui.material", "liquid-glass"],
+      ["ui.reduce_motion", false],
+      ["ui.gpu_budget", "balanced"],
+      ["ui.performance_profile", "balanced_flagship"],
+      ["ui.composer_density", "comfortable"],
+      ["context.compaction_threshold_pct", 80],
+    ],
+    subagent_governance: {
+      max_depth: 3,
+      max_concurrent_per_session: 6,
+      max_total_per_session: 24,
+    },
+  },
+  {
+    id: "geek_max",
+    name: "极客全开 (Geek Max)",
+    description: "满血视觉预算、高密度信息流与最高 5 层 / 10 并发 SubAgent 调度配额，面向极限多代理工程。",
+    apply_mode: "hot_reload",
+    patches: [
+      ["ui.material", "liquid-glass"],
+      ["ui.reduce_motion", false],
+      ["ui.gpu_budget", "high"],
+      ["ui.performance_profile", "geek_max"],
+      ["ui.density", "compact"],
+      ["context.compaction_threshold_pct", 90],
+    ],
+    subagent_governance: {
+      max_depth: 5,
+      max_concurrent_per_session: 10,
+      max_total_per_session: 48,
+    },
+  },
+];
+
+function isRestartRequiredConfigKey(key: string): boolean {
+  const catalogEntry = PREVIEW_CONFIG_CATALOG.find((m) => m.path.join(".") === key);
+  if (catalogEntry?.apply_mode) {
+    return catalogEntry.apply_mode === "restart_required";
+  }
+  return (
+    key.startsWith("daemon.") ||
+    key.startsWith("telemetry.") ||
+    key.startsWith("network.") ||
+    key === "security.sandbox_enabled" ||
+    key === "security.computer_use_self_tamper_lock"
+  );
+}
+
+const configMutationListeners = new Set<(key?: string) => void>();
+function emitConfigMutated(key?: string): void {
+  for (const listener of configMutationListeners) {
+    try {
+      listener(key);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
 
 const PREVIEW_MCP_SERVERS: McpServerStatusSummary[] = [
   {
@@ -415,6 +606,9 @@ class BrowserPreviewFallbackDaemon {
     "routing.circuit_breaker_threshold": 4,
   };
   private configRevision = 1;
+  private daemonBootSeq = 1;
+  private daemonBootId = "preview-boot-1";
+  private pendingRestartKeys = new Set<string>();
   private configSnapshots = new Map<number, Record<string, unknown>>([
     [1, { ...this.configState }],
   ]);
@@ -1432,6 +1626,9 @@ class BrowserPreviewFallbackDaemon {
 
   setConfig(key: string, value: unknown): ServerResponse {
     this.configState = { ...this.configState, [key]: value };
+    if (isRestartRequiredConfigKey(key)) {
+      this.pendingRestartKeys.add(key);
+    }
     this.configRevision += 1;
     this.configSnapshots.set(this.configRevision, { ...this.configState });
     this.configHistoryEntries = [
@@ -1448,6 +1645,94 @@ class BrowserPreviewFallbackDaemon {
       kind: "command_applied",
       command_id: `cmd_cfg_${this.configRevision}`,
       new_state_rev: this.configRevision,
+    };
+  }
+
+  getConfigCatalog(): ServerResponse {
+    return {
+      kind: "config_catalog_result",
+      fields: structuredClone(PREVIEW_CONFIG_CATALOG),
+      pending_restart_keys: Array.from(this.pendingRestartKeys),
+      daemon_boot_id: this.daemonBootId,
+    };
+  }
+
+  getDaemonRestartStatus(): ServerResponse {
+    const pendingKeys = Array.from(this.pendingRestartKeys);
+    return {
+      kind: "daemon_restart_status_result",
+      status: {
+        restart_required: pendingKeys.length > 0,
+        pending_keys: pendingKeys,
+        daemon_boot_id: this.daemonBootId,
+      },
+    };
+  }
+
+  listSettingsPresets(): ServerResponse {
+    return {
+      kind: "settings_presets_result",
+      presets: structuredClone(PREVIEW_SETTINGS_PRESETS),
+      active_preset: String(this.configState["ui.performance_profile"] ?? "balanced_flagship"),
+    };
+  }
+
+  applySettingsPreset(presetId: string): ServerResponse {
+    const preset = PREVIEW_SETTINGS_PRESETS.find((p) => p.id === presetId);
+    if (!preset) {
+      return {
+        kind: "error",
+        code: "ERR_UNKNOWN_SETTINGS_PRESET",
+        message: `unknown settings preset: ${presetId}`,
+      };
+    }
+    const appliedKeys: string[] = [];
+    const restartRequiredKeys: string[] = [];
+    for (const [k, v] of preset.patches) {
+      this.configState = { ...this.configState, [k]: v };
+      appliedKeys.push(k);
+      if (isRestartRequiredConfigKey(k)) {
+        this.pendingRestartKeys.add(k);
+        restartRequiredKeys.push(k);
+      }
+    }
+    this.subAgentGovernance = structuredClone(preset.subagent_governance);
+    this.configRevision += 1;
+    this.configSnapshots.set(this.configRevision, { ...this.configState });
+    this.configHistoryEntries = [
+      {
+        revision: this.configRevision,
+        generation: this.policy.vaultGeneration,
+        risk_level: "l0_safe",
+        author_surface: "Nexus.app",
+        summary: `Applied settings preset ${preset.id}`,
+      },
+      ...this.configHistoryEntries,
+    ];
+    return {
+      kind: "settings_preset_applied",
+      preset_id: preset.id,
+      applied_keys: appliedKeys,
+      apply_mode: restartRequiredKeys.length > 0 ? "restart_required" : preset.apply_mode,
+      restart_required_keys: restartRequiredKeys,
+      subagent_governance: structuredClone(this.subAgentGovernance),
+    };
+  }
+
+  restartDaemon(): DaemonRestartActionResult {
+    const previousBootId = this.daemonBootId;
+    this.daemonBootSeq += 1;
+    this.daemonBootId = `preview-boot-${this.daemonBootSeq}`;
+    this.pendingRestartKeys.clear();
+    return {
+      restarted: true,
+      reconnected: true,
+      managed: false,
+      previousBootId,
+      daemonBootId: this.daemonBootId,
+      transportMode: "loopback_wire",
+      socketPath: "~/Library/Application Support/dev.nexus.harness/run/nexusd-ui.sock",
+      note: "Reinitialized preview loopback daemon with a fresh boot ID.",
     };
   }
 
@@ -4436,14 +4721,59 @@ export const nexusBridge = {
     value: unknown,
     expectedRevision?: number
   ): Promise<ServerResponse> {
+    const resp = isTauriRuntime()
+      ? await invoke<ServerResponse>("rpc_set_config", {
+          key,
+          value,
+          expectedRevision: expectedRevision ?? null,
+        })
+      : previewFallback.setConfig(key, value);
+    emitConfigMutated(key);
+    return resp;
+  },
+
+  subscribeConfigMutation(listener: (key?: string) => void): () => void {
+    configMutationListeners.add(listener);
+    return () => {
+      configMutationListeners.delete(listener);
+    };
+  },
+
+  async getConfigCatalog(): Promise<ServerResponse> {
     if (isTauriRuntime()) {
-      return invoke<ServerResponse>("rpc_set_config", {
-        key,
-        value,
-        expectedRevision: expectedRevision ?? null,
-      });
+      return invoke<ServerResponse>("rpc_get_config_catalog");
     }
-    return previewFallback.setConfig(key, value);
+    return previewFallback.getConfigCatalog();
+  },
+
+  async getDaemonRestartStatus(): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_get_daemon_restart_status");
+    }
+    return previewFallback.getDaemonRestartStatus();
+  },
+
+  async listSettingsPresets(): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_list_settings_presets");
+    }
+    return previewFallback.listSettingsPresets();
+  },
+
+  async applySettingsPreset(presetId: string): Promise<ServerResponse> {
+    const resp = isTauriRuntime()
+      ? await invoke<ServerResponse>("rpc_apply_settings_preset", { presetId })
+      : previewFallback.applySettingsPreset(presetId);
+    emitConfigMutated("ui.performance_profile");
+    return resp;
+  },
+
+  async restartDaemon(): Promise<DaemonRestartActionResult> {
+    const resp = isTauriRuntime()
+      ? await invoke<DaemonRestartActionResult>("rpc_restart_daemon")
+      : previewFallback.restartDaemon();
+    emitConfigMutated("__daemon_restart__");
+    return resp;
   },
 
   async explainConfig(key: string): Promise<ServerResponse> {
@@ -4460,13 +4790,14 @@ export const nexusBridge = {
     targetRevision: number,
     expectedRevision?: number
   ): Promise<ServerResponse> {
-    if (isTauriRuntime()) {
-      return invoke<ServerResponse>("rpc_rollback_config", {
-        targetRevision,
-        expectedRevision: expectedRevision ?? null,
-      });
-    }
-    return previewFallback.rollbackConfig(targetRevision);
+    const resp = isTauriRuntime()
+      ? await invoke<ServerResponse>("rpc_rollback_config", {
+          targetRevision,
+          expectedRevision: expectedRevision ?? null,
+        })
+      : previewFallback.rollbackConfig(targetRevision);
+    emitConfigMutated("__rollback__");
+    return resp;
   },
 
   async sealSecret(

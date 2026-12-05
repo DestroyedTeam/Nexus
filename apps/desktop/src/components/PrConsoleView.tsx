@@ -165,6 +165,231 @@ function formatShortDate(raw: string | undefined, isEn: boolean): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+function isSafeMarkdownHref(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  return /^https?:\/\/[^\s]+$/i.test(trimmed);
+}
+
+function renderInlineMarkdown(text: string, keyPrefix: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  const tokenRe =
+    /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]]+)\]\(([^)\s]+)\)|\*([^*\n]+)\*/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index));
+    }
+    const tokenKey = `${keyPrefix}-i-${idx++}`;
+    if (match[1] !== undefined) {
+      nodes.push(
+        <code key={tokenKey} className="nx-md-inline-code">
+          {match[1]}
+        </code>
+      );
+    } else if (match[2] !== undefined) {
+      nodes.push(<strong key={tokenKey}>{match[2]}</strong>);
+    } else if (match[3] !== undefined && match[4] !== undefined) {
+      if (isSafeMarkdownHref(match[4])) {
+        nodes.push(
+          <a
+            key={tokenKey}
+            href={match[4]}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="nx-md-link"
+          >
+            {match[3]}
+          </a>
+        );
+      } else {
+        nodes.push(match[3]);
+      }
+    } else if (match[5] !== undefined) {
+      nodes.push(<em key={tokenKey}>{match[5]}</em>);
+    }
+    lastIndex = match.index + match[0].length;
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+  return nodes.length > 0 ? nodes : [text];
+}
+
+function renderSafeMarkdown(raw: string | null | undefined, emptyFallback: string): React.ReactNode {
+  const cleaned = (raw ?? "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\r\n/g, "\n")
+    .trim();
+
+  if (!cleaned) {
+    return <p className="nx-md-p nx-console-muted-hint">{emptyFallback}</p>;
+  }
+
+  const lines = cleaned.split("\n");
+  const blocks: React.ReactNode[] = [];
+  let i = 0;
+  let blockIdx = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+
+    // Fenced code block ```lang
+    if (trimmed.startsWith("```")) {
+      const lang = trimmed.slice(3).trim();
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      blocks.push(
+        <div key={`md-b-${blockIdx++}`} className="nx-md-codeblock">
+          {lang && <div className="nx-md-codeblock-lang">{lang}</div>}
+          <pre>
+            <code>{codeLines.join("\n")}</code>
+          </pre>
+        </div>
+      );
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^([-*_])\1{2,}\s*$/.test(trimmed)) {
+      blocks.push(<hr key={`md-b-${blockIdx++}`} className="nx-md-hr" />);
+      i += 1;
+      continue;
+    }
+
+    // Headings # .. ####
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const key = `md-b-${blockIdx++}`;
+      blocks.push(
+        <div key={key} role="heading" aria-level={Math.min(6, level + 2)} className={`nx-md-heading is-level-${level}`}>
+          {renderInlineMarkdown(headingMatch[2], key)}
+        </div>
+      );
+      i += 1;
+      continue;
+    }
+
+    // Blockquote
+    if (trimmed.startsWith(">")) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && lines[i].trim().startsWith(">")) {
+        quoteLines.push(lines[i].trim().replace(/^>\s?/, ""));
+        i += 1;
+      }
+      const key = `md-b-${blockIdx++}`;
+      blocks.push(
+        <blockquote key={key} className="nx-md-quote">
+          {quoteLines.map((ql, qIdx) => (
+            <React.Fragment key={`${key}-q-${qIdx}`}>
+              {qIdx > 0 && <br />}
+              {renderInlineMarkdown(ql, `${key}-q-${qIdx}`)}
+            </React.Fragment>
+          ))}
+        </blockquote>
+      );
+      continue;
+    }
+
+    // Unordered list (including GitHub task checkboxes)
+    if (/^[-*+]\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^[-*+]\s+/, ""));
+        i += 1;
+      }
+      const key = `md-b-${blockIdx++}`;
+      blocks.push(
+        <ul key={key} className="nx-md-list">
+          {items.map((item, liIdx) => {
+            const taskMatch = item.match(/^\[([ xX])\]\s+(.+)$/);
+            const liKey = `${key}-li-${liIdx}`;
+            if (taskMatch) {
+              const checked = taskMatch[1].toLowerCase() === "x";
+              return (
+                <li key={liKey}>
+                  <span
+                    className={`nx-md-task-box ${checked ? "is-checked" : ""}`}
+                    aria-hidden="true"
+                  >
+                    {checked ? "✓" : ""}
+                  </span>
+                  {renderInlineMarkdown(taskMatch[2], liKey)}
+                </li>
+              );
+            }
+            return <li key={liKey}>{renderInlineMarkdown(item, liKey)}</li>;
+          })}
+        </ul>
+      );
+      continue;
+    }
+
+    // Ordered list
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^\d+\.\s+/, ""));
+        i += 1;
+      }
+      const key = `md-b-${blockIdx++}`;
+      blocks.push(
+        <ol key={key} className="nx-md-list is-ordered">
+          {items.map((item, liIdx) => {
+            const liKey = `${key}-ol-${liIdx}`;
+            return <li key={liKey}>{renderInlineMarkdown(item, liKey)}</li>;
+          })}
+        </ol>
+      );
+      continue;
+    }
+
+    // Paragraph
+    const paraLines: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !lines[i].trim().startsWith("```") &&
+      !/^(#{1,4})\s+/.test(lines[i].trim()) &&
+      !lines[i].trim().startsWith(">") &&
+      !/^[-*+]\s+/.test(lines[i].trim()) &&
+      !/^\d+\.\s+/.test(lines[i].trim()) &&
+      !/^([-*_])\1{2,}\s*$/.test(lines[i].trim())
+    ) {
+      paraLines.push(lines[i].trim());
+      i += 1;
+    }
+    const key = `md-b-${blockIdx++}`;
+    blocks.push(
+      <p key={key} className="nx-md-p">
+        {paraLines.map((pl, pIdx) => (
+          <React.Fragment key={`${key}-p-${pIdx}`}>
+            {pIdx > 0 && <br />}
+            {renderInlineMarkdown(pl, `${key}-p-${pIdx}`)}
+          </React.Fragment>
+        ))}
+      </p>
+    );
+  }
+
+  return <div className="nx-md-root">{blocks}</div>;
+}
+
 export const PrConsoleView: React.FC<PrConsoleViewProps> = ({
   open = true,
   variant = "page",
@@ -985,8 +1210,10 @@ export const PrConsoleView: React.FC<PrConsoleViewProps> = ({
                       {isEn ? "Description" : "变更说明"}
                     </h4>
                     <div className="nx-console-prose">
-                      {selectedPr.body?.trim() ||
-                        (isEn ? "No description provided." : "作者未填写 PR 说明。")}
+                      {renderSafeMarkdown(
+                        selectedPr.body,
+                        isEn ? "No description provided." : "作者未填写 PR 说明。"
+                      )}
                     </div>
                   </section>
 
@@ -1070,7 +1297,12 @@ export const PrConsoleView: React.FC<PrConsoleViewProps> = ({
                                 {formatShortDate(c.createdAt, isEn)}
                               </span>
                             </div>
-                            <p className="nx-console-comment-body">{c.body}</p>
+                            <div className="nx-console-comment-body">
+                              {renderSafeMarkdown(
+                                c.body,
+                                isEn ? "(Empty comment)" : "（空评论）"
+                              )}
+                            </div>
                           </article>
                         ))}
                       </div>

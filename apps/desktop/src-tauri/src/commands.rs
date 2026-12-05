@@ -648,6 +648,168 @@ pub async fn rpc_rollback_config(
 }
 
 #[tauri::command]
+pub async fn rpc_get_config_catalog(
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GetConfigCatalog).await
+}
+
+#[tauri::command]
+pub async fn rpc_get_daemon_restart_status(
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GetDaemonRestartStatus).await
+}
+
+#[tauri::command]
+pub async fn rpc_list_settings_presets(
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListSettingsPresets).await
+}
+
+#[tauri::command]
+pub async fn rpc_apply_settings_preset(
+    preset_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ApplySettingsPreset { preset_id })
+        .await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonRestartActionResult {
+    pub restarted: bool,
+    pub reconnected: bool,
+    pub managed: bool,
+    pub previous_boot_id: String,
+    pub daemon_boot_id: String,
+    pub transport_mode: String,
+    pub socket_path: String,
+    pub note: String,
+}
+
+#[tauri::command]
+pub async fn rpc_restart_daemon(
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<DaemonRestartActionResult, String> {
+    let current = state.uds.read().await.clone();
+    let previous_boot_id = current.daemon_boot_id().await;
+    let current_mode = current.mode();
+    let current_sock = current.socket_path().to_path_buf();
+
+    if current_mode == TransportMode::LoopbackWire {
+        let next_client =
+            UdsMultiplexClient::connect_or_loopback(true, state.shared_wire_tx.clone()).await?;
+        let new_boot_id = next_client.daemon_boot_id().await;
+        let mode_str = next_client.mode().as_str().to_string();
+        let sock_str = next_client.socket_path().display().to_string();
+        next_client.replay_loopback_pty_banner();
+        *state.uds.write().await = next_client;
+        return Ok(DaemonRestartActionResult {
+            restarted: new_boot_id != previous_boot_id,
+            reconnected: true,
+            managed: false,
+            previous_boot_id,
+            daemon_boot_id: new_boot_id,
+            transport_mode: mode_str,
+            socket_path: sock_str,
+            note: "Reinitialized embedded loopback daemon with a fresh boot ID.".to_string(),
+        });
+    }
+
+    let is_external_isolated = state.e2e_gate.is_active()
+        || std::env::var("NEXUS_UI_SOCKET")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty());
+
+    if is_external_isolated {
+        let next_client =
+            UdsMultiplexClient::connect_or_loopback(false, state.shared_wire_tx.clone()).await?;
+        let new_boot_id = next_client.daemon_boot_id().await;
+        let mode_str = next_client.mode().as_str().to_string();
+        let sock_str = next_client.socket_path().display().to_string();
+        *state.uds.write().await = next_client;
+        return Ok(DaemonRestartActionResult {
+            restarted: new_boot_id != previous_boot_id,
+            reconnected: true,
+            managed: false,
+            previous_boot_id,
+            daemon_boot_id: new_boot_id,
+            transport_mode: mode_str,
+            socket_path: sock_str,
+            note: "Isolated/external nexusd detected; safely reconnected without terminating external daemon.".to_string(),
+        });
+    }
+
+    // Managed local nexusd: verify lockfile PID belongs to `nexusd` before requesting graceful SIGTERM.
+    let mut terminated_managed = false;
+    if let Some(lock_path) = current_sock
+        .parent()
+        .and_then(|run_dir| run_dir.parent())
+        .map(|data_dir| data_dir.join("nexusd.lock"))
+        && let Ok(raw_pid) = std::fs::read_to_string(&lock_path)
+        && let Ok(pid) = raw_pid.trim().parse::<u32>()
+        && pid > 1
+        && pid != std::process::id()
+    {
+        let comm_ok = tokio::process::Command::new("/bin/ps")
+            .args(["-p", &pid.to_string(), "-o", "comm="])
+            .output()
+            .await
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase())
+            .is_some_and(|comm| comm.contains("nexusd"));
+        if comm_ok {
+            let _ = tokio::process::Command::new("/bin/kill")
+                .args(["-TERM", &pid.to_string()])
+                .status()
+                .await;
+            terminated_managed = true;
+            for _ in 0..20 {
+                if tokio::net::UnixStream::connect(&current_sock).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+    }
+
+    let next_client =
+        UdsMultiplexClient::connect_or_loopback(false, state.shared_wire_tx.clone()).await?;
+    let new_boot_id = next_client.daemon_boot_id().await;
+    let mode_str = next_client.mode().as_str().to_string();
+    let sock_str = next_client.socket_path().display().to_string();
+    *state.uds.write().await = next_client;
+
+    let restarted = new_boot_id != previous_boot_id;
+    let note = if restarted {
+        "Managed local nexusd restarted and reconnected with a fresh boot ID.".to_string()
+    } else if terminated_managed {
+        "Signaled managed local nexusd and reconnected.".to_string()
+    } else {
+        "Reconnected to local nexusd socket.".to_string()
+    };
+
+    Ok(DaemonRestartActionResult {
+        restarted,
+        reconnected: true,
+        managed: true,
+        previous_boot_id,
+        daemon_boot_id: new_boot_id,
+        transport_mode: mode_str,
+        socket_path: sock_str,
+        note,
+    })
+}
+
+#[tauri::command]
 pub async fn rpc_seal_secret(
     cred_id: String,
     provider_scope: String,

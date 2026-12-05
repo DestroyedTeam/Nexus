@@ -2,9 +2,23 @@
 //! catalog and L0/L1/L2 risk classification.
 
 use crate::VaultError;
-use nexus_types::{ConfigFieldMeta, ConfigPatchOp, ConfigRiskLevel};
+use nexus_types::{ConfigApplyMode, ConfigFieldMeta, ConfigPatchOp, ConfigRiskLevel};
 
 pub const REDACTED_SECRET_SENTINEL: &str = "[REDACTED:role=secret]";
+
+pub fn category_for_path(path: &[String]) -> &'static str {
+    match path.first().map(String::as_str) {
+        Some("ui") if path.get(1).map(String::as_str) == Some("wallpaper") => "wallpaper",
+        Some("ui") => "appearance",
+        Some("routing" | "providers" | "context" | "rag" | "web") => "models",
+        Some("subagents") => "subagents",
+        Some("git") => "git",
+        Some("permissions" | "security" | "policy" | "credentials" | "budget") => "permissions",
+        Some("mcp" | "plugins") => "mcp",
+        Some("daemon" | "telemetry" | "network" | "logging" | "computer_use") => "daemon",
+        _ => "daemon",
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn meta_entry(
@@ -17,8 +31,15 @@ fn meta_entry(
     is_secret: bool,
     volatile_hot_reload: bool,
 ) -> ConfigFieldMeta {
+    let owned_path: Vec<String> = path.iter().map(|s| (*s).to_string()).collect();
+    let apply_mode = if volatile_hot_reload {
+        ConfigApplyMode::HotReload
+    } else {
+        ConfigApplyMode::RestartRequired
+    };
+    let category = category_for_path(&owned_path).to_string();
     ConfigFieldMeta {
-        path: path.iter().map(|s| (*s).to_string()).collect(),
+        path: owned_path,
         title: title_zh.to_string(),
         title_en: title_en.to_string(),
         description_zh: desc_zh.to_string(),
@@ -26,6 +47,8 @@ fn meta_entry(
         risk_level,
         is_secret,
         volatile_hot_reload,
+        apply_mode,
+        category,
     }
 }
 
@@ -102,6 +125,177 @@ pub fn builtin_config_catalog() -> Vec<ConfigFieldMeta> {
             ConfigRiskLevel::L0Safe,
             false,
             true,
+        ),
+        meta_entry(
+            &["ui", "appearance_mode"],
+            "桌面外观模式别名",
+            "Appearance Mode",
+            "控制桌面主视图明暗外观（auto / dark / light），支持实时热重载。",
+            "Desktop appearance mode (`auto`, `dark`, `light`); applies immediately via hot reload.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["ui", "material"],
+            "桌面视觉材质",
+            "Surface Material",
+            "切换毛玻璃流体材质（liquid-glass）与低能耗神经控制台材质（neural-console）。",
+            "Switch between `liquid-glass` translucent vibrancy and low-overhead `neural-console`.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["ui", "focus_style"],
+            "焦点高亮样式",
+            "Focus Ring Style",
+            "控制键盘与控件聚焦视觉反馈（pill / subtle-glow / none）。",
+            "Control keyboard & control focus indicator style (`pill`, `subtle-glow`, `none`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["ui", "composer_density"],
+            "输入框排版密度",
+            "Composer Density",
+            "调整底部提示词输入栏高度与工具条紧凑度（compact / comfortable）。",
+            "Adjust prompt composer vertical rhythm (`compact` or `comfortable`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["ui", "reduce_motion"],
+            "减弱界面动效",
+            "Reduce Motion",
+            "关闭非必要过渡动画与动态背景帧循环以降低 GPU 功耗并提升无障碍体验。",
+            "Disable non-essential animations and animated wallpaper loops for lower GPU power and accessibility.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["ui", "performance_profile"],
+            "全局性能视觉预设",
+            "Performance & Visual Preset",
+            "记录当前生效的游戏式一键预设（eco_battery / balanced_flagship / geek_max / custom）。",
+            "Active one-click performance & visual preset (`eco_battery`, `balanced_flagship`, `geek_max`, `custom`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["ui", "gpu_budget"],
+            "GPU 渲染预算档位",
+            "GPU Rendering Budget",
+            "控制毛玻璃模糊半径、动态壁纸帧率上限与合成层开销（low / balanced / high）。",
+            "Control vibrancy blur radius, animated wallpaper FPS cap, and compositor budget (`low`, `balanced`, `high`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["ui", "wallpaper", "startup"],
+            "启动欢迎页动态壁纸",
+            "Startup Scene Wallpaper",
+            "配置启动欢迎屏背景（JSON：{ mode, preset, color, gradient, mediaUrl, opacity, blurPx, animate, fpsCap }）。",
+            "Configure Startup scene background JSON (`mode`, `preset`, `color`, `gradient`, `mediaUrl`, `opacity`, `blurPx`, `animate`, `fpsCap`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["ui", "wallpaper", "project_init"],
+            "项目初始化向导壁纸",
+            "Project Init Scene Wallpaper",
+            "配置项目初始化向导页背景（JSON：{ mode, preset, color, gradient, mediaUrl, opacity, blurPx, animate, fpsCap }）。",
+            "Configure Project Init scene background JSON (`mode`, `preset`, `color`, `gradient`, `mediaUrl`, `opacity`, `blurPx`, `animate`, `fpsCap`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["ui", "wallpaper", "workspace"],
+            "主工作区动态壁纸",
+            "Workspace Scene Wallpaper",
+            "配置主对话工作台背景（JSON：{ mode, preset, color, gradient, mediaUrl, opacity, blurPx, animate, fpsCap }）。",
+            "Configure Workspace scene background JSON (`mode`, `preset`, `color`, `gradient`, `mediaUrl`, `opacity`, `blurPx`, `animate`, `fpsCap`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["git", "default_branch"],
+            "默认主分支名称",
+            "Default Git Branch",
+            "初始化新仓库或新建隔离 Worktree 时使用的默认基线分支名称（默认 main）。",
+            "Default base branch name used when initializing repositories or creating worktrees (default `main`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["git", "worktree_by_default"],
+            "默认启用隔离 Worktree",
+            "Use Isolated Worktree by Default",
+            "创建新项目或会话时默认勾选独立 Git Worktree 隔离开发。",
+            "Enable isolated Git worktree mode by default for new projects and sessions.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["git", "auto_prune_merged"],
+            "自动清理已合并分支",
+            "Auto-Prune Merged Branches",
+            "Worktree 合并完成后自动提示或清理已合入基线的本地分支。",
+            "Automatically prune merged local branches after worktree merges complete.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        // Startup-frozen daemon / telemetry settings (L0Safe, RestartRequired)
+        meta_entry(
+            &["daemon", "socket_dir"],
+            "守护进程 Socket 目录",
+            "Daemon Socket Directory",
+            "启动期绑定的 `nexusd-ui.sock` / `nexusd-agent.sock` 所在目录（修改后需重启 nexusd 生效）。",
+            "Directory hosting `nexusd-ui.sock` and `nexusd-agent.sock` bound at boot (requires nexusd restart).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            false,
+        ),
+        meta_entry(
+            &["daemon", "pty_shim_socket"],
+            "PTY 隔离代理 Socket 路径",
+            "PTY Shim Socket Path",
+            "启动期绑定的外部 `nexus-pty-shim` Socket 覆盖路径（修改后需重启 nexusd 生效）。",
+            "Override path for external `nexus-pty-shim` Unix socket bound at daemon boot (requires nexusd restart).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            false,
+        ),
+        meta_entry(
+            &["daemon", "enforce_apfs"],
+            "强制本地 APFS SSD 校验",
+            "Enforce Local APFS SSD Check",
+            "启动期强制检查 SQLite 与 Socket 目录位于本地 APFS 卷（修改后需重启 nexusd 生效）。",
+            "Require data and socket directories to reside on a local APFS volume at startup (requires nexusd restart).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            false,
+        ),
+        meta_entry(
+            &["telemetry", "otlp_endpoint"],
+            "OTLP 遥测上报端点",
+            "OTLP Telemetry Endpoint",
+            "启动期初始化的 OpenTelemetry 导出端点地址（修改后需重启 nexusd 生效）。",
+            "OpenTelemetry OTLP exporter endpoint initialized at daemon boot (requires nexusd restart).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            false,
         ),
         meta_entry(
             &["permissions", "default_mode"],
@@ -318,11 +512,11 @@ pub fn builtin_config_catalog() -> Vec<ConfigFieldMeta> {
             &["mcp", "servers"],
             "外部 MCP 服务挂载",
             "External MCP Server Mounts",
-            "新增或修改外部 MCP 进程配置，需人工确认命令与沙箱边界。",
-            "Add or modify external MCP server processes (requires human confirmation of command & sandbox).",
+            "新增或修改外部 MCP 进程配置，需人工确认命令与沙箱边界（部分启动期侧车需重启 nexusd 生效）。",
+            "Add or modify external MCP server processes (requires human confirmation; startup mounts require restart).",
             ConfigRiskLevel::L1Sensitive,
             false,
-            true,
+            false,
         ),
         meta_entry(
             &["plugins", "enabled"],
@@ -520,7 +714,7 @@ fn validate_op_value(op: &ConfigPatchOp) -> Result<(), VaultError> {
     if let ConfigPatchOp::Set { path, value } = op {
         let joined = path.join(".");
         match joined.as_str() {
-            "ui.theme" => {
+            "ui.theme" | "ui.appearance_mode" => {
                 let Some(s) = value.as_str() else {
                     return Err(VaultError::InvalidConfigValue {
                         path: joined,
@@ -606,10 +800,102 @@ fn validate_op_value(op: &ConfigPatchOp) -> Result<(), VaultError> {
                     });
                 }
             }
-            "ui.density" if !matches!(value.as_str(), Some("comfortable" | "compact")) => {
+            "ui.density" | "ui.composer_density"
+                if !matches!(value.as_str(), Some("comfortable" | "compact")) =>
+            {
                 return Err(VaultError::InvalidConfigValue {
                     path: joined,
                     reason: "expected 'comfortable' or 'compact'".into(),
+                });
+            }
+            "ui.material"
+                if !matches!(value.as_str(), Some("liquid-glass" | "neural-console")) =>
+            {
+                return Err(VaultError::InvalidConfigValue {
+                    path: joined,
+                    reason: "expected 'liquid-glass' or 'neural-console'".into(),
+                });
+            }
+            "ui.focus_style"
+                if !matches!(value.as_str(), Some("pill" | "subtle-glow" | "none")) =>
+            {
+                return Err(VaultError::InvalidConfigValue {
+                    path: joined,
+                    reason: "expected 'pill', 'subtle-glow', or 'none'".into(),
+                });
+            }
+            "ui.reduce_motion"
+            | "git.worktree_by_default"
+            | "git.auto_prune_merged"
+            | "daemon.enforce_apfs"
+                if !value.is_boolean() =>
+            {
+                return Err(VaultError::InvalidConfigValue {
+                    path: joined,
+                    reason: "expected boolean".into(),
+                });
+            }
+            "ui.performance_profile"
+                if !matches!(
+                    value.as_str(),
+                    Some("eco_battery" | "balanced_flagship" | "geek_max" | "custom")
+                ) =>
+            {
+                return Err(VaultError::InvalidConfigValue {
+                    path: joined,
+                    reason: "expected 'eco_battery', 'balanced_flagship', 'geek_max', or 'custom'"
+                        .into(),
+                });
+            }
+            "ui.gpu_budget" if !matches!(value.as_str(), Some("low" | "balanced" | "high")) => {
+                return Err(VaultError::InvalidConfigValue {
+                    path: joined,
+                    reason: "expected 'low', 'balanced', or 'high'".into(),
+                });
+            }
+            "ui.wallpaper.startup" | "ui.wallpaper.project_init" | "ui.wallpaper.workspace" => {
+                let Some(obj) = value.as_object() else {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: "expected wallpaper JSON object".into(),
+                    });
+                };
+                if let Some(mode) = obj.get("mode").and_then(|v| v.as_str())
+                    && !matches!(mode, "solid" | "gradient" | "image" | "video" | "canvas")
+                {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: format!(
+                            "unsupported wallpaper mode '{mode}' (expected solid | gradient | image | video | canvas)"
+                        ),
+                    });
+                }
+            }
+            "git.default_branch" => {
+                let Some(s) = value.as_str() else {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: "expected non-empty branch name string".into(),
+                    });
+                };
+                let trimmed = s.trim();
+                if trimmed.is_empty()
+                    || trimmed.starts_with('-')
+                    || trimmed.contains("..")
+                    || trimmed.contains('\0')
+                {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: format!("invalid default branch name '{s}'"),
+                    });
+                }
+            }
+            "daemon.socket_dir" | "daemon.pty_shim_socket" | "telemetry.otlp_endpoint"
+                if !value.is_string() && !value.is_null() =>
+            {
+                return Err(VaultError::InvalidConfigValue {
+                    path: joined,
+                    reason: "expected string or null".into(),
                 });
             }
             "permissions.default_mode"
@@ -698,4 +984,17 @@ pub fn explain_config_path(path: &[String]) -> Option<ConfigFieldMeta> {
     builtin_config_catalog().into_iter().find(|meta| {
         path == meta.path || (path.len() > meta.path.len() && path.starts_with(&meta.path))
     })
+}
+
+/// Returns the canonical `ConfigApplyMode` (`HotReload` or `RestartRequired`) for a config path.
+pub fn apply_mode_for_path(path: &[String]) -> ConfigApplyMode {
+    if let Some(meta) = explain_config_path(path) {
+        return meta.apply_mode;
+    }
+    match path.first().map(String::as_str) {
+        Some("daemon" | "telemetry" | "network" | "security" | "policy" | "credentials") => {
+            ConfigApplyMode::RestartRequired
+        }
+        _ => ConfigApplyMode::HotReload,
+    }
 }

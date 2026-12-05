@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { nexusBridge } from "./tauriBridge";
+import {
+  PERFORMANCE_PRESETS,
+  clampWallpaperConfig,
+  createDefaultSceneWallpapers,
+  type AllSceneWallpapers,
+  type GpuBudgetLevel,
+  type PerformanceProfileId,
+  type PerformanceProfileSetting,
+  type SceneWallpaperConfig,
+  type WallpaperMode,
+  type WallpaperScene,
+} from "./wallpaperEngine";
 
 export type ThemePreference = "auto" | "dark" | "light";
 export type ResolvedTheme = "dark" | "light";
@@ -41,18 +53,109 @@ export const normalizeDensity: Normalizer<UiDensity> = (raw) => raw === "comfort
 export const normalizeUiMaterial: Normalizer<UiMaterial> = (raw) => raw === "liquid-glass" || raw === "neural-console" ? raw : null;
 export const normalizeFocusStyle: Normalizer<FocusStyle> = (raw) => raw === "soft" || raw === "minimal" || raw === "a11y" ? raw : null;
 export const normalizeComposerDensity: Normalizer<ComposerDensity> = (raw) => raw === "compact" || raw === "comfortable" || raw === "spacious" ? raw : null;
+export const normalizePerformanceProfile: Normalizer<PerformanceProfileSetting> = (raw) =>
+  raw === "eco_battery" || raw === "balanced_flagship" || raw === "geek_max" || raw === "custom"
+    ? raw
+    : null;
+export const normalizeGpuBudget: Normalizer<GpuBudgetLevel> = (raw) =>
+  raw === "low" || raw === "balanced" || raw === "high" ? raw : null;
+
+const VALID_WALLPAPER_MODES = new Set<WallpaperMode>([
+  "none",
+  "solid",
+  "gradient",
+  "image",
+  "video",
+  "canvas",
+]);
+
+const VALID_CANVAS_PRESETS = new Set([
+  "aurora_mesh",
+  "neural_grid",
+  "liquid_prism",
+  "starfield_drift",
+]);
+
+export function normalizeSceneWallpaper(
+  raw: unknown,
+  fallback: SceneWallpaperConfig
+): SceneWallpaperConfig | null {
+  if (!raw) return null;
+  let parsed: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed as Partial<SceneWallpaperConfig>;
+  if (obj.mode !== undefined && !VALID_WALLPAPER_MODES.has(obj.mode)) {
+    return null;
+  }
+  const merged: SceneWallpaperConfig = {
+    mode: obj.mode ?? fallback.mode,
+    presetId: typeof obj.presetId === "string" ? obj.presetId : fallback.presetId,
+    solidColor: typeof obj.solidColor === "string" ? obj.solidColor : fallback.solidColor,
+    gradientCss: typeof obj.gradientCss === "string" ? obj.gradientCss : fallback.gradientCss,
+    mediaUrl: typeof obj.mediaUrl === "string" ? obj.mediaUrl : fallback.mediaUrl,
+    canvasPreset:
+      typeof obj.canvasPreset === "string" && VALID_CANVAS_PRESETS.has(obj.canvasPreset)
+        ? (obj.canvasPreset as SceneWallpaperConfig["canvasPreset"])
+        : fallback.canvasPreset,
+    opacity: typeof obj.opacity === "number" ? obj.opacity : fallback.opacity,
+    blurPx: typeof obj.blurPx === "number" ? obj.blurPx : fallback.blurPx,
+    scrimOpacity: typeof obj.scrimOpacity === "number" ? obj.scrimOpacity : fallback.scrimOpacity,
+    animate: typeof obj.animate === "boolean" ? obj.animate : fallback.animate,
+    fpsCap: typeof obj.fpsCap === "number" ? obj.fpsCap : fallback.fpsCap,
+  };
+  return clampWallpaperConfig(merged);
+}
 
 function storageGet(key: string): string | null { try { return typeof window === "undefined" ? null : window.localStorage.getItem(key); } catch { return null; } }
 function storageSet(key: string, value: string): void { try { if (typeof window !== "undefined") window.localStorage.setItem(key, value); } catch { /* Storage may be unavailable in preview mode. */ } }
 function osTheme(): ResolvedTheme { return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"; }
 
-interface Snapshot {
-  themePreference: ThemePreference; themePreset: ThemePreset; uiFontFamily: UiFontFamily; monoFontFamily: MonoFontFamily;
-  fontSizePx: number; density: UiDensity; uiMaterial: UiMaterial; focusStyle: FocusStyle; composerDensity: ComposerDensity;
-  reduceMotion: boolean; osResolvedTheme: ResolvedTheme;
+export interface AppearanceSnapshot {
+  themePreference: ThemePreference;
+  themePreset: ThemePreset;
+  uiFontFamily: UiFontFamily;
+  monoFontFamily: MonoFontFamily;
+  fontSizePx: number;
+  density: UiDensity;
+  uiMaterial: UiMaterial;
+  focusStyle: FocusStyle;
+  composerDensity: ComposerDensity;
+  reduceMotion: boolean;
+  performanceProfile: PerformanceProfileSetting;
+  gpuBudget: GpuBudgetLevel;
+  wallpapers: AllSceneWallpapers;
+  osResolvedTheme: ResolvedTheme;
 }
+
+const DEFAULT_WALLPAPERS = createDefaultSceneWallpapers();
+
+function readStoredWallpapers(): AllSceneWallpapers {
+  return {
+    startup:
+      normalizeSceneWallpaper(storageGet("nx-wallpaper-startup"), DEFAULT_WALLPAPERS.startup) ??
+      DEFAULT_WALLPAPERS.startup,
+    project_init:
+      normalizeSceneWallpaper(
+        storageGet("nx-wallpaper-project_init"),
+        DEFAULT_WALLPAPERS.project_init
+      ) ?? DEFAULT_WALLPAPERS.project_init,
+    workspace:
+      normalizeSceneWallpaper(
+        storageGet("nx-wallpaper-workspace"),
+        DEFAULT_WALLPAPERS.workspace
+      ) ?? DEFAULT_WALLPAPERS.workspace,
+  };
+}
+
 const listeners = new Set<() => void>();
-let snapshot: Snapshot = {
+let snapshot: AppearanceSnapshot = {
   themePreference: normalizeThemePreference(storageGet("nx-theme-preference")) ?? "auto",
   themePreset: normalizeThemePreset(storageGet("nx-theme-preset")) ?? "tahoe-glass",
   uiFontFamily: normalizeUiFontFamily(storageGet("nx-ui-font-family")) ?? "system",
@@ -62,23 +165,48 @@ let snapshot: Snapshot = {
   uiMaterial: normalizeUiMaterial(storageGet("nx-ui-material")) ?? "liquid-glass",
   focusStyle: normalizeFocusStyle(storageGet("nx-focus-style")) ?? "soft",
   composerDensity: normalizeComposerDensity(storageGet("nx-composer-density")) ?? "comfortable",
-  reduceMotion: storageGet("nx-reduce-motion") === "true", osResolvedTheme: osTheme(),
+  reduceMotion: storageGet("nx-reduce-motion") === "true",
+  performanceProfile:
+    normalizePerformanceProfile(storageGet("nx-performance-profile")) ?? "balanced_flagship",
+  gpuBudget: normalizeGpuBudget(storageGet("nx-gpu-budget")) ?? "balanced",
+  wallpapers: readStoredWallpapers(),
+  osResolvedTheme: osTheme(),
 };
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const getSnapshot = () => snapshot;
-function commit(patch: Partial<Snapshot>): void {
+function commit(patch: Partial<AppearanceSnapshot>): void {
   snapshot = { ...snapshot, ...patch };
   const root = typeof document === "undefined" ? null : document.documentElement;
   if (root) {
     root.dataset.theme = snapshot.themePreference === "auto" ? snapshot.osResolvedTheme : snapshot.themePreference;
-    root.dataset.themeMode = snapshot.themePreference; root.dataset.themePreset = snapshot.themePreset; root.dataset.density = snapshot.density;
-    root.dataset.material = snapshot.uiMaterial; root.dataset.focusStyle = snapshot.focusStyle; root.dataset.composerDensity = snapshot.composerDensity;
+    root.dataset.themeMode = snapshot.themePreference;
+    root.dataset.themePreset = snapshot.themePreset;
+    root.dataset.density = snapshot.density;
+    root.dataset.material = snapshot.uiMaterial;
+    root.dataset.focusStyle = snapshot.focusStyle;
+    root.dataset.composerDensity = snapshot.composerDensity;
     root.dataset.reduceMotion = String(snapshot.reduceMotion);
-    root.style.setProperty("--nx-font-sans", UI_FONT_STACKS[snapshot.uiFontFamily]); root.style.setProperty("--nx-font-mono", MONO_FONT_STACKS[snapshot.monoFontFamily]); root.style.setProperty("--nx-chat-font-size", `${snapshot.fontSizePx}px`);
+    root.dataset.gpuBudget = snapshot.gpuBudget;
+    root.dataset.performanceProfile = snapshot.performanceProfile;
+    root.style.setProperty("--nx-font-sans", UI_FONT_STACKS[snapshot.uiFontFamily]);
+    root.style.setProperty("--nx-font-mono", MONO_FONT_STACKS[snapshot.monoFontFamily]);
+    root.style.setProperty("--nx-chat-font-size", `${snapshot.fontSizePx}px`);
   }
-  storageSet("nx-theme-preference", snapshot.themePreference); storageSet("nx-theme-preset", snapshot.themePreset);
-  storageSet("nx-ui-font-family", snapshot.uiFontFamily); storageSet("nx-mono-font-family", snapshot.monoFontFamily); storageSet("nx-font-size", String(snapshot.fontSizePx)); storageSet("nx-ui-density", snapshot.density);
-  storageSet("nx-ui-material", snapshot.uiMaterial); storageSet("nx-focus-style", snapshot.focusStyle); storageSet("nx-composer-density", snapshot.composerDensity); storageSet("nx-reduce-motion", String(snapshot.reduceMotion));
+  storageSet("nx-theme-preference", snapshot.themePreference);
+  storageSet("nx-theme-preset", snapshot.themePreset);
+  storageSet("nx-ui-font-family", snapshot.uiFontFamily);
+  storageSet("nx-mono-font-family", snapshot.monoFontFamily);
+  storageSet("nx-font-size", String(snapshot.fontSizePx));
+  storageSet("nx-ui-density", snapshot.density);
+  storageSet("nx-ui-material", snapshot.uiMaterial);
+  storageSet("nx-focus-style", snapshot.focusStyle);
+  storageSet("nx-composer-density", snapshot.composerDensity);
+  storageSet("nx-reduce-motion", String(snapshot.reduceMotion));
+  storageSet("nx-performance-profile", snapshot.performanceProfile);
+  storageSet("nx-gpu-budget", snapshot.gpuBudget);
+  storageSet("nx-wallpaper-startup", JSON.stringify(snapshot.wallpapers.startup));
+  storageSet("nx-wallpaper-project_init", JSON.stringify(snapshot.wallpapers.project_init));
+  storageSet("nx-wallpaper-workspace", JSON.stringify(snapshot.wallpapers.workspace));
   listeners.forEach((listener) => listener());
 }
 let initialized = false;
@@ -89,14 +217,46 @@ function initialize(): void {
   if (media) commit({ osResolvedTheme: media.matches ? "dark" : "light" }); else commit({});
   media?.addEventListener("change", (event) => commit({ osResolvedTheme: event.matches ? "dark" : "light" }));
   void nexusBridge.listenNativeThemeChange((theme) => commit({ osResolvedTheme: theme })).catch(() => {});
-  const keys: Array<[keyof Snapshot, string, Normalizer<unknown>]> = [
-    ["themePreference", "ui.theme", normalizeThemePreference], ["themePreset", "ui.theme_preset", normalizeThemePreset], ["uiFontFamily", "ui.font_family", normalizeUiFontFamily], ["monoFontFamily", "ui.mono_font_family", normalizeMonoFontFamily],
-    ["fontSizePx", "ui.font_size", (value) => typeof value === "number" ? Math.min(20, Math.max(12, Math.round(value))) : null], ["density", "ui.density", normalizeDensity],
-    ["uiMaterial", "ui.material", normalizeUiMaterial], ["focusStyle", "ui.focus_style", normalizeFocusStyle], ["composerDensity", "ui.composer_density", normalizeComposerDensity], ["reduceMotion", "ui.reduce_motion", (value) => typeof value === "boolean" ? value : null],
+  const keys: Array<[keyof AppearanceSnapshot, string, Normalizer<unknown>]> = [
+    ["themePreference", "ui.theme", normalizeThemePreference],
+    ["themePreset", "ui.theme_preset", normalizeThemePreset],
+    ["uiFontFamily", "ui.font_family", normalizeUiFontFamily],
+    ["monoFontFamily", "ui.mono_font_family", normalizeMonoFontFamily],
+    ["fontSizePx", "ui.font_size", (value) => typeof value === "number" ? Math.min(20, Math.max(12, Math.round(value))) : null],
+    ["density", "ui.density", normalizeDensity],
+    ["uiMaterial", "ui.material", normalizeUiMaterial],
+    ["focusStyle", "ui.focus_style", normalizeFocusStyle],
+    ["composerDensity", "ui.composer_density", normalizeComposerDensity],
+    ["reduceMotion", "ui.reduce_motion", (value) => typeof value === "boolean" ? value : null],
+    ["performanceProfile", "ui.performance_profile", normalizePerformanceProfile],
+    ["gpuBudget", "ui.gpu_budget", normalizeGpuBudget],
   ];
-  void Promise.all(keys.map(([, key]) => nexusBridge.getConfig(key).catch(() => null))).then((values) => {
-    const patch: Partial<Snapshot> = {};
-    values.forEach((result, index) => { if (result?.kind !== "config_value") return; const [field, , normalize] = keys[index]; const value = normalize(result.value); if (value !== null) Object.assign(patch, { [field]: value }); });
+  const wallpaperScenes: WallpaperScene[] = ["startup", "project_init", "workspace"];
+  void Promise.all([
+    ...keys.map(([, key]) => nexusBridge.getConfig(key).catch(() => null)),
+    ...wallpaperScenes.map((scene) => nexusBridge.getConfig(`ui.wallpaper.${scene}`).catch(() => null)),
+  ]).then((values) => {
+    const patch: Partial<AppearanceSnapshot> = {};
+    keys.forEach(([field, , normalize], index) => {
+      const result = values[index];
+      if (result?.kind !== "config_value") return;
+      const value = normalize(result.value);
+      if (value !== null) Object.assign(patch, { [field]: value });
+    });
+    let wpChanged = false;
+    const nextWallpapers: AllSceneWallpapers = { ...snapshot.wallpapers };
+    wallpaperScenes.forEach((scene, offset) => {
+      const result = values[keys.length + offset];
+      if (result?.kind !== "config_value" || result.value == null) return;
+      const normalized = normalizeSceneWallpaper(result.value, snapshot.wallpapers[scene]);
+      if (normalized) {
+        nextWallpapers[scene] = normalized;
+        wpChanged = true;
+      }
+    });
+    if (wpChanged) {
+      patch.wallpapers = nextWallpapers;
+    }
     if (Object.keys(patch).length) commit(patch);
   });
 }
@@ -113,7 +273,7 @@ export function useAppearance() {
     return () => media.removeEventListener("change", sync);
   }, []);
   useEffect(() => { void nexusBridge.setNativeWindowAppearance(state.themePreference).catch(() => {}); }, [state.themePreference]);
-  const save = useCallback(<K extends keyof Snapshot>(field: K, key: string, value: Snapshot[K]) => { commit({ [field]: value }); void nexusBridge.setConfig(key, value).catch(() => {}); }, []);
+  const save = useCallback(<K extends keyof AppearanceSnapshot>(field: K, key: string, value: AppearanceSnapshot[K]) => { commit({ [field]: value }); void nexusBridge.setConfig(key, value).catch(() => {}); }, []);
   const setThemePreference = useCallback((value: ThemePreference) => save("themePreference", "ui.theme", value), [save]);
   const setThemePreset = useCallback((value: ThemePreset) => { save("themePreset", "ui.theme_preset", value); if (value === "paper-light") save("themePreference", "ui.theme", "light"); }, [save]);
   const setUiFontFamily = useCallback((value: UiFontFamily) => save("uiFontFamily", "ui.font_family", value), [save]);
@@ -124,6 +284,71 @@ export function useAppearance() {
   const setFocusStyle = useCallback((value: FocusStyle) => save("focusStyle", "ui.focus_style", value), [save]);
   const setComposerDensity = useCallback((value: ComposerDensity) => save("composerDensity", "ui.composer_density", value), [save]);
   const setReduceMotion = useCallback((value: boolean) => save("reduceMotion", "ui.reduce_motion", value), [save]);
+  const setPerformanceProfile = useCallback(
+    (value: PerformanceProfileSetting) => save("performanceProfile", "ui.performance_profile", value),
+    [save]
+  );
+  const setGpuBudget = useCallback((value: GpuBudgetLevel) => {
+    commit({ gpuBudget: value, performanceProfile: "custom" });
+    void nexusBridge.setConfig("ui.gpu_budget", value).catch(() => {});
+    void nexusBridge.setConfig("ui.performance_profile", "custom").catch(() => {});
+  }, []);
+  const setSceneWallpaper = useCallback((scene: WallpaperScene, next: SceneWallpaperConfig) => {
+    const clamped = clampWallpaperConfig(next);
+    const updated: AllSceneWallpapers = {
+      ...snapshot.wallpapers,
+      [scene]: clamped,
+    };
+    commit({ wallpapers: updated, performanceProfile: "custom" });
+    void nexusBridge.setConfig(`ui.wallpaper.${scene}`, clamped).catch(() => {});
+    void nexusBridge.setConfig("ui.performance_profile", "custom").catch(() => {});
+  }, []);
+  const applyPresetSnapshot = useCallback((presetId: PerformanceProfileId) => {
+    const preset = PERFORMANCE_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    const nextWallpapers: AllSceneWallpapers = {
+      startup: clampWallpaperConfig(preset.wallpapers.startup),
+      project_init: clampWallpaperConfig(preset.wallpapers.project_init),
+      workspace: clampWallpaperConfig(preset.wallpapers.workspace),
+    };
+    commit({
+      performanceProfile: preset.id,
+      uiMaterial: preset.material,
+      density: preset.density,
+      reduceMotion: preset.reduceMotion,
+      gpuBudget: preset.gpuBudget,
+      wallpapers: nextWallpapers,
+    });
+    void Promise.all([
+      nexusBridge.setConfig("ui.performance_profile", preset.id).catch(() => {}),
+      nexusBridge.setConfig("ui.material", preset.material).catch(() => {}),
+      nexusBridge.setConfig("ui.density", preset.density).catch(() => {}),
+      nexusBridge.setConfig("ui.reduce_motion", preset.reduceMotion).catch(() => {}),
+      nexusBridge.setConfig("ui.gpu_budget", preset.gpuBudget).catch(() => {}),
+      nexusBridge.setConfig("ui.wallpaper.startup", nextWallpapers.startup).catch(() => {}),
+      nexusBridge.setConfig("ui.wallpaper.project_init", nextWallpapers.project_init).catch(() => {}),
+      nexusBridge.setConfig("ui.wallpaper.workspace", nextWallpapers.workspace).catch(() => {}),
+    ]);
+  }, []);
   const cycleThemePreference = useCallback(() => { const next = state.themePreference === "auto" ? "dark" : state.themePreference === "dark" ? "light" : "auto"; save("themePreference", "ui.theme", next); }, [save, state.themePreference]);
-  return { ...state, resolvedTheme: state.themePreference === "auto" ? state.osResolvedTheme : state.themePreference, setThemePreference, setThemePreset, setUiFontFamily, setMonoFontFamily, setFontSizePx, setDensity, setUiMaterial, setFocusStyle, setComposerDensity, setReduceMotion, cycleThemePreference };
+  return {
+    ...state,
+    material: state.uiMaterial,
+    resolvedTheme: state.themePreference === "auto" ? state.osResolvedTheme : state.themePreference,
+    setThemePreference,
+    setThemePreset,
+    setUiFontFamily,
+    setMonoFontFamily,
+    setFontSizePx,
+    setDensity,
+    setUiMaterial,
+    setFocusStyle,
+    setComposerDensity,
+    setReduceMotion,
+    setPerformanceProfile,
+    setGpuBudget,
+    setSceneWallpaper,
+    applyPresetSnapshot,
+    cycleThemePreference,
+  };
 }

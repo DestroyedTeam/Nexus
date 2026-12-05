@@ -247,6 +247,19 @@ impl PolicyEngine {
         )
     }
 
+    /// Returns the config paths staged under a pending L1 config approval, if any.
+    pub fn pending_l1_paths(&self, approval_id: &ApprovalId) -> Option<Vec<Vec<String>>> {
+        self.pending_l1.lock().get(approval_id).map(|pending| {
+            pending
+                .ops
+                .iter()
+                .map(|op| match op {
+                    ConfigPatchOp::Set { path, .. } | ConfigPatchOp::Unset { path } => path.clone(),
+                })
+                .collect()
+        })
+    }
+
     /// Resolves a pending L1 config approval. Strictly requires `CallerOrigin::VerifiedHumanSurface`!
     pub fn resolve_l1_config_approval(
         &self,

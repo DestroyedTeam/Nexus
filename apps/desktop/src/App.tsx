@@ -10,6 +10,7 @@ import {
 } from "./lib/i18n";
 import { nexusBridge } from "./lib/tauriBridge";
 import { useAppearance } from "./lib/useAppearance";
+import { PERFORMANCE_PRESETS, type PerformanceProfileId } from "./lib/wallpaperEngine";
 import {
   type ApprovalDecision,
   type ApprovalRequest,
@@ -81,7 +82,9 @@ import type {
   GraphTransitionRecord,
   SubAgentRunRecord,
 } from "./components/TraceHealthPanel";
-import { SettingsModal } from "./components/SettingsModal";
+import { SettingsModal, type SettingsConfigCatalogItem } from "./components/SettingsModal";
+import { RestartRequiredBanner } from "./components/RestartRequiredBanner";
+import { WallpaperLayer } from "./components/WallpaperLayer";
 import { MarketplaceView } from "./components/MarketplaceView";
 import { RagView } from "./components/RagView";
 import { L1ApprovalModal } from "./components/L1ApprovalModal";
@@ -447,12 +450,20 @@ export const App: React.FC = () => {
     monoFontFamily,
     fontSizePx,
     density,
+    uiMaterial,
+    reduceMotion,
+    performanceProfile,
+    gpuBudget,
+    wallpapers,
     setThemePreference,
     setThemePreset,
     setUiFontFamily,
     setMonoFontFamily,
     setFontSizePx,
     setDensity,
+    setGpuBudget,
+    setSceneWallpaper,
+    applyPresetSnapshot,
   } = useAppearance();
 
   const [locale, setLocaleState] = useState<Locale>(readInitialLocale);
@@ -626,6 +637,9 @@ export const App: React.FC = () => {
   const [sidecars, setSidecars] = useState<SecretSidecarSummary[]>([]);
   const [configHistory, setConfigHistory] = useState<ConfigRevisionSummary[]>([]);
   const [currentConfigRev, setCurrentConfigRev] = useState<number>(1);
+  const [configCatalog, setConfigCatalog] = useState<SettingsConfigCatalogItem[]>([]);
+  const [pendingRestartKeys, setPendingRestartKeys] = useState<string[]>([]);
+  const [restartingDaemon, setRestartingDaemon] = useState(false);
   const [mcpServers, setMcpServers] = useState<McpServerStatusSummary[]>([]);
   const [plugins, setPlugins] = useState<PluginStatusSummary[]>([]);
   const [skills, setSkills] = useState<SkillSummary[]>([]);
@@ -906,6 +920,39 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const refreshDaemonRestartStatus = useCallback(async () => {
+    const resp = await nexusBridge.getDaemonRestartStatus().catch(() => null);
+    if (resp?.kind === "daemon_restart_status_result") {
+      setPendingRestartKeys(resp.status.pending_keys);
+    }
+  }, []);
+
+  const refreshConfigCatalogAndRestartStatus = useCallback(async () => {
+    const [catResp, statusResp] = await Promise.all([
+      nexusBridge.getConfigCatalog().catch(() => null),
+      nexusBridge.getDaemonRestartStatus().catch(() => null),
+    ]);
+    if (catResp?.kind === "config_catalog_result") {
+      setConfigCatalog(
+        catResp.fields.map((f) => ({
+          path: f.path.join("."),
+          apply_mode:
+            f.apply_mode ?? (f.volatile_hot_reload ? "hot_reload" : "restart_required"),
+          risk_level: f.risk_level,
+          description:
+            locale === "en-US" ? f.description_en || f.description_zh : f.description_zh,
+          category: f.category,
+        }))
+      );
+      if (!statusResp || statusResp.kind !== "daemon_restart_status_result") {
+        setPendingRestartKeys(catResp.pending_restart_keys);
+      }
+    }
+    if (statusResp?.kind === "daemon_restart_status_result") {
+      setPendingRestartKeys(statusResp.status.pending_keys);
+    }
+  }, [locale]);
+
   const refreshVaultAndEcosystem = useCallback(async () => {
     const [
       histResp,
@@ -1101,6 +1148,7 @@ export const App: React.FC = () => {
             });
           }
           void refreshGitStatus();
+          void refreshScheduledTasks();
           break;
         }
         case "observer_intervention":
@@ -1266,6 +1314,7 @@ export const App: React.FC = () => {
             };
           });
           showToast(dictRef.current.v3.toastTurnCancelled);
+          void refreshScheduledTasks();
           break;
         }
         case "turn_steered": {
@@ -1379,7 +1428,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [showToast, refreshVaultAndEcosystem, refreshGitStatus, refreshSubAgentTree]
+    [showToast, refreshVaultAndEcosystem, refreshGitStatus, refreshSubAgentTree, refreshScheduledTasks]
   );
 
   const handleIncomingWireFrame = useCallback(
@@ -1576,7 +1625,11 @@ export const App: React.FC = () => {
       }
 
       await refreshVaultAndEcosystem();
-      await Promise.all([refreshScheduledTasks(), refreshSubAgentTree()]);
+      await Promise.all([
+        refreshScheduledTasks(),
+        refreshSubAgentTree(),
+        refreshConfigCatalogAndRestartStatus(),
+      ]);
 
       unsubShortcuts = await nexusBridge.listenGlobalShortcuts((action) => {
         if (action === "focus_composer") {
@@ -1610,7 +1663,15 @@ export const App: React.FC = () => {
     refreshVaultAndEcosystem,
     refreshScheduledTasks,
     refreshSubAgentTree,
+    refreshConfigCatalogAndRestartStatus,
   ]);
+
+  useEffect(() => {
+    const unsub = nexusBridge.subscribeConfigMutation(() => {
+      void refreshDaemonRestartStatus();
+    });
+    return unsub;
+  }, [refreshDaemonRestartStatus]);
 
   useEffect(() => {
     if (scheduledTasksViewOpen) {
@@ -2434,7 +2495,7 @@ export const App: React.FC = () => {
         .createSession(
           createdProject.project_id,
           initSessionTitle,
-          createdProject.root_path,
+          payload.enable_worktree_by_default ? undefined : createdProject.root_path,
           resp.branch ?? createdProject.git_branch
         )
         .catch(() => null);
@@ -2467,14 +2528,32 @@ export const App: React.FC = () => {
         void nexusBridge.attachSession(summary.session_id, 0, 0).catch(() => {});
       }
       void refreshGitStatus(createdProject.root_path);
-      showToast(
-        dictRef.current.toasts.projectInitialized(
-          createdProject.name,
-          resp.branch ?? createdProject.git_branch
-        )
+      const baseInitMsg = dictRef.current.toasts.projectInitialized(
+        createdProject.name,
+        resp.branch ?? createdProject.git_branch
       );
+      if (resp.init_script_ok !== undefined && resp.init_script_ok !== null) {
+        const outputSummary = (resp.init_script_output ?? "")
+          .trim()
+          .replace(/\s+/g, " ")
+          .slice(0, 120);
+        const scriptLabel = resp.init_script_ok
+          ? locale === "en-US"
+            ? "init_script succeeded"
+            : "初始化脚本成功"
+          : locale === "en-US"
+            ? "init_script failed"
+            : "初始化脚本失败";
+        showToast(
+          outputSummary
+            ? `${baseInitMsg} · ${scriptLabel}: ${outputSummary}`
+            : `${baseInitMsg} · ${scriptLabel}`
+        );
+      } else {
+        showToast(baseInitMsg);
+      }
     },
-    [defaultPermissionMode, refreshGitStatus, showToast]
+    [defaultPermissionMode, locale, refreshGitStatus, showToast]
   );
 
   const handleGitCheckoutBranch = useCallback(
@@ -4052,11 +4131,68 @@ export const App: React.FC = () => {
       .catch((error) => showToast(`终端关闭失败：${String(error)}`));
   };
 
+  const openSettingsOnTab = useCallback((_tab?: string) => {
+    setSettingsOpen(true);
+  }, []);
+
+  const handleApplySettingsPreset = useCallback(
+    async (presetId: PerformanceProfileId) => {
+      const resp = await nexusBridge.applySettingsPreset(presetId);
+      if (resp.kind === "settings_preset_applied") {
+        setSubAgentGovernance(resp.subagent_governance);
+        applyPresetSnapshot(presetId);
+        if (resp.restart_required_keys.length > 0) {
+          setPendingRestartKeys((prev) =>
+            Array.from(new Set([...prev, ...resp.restart_required_keys]))
+          );
+        }
+        void refreshDaemonRestartStatus();
+        void refreshVaultAndEcosystem();
+        const presetMeta = PERFORMANCE_PRESETS.find((p) => p.id === presetId);
+        const label =
+          locale === "en-US"
+            ? presetMeta?.nameEn ?? presetId
+            : presetMeta?.nameZh ?? presetId;
+        showToast(
+          locale === "en-US"
+            ? `Switched to ${label} preset (applied immediately)`
+            : `已切换至「${label}」预设（即时生效）`
+        );
+      } else if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+      }
+    },
+    [applyPresetSnapshot, locale, refreshDaemonRestartStatus, refreshVaultAndEcosystem, showToast]
+  );
+
+  const handleRestartDaemon = useCallback(async () => {
+    if (restartingDaemon) return;
+    setRestartingDaemon(true);
+    try {
+      const result = await nexusBridge.restartDaemon();
+      setPendingRestartKeys([]);
+      setBootstrap((prev) => ({
+        ...prev,
+        daemonBootId: result.daemonBootId || prev.daemonBootId,
+      }));
+      await Promise.all([refreshDaemonRestartStatus(), refreshVaultAndEcosystem()]);
+      showToast(
+        locale === "en-US"
+          ? `Daemon restarted (${result.daemonBootId}); cold-start settings applied.`
+          : `守护进程已重启（${result.daemonBootId}），冷启动配置已生效`
+      );
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setRestartingDaemon(false);
+    }
+  }, [locale, refreshDaemonRestartStatus, refreshVaultAndEcosystem, restartingDaemon, showToast]);
+
   const handleRollbackConfig = async (targetRev: number) => {
     const resp = await nexusBridge.rollbackConfig(targetRev, currentConfigRev);
     if (resp.kind === "command_applied") {
       showToast(dict.toasts.configRolledBack(targetRev));
-      await refreshVaultAndEcosystem();
+      await Promise.all([refreshVaultAndEcosystem(), refreshDaemonRestartStatus()]);
       const [themeResp, langResp] = await Promise.all([
         nexusBridge.getConfig("ui.theme").catch(() => null),
         nexusBridge.getConfig("ui.language").catch(() => null),
@@ -4201,6 +4337,14 @@ export const App: React.FC = () => {
   return (
     <div className="nx-root">
       <div ref={shellRootRef} className="nx-app-shell">
+        <WallpaperLayer
+          scene="workspace"
+          config={wallpapers.workspace}
+          resolvedTheme={resolvedTheme}
+          material={uiMaterial}
+          reduceMotion={reduceMotion}
+          gpuBudget={gpuBudget}
+        />
         <SidebarNav
           collapsed={sidebarCollapsed}
           widthPx={sidebarWidth}
@@ -4313,7 +4457,22 @@ export const App: React.FC = () => {
             onSwitchSessionModel={handleSwitchSessionModel}
             onToggleBtw={() => setBtwOpen((v) => !v)}
             onOpenScheduledTasks={() => setScheduledTasksViewOpen(true)}
+            pendingRestartCount={pendingRestartKeys.length}
+            onOpenRestartSettings={() => openSettingsOnTab("daemon_mcp")}
+            locale={locale}
           />
+
+          {pendingRestartKeys.length > 0 && (
+            <div className="nx-restart-banner-slot">
+              <RestartRequiredBanner
+                pendingKeys={pendingRestartKeys}
+                restarting={restartingDaemon}
+                locale={locale}
+                onRestartNow={() => void handleRestartDaemon()}
+                onOpenSettings={() => openSettingsOnTab("daemon_mcp")}
+              />
+            </div>
+          )}
 
           <div className="nx-workspace-body">
             <div className="nx-canvas-column">
@@ -4338,7 +4497,7 @@ export const App: React.FC = () => {
                   loading={prLoading}
                   errorMessage={prError}
                   ghAvailable={prCliAvailable}
-                  hasGitHubRemote={Boolean(prRepoSlug || prCliAvailable)}
+                  hasGitHubRemote={prLoading ? true : Boolean(prRepoSlug)}
                   stateFilter={prStateFilter}
                   onChangeStateFilter={(nextState) => {
                     setPrStateFilter(nextState);
@@ -4376,7 +4535,7 @@ export const App: React.FC = () => {
                   loading={issueLoading}
                   errorMessage={issueError}
                   ghAvailable={issueCliAvailable}
-                  hasGitHubRemote={Boolean(issueRepoSlug || issueCliAvailable)}
+                  hasGitHubRemote={issueLoading ? true : Boolean(issueRepoSlug)}
                   stateFilter={issueStateFilter}
                   onChangeStateFilter={(nextState) => {
                     setIssueStateFilter(nextState);
@@ -4656,7 +4815,10 @@ export const App: React.FC = () => {
         sidecars={sidecars}
         configHistory={configHistory}
         currentConfigRev={currentConfigRev}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          setSettingsOpen(false);
+          void refreshDaemonRestartStatus();
+        }}
         onSelectTheme={setThemePreference}
         onSelectThemePreset={setThemePreset}
         onSelectUiFont={setUiFontFamily}
@@ -4674,6 +4836,17 @@ export const App: React.FC = () => {
         onSealSecret={handleSealSecret}
         onAuthenticateTouchId={handleAuthenticateTouchId}
         onToggleL2Policy={handleToggleL2Policy}
+        performanceProfile={performanceProfile}
+        gpuBudget={gpuBudget}
+        wallpapers={wallpapers}
+        onChangeWallpaper={setSceneWallpaper}
+        onApplyPreset={handleApplySettingsPreset}
+        onChangeGpuBudget={setGpuBudget}
+        pendingRestartKeys={pendingRestartKeys}
+        onRestartDaemon={handleRestartDaemon}
+        configCatalog={configCatalog}
+        subagentGovernance={subAgentGovernance}
+        onSaveSubagentGovernance={handleUpdateSubAgentGovernance}
       />
 
       <MarketplaceView

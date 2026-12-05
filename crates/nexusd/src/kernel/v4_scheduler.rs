@@ -103,56 +103,96 @@ fn load_sqlite_runtime(h: &NexusEcosystemHub, task_id: &str) -> Option<TaskRunti
     serde_json::from_value(val).ok()
 }
 
-async fn save_sqlite_meta(h: &NexusEcosystemHub, meta: &ScheduledTaskMeta) {
-    if let Some(storage) = h.storage.as_ref()
-        && let Ok(val) = serde_json::to_value(meta)
-    {
-        let sid = SessionId(SCHED_META_SESSION_ID.into());
-        let _ = storage
-            .upsert_session_doc(
-                SessionDocKind::RuntimeState,
-                &sid,
-                &meta.task_id,
-                &val,
-                meta.updated_at_ms,
-            )
-            .await;
-    }
+async fn save_sqlite_meta(h: &NexusEcosystemHub, meta: &ScheduledTaskMeta) -> Result<(), String> {
+    let Some(storage) = h.storage.as_ref() else {
+        return Ok(());
+    };
+    let val = serde_json::to_value(meta).map_err(|e| {
+        let msg = format!("failed to serialize scheduled task meta '{}': {e}", meta.task_id);
+        tracing::warn!(task_id = %meta.task_id, error = %e, "scheduled task meta serialization failed");
+        msg
+    })?;
+    let sid = SessionId(SCHED_META_SESSION_ID.into());
+    storage
+        .upsert_session_doc(
+            SessionDocKind::RuntimeState,
+            &sid,
+            &meta.task_id,
+            &val,
+            meta.updated_at_ms,
+        )
+        .await
+        .map_err(|e| {
+            let msg = format!("failed to persist scheduled task meta '{}' to SQLite: {e}", meta.task_id);
+            tracing::warn!(task_id = %meta.task_id, error = %e, "SQLite upsert for scheduled task meta failed");
+            msg
+        })
 }
 
-async fn save_sqlite_runtime(h: &NexusEcosystemHub, task_id: &str, rt: &TaskRuntime) {
-    if let Some(storage) = h.storage.as_ref()
-        && let Ok(val) = serde_json::to_value(rt)
-    {
-        let sid = SessionId(SCHED_RUNTIME_SESSION_ID.into());
-        let _ = storage
-            .upsert_session_doc(
-                SessionDocKind::RuntimeState,
-                &sid,
-                task_id,
-                &val,
-                now_epoch_ms(),
-            )
-            .await;
-    }
+async fn save_sqlite_runtime(
+    h: &NexusEcosystemHub,
+    task_id: &str,
+    rt: &TaskRuntime,
+) -> Result<(), String> {
+    let Some(storage) = h.storage.as_ref() else {
+        return Ok(());
+    };
+    let val = serde_json::to_value(rt).map_err(|e| {
+        let msg = format!("failed to serialize scheduled task runtime '{task_id}': {e}");
+        tracing::warn!(task_id = %task_id, error = %e, "scheduled task runtime serialization failed");
+        msg
+    })?;
+    let sid = SessionId(SCHED_RUNTIME_SESSION_ID.into());
+    storage
+        .upsert_session_doc(
+            SessionDocKind::RuntimeState,
+            &sid,
+            task_id,
+            &val,
+            now_epoch_ms(),
+        )
+        .await
+        .map_err(|e| {
+            let msg = format!("failed to persist scheduled task runtime '{task_id}' to SQLite: {e}");
+            tracing::warn!(task_id = %task_id, error = %e, "SQLite upsert for scheduled task runtime failed");
+            msg
+        })
 }
 
-async fn delete_sqlite_task_docs(h: &NexusEcosystemHub, task_id: &str) {
-    if let Some(storage) = h.storage.as_ref() {
-        let _ = storage
-            .delete_session_doc(
-                SessionDocKind::RuntimeState,
-                &SessionId(SCHED_META_SESSION_ID.into()),
-                task_id,
-            )
-            .await;
-        let _ = storage
-            .delete_session_doc(
-                SessionDocKind::RuntimeState,
-                &SessionId(SCHED_RUNTIME_SESSION_ID.into()),
-                task_id,
-            )
-            .await;
+async fn delete_sqlite_task_docs(h: &NexusEcosystemHub, task_id: &str) -> Result<(), String> {
+    let Some(storage) = h.storage.as_ref() else {
+        return Ok(());
+    };
+    let mut errors = Vec::new();
+    if let Err(e) = storage
+        .delete_session_doc(
+            SessionDocKind::RuntimeState,
+            &SessionId(SCHED_META_SESSION_ID.into()),
+            task_id,
+        )
+        .await
+    {
+        tracing::warn!(task_id = %task_id, error = %e, "SQLite delete for scheduled task meta failed");
+        errors.push(format!("meta: {e}"));
+    }
+    if let Err(e) = storage
+        .delete_session_doc(
+            SessionDocKind::RuntimeState,
+            &SessionId(SCHED_RUNTIME_SESSION_ID.into()),
+            task_id,
+        )
+        .await
+    {
+        tracing::warn!(task_id = %task_id, error = %e, "SQLite delete for scheduled task runtime failed");
+        errors.push(format!("runtime: {e}"));
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "failed to delete SQLite docs for scheduled task '{task_id}': {}",
+            errors.join("; ")
+        ))
     }
 }
 
@@ -431,8 +471,18 @@ pub(crate) async fn handle(
                 }
                 (rt_snap, s)
             };
-            save_sqlite_meta(h, &meta).await;
-            save_sqlite_runtime(h, &task.task_id, &rt_snapshot).await;
+            if let Err(e) = save_sqlite_meta(h, &meta).await {
+                return Some(ServerResponse::Error {
+                    code: "ERR_SCHEDULER_STORAGE".into(),
+                    message: e,
+                });
+            }
+            if let Err(e) = save_sqlite_runtime(h, &task.task_id, &rt_snapshot).await {
+                return Some(ServerResponse::Error {
+                    code: "ERR_SCHEDULER_STORAGE".into(),
+                    message: e,
+                });
+            }
             let tasks = list_enriched_tasks(h, &store_snapshot, None, None);
             Some(ServerResponse::ScheduledTasksExResult { tasks })
         }
@@ -461,7 +511,12 @@ pub(crate) async fn handle(
                     });
                 }
             }
-            delete_sqlite_task_docs(h, task_id).await;
+            if let Err(e) = delete_sqlite_task_docs(h, task_id).await {
+                return Some(ServerResponse::Error {
+                    code: "ERR_SCHEDULER_STORAGE".into(),
+                    message: e,
+                });
+            }
             Some(ServerResponse::ScheduledTaskDeleted {
                 task_id: task_id.clone(),
             })
@@ -578,7 +633,12 @@ async fn trigger_task_now(
         }
         (task, meta, rt_snap)
     };
-    save_sqlite_runtime(h, task_id, &rt_running).await;
+    if let Err(e) = save_sqlite_runtime(h, task_id, &rt_running).await {
+        return Err(ServerResponse::Error {
+            code: "ERR_SCHEDULER_STORAGE".into(),
+            message: e,
+        });
+    }
 
     match execute_task(h, sessions, h.memory.as_ref(), &task, &meta, p, fired_at).await {
         Ok(sid) => {
@@ -661,8 +721,14 @@ async fn record_task_outcome(
         }
         Some(snap)
     };
-    if let Some(rt) = rt_opt {
-        save_sqlite_runtime(h, &task.task_id, &rt).await;
+    if let Some(rt) = rt_opt
+        && let Err(e) = save_sqlite_runtime(h, &task.task_id, &rt).await
+    {
+        tracing::warn!(
+            task_id = %task.task_id,
+            error = %e,
+            "failed to mirror scheduled task outcome to SQLite"
+        );
     }
 }
 
@@ -740,8 +806,14 @@ async fn execute_task(
             None
         }
     };
-    if let Some(rt) = rt_running {
-        save_sqlite_runtime(h, &task.task_id, &rt).await;
+    if let Some(rt) = rt_running
+        && let Err(e) = save_sqlite_runtime(h, &task.task_id, &rt).await
+    {
+        tracing::warn!(
+            task_id = %task.task_id,
+            error = %e,
+            "failed to mirror running scheduled task state to SQLite"
+        );
     }
 
     let mut sem_rx = actor.subscribe_semantic();

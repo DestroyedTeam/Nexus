@@ -12,10 +12,11 @@ use nexus_protocol::{
 use nexus_pty_shim::PtyShimClient;
 use nexus_storage::SqliteStorage;
 use nexus_types::{
-    CallerOrigin, CommandId, PROTOCOL_VERSION, ProjectId, SessionId, SessionStatus, SessionSummary,
+    CallerOrigin, CommandId, ConfigApplyMode, ConfigPatchOp, DaemonRestartStatus, PROTOCOL_VERSION,
+    ProjectId, SessionId, SessionStatus, SessionSummary,
 };
-use parking_lot::RwLock;
-use std::collections::BTreeMap;
+use parking_lot::{Mutex, RwLock};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 use ulid::Ulid;
@@ -29,6 +30,7 @@ pub struct SessionManager {
     mailbox: SessionMailbox,
     actors: Arc<RwLock<BTreeMap<SessionId, SessionActorHandle>>>,
     create_dedup: Arc<RwLock<BTreeMap<CommandId, SessionSummary>>>,
+    pending_restart_keys: Arc<Mutex<BTreeSet<String>>>,
     global_events_tx: broadcast::Sender<SemanticEvent>,
     hot_ring_bytes: Option<usize>,
 }
@@ -58,6 +60,7 @@ impl SessionManager {
             mailbox,
             actors: Arc::new(RwLock::new(BTreeMap::new())),
             create_dedup: Arc::new(RwLock::new(BTreeMap::new())),
+            pending_restart_keys: Arc::new(Mutex::new(BTreeSet::new())),
             global_events_tx,
             hot_ring_bytes,
         };
@@ -67,6 +70,54 @@ impl SessionManager {
 
     pub fn boot_id(&self) -> &str {
         &self.boot_id
+    }
+
+    pub fn pending_restart_keys(&self) -> Vec<String> {
+        self.pending_restart_keys.lock().iter().cloned().collect()
+    }
+
+    /// Records any `ConfigApplyMode::RestartRequired` paths touched by committed `ops` and
+    /// returns the list of restart-required keys that were touched in this batch.
+    pub fn record_restart_required_paths(&self, ops: &[ConfigPatchOp]) -> Vec<String> {
+        let mut touched = Vec::new();
+        let mut guard = self.pending_restart_keys.lock();
+        for op in ops {
+            let path = match op {
+                ConfigPatchOp::Set { path, .. } | ConfigPatchOp::Unset { path } => path,
+            };
+            if nexus_vault::apply_mode_for_path(path) == ConfigApplyMode::RestartRequired {
+                let dot = path.join(".");
+                if !dot.is_empty() {
+                    guard.insert(dot.clone());
+                    touched.push(dot);
+                }
+            }
+        }
+        touched
+    }
+
+    pub fn record_restart_required_raw_paths(&self, paths: &[Vec<String>]) -> Vec<String> {
+        let mut touched = Vec::new();
+        let mut guard = self.pending_restart_keys.lock();
+        for path in paths {
+            if nexus_vault::apply_mode_for_path(path) == ConfigApplyMode::RestartRequired {
+                let dot = path.join(".");
+                if !dot.is_empty() {
+                    guard.insert(dot.clone());
+                    touched.push(dot);
+                }
+            }
+        }
+        touched
+    }
+
+    pub fn daemon_restart_status(&self) -> DaemonRestartStatus {
+        let pending_keys = self.pending_restart_keys();
+        DaemonRestartStatus {
+            restart_required: !pending_keys.is_empty(),
+            pending_keys,
+            daemon_boot_id: self.boot_id.clone(),
+        }
     }
 
     pub fn mailbox(&self) -> &SessionMailbox {
@@ -482,13 +533,17 @@ impl SessionManager {
 
                 // If this ApprovalId also backed an L1 config patch in PolicyEngine, commit it atomically!
                 if matches!(resp, ServerResponse::CommandApplied { .. }) {
-                    let _ = self.policy.resolve_l1_config_approval(
+                    let l1_paths = self.policy.pending_l1_paths(&approval_id);
+                    if let Ok(Some(_)) = self.policy.resolve_l1_config_approval(
                         caller_origin,
                         peer_pid,
                         &approval_id,
                         decision,
                         now_epoch_ms(),
-                    );
+                    ) && let Some(paths) = l1_paths
+                    {
+                        let _ = self.record_restart_required_raw_paths(&paths);
+                    }
                 }
                 Ok(resp)
             }
@@ -497,6 +552,7 @@ impl SessionManager {
                 expected_revision,
                 ops,
             } => {
+                let ops_for_tracking = ops.clone();
                 let outcome = self.policy.evaluate_config_patch(
                     caller_origin,
                     peer_pid,
@@ -508,6 +564,7 @@ impl SessionManager {
                 )?;
                 match outcome {
                     PolicyPatchOutcome::AppliedL0 { new_revision, .. } => {
+                        let _ = self.record_restart_required_paths(&ops_for_tracking);
                         Ok(ServerResponse::CommandApplied {
                             command_id,
                             new_state_rev: new_revision,
@@ -572,18 +629,23 @@ impl SessionManager {
                 match nexus_vault::explain_config_path(&parts) {
                     Some(meta) => Ok(ServerResponse::ConfigExplained { meta }),
                     None => match nexus_vault::classify_config_path(&parts) {
-                        Ok(risk_level) => Ok(ServerResponse::ConfigExplained {
-                            meta: nexus_types::ConfigFieldMeta {
-                                path: parts.clone(),
-                                title: format!("配置项 `{}`", parts.join(".")),
-                                title_en: format!("Setting `{}`", parts.join(".")),
-                                description_zh: "按前缀归类到对应安全域的受控配置路径。".into(),
-                                description_en: "Governed configuration key classified by namespace risk policy.".into(),
-                                risk_level,
-                                is_secret: parts.first().map(String::as_str) == Some("credentials"),
-                                volatile_hot_reload: risk_level == nexus_types::ConfigRiskLevel::L0Safe,
-                            },
-                        }),
+                        Ok(risk_level) => {
+                            let apply_mode = nexus_vault::apply_mode_for_path(&parts);
+                            Ok(ServerResponse::ConfigExplained {
+                                meta: nexus_types::ConfigFieldMeta {
+                                    path: parts.clone(),
+                                    title: format!("配置项 `{}`", parts.join(".")),
+                                    title_en: format!("Setting `{}`", parts.join(".")),
+                                    description_zh: "按前缀归类到对应安全域的受控配置路径。".into(),
+                                    description_en: "Governed configuration key classified by namespace risk policy.".into(),
+                                    risk_level,
+                                    is_secret: parts.first().map(String::as_str) == Some("credentials"),
+                                    volatile_hot_reload: apply_mode == ConfigApplyMode::HotReload,
+                                    apply_mode,
+                                    category: nexus_vault::category_for_path(&parts).to_string(),
+                                },
+                            })
+                        }
                         Err(err) => Ok(ServerResponse::Error {
                             code: "ERR_UNKNOWN_CONFIG_PATH".to_string(),
                             message: err.to_string(),
@@ -591,6 +653,14 @@ impl SessionManager {
                     },
                 }
             }
+            ClientRequest::GetConfigCatalog => Ok(ServerResponse::ConfigCatalogResult {
+                fields: nexus_vault::builtin_config_catalog(),
+                pending_restart_keys: self.pending_restart_keys(),
+                daemon_boot_id: self.boot_id.clone(),
+            }),
+            ClientRequest::GetDaemonRestartStatus => Ok(ServerResponse::DaemonRestartStatusResult {
+                status: self.daemon_restart_status(),
+            }),
             ClientRequest::ConfigHistory { limit } => {
                 let vault = self.policy.vault();
                 match vault.list_revision_history(limit.max(1)) {
@@ -844,7 +914,9 @@ impl SessionManager {
             | ClientRequest::CloseSessionPty { .. }
             | ClientRequest::WriteSessionPtyStdin { .. }
             | ClientRequest::SetSessionBudget { .. }
-            | ClientRequest::SetSessionSsePolicy { .. } => Ok(ServerResponse::Error {
+            | ClientRequest::SetSessionSsePolicy { .. }
+            | ClientRequest::ListSettingsPresets
+            | ClientRequest::ApplySettingsPreset { .. } => Ok(ServerResponse::Error {
                 code: "ERR_NOT_IMPLEMENTED".into(),
                 message: "V4 contract is frozen; implementation is pending".into(),
             }),

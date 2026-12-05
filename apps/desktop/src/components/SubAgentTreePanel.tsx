@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Bot,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -25,6 +26,7 @@ export type SubAgentNodeStatus =
   | "queued"
   | "running"
   | "succeeded"
+  | "completed"
   | "failed"
   | "cancelled"
   | string;
@@ -98,7 +100,7 @@ function formatCompactTokens(value: number): string {
 
 function resolveStatusTone(status: SubAgentNodeStatus): "running" | "ok" | "danger" | "muted" {
   if (status === "running" || status === "queued") return "running";
-  if (status === "succeeded") return "ok";
+  if (status === "succeeded" || status === "completed") return "ok";
   if (status === "failed" || status === "cancelled") return "danger";
   return "muted";
 }
@@ -110,6 +112,7 @@ function resolveStatusLabel(status: SubAgentNodeStatus, dict: Dictionary): strin
     case "running":
       return dict.subagents.statusRunning;
     case "succeeded":
+    case "completed":
       return dict.subagents.statusSucceeded;
     case "failed":
       return dict.subagents.statusFailed;
@@ -260,7 +263,12 @@ const SubAgentNodeBranch: React.FC<SubAgentNodeBranchProps> = ({
 
           <div className="nx-subagent-status-wrap">
             {active && <span className="nx-subagent-pulse-dot" aria-hidden="true" />}
-            <span className={`nx-subagent-status-pill is-${statusTone}`}>{statusLabel}</span>
+            <span className={`nx-subagent-status-pill is-${statusTone}`}>
+              {statusTone === "ok" && (
+                <CheckCircle2 size={11} strokeWidth={2.2} aria-hidden="true" />
+              )}
+              <span>{statusLabel}</span>
+            </span>
           </div>
         </div>
 

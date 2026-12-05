@@ -1,38 +1,110 @@
-//! MCP 2025-03-26 stdio bridge for Nexus control-plane operations.
+//! MCP 2025-03-26 stdio bridge for Nexus full-coverage external control-plane operations.
+use crate::commands::config::resolve_field_meta;
 use crate::transport::{NexusClient, TransportError};
 use nexus_protocol::{ClientRequest, ServerResponse};
-use nexus_types::{CommandId, ConfigPatchOp, ProjectId};
-use serde_json::{Value, json};
+use nexus_types::{
+    CommandId, ConfigApplyMode, ConfigPatchOp, ProjectId, SessionId, SubAgentGovernanceConfig,
+    SubAgentRunId,
+};
+use serde_json::{Map, Value, json};
+use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
 const MAX_LINE: usize = 1024 * 1024;
 
-const TOOLS: &[&str] = &[
+pub const TOOLS: &[&str] = &[
+    // Configuration, catalog, presets & restart status
     "config_get",
     "config_set",
+    "config_catalog",
+    "config_explain",
+    "config_history",
+    "config_rollback",
+    "preset_list",
+    "preset_apply",
+    "daemon_restart_status",
+    // Appearance & 3-scene dynamic wallpaper
     "theme_set",
+    "appearance_get",
+    "appearance_set",
+    "wallpaper_get",
+    "wallpaper_set",
+    // Permissions, sessions, models & UI presentation
     "permission_list",
     "session_create",
     "session_list",
-    "mcp_list",
-    "skill_list",
-    "project_list",
-    "scheduled_task_list",
+    "session_prompt",
+    "session_fork",
+    "prompt_xray",
     "output_disclosure_set",
     "list_model_capabilities",
     "set_session_model_options",
     "tool_icon_list",
     "tool_icon_upsert",
-    "project_create",
-    "session_prompt",
-    "session_fork",
-    "prompt_xray",
     "render_html_card",
     "preview_html_card",
+    // SubAgent governance & tree control
+    "subagent_governance_get",
+    "subagent_governance_set",
+    "subagent_tree_list",
+    "subagent_tree_kill",
+    // Ecosystem, skills, marketplace & projects
+    "mcp_list",
+    "skill_list",
+    "project_list",
+    "project_create",
+    "project_workspace_config_get",
     "marketplace_search",
     "marketplace_install",
+    // Git / Worktree defaults & governance
+    "git_defaults_get",
+    "git_defaults_set",
+    "git_status",
+    "git_worktree_create",
+    "git_worktree_merge",
+    "git_branch_prune",
+    // Scheduled tasks (legacy + enriched)
+    "scheduled_task_list",
     "scheduled_task_upsert",
     "scheduled_task_run_now",
     "scheduled_task_delete",
+    "scheduled_task_list_ex",
+    "scheduled_task_upsert_ex",
+    "scheduled_task_run_now_ex",
+    // PR & Issue Console
+    "pr_list",
+    "pr_detail",
+    "pr_create",
+    "pr_comment",
+    "pr_link_session",
+    "pr_checkout_worktree",
+    "issue_list",
+    "issue_create",
+    "issue_comment",
+    "issue_set_state",
+    "issue_open_worktree_session",
+    // Cross-project usage leaderboard
+    "usage_leaderboard_get",
+];
+
+const APPEARANCE_KEYS: &[(&str, &str)] = &[
+    ("material", "ui.material"),
+    ("focus_style", "ui.focus_style"),
+    ("composer_density", "ui.composer_density"),
+    ("reduce_motion", "ui.reduce_motion"),
+    ("gpu_budget", "ui.gpu_budget"),
+    ("theme_preset", "ui.theme_preset"),
+    ("appearance_mode", "ui.appearance_mode"),
+    ("theme", "ui.theme"),
+    ("performance_profile", "ui.performance_profile"),
+];
+
+const WALLPAPER_SCENES: &[&str] = &["startup", "project_init", "workspace"];
+
+const GIT_DEFAULT_KEYS: &[(&str, &str)] = &[
+    ("default_branch", "git.default_branch"),
+    ("worktree_by_default", "git.worktree_by_default"),
+    ("auto_prune_merged", "git.auto_prune_merged"),
 ];
 
 pub async fn execute_mcp_server_stdio(client: Option<&NexusClient>) -> Result<(), TransportError> {
@@ -61,25 +133,43 @@ pub async fn execute_mcp_server_stdio(client: Option<&NexusClient>) -> Result<()
             continue;
         }
         let result = match method {
-            "initialize" => Some(
-                json!({"protocolVersion":"2025-03-26","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"nexus-control-plane","version":env!("CARGO_PKG_VERSION")}}),
-            ),
+            "initialize" => Some(json!({
+                "protocolVersion": "2025-03-26",
+                "capabilities": {"tools": {"listChanged": false}},
+                "serverInfo": {
+                    "name": "nexus-control-plane",
+                    "version": env!("CARGO_PKG_VERSION")
+                }
+            })),
             "notifications/initialized" => continue,
             "ping" => Some(json!({})),
-            "tools/list" => Some(
-                json!({"tools":TOOLS.iter().map(|name|json!({"name":name,"description":format!("Nexus control-plane operation: {name}"),"inputSchema":tool_schema(name)})).collect::<Vec<_>>()}),
-            ),
+            "tools/list" => Some(json!({
+                "tools": TOOLS.iter().map(|name| json!({
+                    "name": name,
+                    "description": format!("Nexus control-plane operation: {name}"),
+                    "inputSchema": tool_schema(name)
+                })).collect::<Vec<_>>()
+            })),
             "tools/call" => Some(call_tool(client, &req["params"]).await),
-            "resources/list" => Some(
-                json!({"resources":[{"uri":"nexus://control-plane/sessions","name":"Nexus sessions","mimeType":"application/json"},{"uri":"nexus://control-plane/scheduled-tasks","name":"Scheduled tasks","mimeType":"application/json"},{"uri":"nexus://config/redacted","name":"Redacted configuration","mimeType":"application/json"},{"uri":"nexus://capabilities/models","name":"Model capabilities","mimeType":"application/json"},{"uri":"nexus://sessions","name":"Sessions","mimeType":"application/json"},{"uri":"nexus://projects","name":"Projects","mimeType":"application/json"}]}),
-            ),
+            "resources/list" => Some(json!({
+                "resources": [
+                    {"uri": "nexus://control-plane/sessions", "name": "Nexus sessions", "mimeType": "application/json"},
+                    {"uri": "nexus://control-plane/scheduled-tasks", "name": "Scheduled tasks", "mimeType": "application/json"},
+                    {"uri": "nexus://config/redacted", "name": "Redacted configuration", "mimeType": "application/json"},
+                    {"uri": "nexus://config/catalog", "name": "Explainable configuration catalog", "mimeType": "application/json"},
+                    {"uri": "nexus://daemon/restart-status", "name": "Daemon restart status", "mimeType": "application/json"},
+                    {"uri": "nexus://capabilities/models", "name": "Model capabilities", "mimeType": "application/json"},
+                    {"uri": "nexus://sessions", "name": "Sessions", "mimeType": "application/json"},
+                    {"uri": "nexus://projects", "name": "Projects", "mimeType": "application/json"}
+                ]
+            })),
             "resources/read" => Some(read_resource(client, &req["params"]).await),
             _ => None,
         };
         let response = if let Some(result) = result {
-            json!({"jsonrpc":"2.0","id":id,"result":result})
+            json!({"jsonrpc": "2.0", "id": id, "result": result})
         } else {
-            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"method not found"}})
+            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "method not found"}})
         };
         let mut bytes =
             serde_json::to_vec(&response).map_err(nexus_protocol::ProtocolError::Serde)?;
@@ -93,21 +183,22 @@ pub async fn execute_mcp_server_stdio(client: Option<&NexusClient>) -> Result<()
 async fn read_resource(client: Option<&NexusClient>, params: &Value) -> Value {
     let uri = params["uri"].as_str().unwrap_or("");
     let request = match uri {
-        "nexus://control-plane/sessions" => Some(ClientRequest::ListSessions),
-        "nexus://sessions" => Some(ClientRequest::ListSessions),
+        "nexus://control-plane/sessions" | "nexus://sessions" => Some(ClientRequest::ListSessions),
         "nexus://projects" => Some(ClientRequest::ListProjects),
         "nexus://control-plane/scheduled-tasks" => Some(ClientRequest::ListScheduledTasks),
         "nexus://config/redacted" => Some(ClientRequest::GetConfig {
             key: "ui.theme".into(),
         }),
+        "nexus://config/catalog" => Some(ClientRequest::GetConfigCatalog),
+        "nexus://daemon/restart-status" => Some(ClientRequest::GetDaemonRestartStatus),
         "nexus://capabilities/models" => Some(ClientRequest::ListModelCapabilities),
-        _ => return json!({"contents":[],"isError":true}),
+        _ => return json!({"contents": [], "isError": true}),
     };
     let Some(client) = client else {
-        return json!({"contents":[],"isError":true});
+        return json!({"contents": [], "isError": true});
     };
     let Some(request) = request else {
-        return json!({"contents":[],"isError":true});
+        return json!({"contents": [], "isError": true});
     };
     match client.request(request).await {
         Ok(response) => {
@@ -116,11 +207,425 @@ async fn read_resource(client: Option<&NexusClient>, params: &Value) -> Value {
                 redact_sensitive(&mut payload);
             }
             let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
-            json!({"contents":[{"uri":uri,"mimeType":"application/json","text":text}],"isError":matches!(response, ServerResponse::Error { .. })})
+            json!({
+                "contents": [{"uri": uri, "mimeType": "application/json", "text": text}],
+                "isError": matches!(response, ServerResponse::Error { .. })
+            })
         }
-        Err(error) => {
-            json!({"contents":[{"uri":uri,"mimeType":"text/plain","text":error.to_string()}],"isError":true})
+        Err(error) => json!({
+            "contents": [{"uri": uri, "mimeType": "text/plain", "text": error.to_string()}],
+            "isError": true
+        }),
+    }
+}
+
+fn wrap_tool_result(payload: Value, is_error: bool) -> Value {
+    json!({
+        "content": [{"type": "text", "text": payload.to_string()}],
+        "isError": is_error
+    })
+}
+
+async fn resolve_key_apply_mode(client: &NexusClient, key: &str) -> ConfigApplyMode {
+    if let Ok(ServerResponse::ConfigExplained { meta }) = client
+        .request(ClientRequest::ExplainConfig {
+            key: key.to_string(),
+        })
+        .await
+    {
+        return meta.apply_mode;
+    }
+    resolve_field_meta(key)
+        .map(|(m, _)| m.apply_mode)
+        .unwrap_or(ConfigApplyMode::HotReload)
+}
+
+async fn current_config_revision(client: &NexusClient, probe_key: &str) -> Result<u64, String> {
+    match client
+        .request(ClientRequest::GetConfig {
+            key: probe_key.to_string(),
+        })
+        .await
+    {
+        Ok(ServerResponse::ConfigValue {
+            current_revision, ..
+        }) => Ok(current_revision),
+        Ok(ServerResponse::Error { code, message }) => Err(format!("{code}: {message}")),
+        Ok(other) => Err(format!("unexpected response while reading revision: {other:?}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+async fn commit_config_batch(
+    client: &NexusClient,
+    ops: Vec<ConfigPatchOp>,
+    explicit_revision: Option<u64>,
+) -> Result<(ServerResponse, Vec<String>, ConfigApplyMode, Vec<String>), String> {
+    let mut keys = Vec::with_capacity(ops.len());
+    let mut restart_keys = Vec::new();
+    for op in &ops {
+        let path = match op {
+            ConfigPatchOp::Set { path, .. } | ConfigPatchOp::Unset { path } => path,
+        };
+        let dot = path.join(".");
+        if resolve_key_apply_mode(client, &dot).await == ConfigApplyMode::RestartRequired {
+            restart_keys.push(dot.clone());
         }
+        keys.push(dot);
+    }
+    let apply_mode = if restart_keys.is_empty() {
+        ConfigApplyMode::HotReload
+    } else {
+        ConfigApplyMode::RestartRequired
+    };
+    let probe_key = keys.first().map(String::as_str).unwrap_or("ui.theme");
+    let rev = match explicit_revision {
+        Some(r) => r,
+        None => current_config_revision(client, probe_key).await?,
+    };
+    let first = client
+        .request(ClientRequest::ProposeConfigPatch {
+            command_id: CommandId::new(),
+            expected_revision: rev,
+            ops: ops.clone(),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    if explicit_revision.is_none()
+        && let ServerResponse::Error { ref code, .. } = first
+        && (code.contains("CONFLICT") || code.contains("REVISION"))
+        && let Ok(fresh_rev) = current_config_revision(client, probe_key).await
+    {
+        let retry = client
+            .request(ClientRequest::ProposeConfigPatch {
+                command_id: CommandId::new(),
+                expected_revision: fresh_rev,
+                ops,
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok((retry, keys, apply_mode, restart_keys));
+    }
+    Ok((first, keys, apply_mode, restart_keys))
+}
+
+fn validate_wallpaper_payload(scene: &str, config: &Value) -> Result<Value, String> {
+    if !WALLPAPER_SCENES.contains(&scene) {
+        return Err(format!(
+            "unsupported wallpaper scene '{scene}' (expected startup | project_init | workspace)"
+        ));
+    }
+    let Some(obj) = config.as_object() else {
+        return Err("wallpaper config must be a JSON object".to_string());
+    };
+    if let Some(mode) = obj.get("mode").and_then(Value::as_str)
+        && !matches!(mode, "solid" | "gradient" | "image" | "video" | "canvas")
+    {
+        return Err(format!(
+            "unsupported wallpaper mode '{mode}' (expected solid | gradient | image | video | canvas)"
+        ));
+    }
+    if let Some(media) = obj.get("mediaUrl").and_then(Value::as_str) {
+        let trimmed = media.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if !trimmed.is_empty()
+            && (trimmed.contains('\0')
+                || trimmed.contains("..")
+                || lower.starts_with("javascript:")
+                || lower.starts_with("vbscript:")
+                || lower.starts_with("data:text/html")
+                || lower.starts_with("file:///etc")
+                || lower.starts_with("file:///private/etc")
+                || lower.starts_with("file:///system")
+                || lower.starts_with("/etc/")
+                || lower.starts_with("/private/etc/")
+                || lower.starts_with("/system/"))
+        {
+            return Err(format!("unsafe wallpaper mediaUrl rejected: '{trimmed}'"));
+        }
+    }
+    Ok(config.clone())
+}
+
+async fn handle_composite_tool(
+    client: Option<&NexusClient>,
+    name: &str,
+    args: &Value,
+) -> Option<Value> {
+    match name {
+        "appearance_get" => {
+            let Some(client) = client else {
+                return Some(wrap_tool_result(
+                    json!({"error": "nexusd connection required", "apply_mode": "hot_reload", "restart_required": false}),
+                    true,
+                ));
+            };
+            let mut values = Map::new();
+            for &(short_name, full_key) in APPEARANCE_KEYS {
+                if let Ok(ServerResponse::ConfigValue { value, .. }) = client
+                    .request(ClientRequest::GetConfig {
+                        key: full_key.to_string(),
+                    })
+                    .await
+                {
+                    values.insert(short_name.to_string(), value);
+                }
+            }
+            Some(wrap_tool_result(
+                json!({
+                    "appearance": Value::Object(values),
+                    "apply_mode": ConfigApplyMode::HotReload.as_str(),
+                    "restart_required": false,
+                }),
+                false,
+            ))
+        }
+        "appearance_set" => {
+            let Some(client) = client else {
+                return Some(wrap_tool_result(
+                    json!({"error": "nexusd connection required", "apply_mode": "hot_reload", "restart_required": false}),
+                    true,
+                ));
+            };
+            let Some(obj) = args.as_object() else {
+                return Some(wrap_tool_result(
+                    json!({"error": "appearance_set arguments must be a JSON object", "apply_mode": "hot_reload", "restart_required": false}),
+                    true,
+                ));
+            };
+            let mut ops = Vec::new();
+            for &(short_name, full_key) in APPEARANCE_KEYS {
+                if let Some(val) = obj.get(short_name).or_else(|| obj.get(full_key)) {
+                    ops.push(ConfigPatchOp::Set {
+                        path: full_key.split('.').map(String::from).collect(),
+                        value: val.clone(),
+                    });
+                    if short_name == "appearance_mode" && !obj.contains_key("theme") {
+                        ops.push(ConfigPatchOp::Set {
+                            path: vec!["ui".into(), "theme".into()],
+                            value: val.clone(),
+                        });
+                    }
+                }
+            }
+            if ops.is_empty() {
+                return Some(wrap_tool_result(
+                    json!({"error": "no recognized appearance keys supplied", "apply_mode": "hot_reload", "restart_required": false}),
+                    true,
+                ));
+            }
+            let explicit_rev = args.get("expected_revision").and_then(Value::as_u64);
+            match commit_config_batch(client, ops, explicit_rev).await {
+                Ok((resp, applied_keys, apply_mode, restart_keys)) => {
+                    let failed = matches!(resp, ServerResponse::Error { .. });
+                    let mut payload = serde_json::to_value(&resp).unwrap_or(Value::Null);
+                    if let Some(map) = payload.as_object_mut() {
+                        map.insert("applied_keys".into(), json!(applied_keys));
+                        map.insert("apply_mode".into(), json!(apply_mode.as_str()));
+                        map.insert("restart_required".into(), json!(!restart_keys.is_empty()));
+                        map.insert("restart_required_keys".into(), json!(restart_keys));
+                    }
+                    Some(wrap_tool_result(payload, failed))
+                }
+                Err(e) => Some(wrap_tool_result(
+                    json!({"error": e, "apply_mode": "hot_reload", "restart_required": false}),
+                    true,
+                )),
+            }
+        }
+        "wallpaper_get" => {
+            let Some(client) = client else {
+                return Some(wrap_tool_result(
+                    json!({"error": "nexusd connection required", "apply_mode": "hot_reload", "restart_required": false}),
+                    true,
+                ));
+            };
+            let scene_opt = args.get("scene").and_then(Value::as_str).map(str::trim);
+            if let Some(scene) = scene_opt
+                && !scene.is_empty()
+                && scene != "all"
+            {
+                if !WALLPAPER_SCENES.contains(&scene) {
+                    return Some(wrap_tool_result(
+                        json!({"error": format!("unsupported wallpaper scene '{scene}'"), "apply_mode": "hot_reload", "restart_required": false}),
+                        true,
+                    ));
+                }
+                let key = format!("ui.wallpaper.{scene}");
+                return match client.request(ClientRequest::GetConfig { key: key.clone() }).await {
+                    Ok(ServerResponse::ConfigValue {
+                        value,
+                        current_revision,
+                        ..
+                    }) => Some(wrap_tool_result(
+                        json!({
+                            "scene": scene,
+                            "key": key,
+                            "wallpaper": value,
+                            "current_revision": current_revision,
+                            "apply_mode": ConfigApplyMode::HotReload.as_str(),
+                            "restart_required": false,
+                        }),
+                        false,
+                    )),
+                    Ok(resp) => Some(wrap_tool_result(
+                        serde_json::to_value(&resp).unwrap_or(Value::Null),
+                        true,
+                    )),
+                    Err(e) => Some(wrap_tool_result(json!({"error": e.to_string()}), true)),
+                };
+            }
+            let mut scenes = Map::new();
+            for &scene in WALLPAPER_SCENES {
+                let key = format!("ui.wallpaper.{scene}");
+                if let Ok(ServerResponse::ConfigValue { value, .. }) =
+                    client.request(ClientRequest::GetConfig { key }).await
+                {
+                    scenes.insert(scene.to_string(), value);
+                }
+            }
+            Some(wrap_tool_result(
+                json!({
+                    "wallpapers": Value::Object(scenes),
+                    "apply_mode": ConfigApplyMode::HotReload.as_str(),
+                    "restart_required": false,
+                }),
+                false,
+            ))
+        }
+        "wallpaper_set" => {
+            let Some(client) = client else {
+                return Some(wrap_tool_result(
+                    json!({"error": "nexusd connection required", "apply_mode": "hot_reload", "restart_required": false}),
+                    true,
+                ));
+            };
+            let scene = args["scene"].as_str().unwrap_or("").trim();
+            let raw_cfg = if let Some(cfg) = args.get("config").filter(|v| v.is_object()) {
+                cfg.clone()
+            } else {
+                let mut m = Map::new();
+                for field in [
+                    "mode", "preset", "color", "gradient", "mediaUrl", "opacity", "blurPx",
+                    "animate", "fpsCap",
+                ] {
+                    if let Some(v) = args.get(field) {
+                        m.insert(field.to_string(), v.clone());
+                    }
+                }
+                Value::Object(m)
+            };
+            let validated = match validate_wallpaper_payload(scene, &raw_cfg) {
+                Ok(v) => v,
+                Err(msg) => {
+                    return Some(wrap_tool_result(
+                        json!({"error": msg, "apply_mode": "hot_reload", "restart_required": false}),
+                        true,
+                    ));
+                }
+            };
+            let key = format!("ui.wallpaper.{scene}");
+            let ops = vec![ConfigPatchOp::Set {
+                path: vec!["ui".into(), "wallpaper".into(), scene.to_string()],
+                value: validated.clone(),
+            }];
+            let explicit_rev = args.get("expected_revision").and_then(Value::as_u64);
+            match commit_config_batch(client, ops, explicit_rev).await {
+                Ok((resp, applied_keys, apply_mode, restart_keys)) => {
+                    let failed = matches!(resp, ServerResponse::Error { .. });
+                    let mut payload = serde_json::to_value(&resp).unwrap_or(Value::Null);
+                    if let Some(map) = payload.as_object_mut() {
+                        map.insert("scene".into(), json!(scene));
+                        map.insert("key".into(), json!(key));
+                        map.insert("wallpaper".into(), validated);
+                        map.insert("applied_keys".into(), json!(applied_keys));
+                        map.insert("apply_mode".into(), json!(apply_mode.as_str()));
+                        map.insert("restart_required".into(), json!(!restart_keys.is_empty()));
+                        map.insert("restart_required_keys".into(), json!(restart_keys));
+                    }
+                    Some(wrap_tool_result(payload, failed))
+                }
+                Err(e) => Some(wrap_tool_result(
+                    json!({"error": e, "apply_mode": "hot_reload", "restart_required": false}),
+                    true,
+                )),
+            }
+        }
+        "git_defaults_get" => {
+            let Some(client) = client else {
+                return Some(wrap_tool_result(
+                    json!({"error": "nexusd connection required", "apply_mode": "hot_reload", "restart_required": false}),
+                    true,
+                ));
+            };
+            let mut values = Map::new();
+            for &(short_name, full_key) in GIT_DEFAULT_KEYS {
+                if let Ok(ServerResponse::ConfigValue { value, .. }) = client
+                    .request(ClientRequest::GetConfig {
+                        key: full_key.to_string(),
+                    })
+                    .await
+                {
+                    values.insert(short_name.to_string(), value);
+                }
+            }
+            Some(wrap_tool_result(
+                json!({
+                    "git_defaults": Value::Object(values),
+                    "apply_mode": ConfigApplyMode::HotReload.as_str(),
+                    "restart_required": false,
+                }),
+                false,
+            ))
+        }
+        "git_defaults_set" => {
+            let Some(client) = client else {
+                return Some(wrap_tool_result(
+                    json!({"error": "nexusd connection required", "apply_mode": "hot_reload", "restart_required": false}),
+                    true,
+                ));
+            };
+            let Some(obj) = args.as_object() else {
+                return Some(wrap_tool_result(
+                    json!({"error": "git_defaults_set arguments must be a JSON object", "apply_mode": "hot_reload", "restart_required": false}),
+                    true,
+                ));
+            };
+            let mut ops = Vec::new();
+            for &(short_name, full_key) in GIT_DEFAULT_KEYS {
+                if let Some(val) = obj.get(short_name).or_else(|| obj.get(full_key)) {
+                    ops.push(ConfigPatchOp::Set {
+                        path: full_key.split('.').map(String::from).collect(),
+                        value: val.clone(),
+                    });
+                }
+            }
+            if ops.is_empty() {
+                return Some(wrap_tool_result(
+                    json!({"error": "no recognized git defaults keys supplied", "apply_mode": "hot_reload", "restart_required": false}),
+                    true,
+                ));
+            }
+            let explicit_rev = args.get("expected_revision").and_then(Value::as_u64);
+            match commit_config_batch(client, ops, explicit_rev).await {
+                Ok((resp, applied_keys, apply_mode, restart_keys)) => {
+                    let failed = matches!(resp, ServerResponse::Error { .. });
+                    let mut payload = serde_json::to_value(&resp).unwrap_or(Value::Null);
+                    if let Some(map) = payload.as_object_mut() {
+                        map.insert("applied_keys".into(), json!(applied_keys));
+                        map.insert("apply_mode".into(), json!(apply_mode.as_str()));
+                        map.insert("restart_required".into(), json!(!restart_keys.is_empty()));
+                        map.insert("restart_required_keys".into(), json!(restart_keys));
+                    }
+                    Some(wrap_tool_result(payload, failed))
+                }
+                Err(e) => Some(wrap_tool_result(
+                    json!({"error": e, "apply_mode": "hot_reload", "restart_required": false}),
+                    true,
+                )),
+            }
+        }
+        _ => None,
     }
 }
 
@@ -130,164 +635,401 @@ async fn call_tool(client: Option<&NexusClient>, params: &Value) -> Value {
     if matches!(name, "config_get" | "config_set") {
         let key = args["key"].as_str().unwrap_or("");
         if key.trim().is_empty() || sensitive_config_key(key) {
-            return json!({"content":[{"type":"text","text":"{\"error\":\"ERR_L2_SECRET_READ_FORBIDDEN\"}"}],"isError":true});
+            return wrap_tool_result(json!({"error": "ERR_L2_SECRET_READ_FORBIDDEN"}), true);
         }
     }
-    let revision = if matches!(name, "config_set" | "theme_set") {
+
+    if let Some(composite) = handle_composite_tool(client, name, args).await {
+        return composite;
+    }
+
+    let mut resolved_apply_mode: Option<ConfigApplyMode> = None;
+    let mut touched_key_for_mode: Option<String> = None;
+
+    let revision = if matches!(name, "config_set" | "theme_set" | "config_rollback") {
+        let probe_key = match name {
+            "theme_set" => "ui.theme",
+            "config_rollback" => "ui.theme",
+            _ => args["key"].as_str().unwrap_or(""),
+        };
+        if name == "config_set" {
+            touched_key_for_mode = Some(probe_key.to_string());
+        } else if name == "theme_set" {
+            touched_key_for_mode = Some("ui.theme".to_string());
+            resolved_apply_mode = Some(ConfigApplyMode::HotReload);
+        }
         if let Some(rev) = args.get("expected_revision").and_then(Value::as_u64) {
+            if let (Some(c), Some(k)) = (client, touched_key_for_mode.as_deref())
+                && resolved_apply_mode.is_none()
+            {
+                resolved_apply_mode = Some(resolve_key_apply_mode(c, k).await);
+            }
             rev
         } else {
-            let key = if name == "theme_set" {
-                "ui.theme"
-            } else {
-                args["key"].as_str().unwrap_or("")
-            };
             match client {
                 Some(c) => match c
-                    .request(ClientRequest::GetConfig { key: key.into() })
+                    .request(ClientRequest::GetConfig {
+                        key: probe_key.into(),
+                    })
                     .await
                 {
                     Ok(ServerResponse::ConfigValue {
-                        current_revision, ..
-                    }) => current_revision,
+                        current_revision,
+                        meta,
+                        ..
+                    }) => {
+                        if resolved_apply_mode.is_none() {
+                            resolved_apply_mode = meta.map(|m| m.apply_mode).or_else(|| {
+                                resolve_field_meta(probe_key).ok().map(|(m, _)| m.apply_mode)
+                            });
+                        }
+                        current_revision
+                    }
                     _ => {
-                        return json!({"content":[{"type":"text","text":"Unable to read current config revision"}],"isError":true});
+                        return wrap_tool_result(
+                            json!({"error": "Unable to read current config revision"}),
+                            true,
+                        );
                     }
                 },
                 None => {
-                    return json!({"content":[{"type":"text","text":"nexusd connection required"}],"isError":true});
+                    return wrap_tool_result(json!({"error": "nexusd connection required"}), true);
                 }
             }
         }
     } else {
         0
     };
-    let req =
-        (|| -> Option<ClientRequest> {
-            match name {
-                "config_get" => Some(ClientRequest::GetConfig {
-                    key: args["key"].as_str().unwrap_or("").to_string(),
-                }),
-                "config_set" => patch_request(
-                    args["key"].as_str().unwrap_or(""),
-                    args.get("value").cloned().unwrap_or(Value::Null),
-                    revision,
-                ),
-                "theme_set" => Some(ClientRequest::ProposeConfigPatch {
-                    command_id: CommandId::new(),
-                    expected_revision: revision,
-                    ops: vec![ConfigPatchOp::Set {
-                        path: vec!["ui".into(), "theme".into()],
-                        value: args.get("theme").cloned().unwrap_or(Value::Null),
-                    }],
-                }),
-                "session_list" => Some(ClientRequest::ListSessions),
-                "mcp_list" => Some(ClientRequest::ListMcpServers),
-                "skill_list" => Some(ClientRequest::ListSkills),
-                "project_list" => Some(ClientRequest::ListProjects),
-                "permission_list" => Some(ClientRequest::ListPermissionRules),
-                "scheduled_task_list" => Some(ClientRequest::ListScheduledTasks),
-                "marketplace_search" => Some(ClientRequest::SearchMarketplaceDetailed {
-                    query: nexus_types::MarketplaceSearchQuery {
-                        query: args["query"].as_str().unwrap_or("").into(),
-                        limit: args["limit"].as_u64().map(|v| v as u32),
-                    },
-                }),
-                "list_model_capabilities" => Some(ClientRequest::ListModelCapabilities),
-                "output_disclosure_set" => serde_json::from_value::<
-                    nexus_types::OutputDisclosureLevel,
-                >(args["level"].clone())
-                .ok()
-                .map(|level| ClientRequest::SetOutputDisclosure { level }),
-                "set_session_model_options" => Some(ClientRequest::SetSessionModelOptions {
-                    session_id: serde_json::from_value(args["session_id"].clone()).ok()?,
-                    options: serde_json::from_value(
-                        args.get("options").cloned().unwrap_or(Value::Null),
-                    )
-                    .ok()?,
-                }),
-                "tool_icon_list" => Some(ClientRequest::ListToolIcons),
-                "tool_icon_upsert" => Some(ClientRequest::UpsertToolIcon {
-                    tool_name: args["tool_name"].as_str()?.into(),
-                    icon: serde_json::from_value(args["icon"].clone()).ok()?,
-                }),
-                "project_create" => Some(ClientRequest::RegisterProject {
-                    command_id: CommandId::new(),
-                    name: args["name"].as_str()?.into(),
-                    root_path: args["root_path"].as_str()?.into(),
-                }),
-                "session_prompt" => Some(ClientRequest::SubmitPrompt {
-                    command_id: CommandId::new(),
-                    session_id: serde_json::from_value(args["session_id"].clone()).ok()?,
-                    expected_state_rev: args["expected_state_rev"].as_u64()?,
-                    prompt: args["prompt"].as_str()?.into(),
-                }),
-                "session_fork" => Some(ClientRequest::ForkSession {
-                    command_id: CommandId::new(),
-                    parent_session_id: serde_json::from_value(args["session_id"].clone()).ok()?,
-                    at_ledger_seq: args.get("at_ledger_seq").and_then(Value::as_u64),
-                    title: args.get("title").and_then(Value::as_str).map(str::to_owned),
-                    target_project_id: args
-                        .get("target_project_id")
-                        .and_then(Value::as_str)
-                        .map(|s| ProjectId(s.to_owned())),
-                    target_section_id: args
-                        .get("target_section_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                }),
-                "prompt_xray" => Some(ClientRequest::GetPromptXRay {
-                    session_id: serde_json::from_value(args["session_id"].clone()).ok()?,
-                }),
-                "render_html_card" => Some(ClientRequest::RenderHtmlCard {
-                    session_id: serde_json::from_value(args["session_id"].clone()).ok()?,
-                    card: serde_json::from_value(args["card"].clone()).ok()?,
-                }),
-                "preview_html_card" => Some(ClientRequest::PreviewHtmlCard {
-                    card: serde_json::from_value(args["card"].clone()).ok()?,
-                }),
-                "scheduled_task_upsert" => Some(ClientRequest::UpsertScheduledTask {
-                    task: serde_json::from_value(args["task"].clone()).ok()?,
-                }),
-                "scheduled_task_run_now" => Some(ClientRequest::RunScheduledTaskNow {
-                    task_id: args["task_id"].as_str()?.into(),
-                }),
-                "scheduled_task_delete" => Some(ClientRequest::DeleteScheduledTask {
-                    task_id: args["task_id"].as_str()?.into(),
-                }),
-                "marketplace_install" => {
-                    let package_id = args["package_id"].as_str()?.to_owned();
-                    if let Some(source_url) = args.get("source_url").and_then(Value::as_str) {
-                        Some(ClientRequest::InstallMarketplacePackageFromUrl {
-                            package_id,
-                            source_url: source_url.into(),
-                            version: args
-                                .get("version")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned),
-                        })
+
+    let req = (|| -> Option<ClientRequest> {
+        match name {
+            "config_get" => Some(ClientRequest::GetConfig {
+                key: args["key"].as_str().unwrap_or("").to_string(),
+            }),
+            "config_set" => patch_request(
+                args["key"].as_str().unwrap_or(""),
+                args.get("value").cloned().unwrap_or(Value::Null),
+                revision,
+            ),
+            "config_catalog" => Some(ClientRequest::GetConfigCatalog),
+            "config_explain" => Some(ClientRequest::ExplainConfig {
+                key: args["key"].as_str()?.to_string(),
+            }),
+            "config_history" => Some(ClientRequest::ConfigHistory {
+                limit: args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map(|n| (n as usize).clamp(1, 100))
+                    .unwrap_or(20),
+            }),
+            "config_rollback" => Some(ClientRequest::RollbackConfig {
+                command_id: CommandId::new(),
+                target_revision: args["target_revision"].as_u64()?,
+                expected_revision: revision,
+            }),
+            "preset_list" => Some(ClientRequest::ListSettingsPresets),
+            "preset_apply" => Some(ClientRequest::ApplySettingsPreset {
+                preset_id: args["preset_id"].as_str()?.to_string(),
+            }),
+            "daemon_restart_status" => Some(ClientRequest::GetDaemonRestartStatus),
+            "theme_set" => Some(ClientRequest::ProposeConfigPatch {
+                command_id: CommandId::new(),
+                expected_revision: revision,
+                ops: vec![ConfigPatchOp::Set {
+                    path: vec!["ui".into(), "theme".into()],
+                    value: args.get("theme").cloned().unwrap_or(Value::Null),
+                }],
+            }),
+            "session_list" => Some(ClientRequest::ListSessions),
+            "mcp_list" => Some(ClientRequest::ListMcpServers),
+            "skill_list" => Some(ClientRequest::ListSkills),
+            "project_list" => Some(ClientRequest::ListProjects),
+            "project_workspace_config_get" => Some(ClientRequest::GetProjectWorkspaceConfig {
+                project_id: ProjectId(args["project_id"].as_str()?.to_string()),
+            }),
+            "permission_list" => Some(ClientRequest::ListPermissionRules),
+            "scheduled_task_list" => Some(ClientRequest::ListScheduledTasks),
+            "scheduled_task_list_ex" => Some(ClientRequest::ListScheduledTasksEx {
+                project_id: args
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                session_id: args
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            }),
+            "scheduled_task_upsert_ex" => Some(ClientRequest::UpsertScheduledTaskEx {
+                task: serde_json::from_value(args["task"].clone()).ok()?,
+                prompt: args["prompt"].as_str()?.to_string(),
+                project_id: args
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                session_id: args
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            }),
+            "scheduled_task_run_now_ex" => Some(ClientRequest::RunScheduledTaskNowEx {
+                task_id: args["task_id"].as_str()?.to_string(),
+            }),
+            "subagent_governance_get" => Some(ClientRequest::GetSubAgentGovernance),
+            "subagent_governance_set" => {
+                let config: SubAgentGovernanceConfig =
+                    if let Some(cfg) = args.get("config").filter(|v| v.is_object()) {
+                        serde_json::from_value(cfg.clone()).ok()?
                     } else {
-                        args.get("local_source_path").and_then(Value::as_str).map(
-                            |local_source_path| ClientRequest::InstallMarketplacePackage {
-                                package_id,
-                                local_source_path: Some(local_source_path.into()),
-                            },
-                        )
-                    }
-                }
-                "session_create" => Some(ClientRequest::CreateSession {
+                        serde_json::from_value(args.clone()).ok()?
+                    };
+                Some(ClientRequest::SetSubAgentGovernance {
                     command_id: CommandId::new(),
-                    project_id: args
-                        .get("project_id")
-                        .and_then(|v| serde_json::from_value(v.clone()).ok())
-                        .unwrap_or_else(|| ProjectId("prj_mcp".into())),
-                    title: args["title"].as_str().unwrap_or("MCP Session").into(),
-                    workspace_root: None,
-                    permission_mode: None,
-                }),
-                _ => None,
+                    config,
+                })
             }
-        })();
+            "subagent_tree_list" => Some(ClientRequest::ListSubAgentTree {
+                session_id: SessionId(args["session_id"].as_str()?.to_string()),
+            }),
+            "subagent_tree_kill" => Some(ClientRequest::KillSubAgentTree {
+                command_id: CommandId::new(),
+                session_id: SessionId(args["session_id"].as_str()?.to_string()),
+                run_id: SubAgentRunId(args["run_id"].as_str()?.to_string()),
+                cascade: args.get("cascade").and_then(Value::as_bool).unwrap_or(true),
+            }),
+            "git_status" => Some(ClientRequest::GitStatus {
+                workspace_root: PathBuf::from(
+                    args.get("workspace_root")
+                        .or_else(|| args.get("repo_path"))
+                        .and_then(Value::as_str)?,
+                ),
+            }),
+            "git_worktree_create" => Some(ClientRequest::GitCreateWorktree {
+                command_id: CommandId::new(),
+                workspace_root: PathBuf::from(
+                    args.get("workspace_root")
+                        .or_else(|| args.get("repo_path"))
+                        .and_then(Value::as_str)?,
+                ),
+                worktree_path: PathBuf::from(args["worktree_path"].as_str()?),
+                branch: args["branch"].as_str()?.to_string(),
+                base_ref: args
+                    .get("base_ref")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            }),
+            "git_worktree_merge" => Some(ClientRequest::GitMergeWorktree {
+                repo_path: args["repo_path"].as_str()?.to_string(),
+                source_branch: args["source_branch"].as_str()?.to_string(),
+                target_branch: args["target_branch"].as_str()?.to_string(),
+                delete_source_worktree: args
+                    .get("delete_source_worktree")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            }),
+            "git_branch_prune" => Some(ClientRequest::GitPruneMergedBranches {
+                repo_path: args["repo_path"].as_str()?.to_string(),
+                base_branch: args
+                    .get("base_branch")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                dry_run: args
+                    .get("dry_run")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            }),
+            "pr_list" => Some(ClientRequest::PrList {
+                repo_path: args["repo_path"].as_str()?.to_string(),
+                state: args.get("state").and_then(Value::as_str).map(str::to_owned),
+                limit: args.get("limit").and_then(Value::as_u64).map(|v| v as u32),
+            }),
+            "pr_detail" => Some(ClientRequest::PrDetail {
+                repo_path: args["repo_path"].as_str()?.to_string(),
+                number: args["number"].as_u64()?,
+            }),
+            "pr_create" => Some(ClientRequest::PrCreate {
+                repo_path: args["repo_path"].as_str()?.to_string(),
+                title: args["title"].as_str()?.to_string(),
+                body: args
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                base: args.get("base").and_then(Value::as_str).map(str::to_owned),
+                head: args.get("head").and_then(Value::as_str).map(str::to_owned),
+                draft: args.get("draft").and_then(Value::as_bool).unwrap_or(false),
+            }),
+            "pr_comment" => Some(ClientRequest::PrComment {
+                repo_path: args["repo_path"].as_str()?.to_string(),
+                number: args["number"].as_u64()?,
+                body: args["body"].as_str()?.to_string(),
+            }),
+            "pr_link_session" => Some(ClientRequest::PrLinkSession {
+                session_id: args["session_id"].as_str()?.to_string(),
+                repo_path: args["repo_path"].as_str()?.to_string(),
+                pr_number: args["pr_number"].as_u64()?,
+                pr_url: args["pr_url"].as_str()?.to_string(),
+                pr_title: args
+                    .get("pr_title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            }),
+            "pr_checkout_worktree" => Some(ClientRequest::PrCheckoutWorktree {
+                repo_path: args["repo_path"].as_str()?.to_string(),
+                number: args["number"].as_u64()?,
+                project_id: args
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            }),
+            "issue_list" => Some(ClientRequest::IssueList {
+                repo_path: args["repo_path"].as_str()?.to_string(),
+                state: args.get("state").and_then(Value::as_str).map(str::to_owned),
+                query: args.get("query").and_then(Value::as_str).map(str::to_owned),
+                limit: args.get("limit").and_then(Value::as_u64).map(|v| v as u32),
+            }),
+            "issue_create" => Some(ClientRequest::IssueCreate {
+                repo_path: args["repo_path"].as_str()?.to_string(),
+                title: args["title"].as_str()?.to_string(),
+                body: args
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                labels: args
+                    .get("labels")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            }),
+            "issue_comment" => Some(ClientRequest::IssueComment {
+                repo_path: args["repo_path"].as_str()?.to_string(),
+                number: args["number"].as_u64()?,
+                body: args["body"].as_str()?.to_string(),
+            }),
+            "issue_set_state" => Some(ClientRequest::IssueSetState {
+                repo_path: args["repo_path"].as_str()?.to_string(),
+                number: args["number"].as_u64()?,
+                state: args["state"].as_str()?.to_string(),
+            }),
+            "issue_open_worktree_session" => Some(ClientRequest::IssueOpenWorktreeSession {
+                repo_path: args["repo_path"].as_str()?.to_string(),
+                project_id: args["project_id"].as_str()?.to_string(),
+                number: args["number"].as_u64()?,
+                title: args["title"].as_str()?.to_string(),
+                body: args.get("body").and_then(Value::as_str).map(str::to_owned),
+            }),
+            "usage_leaderboard_get" => Some(ClientRequest::UsageLeaderboard {
+                days: args.get("days").and_then(Value::as_u64).map(|v| v as u32),
+            }),
+            "marketplace_search" => Some(ClientRequest::SearchMarketplaceDetailed {
+                query: nexus_types::MarketplaceSearchQuery {
+                    query: args["query"].as_str().unwrap_or("").into(),
+                    limit: args["limit"].as_u64().map(|v| v as u32),
+                },
+            }),
+            "list_model_capabilities" => Some(ClientRequest::ListModelCapabilities),
+            "output_disclosure_set" => {
+                serde_json::from_value::<nexus_types::OutputDisclosureLevel>(args["level"].clone())
+                    .ok()
+                    .map(|level| ClientRequest::SetOutputDisclosure { level })
+            }
+            "set_session_model_options" => Some(ClientRequest::SetSessionModelOptions {
+                session_id: serde_json::from_value(args["session_id"].clone()).ok()?,
+                options: serde_json::from_value(args.get("options").cloned().unwrap_or(Value::Null))
+                    .ok()?,
+            }),
+            "tool_icon_list" => Some(ClientRequest::ListToolIcons),
+            "tool_icon_upsert" => Some(ClientRequest::UpsertToolIcon {
+                tool_name: args["tool_name"].as_str()?.into(),
+                icon: serde_json::from_value(args["icon"].clone()).ok()?,
+            }),
+            "project_create" => Some(ClientRequest::RegisterProject {
+                command_id: CommandId::new(),
+                name: args["name"].as_str()?.into(),
+                root_path: args["root_path"].as_str()?.into(),
+            }),
+            "session_prompt" => Some(ClientRequest::SubmitPrompt {
+                command_id: CommandId::new(),
+                session_id: serde_json::from_value(args["session_id"].clone()).ok()?,
+                expected_state_rev: args["expected_state_rev"].as_u64()?,
+                prompt: args["prompt"].as_str()?.into(),
+            }),
+            "session_fork" => Some(ClientRequest::ForkSession {
+                command_id: CommandId::new(),
+                parent_session_id: serde_json::from_value(args["session_id"].clone()).ok()?,
+                at_ledger_seq: args.get("at_ledger_seq").and_then(Value::as_u64),
+                title: args.get("title").and_then(Value::as_str).map(str::to_owned),
+                target_project_id: args
+                    .get("target_project_id")
+                    .and_then(Value::as_str)
+                    .map(|s| ProjectId(s.to_owned())),
+                target_section_id: args
+                    .get("target_section_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            }),
+            "prompt_xray" => Some(ClientRequest::GetPromptXRay {
+                session_id: serde_json::from_value(args["session_id"].clone()).ok()?,
+            }),
+            "render_html_card" => Some(ClientRequest::RenderHtmlCard {
+                session_id: serde_json::from_value(args["session_id"].clone()).ok()?,
+                card: serde_json::from_value(args["card"].clone()).ok()?,
+            }),
+            "preview_html_card" => Some(ClientRequest::PreviewHtmlCard {
+                card: serde_json::from_value(args["card"].clone()).ok()?,
+            }),
+            "scheduled_task_upsert" => Some(ClientRequest::UpsertScheduledTask {
+                task: serde_json::from_value(args["task"].clone()).ok()?,
+            }),
+            "scheduled_task_run_now" => Some(ClientRequest::RunScheduledTaskNow {
+                task_id: args["task_id"].as_str()?.into(),
+            }),
+            "scheduled_task_delete" => Some(ClientRequest::DeleteScheduledTask {
+                task_id: args["task_id"].as_str()?.into(),
+            }),
+            "marketplace_install" => {
+                let package_id = args["package_id"].as_str()?.to_owned();
+                if let Some(source_url) = args.get("source_url").and_then(Value::as_str) {
+                    Some(ClientRequest::InstallMarketplacePackageFromUrl {
+                        package_id,
+                        source_url: source_url.into(),
+                        version: args
+                            .get("version")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                    })
+                } else {
+                    args.get("local_source_path").and_then(Value::as_str).map(
+                        |local_source_path| ClientRequest::InstallMarketplacePackage {
+                            package_id,
+                            local_source_path: Some(local_source_path.into()),
+                        },
+                    )
+                }
+            }
+            "session_create" => Some(ClientRequest::CreateSession {
+                command_id: CommandId::new(),
+                project_id: args
+                    .get("project_id")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_else(|| ProjectId("prj_mcp".into())),
+                title: args["title"].as_str().unwrap_or("MCP Session").into(),
+                workspace_root: args
+                    .get("workspace_root")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from),
+                permission_mode: None,
+            }),
+            _ => None,
+        }
+    })();
+
     let (result, is_error) = if let (Some(client), Some(req)) = (client, req) {
         match client.request(req).await {
             Ok(resp) => {
@@ -295,30 +1037,125 @@ async fn call_tool(client: Option<&NexusClient>, params: &Value) -> Value {
                 let mut value = serde_json::to_value(&resp).unwrap_or(Value::Null);
                 if name == "config_get" {
                     redact_sensitive(&mut value);
-                }
-                if name == "config_get" && args["key"] == "*" {
-                    redact_sensitive(&mut value);
-                }
-                if name == "marketplace_search"
+                    let am = match &resp {
+                        ServerResponse::ConfigValue { meta: Some(m), .. } => m.apply_mode,
+                        _ => resolve_field_meta(args["key"].as_str().unwrap_or(""))
+                            .map(|(m, _)| m.apply_mode)
+                            .unwrap_or(ConfigApplyMode::HotReload),
+                    };
+                    if let Some(map) = value.as_object_mut() {
+                        map.insert("apply_mode".into(), json!(am.as_str()));
+                        map.insert(
+                            "restart_required".into(),
+                            json!(am == ConfigApplyMode::RestartRequired),
+                        );
+                    }
+                } else if matches!(name, "config_set" | "theme_set") {
+                    let am = resolved_apply_mode.unwrap_or(ConfigApplyMode::HotReload);
+                    let restart_req = am == ConfigApplyMode::RestartRequired;
+                    let restart_keys: Vec<String> = if restart_req {
+                        touched_key_for_mode.into_iter().collect()
+                    } else {
+                        Vec::new()
+                    };
+                    if let Some(map) = value.as_object_mut() {
+                        map.insert("apply_mode".into(), json!(am.as_str()));
+                        map.insert("restart_required".into(), json!(restart_req));
+                        map.insert("restart_required_keys".into(), json!(restart_keys));
+                    }
+                } else if name == "config_catalog"
+                    && let ServerResponse::ConfigCatalogResult {
+                        pending_restart_keys,
+                        ..
+                    } = &resp
+                {
+                    let restart_req = !pending_restart_keys.is_empty();
+                    if let Some(map) = value.as_object_mut() {
+                        map.insert(
+                            "apply_mode".into(),
+                            json!(if restart_req {
+                                ConfigApplyMode::RestartRequired.as_str()
+                            } else {
+                                ConfigApplyMode::HotReload.as_str()
+                            }),
+                        );
+                        map.insert("restart_required".into(), json!(restart_req));
+                    }
+                } else if name == "config_explain"
+                    && let ServerResponse::ConfigExplained { meta } = &resp
+                {
+                    if let Some(map) = value.as_object_mut() {
+                        map.insert("apply_mode".into(), json!(meta.apply_mode.as_str()));
+                        map.insert(
+                            "restart_required".into(),
+                            json!(meta.apply_mode == ConfigApplyMode::RestartRequired),
+                        );
+                    }
+                } else if matches!(
+                    name,
+                    "config_history" | "config_rollback" | "preset_list" | "subagent_governance_set"
+                ) {
+                    if let Some(map) = value.as_object_mut() {
+                        map.insert(
+                            "apply_mode".into(),
+                            json!(ConfigApplyMode::HotReload.as_str()),
+                        );
+                        map.insert("restart_required".into(), json!(false));
+                    }
+                } else if name == "preset_apply"
+                    && let ServerResponse::SettingsPresetApplied {
+                        apply_mode,
+                        restart_required_keys,
+                        ..
+                    } = &resp
+                {
+                    if let Some(map) = value.as_object_mut() {
+                        map.insert("apply_mode".into(), json!(apply_mode.as_str()));
+                        map.insert(
+                            "restart_required".into(),
+                            json!(!restart_required_keys.is_empty()),
+                        );
+                    }
+                } else if name == "daemon_restart_status"
+                    && let ServerResponse::DaemonRestartStatusResult { status } = &resp
+                {
+                    value = json!({
+                        "restart_required": status.restart_required,
+                        "pending_keys": status.pending_keys,
+                        "daemon_boot_id": status.daemon_boot_id,
+                        "apply_mode": if status.restart_required {
+                            ConfigApplyMode::RestartRequired.as_str()
+                        } else {
+                            ConfigApplyMode::HotReload.as_str()
+                        },
+                        "status": status,
+                    });
+                } else if name == "marketplace_search"
                     && let ServerResponse::MarketplaceSearchDetailedResults {
                         package_ids,
                         source,
                         items,
                     } = &resp
                 {
-                    value = json!({"package_ids":package_ids,"source":source,"items":items});
+                    value = json!({"package_ids": package_ids, "source": source, "items": items});
                 }
                 (value, failed)
             }
-            Err(e) => (json!({"error":e.to_string()}), true),
+            Err(e) => (json!({"error": e.to_string()}), true),
         }
     } else {
         (
-            json!({"error":if client.is_none(){"tool unavailable without a connected nexusd"}else{"operation is not supported by the connected nexusd protocol"}}),
+            json!({
+                "error": if client.is_none() {
+                    "tool unavailable without a connected nexusd"
+                } else {
+                    "invalid arguments or unsupported operation"
+                }
+            }),
             true,
         )
     };
-    json!({"content":[{"type":"text","text":result.to_string()}],"isError":is_error})
+    wrap_tool_result(result, is_error)
 }
 
 fn sensitive_config_key(key: &str) -> bool {
@@ -331,7 +1168,7 @@ fn sensitive_config_key(key: &str) -> bool {
     }
     let normalized = segments.join(".").to_ascii_lowercase();
     let root = normalized.split('.').next().unwrap_or("");
-    ["providers", "auth", "mcp", "routing"].contains(&root)
+    ["providers", "auth", "mcp", "routing", "credentials", "security", "policy"].contains(&root)
         || [
             "secret",
             "token",
@@ -394,56 +1231,194 @@ fn patch_request(key: &str, value: Value, expected_revision: u64) -> Option<Clie
 
 fn tool_schema(name: &str) -> Value {
     match name {
-        "config_get" => {
-            json!({"type":"object","properties":{"key":{"type":"string"}},"required":["key"]})
+        "config_get" | "config_explain" => {
+            json!({"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]})
         }
         "config_set" => {
-            json!({"type":"object","properties":{"key":{"type":"string"},"value":{},"expected_revision":{"type":"integer"}},"required":["key","value"]})
+            json!({"type": "object", "properties": {"key": {"type": "string"}, "value": {}, "expected_revision": {"type": "integer"}}, "required": ["key", "value"]})
+        }
+        "config_history" => {
+            json!({"type": "object", "properties": {"limit": {"type": "integer"}}})
+        }
+        "config_rollback" => {
+            json!({"type": "object", "properties": {"target_revision": {"type": "integer"}, "expected_revision": {"type": "integer"}}, "required": ["target_revision"]})
+        }
+        "preset_apply" => {
+            json!({"type": "object", "properties": {"preset_id": {"type": "string", "enum": ["eco_battery", "balanced_flagship", "geek_max"]}}, "required": ["preset_id"]})
         }
         "theme_set" => {
-            json!({"type":"object","properties":{"theme":{"type":"string","enum":["auto","dark","light"]},"expected_revision":{"type":"integer"}},"required":["theme"]})
+            json!({"type": "object", "properties": {"theme": {"type": "string", "enum": ["auto", "dark", "light"]}, "expected_revision": {"type": "integer"}}, "required": ["theme"]})
         }
-        "session_create" => json!({"type":"object","properties":{"title":{"type":"string"}}}),
+        "appearance_set" => {
+            json!({
+                "type": "object",
+                "properties": {
+                    "material": {"type": "string", "enum": ["liquid-glass", "neural-console"]},
+                    "focus_style": {"type": "string", "enum": ["pill", "subtle-glow", "none"]},
+                    "composer_density": {"type": "string", "enum": ["compact", "comfortable"]},
+                    "reduce_motion": {"type": "boolean"},
+                    "gpu_budget": {"type": "string", "enum": ["low", "balanced", "high"]},
+                    "theme_preset": {"type": "string"},
+                    "appearance_mode": {"type": "string", "enum": ["auto", "dark", "light"]},
+                    "theme": {"type": "string", "enum": ["auto", "dark", "light"]},
+                    "expected_revision": {"type": "integer"}
+                }
+            })
+        }
+        "wallpaper_get" => {
+            json!({"type": "object", "properties": {"scene": {"type": "string", "enum": ["startup", "project_init", "workspace", "all"]}}})
+        }
+        "wallpaper_set" => {
+            json!({
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string", "enum": ["startup", "project_init", "workspace"]},
+                    "config": {"type": "object"},
+                    "mode": {"type": "string", "enum": ["solid", "gradient", "image", "video", "canvas"]},
+                    "preset": {"type": "string"},
+                    "color": {"type": "string"},
+                    "gradient": {"type": "string"},
+                    "mediaUrl": {"type": "string"},
+                    "opacity": {"type": "number"},
+                    "blurPx": {"type": "number"},
+                    "animate": {"type": "boolean"},
+                    "fpsCap": {"type": "integer"},
+                    "expected_revision": {"type": "integer"}
+                },
+                "required": ["scene"]
+            })
+        }
+        "subagent_governance_set" => {
+            json!({
+                "type": "object",
+                "properties": {
+                    "max_depth": {"type": "integer"},
+                    "max_concurrent_per_session": {"type": "integer"},
+                    "max_total_per_session": {"type": "integer"},
+                    "config": {"type": "object"}
+                }
+            })
+        }
+        "subagent_tree_list" => {
+            json!({"type": "object", "properties": {"session_id": {"type": "string"}}, "required": ["session_id"]})
+        }
+        "subagent_tree_kill" => {
+            json!({"type": "object", "properties": {"session_id": {"type": "string"}, "run_id": {"type": "string"}, "cascade": {"type": "boolean"}}, "required": ["session_id", "run_id"]})
+        }
+        "git_defaults_set" => {
+            json!({
+                "type": "object",
+                "properties": {
+                    "default_branch": {"type": "string"},
+                    "worktree_by_default": {"type": "boolean"},
+                    "auto_prune_merged": {"type": "boolean"},
+                    "expected_revision": {"type": "integer"}
+                }
+            })
+        }
+        "project_workspace_config_get" => {
+            json!({"type": "object", "properties": {"project_id": {"type": "string"}}, "required": ["project_id"]})
+        }
+        "git_status" => {
+            json!({"type": "object", "properties": {"workspace_root": {"type": "string"}, "repo_path": {"type": "string"}}})
+        }
+        "git_worktree_create" => {
+            json!({"type": "object", "properties": {"workspace_root": {"type": "string"}, "worktree_path": {"type": "string"}, "branch": {"type": "string"}, "base_ref": {"type": "string"}}, "required": ["workspace_root", "worktree_path", "branch"]})
+        }
+        "git_worktree_merge" => {
+            json!({"type": "object", "properties": {"repo_path": {"type": "string"}, "source_branch": {"type": "string"}, "target_branch": {"type": "string"}, "delete_source_worktree": {"type": "boolean"}}, "required": ["repo_path", "source_branch", "target_branch"]})
+        }
+        "git_branch_prune" => {
+            json!({"type": "object", "properties": {"repo_path": {"type": "string"}, "base_branch": {"type": "string"}, "dry_run": {"type": "boolean"}}, "required": ["repo_path"]})
+        }
+        "scheduled_task_list_ex" => {
+            json!({"type": "object", "properties": {"project_id": {"type": "string"}, "session_id": {"type": "string"}}})
+        }
+        "scheduled_task_upsert_ex" => {
+            json!({"type": "object", "properties": {"task": {"type": "object"}, "prompt": {"type": "string"}, "project_id": {"type": "string"}, "session_id": {"type": "string"}}, "required": ["task", "prompt"]})
+        }
+        "scheduled_task_run_now_ex" => {
+            json!({"type": "object", "properties": {"task_id": {"type": "string"}}, "required": ["task_id"]})
+        }
+        "pr_list" => {
+            json!({"type": "object", "properties": {"repo_path": {"type": "string"}, "state": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["repo_path"]})
+        }
+        "pr_detail" => {
+            json!({"type": "object", "properties": {"repo_path": {"type": "string"}, "number": {"type": "integer"}}, "required": ["repo_path", "number"]})
+        }
+        "pr_create" => {
+            json!({"type": "object", "properties": {"repo_path": {"type": "string"}, "title": {"type": "string"}, "body": {"type": "string"}, "base": {"type": "string"}, "head": {"type": "string"}, "draft": {"type": "boolean"}}, "required": ["repo_path", "title"]})
+        }
+        "pr_comment" => {
+            json!({"type": "object", "properties": {"repo_path": {"type": "string"}, "number": {"type": "integer"}, "body": {"type": "string"}}, "required": ["repo_path", "number", "body"]})
+        }
+        "pr_link_session" => {
+            json!({"type": "object", "properties": {"session_id": {"type": "string"}, "repo_path": {"type": "string"}, "pr_number": {"type": "integer"}, "pr_url": {"type": "string"}, "pr_title": {"type": "string"}}, "required": ["session_id", "repo_path", "pr_number", "pr_url"]})
+        }
+        "pr_checkout_worktree" => {
+            json!({"type": "object", "properties": {"repo_path": {"type": "string"}, "number": {"type": "integer"}, "project_id": {"type": "string"}}, "required": ["repo_path", "number"]})
+        }
+        "issue_list" => {
+            json!({"type": "object", "properties": {"repo_path": {"type": "string"}, "state": {"type": "string"}, "query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["repo_path"]})
+        }
+        "issue_create" => {
+            json!({"type": "object", "properties": {"repo_path": {"type": "string"}, "title": {"type": "string"}, "body": {"type": "string"}, "labels": {"type": "array", "items": {"type": "string"}}}, "required": ["repo_path", "title"]})
+        }
+        "issue_comment" => {
+            json!({"type": "object", "properties": {"repo_path": {"type": "string"}, "number": {"type": "integer"}, "body": {"type": "string"}}, "required": ["repo_path", "number", "body"]})
+        }
+        "issue_set_state" => {
+            json!({"type": "object", "properties": {"repo_path": {"type": "string"}, "number": {"type": "integer"}, "state": {"type": "string"}}, "required": ["repo_path", "number", "state"]})
+        }
+        "issue_open_worktree_session" => {
+            json!({"type": "object", "properties": {"repo_path": {"type": "string"}, "project_id": {"type": "string"}, "number": {"type": "integer"}, "title": {"type": "string"}, "body": {"type": "string"}}, "required": ["repo_path", "project_id", "number", "title"]})
+        }
+        "usage_leaderboard_get" => {
+            json!({"type": "object", "properties": {"days": {"type": "integer"}}})
+        }
+        "session_create" => {
+            json!({"type": "object", "properties": {"title": {"type": "string"}, "project_id": {"type": "string"}, "workspace_root": {"type": "string"}}})
+        }
         "output_disclosure_set" => {
-            json!({"type":"object","properties":{"level":{"type":"string","enum":["compact","balanced","verbose"]}},"required":["level"]})
+            json!({"type": "object", "properties": {"level": {"type": "string", "enum": ["compact", "balanced", "verbose"]}}, "required": ["level"]})
         }
         "set_session_model_options" => {
-            json!({"type":"object","properties":{"session_id":{"type":"string"},"options":{"type":"object"}},"required":["session_id","options"]})
+            json!({"type": "object", "properties": {"session_id": {"type": "string"}, "options": {"type": "object"}}, "required": ["session_id", "options"]})
         }
         "tool_icon_upsert" => {
-            json!({"type":"object","properties":{"tool_name":{"type":"string"},"icon":{"type":"object"}},"required":["tool_name","icon"]})
+            json!({"type": "object", "properties": {"tool_name": {"type": "string"}, "icon": {"type": "object"}}, "required": ["tool_name", "icon"]})
         }
         "project_create" => {
-            json!({"type":"object","properties":{"name":{"type":"string"},"root_path":{"type":"string"}},"required":["name","root_path"]})
+            json!({"type": "object", "properties": {"name": {"type": "string"}, "root_path": {"type": "string"}}, "required": ["name", "root_path"]})
         }
         "session_prompt" => {
-            json!({"type":"object","properties":{"session_id":{"type":"string"},"expected_state_rev":{"type":"integer"},"prompt":{"type":"string"}},"required":["session_id","expected_state_rev","prompt"]})
+            json!({"type": "object", "properties": {"session_id": {"type": "string"}, "expected_state_rev": {"type": "integer"}, "prompt": {"type": "string"}}, "required": ["session_id", "expected_state_rev", "prompt"]})
         }
         "session_fork" => {
-            json!({"type":"object","properties":{"session_id":{"type":"string"},"at_ledger_seq":{"type":"integer"},"title":{"type":"string"}},"required":["session_id"]})
+            json!({"type": "object", "properties": {"session_id": {"type": "string"}, "at_ledger_seq": {"type": "integer"}, "title": {"type": "string"}}, "required": ["session_id"]})
         }
         "prompt_xray" => {
-            json!({"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"]})
+            json!({"type": "object", "properties": {"session_id": {"type": "string"}}, "required": ["session_id"]})
         }
         "render_html_card" => {
-            json!({"type":"object","properties":{"session_id":{"type":"string"},"card":{"type":"object"}},"required":["session_id","card"]})
+            json!({"type": "object", "properties": {"session_id": {"type": "string"}, "card": {"type": "object"}}, "required": ["session_id", "card"]})
         }
         "preview_html_card" => {
-            json!({"type":"object","properties":{"card":{"type":"object"}},"required":["card"]})
+            json!({"type": "object", "properties": {"card": {"type": "object"}}, "required": ["card"]})
         }
         "scheduled_task_upsert" => {
-            json!({"type":"object","properties":{"task":{"type":"object"}},"required":["task"]})
+            json!({"type": "object", "properties": {"task": {"type": "object"}}, "required": ["task"]})
         }
         "scheduled_task_run_now" | "scheduled_task_delete" => {
-            json!({"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"]})
+            json!({"type": "object", "properties": {"task_id": {"type": "string"}}, "required": ["task_id"]})
         }
         "marketplace_search" => {
-            json!({"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer"}},"required":["query"]})
+            json!({"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]})
         }
         "marketplace_install" => {
-            json!({"type":"object","properties":{"package_id":{"type":"string"},"source_url":{"type":"string"},"version":{"type":"string"},"local_source_path":{"type":"string"}},"required":["package_id"]})
+            json!({"type": "object", "properties": {"package_id": {"type": "string"}, "source_url": {"type": "string"}, "version": {"type": "string"}, "local_source_path": {"type": "string"}}, "required": ["package_id"]})
         }
-        _ => json!({"type":"object","properties":{}}),
+        _ => json!({"type": "object", "properties": {}}),
     }
 }
 
@@ -462,11 +1437,43 @@ mod tests {
             "ui..theme",
         ] {
             let response =
-                call_tool(None, &json!({"name":"config_get","arguments":{"key":key}})).await;
+                call_tool(None, &json!({"name": "config_get", "arguments": {"key": key}})).await;
             assert_eq!(
                 response["isError"], true,
                 "L2 bypass key was not blocked: {key}"
             );
         }
+    }
+
+    #[test]
+    fn wallpaper_validator_rejects_traversal_and_unsafe_schemes() {
+        assert!(
+            validate_wallpaper_payload(
+                "workspace",
+                &json!({"mode": "image", "mediaUrl": "../../etc/passwd"})
+            )
+            .is_err()
+        );
+        assert!(
+            validate_wallpaper_payload(
+                "startup",
+                &json!({"mode": "image", "mediaUrl": "javascript:alert(1)"})
+            )
+            .is_err()
+        );
+        assert!(
+            validate_wallpaper_payload(
+                "startup",
+                &json!({"mode": "invalid_mode"})
+            )
+            .is_err()
+        );
+        assert!(
+            validate_wallpaper_payload(
+                "workspace",
+                &json!({"mode": "gradient", "preset": "tahoe-aurora", "opacity": 0.85, "blurPx": 8, "animate": true, "fpsCap": 30})
+            )
+            .is_ok()
+        );
     }
 }

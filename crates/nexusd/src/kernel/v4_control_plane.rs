@@ -4,8 +4,8 @@ use crate::kernel::is_human_origin;
 use nexus_protocol::{ClientRequest, SemanticEventPayload, ServerResponse};
 use nexus_session::SessionManager;
 use nexus_types::{
-    CallerOrigin, ModelOptionSchema, ModelRuntimeOptions, OutputDisclosureLevel, PromptXRayReport,
-    PromptXRaySegment,
+    CallerOrigin, ConfigApplyMode, ConfigPatchOp, ModelOptionSchema, ModelRuntimeOptions,
+    OutputDisclosureLevel, PromptXRayReport, PromptXRaySegment, builtin_settings_presets,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -329,6 +329,99 @@ pub(crate) async fn handle(
                 }),
                 Err(e) => Some(e.to_server_error_response()),
             }
+        }
+        ClientRequest::ListSettingsPresets => {
+            let active_preset = h
+                .vault
+                .get_redacted_field(&["ui".to_string(), "performance_profile".to_string()])
+                .ok()
+                .and_then(|(val, _, _, _)| val.as_str().map(str::to_string))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "balanced_flagship".to_string());
+            Some(ServerResponse::SettingsPresetsResult {
+                presets: builtin_settings_presets(),
+                active_preset,
+            })
+        }
+        ClientRequest::ApplySettingsPreset { preset_id } => {
+            if !is_human_origin(origin) {
+                return Some(ServerResponse::Error {
+                    code: "ERR_ORIGIN_FORBIDDEN".into(),
+                    message: "verified human required".into(),
+                });
+            }
+            let Some(preset) = builtin_settings_presets()
+                .into_iter()
+                .find(|p| p.id == preset_id.as_str())
+            else {
+                return Some(ServerResponse::Error {
+                    code: "ERR_UNKNOWN_SETTINGS_PRESET".into(),
+                    message: format!(
+                        "unknown settings preset '{preset_id}' (expected eco_battery | balanced_flagship | geek_max)"
+                    ),
+                });
+            };
+            let ops: Vec<ConfigPatchOp> = preset
+                .patches
+                .iter()
+                .map(|(dot, value)| ConfigPatchOp::Set {
+                    path: dot.split('.').map(String::from).collect(),
+                    value: value.clone(),
+                })
+                .collect();
+            let applied_keys: Vec<String> = preset.patches.iter().map(|(k, _)| k.clone()).collect();
+            let mut last_err: Option<String> = None;
+            let mut committed = false;
+            for _attempt in 0..3 {
+                let current_rev = match h.vault.current_revision() {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return Some(ServerResponse::Error {
+                            code: "ERR_VAULT".into(),
+                            message: e.to_string(),
+                        });
+                    }
+                };
+                match h.vault.apply_l0_patch(current_rev, &ops) {
+                    Ok(_) => {
+                        committed = true;
+                        break;
+                    }
+                    Err(nexus_vault::VaultError::RevisionConflict { .. }) => {
+                        last_err = Some("revision conflict while applying settings preset".into());
+                        continue;
+                    }
+                    Err(e) => {
+                        return Some(ServerResponse::Error {
+                            code: "ERR_APPLY_SETTINGS_PRESET".into(),
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            }
+            if !committed {
+                return Some(ServerResponse::Error {
+                    code: "ERR_APPLY_SETTINGS_PRESET".into(),
+                    message: last_err.unwrap_or_else(|| "failed to commit settings preset".into()),
+                });
+            }
+            let restart_required_keys = sessions.record_restart_required_paths(&ops);
+            let saved_gov = match h.save_subagent_governance(preset.subagent_governance.clone()) {
+                Ok(cfg) => cfg,
+                Err(resp) => return Some(*resp),
+            };
+            let apply_mode = if restart_required_keys.is_empty() {
+                ConfigApplyMode::HotReload
+            } else {
+                ConfigApplyMode::RestartRequired
+            };
+            Some(ServerResponse::SettingsPresetApplied {
+                preset_id: preset.id,
+                applied_keys,
+                apply_mode,
+                restart_required_keys,
+                subagent_governance: saved_gov,
+            })
         }
         _ => None,
     }

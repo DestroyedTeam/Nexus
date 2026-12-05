@@ -1,0 +1,972 @@
+/* ============================================================================
+ * Nexus Desktop — Phase 4 (v0.2.0-M4) Visual Engine, Stratified Settings,
+ * Restart Banner & Safe Markdown Prose Styles
+ * Dual-Theme (Dark / Light) × Dual-Material (Liquid Glass / Neural Console)
+ * ============================================================================ */
+
+/* ----------------------------------------------------------------------------
+ * 1. Three-Scene Dynamic Wallpaper Layer
+ * ---------------------------------------------------------------------------- */
+
+.nx-wallpaper-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+  contain: layout style paint;
+}
+
+.nx-wallpaper-layer.is-mode-none {
+  background: transparent;
+}
+
+.nx-wallpaper-surface,
+.nx-wallpaper-media,
+.nx-wallpaper-canvas,
+.nx-wallpaper-scrim {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.nx-wallpaper-media {
+  object-fit: cover;
+  object-position: center;
+  display: block;
+}
+
+.nx-wallpaper-canvas {
+  display: block;
+}
+
+.nx-wallpaper-surface.is-gradient {
+  background-size: 130% 130%;
+  background-position: 50% 50%;
+}
+
+.nx-wallpaper-surface.is-gradient.is-breathing {
+  animation: nx-wp-breathe 22s ease-in-out infinite alternate;
+}
+
+@keyframes nx-wp-breathe {
+  0% {
+    background-position: 20% 25%;
+    transform: scale(1);
+  }
+  50% {
+    background-position: 80% 60%;
+    transform: scale(1.03);
+  }
+  100% {
+    background-position: 35% 85%;
+    transform: scale(1.015);
+  }
+}
+
+:root[data-reduce-motion="true"] .nx-wallpaper-surface.is-gradient.is-breathing {
+  animation: none;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nx-wallpaper-surface.is-gradient.is-breathing {
+    animation: none;
+    transform: none;
+  }
+}
+
+/* ----------------------------------------------------------------------------
+ * 2. Explicit Apply-Mode Semantic Badges (Hot Reload vs Restart Required)
+ * ---------------------------------------------------------------------------- */
+
+.nx-apply-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+
+.nx-apply-badge::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.nx-apply-badge.is-hot-reload {
+  background: var(--nx-ok-soft);
+  border-color: color-mix(in srgb, var(--nx-ok) 34%, transparent);
+  color: var(--nx-ok);
+}
+
+.nx-apply-badge.is-hot-reload::before {
+  background: var(--nx-ok);
+}
+
+.nx-apply-badge.is-restart-required {
+  background: var(--nx-warn-soft);
+  border-color: color-mix(in srgb, var(--nx-warn) 42%, transparent);
+  color: var(--nx-warn);
+}
+
+.nx-apply-badge.is-restart-required::before {
+  background: var(--nx-warn);
+}
+
+/* ----------------------------------------------------------------------------
+ * 3. RestartRequiredBanner (Amber Liquid Glass Notification Bar)
+ * ---------------------------------------------------------------------------- */
+
+.nx-restart-banner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--nx-warn) 44%, var(--nx-border-strong));
+  background: color-mix(in srgb, var(--nx-warn-soft) 72%, var(--nx-surface-elevated));
+  color: var(--nx-fg-primary);
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.14),
+    inset 0 1px 0 var(--nx-specular-rim);
+  z-index: 25;
+}
+
+:root[data-material="liquid-glass"] .nx-restart-banner {
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  background: color-mix(in srgb, var(--nx-warn) 14%, var(--nx-glass-tint-2, var(--nx-modal-bg)));
+}
+
+:root[data-material="neural-console"] .nx-restart-banner {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: color-mix(in srgb, var(--nx-warn) 11%, var(--nx-surface-elevated));
+}
+
+.nx-restart-banner-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 300px;
+}
+
+.nx-restart-banner-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--nx-warn) 22%, transparent);
+  color: var(--nx-warn);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.nx-restart-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.nx-restart-banner-headline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+.nx-restart-banner-keys {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.nx-restart-key-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--nx-warn) 34%, var(--nx-border));
+  background: color-mix(in srgb, var(--nx-code-bg) 78%, transparent);
+  font-family: var(--nx-font-mono);
+  font-size: 10.5px;
+  color: var(--nx-fg-primary);
+}
+
+.nx-restart-key-more {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--nx-warn);
+}
+
+.nx-restart-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.nx-restart-btn-primary,
+.nx-restart-btn-secondary,
+.nx-restart-btn-dismiss {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+
+.nx-restart-btn-primary {
+  background: var(--nx-warn);
+  color: #111317;
+}
+
+.nx-restart-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.nx-restart-btn-secondary {
+  background: var(--nx-surface-elevated);
+  border-color: var(--nx-border-strong);
+  color: var(--nx-fg-primary);
+}
+
+.nx-restart-btn-secondary:hover:not(:disabled) {
+  background: var(--nx-surface-hover);
+}
+
+.nx-restart-btn-dismiss {
+  background: transparent;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-restart-btn-dismiss:hover:not(:disabled) {
+  background: var(--nx-surface-hover);
+  color: var(--nx-fg-primary);
+}
+
+/* ----------------------------------------------------------------------------
+ * 4. Stratified Settings Modal — Game Presets & Wallpaper Studio
+ * ---------------------------------------------------------------------------- */
+
+.nx-settings-modal.nx-settings-v4 {
+  width: min(980px, 96vw);
+  height: min(720px, 92vh);
+}
+
+.nx-settings-rail-dot {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--nx-warn);
+  color: #111317;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-settings-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nx-settings-view-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-surface-subtle);
+  gap: 2px;
+}
+
+.nx-settings-view-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--nx-fg-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.nx-settings-view-btn:hover {
+  color: var(--nx-fg-primary);
+}
+
+.nx-settings-view-btn.is-active {
+  background: var(--nx-surface-elevated);
+  color: var(--nx-fg-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+
+.nx-settings-h3-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Top Game-Style Quality / Performance Preset Bar */
+.nx-perf-preset-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--nx-border-strong);
+  background: color-mix(in srgb, var(--nx-surface-elevated) 82%, transparent);
+  margin-bottom: 16px;
+}
+
+:root[data-material="liquid-glass"] .nx-perf-preset-bar {
+  background: var(--nx-glass-tint-1, color-mix(in srgb, var(--nx-surface-elevated) 72%, transparent));
+  border-color: var(--nx-glass-border-strong, var(--nx-border-strong));
+  box-shadow: inset 0 1px 0 var(--nx-specular-rim);
+}
+
+.nx-perf-preset-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.nx-perf-preset-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.nx-perf-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 780px) {
+  .nx-perf-preset-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.nx-perf-preset-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 11px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-surface-subtle);
+  color: var(--nx-fg-primary);
+  text-align: left;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.nx-perf-preset-card:hover {
+  border-color: color-mix(in srgb, var(--nx-accent) 48%, var(--nx-border-strong));
+  background: var(--nx-surface-hover);
+}
+
+.nx-perf-preset-card.is-selected {
+  border-color: var(--nx-accent);
+  background: color-mix(in srgb, var(--nx-accent-soft) 88%, var(--nx-surface-elevated));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--nx-accent) 32%, transparent);
+}
+
+.nx-perf-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 6px;
+}
+
+.nx-perf-card-ident {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.nx-perf-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--nx-surface-elevated);
+  border: 1px solid var(--nx-border);
+  color: var(--nx-accent);
+}
+
+.nx-perf-card-tagline {
+  font-size: 11px;
+  color: var(--nx-fg-secondary);
+  line-height: 1.35;
+}
+
+.nx-perf-card-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.nx-perf-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--nx-border);
+  background: color-mix(in srgb, var(--nx-surface-elevated) 85%, transparent);
+  font-size: 10px;
+  color: var(--nx-fg-secondary);
+  white-space: nowrap;
+}
+
+/* Three-Scene Dynamic Wallpaper Studio */
+.nx-wp-studio {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-surface-elevated);
+}
+
+:root[data-material="liquid-glass"] .nx-wp-studio {
+  background: var(--nx-glass-tint-1, color-mix(in srgb, var(--nx-surface-elevated) 78%, transparent));
+  border-color: var(--nx-glass-border-strong, var(--nx-border-strong));
+}
+
+.nx-wp-scene-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.nx-wp-scene-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-subtle);
+  color: var(--nx-fg-secondary);
+  text-align: left;
+  transition: border-color 130ms ease, background-color 130ms ease, color 130ms ease;
+}
+
+.nx-wp-scene-tab:hover {
+  border-color: var(--nx-border-strong);
+  color: var(--nx-fg-primary);
+}
+
+.nx-wp-scene-tab.is-selected {
+  border-color: var(--nx-accent);
+  background: var(--nx-accent-soft);
+  color: var(--nx-fg-primary);
+}
+
+.nx-wp-scene-tab-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.nx-wp-scene-tab-meta {
+  font-size: 10.5px;
+  color: var(--nx-fg-muted);
+}
+
+.nx-wp-studio-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, 260px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 780px) {
+  .nx-wp-studio-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.nx-wp-preview-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: 11px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-canvas-bg);
+  overflow: hidden;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.24);
+}
+
+.nx-wp-preview-chrome {
+  position: relative;
+  z-index: 2;
+  height: 100%;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.nx-wp-preview-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.nx-wp-preview-dots span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.36);
+}
+
+:root[data-theme="light"] .nx-wp-preview-dots span {
+  background: rgba(15, 23, 42, 0.22);
+}
+
+.nx-wp-preview-mock {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--nx-border-strong);
+  background: color-mix(in srgb, var(--nx-modal-bg) 72%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.nx-wp-preview-mock strong {
+  font-size: 11.5px;
+  color: var(--nx-fg-primary);
+}
+
+.nx-wp-preview-mock span {
+  font-size: 10px;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-wp-controls-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.nx-wp-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.nx-wp-controls-grid .nx-glass-select {
+  width: 100%;
+}
+
+.nx-wp-preset-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+  gap: 7px;
+}
+
+.nx-wp-preset-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-subtle);
+  color: var(--nx-fg-primary);
+  text-align: left;
+  transition: border-color 130ms ease, background-color 130ms ease;
+}
+
+.nx-wp-preset-pill:hover {
+  border-color: var(--nx-border-strong);
+}
+
+.nx-wp-preset-pill.is-selected {
+  border-color: var(--nx-accent);
+  background: var(--nx-accent-soft);
+}
+
+.nx-wp-preset-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.nx-wp-preset-swatches span {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.nx-wp-preset-name {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.nx-wp-sliders-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+
+.nx-wp-slider-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nx-wp-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-wp-slider-head strong {
+  font-family: var(--nx-font-mono);
+  font-size: 11px;
+  color: var(--nx-fg-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-wp-color-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nx-wp-color-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  border: 1px solid var(--nx-border-strong);
+  padding: 0;
+}
+
+.nx-wp-color-swatch.is-selected {
+  box-shadow: 0 0 0 2px var(--nx-accent);
+}
+
+.nx-wp-url-error {
+  font-size: 11px;
+  color: var(--nx-danger);
+  margin: 0;
+}
+
+/* Daemon / MCP Control Plane & Cold-Start Settings */
+.nx-mcp-status-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--nx-ok) 30%, var(--nx-border-strong));
+  background: color-mix(in srgb, var(--nx-ok-soft) 36%, var(--nx-surface-elevated));
+}
+
+.nx-mcp-status-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.nx-mcp-cap-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nx-mcp-cmd-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-code-bg);
+  font-family: var(--nx-font-mono);
+  font-size: 11.5px;
+  color: var(--nx-fg-primary);
+}
+
+.nx-cold-config-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nx-cold-config-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-surface-elevated);
+}
+
+.nx-cold-config-card.is-pending {
+  border-color: color-mix(in srgb, var(--nx-warn) 54%, var(--nx-border-strong));
+  background: color-mix(in srgb, var(--nx-warn-soft) 42%, var(--nx-surface-elevated));
+}
+
+.nx-cold-config-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nx-catalog-table {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.nx-catalog-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-subtle);
+}
+
+.nx-catalog-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nx-catalog-row-desc {
+  font-size: 11px;
+  color: var(--nx-fg-muted);
+}
+
+/* Simple Preset Mode Focus Card */
+.nx-settings-simple-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-subtle);
+}
+
+/* ----------------------------------------------------------------------------
+ * 5. Safe Lightweight Markdown Prose (M3-F3: PR & Issue Consoles)
+ * ---------------------------------------------------------------------------- */
+
+.nx-md-root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.62;
+  color: var(--nx-fg-primary);
+  word-break: break-word;
+}
+
+.nx-md-heading {
+  margin: 6px 0 2px;
+  font-weight: 650;
+  color: var(--nx-fg-primary);
+  line-height: 1.35;
+}
+
+.nx-md-heading.is-level-1 {
+  font-size: 15px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--nx-border);
+}
+
+.nx-md-heading.is-level-2 {
+  font-size: 13.5px;
+}
+
+.nx-md-heading.is-level-3,
+.nx-md-heading.is-level-4 {
+  font-size: 12.5px;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-md-p {
+  margin: 0;
+  color: var(--nx-fg-primary);
+}
+
+.nx-md-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nx-md-list li {
+  line-height: 1.55;
+}
+
+.nx-md-task-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-right: 6px;
+  border-radius: 4px;
+  border: 1px solid var(--nx-border-strong);
+  font-size: 10px;
+  vertical-align: -1px;
+}
+
+.nx-md-task-box.is-checked {
+  background: var(--nx-ok-soft);
+  border-color: var(--nx-ok);
+  color: var(--nx-ok);
+}
+
+.nx-md-codeblock {
+  margin: 2px 0;
+  border-radius: 9px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-code-bg);
+  overflow: hidden;
+}
+
+.nx-md-codeblock-lang {
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--nx-border);
+  font-family: var(--nx-font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  color: var(--nx-fg-muted);
+  background: color-mix(in srgb, var(--nx-surface-subtle) 65%, transparent);
+}
+
+.nx-md-codeblock pre {
+  margin: 0;
+  padding: 9px 11px;
+  overflow-x: auto;
+  font-family: var(--nx-font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--nx-fg-primary);
+}
+
+.nx-md-inline-code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-code-bg);
+  font-family: var(--nx-font-mono);
+  font-size: 11.5px;
+  color: var(--nx-accent);
+}
+
+.nx-md-quote {
+  margin: 2px 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--nx-accent);
+  border-radius: 0 7px 7px 0;
+  background: color-mix(in srgb, var(--nx-accent-soft) 45%, var(--nx-surface-subtle));
+  color: var(--nx-fg-secondary);
+}
+
+.nx-md-link {
+  color: var(--nx-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.nx-md-link:hover {
+  filter: brightness(1.12);
+}
+
+.nx-md-hr {
+  border: none;
+  border-top: 1px solid var(--nx-border);
+  margin: 6px 0;
+}
+
+/* SubAgent completed status pill icon alignment (M3-F1) */
+.nx-subagent-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}

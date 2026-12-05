@@ -6,23 +6,24 @@ use bytes::{Buf, BufMut, Bytes, BytesMut};
 use nexus_types::{
     AnnotationId, ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactId, ArtifactKind,
     ArtifactRecord, BackgroundTaskSummary, CommandId, ComputerUseRouteDecision,
-    ComputerUseSubstrateStatus, ConfigFieldMeta, ConfigPatchOp, ConfigRevisionSummary,
-    ConfigRiskLevel, ContextWindowBreakdown, DiffBatchId, ExternalMcpServerConfig,
-    GitHubIssueSummary, GitWorkspaceStatus, GoalSpec, GraphNodeStatus, HtmlCardSpec,
-    IssueWorktreeSessionInfo, MarketplaceSearchQuery, McpPromptDescriptor, McpResourceDescriptor,
-    McpServerStatusSummary, ModelOptionSchema, ModelRole, ModelRuntimeOptions,
-    ObserverInterventionEvent, OutputDisclosureLevel, PROTOCOL_VERSION, PermissionMode,
-    PermissionRuleId, PlanDraftRecord, PlanId, PlanStatus, PluginStatusSummary,
-    PrCheckoutWorktreeInfo, ProjectId, ProjectInitKind, ProjectRecord, ProjectWorkspaceConfig,
-    PromptAttachment, PromptXRayReport, ProviderHealthEntry, PullRequestDetail, PullRequestSummary,
-    QuestionId, QueuedPromptId, QueuedPromptRecord, RagHitSummary, RagIndexStats, RewindScope,
-    ScheduledTaskEnriched, ScheduledTaskRecord, SecretSidecarSummary, SectionId, SectionRecord,
-    SessionAnnotation, SessionBudget, SessionCostSummary, SessionId, SessionOrganizationMeta,
-    SessionSearchHit, SessionStatus, SessionSummary, SkillSummary, StagedDiffBatchSummary,
+    ComputerUseSubstrateStatus, ConfigApplyMode, ConfigFieldMeta, ConfigPatchOp,
+    ConfigRevisionSummary, ConfigRiskLevel, ContextWindowBreakdown, DaemonRestartStatus,
+    DiffBatchId, ExternalMcpServerConfig, GitHubIssueSummary, GitWorkspaceStatus, GoalSpec,
+    GraphNodeStatus, HtmlCardSpec, IssueWorktreeSessionInfo, MarketplaceSearchQuery,
+    McpPromptDescriptor, McpResourceDescriptor, McpServerStatusSummary, ModelOptionSchema,
+    ModelRole, ModelRuntimeOptions, ObserverInterventionEvent, OutputDisclosureLevel,
+    PROTOCOL_VERSION, PermissionMode, PermissionRuleId, PlanDraftRecord, PlanId, PlanStatus,
+    PluginStatusSummary, PrCheckoutWorktreeInfo, ProjectId, ProjectInitKind, ProjectRecord,
+    ProjectWorkspaceConfig, PromptAttachment, PromptXRayReport, ProviderHealthEntry,
+    PullRequestDetail, PullRequestSummary, QuestionId, QueuedPromptId, QueuedPromptRecord,
+    RagHitSummary, RagIndexStats, RewindScope, ScheduledTaskEnriched, ScheduledTaskRecord,
+    SecretSidecarSummary, SectionId, SectionRecord, SessionAnnotation, SessionBudget,
+    SessionCostSummary, SessionId, SessionOrganizationMeta, SessionSearchHit, SessionStatus,
+    SessionSummary, SettingsPresetSummary, SkillSummary, StagedDiffBatchSummary,
     SubAgentGovernanceConfig, SubAgentRequest, SubAgentRunId, SubAgentRunSummary, SubAgentTreeNode,
     SupplyChainAuditReport, TodoStepItem, ToolCallTrace, ToolIconRuntimeMeta, ToolIconSource,
     ToolIconSpec, ToolPermissionRule, TurnUsageSummary, UsageLeaderboardSnapshot,
-    UserQuestionAnswer, UserQuestionRequest, WebSearchResultItem,
+    UserQuestionAnswer, UserQuestionRequest, WebSearchResultItem, builtin_settings_presets,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -846,6 +847,16 @@ pub enum ClientRequest {
         #[serde(default)]
         days: Option<u32>,
     },
+    /// Return the full canonical explainable config catalog with `apply_mode` and pending restart keys.
+    GetConfigCatalog,
+    /// Return whether any `restart_required` config keys have been modified since this `nexusd` boot.
+    GetDaemonRestartStatus,
+    /// List canonical game-style settings presets (`eco_battery`, `balanced_flagship`, `geek_max`).
+    ListSettingsPresets,
+    /// Apply a canonical settings preset atomically to Vault config + `SubAgentGovernanceConfig`.
+    ApplySettingsPreset {
+        preset_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1265,6 +1276,25 @@ pub enum ServerResponse {
     },
     UsageLeaderboardResult {
         leaderboard: UsageLeaderboardSnapshot,
+    },
+    ConfigCatalogResult {
+        fields: Vec<ConfigFieldMeta>,
+        pending_restart_keys: Vec<String>,
+        daemon_boot_id: String,
+    },
+    DaemonRestartStatusResult {
+        status: DaemonRestartStatus,
+    },
+    SettingsPresetsResult {
+        presets: Vec<SettingsPresetSummary>,
+        active_preset: String,
+    },
+    SettingsPresetApplied {
+        preset_id: String,
+        applied_keys: Vec<String>,
+        apply_mode: ConfigApplyMode,
+        restart_required_keys: Vec<String>,
+        subagent_governance: SubAgentGovernanceConfig,
     },
     Error {
         code: String,
@@ -2583,6 +2613,39 @@ impl LoopbackDaemon {
                         ..UsageLeaderboardSnapshot::default()
                     },
                 })
+            }
+            ClientRequest::GetConfigCatalog => Ok(ServerResponse::ConfigCatalogResult {
+                fields: Vec::new(),
+                pending_restart_keys: Vec::new(),
+                daemon_boot_id: self.boot_id.clone(),
+            }),
+            ClientRequest::GetDaemonRestartStatus => Ok(ServerResponse::DaemonRestartStatusResult {
+                status: DaemonRestartStatus {
+                    restart_required: false,
+                    pending_keys: Vec::new(),
+                    daemon_boot_id: self.boot_id.clone(),
+                },
+            }),
+            ClientRequest::ListSettingsPresets => Ok(ServerResponse::SettingsPresetsResult {
+                presets: builtin_settings_presets(),
+                active_preset: "balanced_flagship".to_string(),
+            }),
+            ClientRequest::ApplySettingsPreset { preset_id } => {
+                let presets = builtin_settings_presets();
+                if let Some(preset) = presets.into_iter().find(|p| p.id == preset_id) {
+                    Ok(ServerResponse::SettingsPresetApplied {
+                        preset_id: preset.id,
+                        applied_keys: preset.patches.into_iter().map(|(k, _)| k).collect(),
+                        apply_mode: preset.apply_mode,
+                        restart_required_keys: Vec::new(),
+                        subagent_governance: preset.subagent_governance,
+                    })
+                } else {
+                    Ok(ServerResponse::Error {
+                        code: "ERR_UNKNOWN_SETTINGS_PRESET".to_string(),
+                        message: format!("unknown settings preset: {preset_id}"),
+                    })
+                }
             }
             ClientRequest::PrList { .. } => Ok(ServerResponse::PrListResult {
                 repo_slug: None,

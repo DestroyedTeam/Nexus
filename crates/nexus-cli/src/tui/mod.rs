@@ -356,6 +356,48 @@ pub fn try_handle_local_slash_command(state: &mut TuiState, trimmed: &str) -> Op
             state.show_session_modal = false;
             Some(TuiAction::None)
         }
+        "/status" => {
+            let conn_label = match &state.connection {
+                crate::transport::ConnectionStatus::Connected {
+                    mode,
+                    daemon_boot_id,
+                    daemon_version,
+                    ..
+                } => format!("connected ({mode}, v{daemon_version}, boot={daemon_boot_id})"),
+                crate::transport::ConnectionStatus::Connecting => "connecting".to_string(),
+                crate::transport::ConnectionStatus::Reconnecting { attempt, reason } => {
+                    format!("reconnecting (#{attempt}: {reason})")
+                }
+                crate::transport::ConnectionStatus::Disconnected { reason } => {
+                    format!("disconnected ({reason})")
+                }
+            };
+            let uds_path = crate::transport::default_ui_socket_path()
+                .display()
+                .to_string();
+            let active_session = state
+                .active_session_id
+                .as_ref()
+                .map(|id| id.as_str().to_string())
+                .unwrap_or_else(|| "none".to_string());
+            let perm_mode = permission_mode_to_config_str(state.permission_mode);
+            let disclosure = state.locale.disclosure_label(state.output_disclosure);
+            let summary = match state.locale {
+                TuiLocale::ZhCn => format!(
+                    "状态 · 连接: {conn_label} | UDS: {uds_path} | 会话: {active_session} | 模型: {} | 权限: {perm_mode} | 披露: {disclosure}",
+                    state.model_slot
+                ),
+                TuiLocale::EnUs => format!(
+                    "Status · Conn: {conn_label} | UDS: {uds_path} | Session: {active_session} | Model: {} | Mode: {perm_mode} | Disclosure: {disclosure}",
+                    state.model_slot
+                ),
+            };
+            if let Some(view) = state.active_view_mut() {
+                view.messages.push(TranscriptEntry::Milestone(summary.clone()));
+            }
+            state.set_toast(summary, ToastTone::Positive);
+            Some(TuiAction::None)
+        }
         "/clear" => {
             state.clear_active_transcript();
             state.set_toast(state.locale.toast_cleared(), ToastTone::Neutral);

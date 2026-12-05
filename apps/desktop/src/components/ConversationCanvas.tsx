@@ -86,6 +86,7 @@ import {
 import { GlassSelect } from "./GlassSelect";
 import { SessionDetailCard } from "./SessionDetailCard";
 import { SessionMinimap, type SessionMinimapEntry } from "./SessionMinimap";
+import { WallpaperLayer } from "./WallpaperLayer";
 
 export interface ConversationMessage {
   id: string;
@@ -2139,6 +2140,14 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
       {!hasConversationActivity ? (
         /* High-Craft Calm Centered Focal Workspace (NO blue sparkles, NO heavy 4-card grid!) */
         <div className="nx-focal-empty">
+          <WallpaperLayer
+            scene="startup"
+            config={appearance.wallpapers.startup}
+            resolvedTheme={appearance.resolvedTheme}
+            material={appearance.uiMaterial}
+            reduceMotion={appearance.reduceMotion}
+            gpuBudget={appearance.gpuBudget}
+          />
           <section className="nx-welcome-stage" aria-label={dict.canvas.welcomeTitle}>
             <div className="nx-welcome-identity">
               <NexusMonochromeMark />

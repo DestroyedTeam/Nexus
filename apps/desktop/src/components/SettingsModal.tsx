@@ -1,18 +1,31 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   AppWindow,
+  BatteryCharging,
+  Bot,
+  Check,
+  Copy,
   Cpu,
   Fingerprint,
+  Flame,
+  GitBranch,
   History,
+  Image as ImageIcon,
+  Layers,
+  Loader2,
   Lock,
   Monitor,
   Moon,
   Palette,
   Plug,
   Plus,
+  RefreshCw,
   RotateCcw,
+  Server,
   Shield,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Trash2,
@@ -36,6 +49,24 @@ import {
   useAppearance,
 } from "../lib/useAppearance";
 import { nexusBridge } from "../lib/tauriBridge";
+import {
+  CANVAS_SHADER_OPTIONS,
+  DEFAULT_SCENE_WALLPAPERS,
+  PERFORMANCE_PRESETS,
+  WALLPAPER_PRESETS,
+  WALLPAPER_SCENES,
+  applyPresetToSceneConfig,
+  clampWallpaperConfig,
+  validateWallpaperMediaUrl,
+  type AllSceneWallpapers,
+  type CanvasShaderPreset,
+  type GpuBudgetLevel,
+  type PerformanceProfileId,
+  type PerformanceProfileSetting,
+  type SceneWallpaperConfig,
+  type WallpaperMode,
+  type WallpaperScene,
+} from "../lib/wallpaperEngine";
 import type {
   BiometricCapabilityInfo,
   ConfigFieldMeta,
@@ -51,8 +82,30 @@ import type {
 } from "../lib/wireProtocol";
 import { EntityMonogramTile, resolveEntityMonogram } from "./EntityMonogramTile";
 import { GlassSelect } from "./GlassSelect";
+import { WallpaperLayer } from "./WallpaperLayer";
 
-export type SettingsTab = "appearance" | "models" | "permissions" | "history";
+export type SettingsTab =
+  | "appearance"
+  | "models"
+  | "subagents"
+  | "git_defaults"
+  | "permissions"
+  | "daemon_mcp"
+  | "history";
+
+export interface SettingsConfigCatalogItem {
+  path: string;
+  apply_mode?: "hot_reload" | "restart_required";
+  risk_level?: string;
+  description?: string;
+  category?: string;
+}
+
+export interface SettingsSubagentGovernance {
+  max_depth: number;
+  max_concurrent_per_session: number;
+  max_total_per_session: number;
+}
 
 export interface SettingsModalProps {
   open: boolean;
@@ -96,6 +149,19 @@ export interface SettingsModalProps {
   onSealSecret: (credId: string, providerScope: string, secretValue: string) => Promise<void>;
   onAuthenticateTouchId: (preferDevFallback: boolean) => Promise<void>;
   onToggleL2Policy: (field: string, enabled: boolean) => Promise<void>;
+
+  // Phase 4 (v0.2.0-M4) optional stratified props (100% backward-compatible)
+  performanceProfile?: PerformanceProfileSetting;
+  gpuBudget?: GpuBudgetLevel;
+  wallpapers?: AllSceneWallpapers;
+  onChangeWallpaper?: (scene: WallpaperScene, next: SceneWallpaperConfig) => void;
+  onApplyPreset?: (presetId: PerformanceProfileId) => Promise<void> | void;
+  onChangeGpuBudget?: (budget: GpuBudgetLevel) => void;
+  pendingRestartKeys?: string[];
+  onRestartDaemon?: () => Promise<void> | void;
+  configCatalog?: SettingsConfigCatalogItem[];
+  subagentGovernance?: SettingsSubagentGovernance;
+  onSaveSubagentGovernance?: (cfg: SettingsSubagentGovernance) => Promise<void> | void;
 }
 
 const FONT_SIZES = [12, 13, 14, 15, 16, 18, 20];
@@ -118,6 +184,60 @@ const PERMISSION_MODES: ReadonlyArray<PermissionMode> = [
   "full_access",
 ];
 const DECISIONS: ReadonlyArray<PermissionDecision> = ["allow", "ask", "deny"];
+
+const SOLID_COLOR_SWATCHES = [
+  "#0e1117",
+  "#131722",
+  "#0f172a",
+  "#161826",
+  "#181614",
+  "#f4f6fa",
+  "#fbfaf7",
+];
+
+const MCP_CAPABILITY_DOMAINS: ReadonlyArray<{
+  key: string;
+  zh: string;
+  en: string;
+  tools: number;
+}> = [
+  { key: "config", zh: "配置、预设与重启", en: "Config & Presets", tools: 12 },
+  { key: "appearance", zh: "外观与三场景壁纸", en: "Appearance & Wallpapers", tools: 5 },
+  { key: "sessions", zh: "会话、模型与富卡片", en: "Sessions & Models", tools: 10 },
+  { key: "subagents", zh: "子代理树治理", en: "SubAgents", tools: 4 },
+  { key: "git", zh: "项目、Git 与工作树", en: "Projects & Git", tools: 9 },
+  { key: "github", zh: "PR & Issue 控制台", en: "PR & Issues", tools: 11 },
+  { key: "scheduler", zh: "定时调度与 FinOps", en: "Scheduler & FinOps", tools: 8 },
+  { key: "ecosystem", zh: "MCP、技能与市场", en: "Ecosystem", tools: 4 },
+];
+
+const COLD_START_POLICY_KEYS = new Set<string>([
+  "seatbelt_strict_enforced",
+  "offline_local_only_lock",
+]);
+
+function clampInt(val: number, min: number, max: number): number {
+  if (!Number.isFinite(val)) return min;
+  return Math.max(min, Math.min(max, Math.round(val)));
+}
+
+const ApplyModeBadge: React.FC<{
+  mode: "hot_reload" | "restart_required";
+  isEn: boolean;
+}> = ({ mode, isEn }) => (
+  <span
+    className={`nx-apply-badge ${mode === "hot_reload" ? "is-hot-reload" : "is-restart-required"}`}
+    data-apply-mode={mode}
+  >
+    {mode === "hot_reload"
+      ? isEn
+        ? "Hot Reload"
+        : "即时生效"
+      : isEn
+        ? "Restart Required"
+        : "需重启生效"}
+  </span>
+);
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
@@ -161,8 +281,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSealSecret,
   onAuthenticateTouchId,
   onToggleL2Policy,
+  performanceProfile: controlledProfile,
+  gpuBudget: controlledGpuBudget,
+  wallpapers: controlledWallpapers,
+  onChangeWallpaper,
+  onApplyPreset,
+  onChangeGpuBudget,
+  pendingRestartKeys = [],
+  onRestartDaemon,
+  configCatalog = [],
+  subagentGovernance,
+  onSaveSubagentGovernance,
 }) => {
+  const isEn = locale === "en-US";
+  const appearance = useAppearance();
+
+  const [viewMode, setViewMode] = useState<"pro" | "simple">("pro");
   const [activeTab, setActiveTab] = useState<SettingsTab>("appearance");
+
+  // Local fallback state when optional Phase 4 props are not controlled by parent
+  const [localProfile, setLocalProfile] = useState<PerformanceProfileSetting>(
+    controlledProfile ?? "balanced_flagship"
+  );
+  const [localGpuBudget, setLocalGpuBudget] = useState<GpuBudgetLevel>(
+    controlledGpuBudget ?? "balanced"
+  );
+  const [localWallpapers, setLocalWallpapers] = useState<AllSceneWallpapers>(
+    controlledWallpapers ?? DEFAULT_SCENE_WALLPAPERS
+  );
+  const [selectedWpScene, setSelectedWpScene] = useState<WallpaperScene>("workspace");
+  const [applyingPreset, setApplyingPreset] = useState<PerformanceProfileId | null>(null);
+
+  const effectiveProfile = controlledProfile ?? localProfile;
+  const effectiveGpuBudget = controlledGpuBudget ?? localGpuBudget;
+  const effectiveWallpapers = controlledWallpapers ?? localWallpapers;
+
+  // Models & Vault drafts
   const [secretDrafts, setSecretDrafts] = useState<Record<string, string>>({});
   const [sealingCred, setSealingCred] = useState<string | null>(null);
   const [vaultNotice, setVaultNotice] = useState<string | null>(null);
@@ -172,14 +326,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [retriesDraft, setRetriesDraft] = useState(maxRetries);
   const [breakerDraft, setBreakerDraft] = useState(circuitBreakerThreshold);
 
+  // Permission rules drafts
   const [newRuleTool, setNewRuleTool] = useState("");
   const [newRuleArg, setNewRuleArg] = useState("");
   const [newRuleDecision, setNewRuleDecision] = useState<PermissionDecision>("allow");
   const [newRuleNote, setNewRuleNote] = useState("");
 
+  // SubAgent Governance & Compaction drafts
+  const [subGovDraft, setSubGovDraft] = useState<SettingsSubagentGovernance>({
+    max_depth: clampInt(subagentGovernance?.max_depth ?? 3, 1, 5),
+    max_concurrent_per_session: clampInt(
+      subagentGovernance?.max_concurrent_per_session ?? 6,
+      1,
+      16
+    ),
+    max_total_per_session: clampInt(subagentGovernance?.max_total_per_session ?? 24, 1, 64),
+  });
+  const [compactionPct, setCompactionPct] = useState<number>(82);
+  const [savingSubGov, setSavingSubGov] = useState(false);
+  const [subGovNotice, setSubGovNotice] = useState<string | null>(null);
+
+  // Git & Worktree defaults drafts
+  const [gitDefaultBranch, setGitDefaultBranch] = useState("main");
+  const [gitWorktreeByDefault, setGitWorktreeByDefault] = useState(true);
+  const [gitAutoPruneMerged, setGitAutoPruneMerged] = useState(false);
+  const [gitSaving, setGitSaving] = useState(false);
+  const [gitNotice, setGitNotice] = useState<string | null>(null);
+
+  // Cold-start Daemon / Telemetry / Proxy / Sandbox drafts
+  const [daemonSocketDir, setDaemonSocketDir] = useState("~/.nexus/run");
+  const [telemetryOtlpEndpoint, setTelemetryOtlpEndpoint] = useState("");
+  const [networkProxyUrl, setNetworkProxyUrl] = useState("");
+  const [sandboxEnabled, setSandboxEnabled] = useState(true);
+  const [localPendingKeys, setLocalPendingKeys] = useState<string[]>([]);
+  const [coldNotice, setColdNotice] = useState<string | null>(null);
+  const [restartingDaemon, setRestartingDaemon] = useState(false);
+  const [copiedMcpCmd, setCopiedMcpCmd] = useState(false);
+
+  // Schema Explain
   const [explainKey, setExplainKey] = useState("ui.theme_preset");
   const [explainedMeta, setExplainedMeta] = useState<ConfigFieldMeta | null>(null);
-  const appearance = useAppearance();
 
   useEffect(() => {
     setMagpieUrlDraft(magpieBaseUrl);
@@ -192,6 +378,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [fallbackChain, maxRetries, circuitBreakerThreshold]);
 
   useEffect(() => {
+    if (subagentGovernance) {
+      setSubGovDraft({
+        max_depth: clampInt(subagentGovernance.max_depth, 1, 5),
+        max_concurrent_per_session: clampInt(
+          subagentGovernance.max_concurrent_per_session,
+          1,
+          16
+        ),
+        max_total_per_session: clampInt(subagentGovernance.max_total_per_session, 1, 64),
+      });
+    }
+  }, [
+    subagentGovernance?.max_depth,
+    subagentGovernance?.max_concurrent_per_session,
+    subagentGovernance?.max_total_per_session,
+  ]);
+
+  useEffect(() => {
     if (!open) return;
     void nexusBridge.explainConfig("ui.theme_preset").then((resp) => {
       if (resp.kind === "config_explained") {
@@ -200,7 +404,80 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     });
   }, [open]);
 
+  const mergedPendingRestartKeys = useMemo(
+    () => Array.from(new Set([...pendingRestartKeys, ...localPendingKeys])),
+    [pendingRestartKeys, localPendingKeys]
+  );
+
+  const activeSceneWallpaper = useMemo(
+    () =>
+      clampWallpaperConfig(
+        effectiveWallpapers[selectedWpScene] ?? DEFAULT_SCENE_WALLPAPERS[selectedWpScene]
+      ),
+    [effectiveWallpapers, selectedWpScene]
+  );
+
+  const mediaUrlCheck = useMemo(() => {
+    if (activeSceneWallpaper.mode !== "image" && activeSceneWallpaper.mode !== "video") {
+      return null;
+    }
+    if (!activeSceneWallpaper.mediaUrl.trim()) return null;
+    return validateWallpaperMediaUrl(activeSceneWallpaper.mediaUrl);
+  }, [activeSceneWallpaper.mode, activeSceneWallpaper.mediaUrl]);
+
   if (!open) return null;
+
+  const updateSceneWallpaper = (scene: WallpaperScene, patch: Partial<SceneWallpaperConfig>) => {
+    const current = effectiveWallpapers[scene] ?? DEFAULT_SCENE_WALLPAPERS[scene];
+    const next = clampWallpaperConfig({ ...current, ...patch });
+    if (onChangeWallpaper) {
+      onChangeWallpaper(scene, next);
+    } else {
+      setLocalWallpapers((prev) => ({ ...prev, [scene]: next }));
+    }
+    setLocalProfile("custom");
+  };
+
+  const handleSelectGpuBudget = (budget: GpuBudgetLevel) => {
+    if (onChangeGpuBudget) {
+      onChangeGpuBudget(budget);
+    } else {
+      setLocalGpuBudget(budget);
+    }
+    setLocalProfile("custom");
+  };
+
+  const handleApplyPreset = async (presetId: PerformanceProfileId) => {
+    const preset = PERFORMANCE_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    setApplyingPreset(presetId);
+    try {
+      setLocalProfile(presetId);
+      if (onApplyPreset) {
+        await onApplyPreset(presetId);
+      } else {
+        appearance.setUiMaterial(preset.material);
+        appearance.setReduceMotion(preset.reduceMotion);
+        onSelectDensity(preset.density);
+        setLocalGpuBudget(preset.gpuBudget);
+        setLocalWallpapers(preset.wallpapers);
+        onChangeGpuBudget?.(preset.gpuBudget);
+        if (onChangeWallpaper) {
+          onChangeWallpaper("startup", preset.wallpapers.startup);
+          onChangeWallpaper("project_init", preset.wallpapers.project_init);
+          onChangeWallpaper("workspace", preset.wallpapers.workspace);
+        }
+      }
+      setSubGovDraft({
+        max_depth: preset.subagentMaxDepth,
+        max_concurrent_per_session: preset.subagentMaxConcurrent,
+        max_total_per_session: preset.subagentMaxTotal,
+      });
+      setCompactionPct(preset.compactionThresholdPct);
+    } finally {
+      setApplyingPreset(null);
+    }
+  };
 
   const handleSeal = async (credId: string, providerLabel: string) => {
     const raw = (secretDrafts[credId] ?? "").trim();
@@ -250,7 +527,106 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const navItems: ReadonlyArray<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
+  const handleSaveSubagents = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingSubGov(true);
+    setSubGovNotice(null);
+    try {
+      const sanitized: SettingsSubagentGovernance = {
+        max_depth: clampInt(subGovDraft.max_depth, 1, 5),
+        max_concurrent_per_session: clampInt(subGovDraft.max_concurrent_per_session, 1, 16),
+        max_total_per_session: clampInt(subGovDraft.max_total_per_session, 1, 64),
+      };
+      if (onSaveSubagentGovernance) {
+        await onSaveSubagentGovernance(sanitized);
+      } else {
+        await Promise.all([
+          nexusBridge.setConfig("subagents.max_depth", sanitized.max_depth).catch(() => null),
+          nexusBridge
+            .setConfig("subagents.max_concurrent_per_session", sanitized.max_concurrent_per_session)
+            .catch(() => null),
+          nexusBridge
+            .setConfig("subagents.max_total_per_session", sanitized.max_total_per_session)
+            .catch(() => null),
+        ]);
+      }
+      await nexusBridge
+        .setConfig("session.compaction_threshold_pct", clampInt(compactionPct, 50, 95))
+        .catch(() => null);
+      setSubGovNotice(
+        isEn
+          ? "SubAgent quotas and compaction threshold applied immediately."
+          : "子代理调度配额与上下文压缩阈值已即时生效。"
+      );
+    } finally {
+      setSavingSubGov(false);
+    }
+  };
+
+  const handleSaveGitDefaults = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGitSaving(true);
+    setGitNotice(null);
+    try {
+      const branch = gitDefaultBranch.trim() || "main";
+      await Promise.all([
+        nexusBridge.setConfig("git.default_branch", branch).catch(() => null),
+        nexusBridge.setConfig("git.worktree_by_default", gitWorktreeByDefault).catch(() => null),
+        nexusBridge.setConfig("git.auto_prune_merged", gitAutoPruneMerged).catch(() => null),
+      ]);
+      setGitNotice(
+        isEn
+          ? "Git & Worktree defaults saved and applied immediately."
+          : "Git 与工作树默认项已保存并即时生效。"
+      );
+    } finally {
+      setGitSaving(false);
+    }
+  };
+
+  const handleSaveColdConfigKey = async (key: string, value: string | boolean) => {
+    setColdNotice(null);
+    await nexusBridge.setConfig(key, value).catch(() => null);
+    setLocalPendingKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
+    setColdNotice(
+      isEn
+        ? `Saved ${key}. Restart daemon to activate this cold-start setting.`
+        : `已保存 ${key}，重启守护进程后立即生效。`
+    );
+  };
+
+  const handleRestartDaemonNow = async () => {
+    if (!onRestartDaemon || restartingDaemon) return;
+    setRestartingDaemon(true);
+    try {
+      await onRestartDaemon();
+      setLocalPendingKeys([]);
+      setColdNotice(
+        isEn ? "Daemon restarted and cold-start settings applied." : "守护进程已重启，冷启动配置全部生效。"
+      );
+    } finally {
+      setRestartingDaemon(false);
+    }
+  };
+
+  const handleCopyMcpCommand = () => {
+    const cmd = "nexus mcp-server --stdio";
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(cmd).catch(() => {});
+    }
+    setCopiedMcpCmd(true);
+    window.setTimeout(() => setCopiedMcpCmd(false), 1600);
+  };
+
+  const normalizedTab: Exclude<SettingsTab, "history"> =
+    activeTab === "history" ? "daemon_mcp" : activeTab;
+
+  const navItems: ReadonlyArray<{
+    id: Exclude<SettingsTab, "history">;
+    label: string;
+    icon: React.ReactNode;
+    badgeCount?: number;
+  }> = [
     {
       id: "appearance",
       label: dict.settings.tabAppearance,
@@ -262,14 +638,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       icon: <Cpu size={15} strokeWidth={1.75} aria-hidden="true" />,
     },
     {
+      id: "subagents",
+      label: isEn ? "SubAgents & Quotas" : "子代理与调度",
+      icon: <Bot size={15} strokeWidth={1.75} aria-hidden="true" />,
+    },
+    {
+      id: "git_defaults",
+      label: isEn ? "Git & Worktrees" : "Git 与工作树",
+      icon: <GitBranch size={15} strokeWidth={1.75} aria-hidden="true" />,
+    },
+    {
       id: "permissions",
       label: dict.settings.tabPermissions,
       icon: <Shield size={15} strokeWidth={1.75} aria-hidden="true" />,
     },
     {
-      id: "history",
-      label: dict.settings.tabHistory,
-      icon: <History size={15} strokeWidth={1.75} aria-hidden="true" />,
+      id: "daemon_mcp",
+      label: isEn ? "MCP & Daemon" : "MCP 与守护进程",
+      icon: <Server size={15} strokeWidth={1.75} aria-hidden="true" />,
+      badgeCount: mergedPendingRestartKeys.length,
     },
   ];
 
@@ -286,6 +673,463 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { key: "keychain_anti_rollback_guard", checked: policyState.keychainAntiRollbackGuard },
   ];
 
+  const explainedPathStr = explainedMeta ? explainedMeta.path.join(".") : "";
+  const explainedCatalogMatch = configCatalog.find((c) => c.path === explainedPathStr);
+  const explainedApplyMode: "hot_reload" | "restart_required" =
+    explainedCatalogMatch?.apply_mode ??
+    (explainedMeta?.volatile_hot_reload ? "hot_reload" : "restart_required");
+
+  const wallpaperModeOptions: ReadonlyArray<{ value: WallpaperMode; label: string }> = [
+    { value: "none", label: isEn ? "Off (Transparent)" : "关闭（透明）" },
+    { value: "solid", label: isEn ? "Solid Color" : "纯净单色" },
+    { value: "gradient", label: isEn ? "Multi-Stop Gradient" : "多点渐变" },
+    { value: "image", label: isEn ? "Static Image" : "静态图片" },
+    { value: "video", label: isEn ? "Looping Video" : "循环视频" },
+    { value: "canvas", label: isEn ? "Interactive Canvas Shader" : "交互动效 Canvas" },
+  ];
+
+  const gpuBudgetOptions: ReadonlyArray<{ value: GpuBudgetLevel; label: string }> = [
+    { value: "low", label: isEn ? "Low (Battery Saver · Static)" : "低预算（省电 · 静态单帧）" },
+    { value: "balanced", label: isEn ? "Balanced (30fps Cap)" : "均衡模式（30fps 节流）" },
+    { value: "high", label: isEn ? "High (60fps Fluid)" : "高预算（60fps 丝滑渲染）" },
+  ];
+
+  const totalMcpTools = MCP_CAPABILITY_DOMAINS.reduce((acc, d) => acc + d.tools, 0);
+
+  const renderPresetBar = () => (
+    <section
+      className="nx-perf-preset-bar"
+      {...axProps(
+        "nx-settings-perf-preset-bar",
+        isEn ? "Quality and Performance Presets" : "画质与性能一键预设"
+      )}
+    >
+      <div className="nx-perf-preset-head">
+        <div className="nx-perf-preset-title-wrap">
+          <SlidersHorizontal size={14} strokeWidth={1.9} aria-hidden="true" />
+          <h3 className="nx-settings-h3">
+            {isEn ? "Quality & Performance Profiles" : "画质与性能预设"}
+          </h3>
+          <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+        </div>
+        {effectiveProfile === "custom" && (
+          <span className="nx-rwi-pill is-muted">
+            {isEn ? "Custom Tuned" : "已自定义微调"}
+          </span>
+        )}
+      </div>
+
+      <div className="nx-perf-preset-grid">
+        {PERFORMANCE_PRESETS.map((preset) => {
+          const isSelected = effectiveProfile === preset.id;
+          const isBusy = applyingPreset === preset.id;
+          const title = isEn ? preset.nameEn : preset.nameZh;
+          const tagline = isEn ? preset.taglineEn : preset.taglineZh;
+          const chips = isEn ? preset.chipsEn : preset.chipsZh;
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              aria-pressed={isSelected}
+              disabled={isBusy}
+              className={`nx-perf-preset-card ${isSelected ? "is-selected" : ""}`}
+              onClick={() => void handleApplyPreset(preset.id)}
+              {...axProps(`nx-settings-preset-${preset.id}`, title)}
+            >
+              <div className="nx-perf-card-top">
+                <span className="nx-perf-card-ident">
+                  <span className="nx-perf-card-icon" aria-hidden="true">
+                    {preset.id === "eco_battery" && <BatteryCharging size={13} strokeWidth={2} />}
+                    {preset.id === "balanced_flagship" && <Sparkles size={13} strokeWidth={2} />}
+                    {preset.id === "geek_max" && <Flame size={13} strokeWidth={2} />}
+                  </span>
+                  <span>{title}</span>
+                </span>
+                {isBusy ? (
+                  <Loader2 size={12} className="nx-spin" aria-hidden="true" />
+                ) : isSelected ? (
+                  <Check size={13} strokeWidth={2.4} aria-hidden="true" />
+                ) : null}
+              </div>
+              <span className="nx-perf-card-tagline">{tagline}</span>
+              <div className="nx-perf-card-chips">
+                {chips.map((c) => (
+                  <span key={c} className="nx-perf-chip">
+                    {c}
+                  </span>
+                ))}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+
+  const renderWallpaperStudio = () => (
+    <section
+      className="nx-wp-studio"
+      {...axProps(
+        "nx-settings-wallpaper-studio",
+        isEn ? "Three-Scene Dynamic Wallpaper Studio" : "三场景动态壁纸工作室"
+      )}
+    >
+      <div className="nx-settings-h3-row">
+        <div>
+          <h3 className="nx-settings-h3">
+            <ImageIcon size={14} strokeWidth={1.85} aria-hidden="true" />
+            <span>{isEn ? "Three-Scene Dynamic Wallpaper Studio" : "三场景动态壁纸工作室"}</span>
+          </h3>
+          <p className="nx-settings-sub">
+            {isEn
+              ? "Assign independent wallpapers across Startup, Project Wizard, and Workspace with automatic GPU & contrast protection."
+              : "为启动欢迎页、新建项目向导、工作区主画布分别配置动态壁纸，自动启用 GPU 节流与文字对比度遮罩。"}
+          </p>
+        </div>
+        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+      </div>
+
+      {/* Scene Switcher */}
+      <div
+        className="nx-wp-scene-tabs"
+        role="tablist"
+        aria-label={isEn ? "Wallpaper scenes" : "壁纸场景切换"}
+      >
+        {WALLPAPER_SCENES.map((sc) => {
+          const isSelected = selectedWpScene === sc.id;
+          const scCfg = effectiveWallpapers[sc.id] ?? DEFAULT_SCENE_WALLPAPERS[sc.id];
+          return (
+            <button
+              key={sc.id}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              className={`nx-wp-scene-tab ${isSelected ? "is-selected" : ""}`}
+              onClick={() => setSelectedWpScene(sc.id)}
+              {...axProps(`nx-wp-scene-tab-${sc.id}`, isEn ? sc.labelEn : sc.labelZh)}
+            >
+              <span className="nx-wp-scene-tab-title">{isEn ? sc.labelEn : sc.labelZh}</span>
+              <span className="nx-wp-scene-tab-meta">
+                {scCfg.mode === "none"
+                  ? isEn
+                    ? "Off"
+                    : "已关闭"
+                  : scCfg.mode === "canvas"
+                    ? scCfg.canvasPreset
+                    : scCfg.mode}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Live Preview + Controls */}
+      <div className="nx-wp-studio-layout">
+        <div
+          className="nx-wp-preview-frame"
+          data-preview-scene={selectedWpScene}
+          aria-label={isEn ? "Live wallpaper preview" : "实时壁纸预览"}
+        >
+          <WallpaperLayer
+            scene={selectedWpScene}
+            config={activeSceneWallpaper}
+            resolvedTheme={appearance.resolvedTheme}
+            material={appearance.uiMaterial}
+            reduceMotion={appearance.reduceMotion}
+            gpuBudget={effectiveGpuBudget}
+          />
+          <div className="nx-wp-preview-chrome">
+            <div className="nx-wp-preview-dots" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </div>
+            <div className="nx-wp-preview-mock">
+              <strong>
+                {WALLPAPER_SCENES.find((s) => s.id === selectedWpScene)?.[
+                  isEn ? "labelEn" : "labelZh"
+                ]}
+              </strong>
+              <span>
+                {isEn
+                  ? `Theme: ${appearance.resolvedTheme} · GPU: ${effectiveGpuBudget}`
+                  : `主题: ${appearance.resolvedTheme === "dark" ? "深色" : "浅色"} · GPU: ${effectiveGpuBudget}`}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="nx-wp-controls-col">
+          <div className="nx-wp-controls-grid">
+            <label className="nx-field-stack">
+              <span className="nx-field-label">
+                {isEn ? "Wallpaper Mode" : "壁纸渲染模式"}
+              </span>
+              <GlassSelect
+                size="sm"
+                className="nx-uios-select"
+                aria-label={isEn ? "Wallpaper Mode" : "壁纸渲染模式"}
+                data-automation-id="nx-wp-select-mode"
+                value={activeSceneWallpaper.mode}
+                options={wallpaperModeOptions}
+                onChange={(next) =>
+                  updateSceneWallpaper(selectedWpScene, { mode: next as WallpaperMode })
+                }
+              />
+            </label>
+
+            <label className="nx-field-stack">
+              <span className="nx-field-label">
+                {isEn ? "GPU Budget" : "GPU 渲染预算"}
+              </span>
+              <GlassSelect
+                size="sm"
+                className="nx-uios-select"
+                aria-label={isEn ? "GPU Budget" : "GPU 渲染预算"}
+                data-automation-id="nx-wp-select-gpu"
+                value={effectiveGpuBudget}
+                options={gpuBudgetOptions}
+                onChange={(next) => handleSelectGpuBudget(next as GpuBudgetLevel)}
+              />
+            </label>
+          </div>
+
+          {activeSceneWallpaper.mode === "canvas" && (
+            <label className="nx-field-stack">
+              <span className="nx-field-label">
+                {isEn ? "Interactive Canvas Shader" : "交互式 Canvas 着色器"}
+              </span>
+              <GlassSelect
+                size="sm"
+                className="nx-uios-select"
+                aria-label={isEn ? "Interactive Canvas Shader" : "交互式 Canvas 着色器"}
+                data-automation-id="nx-wp-select-shader"
+                value={activeSceneWallpaper.canvasPreset}
+                options={CANVAS_SHADER_OPTIONS.map((opt) => ({
+                  value: opt.id,
+                  label: isEn ? opt.labelEn : opt.labelZh,
+                }))}
+                onChange={(next) =>
+                  updateSceneWallpaper(selectedWpScene, {
+                    canvasPreset: next as CanvasShaderPreset,
+                  })
+                }
+              />
+            </label>
+          )}
+
+          {activeSceneWallpaper.mode === "solid" && (
+            <div className="nx-field-stack">
+              <span className="nx-field-label">{isEn ? "Solid Color" : "纯色基底"}</span>
+              <div className="nx-wp-color-row">
+                {SOLID_COLOR_SWATCHES.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    className={`nx-wp-color-swatch ${
+                      activeSceneWallpaper.solidColor === hex ? "is-selected" : ""
+                    }`}
+                    style={{ backgroundColor: hex }}
+                    aria-label={hex}
+                    onClick={() => updateSceneWallpaper(selectedWpScene, { solidColor: hex })}
+                  />
+                ))}
+                <input
+                  type="text"
+                  className="nx-text-input"
+                  style={{ maxWidth: 112 }}
+                  value={activeSceneWallpaper.solidColor}
+                  aria-label={isEn ? "Custom hex color" : "自定义十六进制色值"}
+                  onChange={(e) =>
+                    updateSceneWallpaper(selectedWpScene, { solidColor: e.target.value })
+                  }
+                />
+              </div>
+            </div>
+          )}
+
+          {(activeSceneWallpaper.mode === "image" || activeSceneWallpaper.mode === "video") && (
+            <div className="nx-field-stack">
+              <span className="nx-field-label">
+                {activeSceneWallpaper.mode === "video"
+                  ? isEn
+                    ? "Looping Video URL (https://, file://, asset://)"
+                    : "循环视频地址（支持 https://、file://、asset://）"
+                  : isEn
+                    ? "Image URL (https://, file://, asset://, data:image/)"
+                    : "图片地址（支持 https://、file://、asset://、data:image/）"}
+              </span>
+              <input
+                type="text"
+                className="nx-text-input"
+                value={activeSceneWallpaper.mediaUrl}
+                placeholder={
+                  activeSceneWallpaper.mode === "video"
+                    ? "https://example.com/ambient-loop.mp4"
+                    : "https://example.com/wallpaper.webp"
+                }
+                onChange={(e) =>
+                  updateSceneWallpaper(selectedWpScene, { mediaUrl: e.target.value })
+                }
+                {...axProps(
+                  "nx-wp-input-media-url",
+                  isEn ? "Wallpaper media URL" : "壁纸媒体地址"
+                )}
+              />
+              {mediaUrlCheck && !mediaUrlCheck.valid && (
+                <p className="nx-wp-url-error" role="alert">
+                  {isEn
+                    ? "Blocked unsafe or invalid URL. Allowed: https://, file://, asset://, blob:, or raster data:image/."
+                    : "已拦截不安全或无效地址。仅允许 https://、file://、asset://、blob: 或安全位图 data:image/。"}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Sliders */}
+          {activeSceneWallpaper.mode !== "none" && (
+            <div className="nx-wp-sliders-grid">
+              <div className="nx-wp-slider-item">
+                <div className="nx-wp-slider-head">
+                  <label htmlFor="nx-wp-range-opacity">
+                    {isEn ? "Opacity" : "壁纸透明度"}
+                  </label>
+                  <strong>{Math.round(activeSceneWallpaper.opacity * 100)}%</strong>
+                </div>
+                <input
+                  id="nx-wp-range-opacity"
+                  type="range"
+                  className="nx-uios-range"
+                  min={0}
+                  max={100}
+                  step={2}
+                  value={Math.round(activeSceneWallpaper.opacity * 100)}
+                  onChange={(e) =>
+                    updateSceneWallpaper(selectedWpScene, {
+                      opacity: Number(e.target.value) / 100,
+                    })
+                  }
+                />
+              </div>
+
+              <div className="nx-wp-slider-item">
+                <div className="nx-wp-slider-head">
+                  <label htmlFor="nx-wp-range-blur">{isEn ? "Blur" : "背景模糊度"}</label>
+                  <strong>{activeSceneWallpaper.blurPx}px</strong>
+                </div>
+                <input
+                  id="nx-wp-range-blur"
+                  type="range"
+                  className="nx-uios-range"
+                  min={0}
+                  max={32}
+                  step={1}
+                  value={activeSceneWallpaper.blurPx}
+                  onChange={(e) =>
+                    updateSceneWallpaper(selectedWpScene, { blurPx: Number(e.target.value) })
+                  }
+                />
+              </div>
+
+              <div className="nx-wp-slider-item">
+                <div className="nx-wp-slider-head">
+                  <label htmlFor="nx-wp-range-scrim">
+                    {isEn ? "Readability Scrim" : "文字护眼遮罩"}
+                  </label>
+                  <strong>{Math.round(activeSceneWallpaper.scrimOpacity * 100)}%</strong>
+                </div>
+                <input
+                  id="nx-wp-range-scrim"
+                  type="range"
+                  className="nx-uios-range"
+                  min={0}
+                  max={85}
+                  step={2}
+                  value={Math.round(activeSceneWallpaper.scrimOpacity * 100)}
+                  onChange={(e) =>
+                    updateSceneWallpaper(selectedWpScene, {
+                      scrimOpacity: Number(e.target.value) / 100,
+                    })
+                  }
+                />
+              </div>
+
+              <div className="nx-wp-slider-item">
+                <div className="nx-wp-slider-head">
+                  <label htmlFor="nx-wp-range-fps">{isEn ? "FPS Cap" : "帧率上限"}</label>
+                  <strong>{activeSceneWallpaper.fpsCap} fps</strong>
+                </div>
+                <input
+                  id="nx-wp-range-fps"
+                  type="range"
+                  className="nx-uios-range"
+                  min={15}
+                  max={60}
+                  step={5}
+                  value={activeSceneWallpaper.fpsCap}
+                  onChange={(e) =>
+                    updateSceneWallpaper(selectedWpScene, { fpsCap: Number(e.target.value) })
+                  }
+                />
+              </div>
+            </div>
+          )}
+
+          {activeSceneWallpaper.mode !== "none" && (
+            <label className="nx-ui-reduce-motion">
+              <input
+                type="checkbox"
+                className="nx-uios-checkbox"
+                checked={activeSceneWallpaper.animate}
+                onChange={(e) =>
+                  updateSceneWallpaper(selectedWpScene, { animate: e.target.checked })
+                }
+              />
+              <span>
+                {isEn
+                  ? "Enable dynamic wallpaper motion (auto-pauses on battery / hidden tab)"
+                  : "启用动态壁纸动画（低 GPU 预算、减少动效或切后台时自动冻结）"}
+              </span>
+            </label>
+          )}
+        </div>
+      </div>
+
+      {/* 6 Curated Built-In Wallpaper Presets */}
+      <div className="nx-field-stack">
+        <span className="nx-field-label">
+          {isEn ? "Curated Built-in Wallpaper Presets (6)" : "内置高质感精选壁纸预设（6 套）"}
+        </span>
+        <div className="nx-wp-preset-strip">
+          {WALLPAPER_PRESETS.map((wp) => {
+            const isSelected = activeSceneWallpaper.presetId === wp.id;
+            const label = isEn ? wp.nameEn : wp.nameZh;
+            return (
+              <button
+                key={wp.id}
+                type="button"
+                aria-pressed={isSelected}
+                className={`nx-wp-preset-pill ${isSelected ? "is-selected" : ""}`}
+                onClick={() =>
+                  updateSceneWallpaper(selectedWpScene, applyPresetToSceneConfig(wp.id))
+                }
+                title={isEn ? wp.descEn : wp.descZh}
+                {...axProps(`nx-wp-preset-${wp.id}`, label)}
+              >
+                <div className="nx-wp-preset-swatches" aria-hidden="true">
+                  {wp.swatches.map((hex, i) => (
+                    <span key={i} style={{ backgroundColor: hex }} />
+                  ))}
+                </div>
+                <span className="nx-wp-preset-name">{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  );
+
   return (
     <div
       className="nx-modal-scrim"
@@ -297,861 +1141,1608 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         open
         role="dialog"
         aria-modal="true"
-        className="nx-settings-modal"
+        className="nx-settings-modal nx-settings-v4"
         {...axProps("nx-settings-dialog-main", dict.settings.dialogAria)}
       >
-        <aside className="nx-settings-rail">
-          <div className="nx-settings-rail-title">{dict.settings.title}</div>
-          <div
-            role="tablist"
-            aria-orientation="vertical"
-            className="nx-settings-tablist"
-            {...axProps("nx-settings-tablist-nav", dict.settings.tablistAria)}
-          >
-            {navItems.map((item) => {
-              const selected = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  className={`nx-settings-tab-btn ${selected ? "is-selected" : ""}`}
-                  onClick={() => setActiveTab(item.id)}
-                  {...axProps(`nx-settings-tab-${item.id}`, item.label)}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </aside>
+        {viewMode === "pro" && (
+          <aside className="nx-settings-rail">
+            <div className="nx-settings-rail-title">{dict.settings.title}</div>
+            <div
+              role="tablist"
+              aria-orientation="vertical"
+              className="nx-settings-tablist"
+              {...axProps("nx-settings-tablist-nav", dict.settings.tablistAria)}
+            >
+              {navItems.map((item) => {
+                const selected = normalizedTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    className={`nx-settings-tab-btn ${selected ? "is-selected" : ""}`}
+                    onClick={() => setActiveTab(item.id)}
+                    {...axProps(`nx-settings-tab-${item.id}`, item.label)}
+                  >
+                    {item.icon}
+                    <span>{item.label}</span>
+                    {item.badgeCount && item.badgeCount > 0 ? (
+                      <span
+                        className="nx-settings-rail-dot"
+                        aria-label={
+                          isEn
+                            ? `${item.badgeCount} pending restart settings`
+                            : `${item.badgeCount} 项需重启生效`
+                        }
+                      >
+                        {item.badgeCount}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          </aside>
+        )}
 
         <section className="nx-settings-content">
           <header className="nx-settings-header">
             <h2 className="nx-settings-pane-title">
-              {navItems.find((n) => n.id === activeTab)?.label}
+              {viewMode === "simple"
+                ? isEn
+                  ? "Quick Quality & Appearance Presets"
+                  : "简洁画质与外观预设"
+                : navItems.find((n) => n.id === normalizedTab)?.label}
             </h2>
-            <button
-              type="button"
-              className="nx-icon-btn"
-              onClick={onClose}
-              {...axProps("nx-settings-btn-close", dict.settings.closeAria)}
-            >
-              <X size={16} strokeWidth={1.75} aria-hidden="true" />
-            </button>
+
+            <div className="nx-settings-header-right">
+              <div
+                className="nx-settings-view-switch"
+                role="group"
+                aria-label={isEn ? "Settings view mode" : "设置视图模式切换"}
+              >
+                <button
+                  type="button"
+                  aria-pressed={viewMode === "simple"}
+                  className={`nx-settings-view-btn ${viewMode === "simple" ? "is-active" : ""}`}
+                  onClick={() => setViewMode("simple")}
+                  {...axProps(
+                    "nx-settings-view-simple",
+                    isEn ? "Simple Presets" : "简洁预设"
+                  )}
+                >
+                  <Sparkles size={12} strokeWidth={1.9} aria-hidden="true" />
+                  <span>{isEn ? "Simple Presets" : "简洁预设"}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={viewMode === "pro"}
+                  className={`nx-settings-view-btn ${viewMode === "pro" ? "is-active" : ""}`}
+                  onClick={() => setViewMode("pro")}
+                  {...axProps(
+                    "nx-settings-view-pro",
+                    isEn ? "Pro Full Control" : "专业全控"
+                  )}
+                >
+                  <Layers size={12} strokeWidth={1.9} aria-hidden="true" />
+                  <span>{isEn ? "Pro Full Control" : "专业全控"}</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                className="nx-icon-btn"
+                onClick={onClose}
+                {...axProps("nx-settings-btn-close", dict.settings.closeAria)}
+              >
+                <X size={16} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </div>
           </header>
 
           <div className="nx-settings-scroll">
-            {/* TAB 1: Appearance & Fonts */}
-            {activeTab === "appearance" && (
+            {/* Always-Visible Top Game-Style Quality / Performance Preset Bar */}
+            {renderPresetBar()}
+
+            {/* SIMPLE VIEW MODE: Focused Preset + Wallpaper Studio */}
+            {viewMode === "simple" ? (
               <div className="nx-settings-stack">
-                  <section className="nx-settings-group nx-ui-personalization">
-                    <h3 className="nx-settings-h3">
-                      {locale === "en-US" ? "Surface Material & Interaction" : "界面材质与交互"}
-                    </h3>
-                    <div className="nx-ui-personalization-grid">
-                      <label className="nx-field-stack">
-                        <span className="nx-field-label">
-                          {locale === "en-US" ? "Surface Material" : "界面材质"}
-                        </span>
-                        <GlassSelect
-                          className="nx-uios-select"
-                          aria-label={locale === "en-US" ? "Surface Material" : "界面材质"}
-                          value={appearance.uiMaterial}
-                          options={[
-                            {
-                              value: "liquid-glass",
-                              label: locale === "en-US" ? "Liquid Glass" : "液态玻璃",
-                            },
-                            {
-                              value: "neural-console",
-                              label: locale === "en-US" ? "Neural Console" : "神经控制台",
-                            },
-                          ]}
-                          onChange={(next) =>
-                            appearance.setUiMaterial(next as typeof appearance.uiMaterial)
-                          }
-                        />
-                      </label>
-                      <label className="nx-field-stack">
-                        <span className="nx-field-label">
-                          {locale === "en-US" ? "Focus Ring" : "聚焦样式"}
-                        </span>
-                        <GlassSelect
-                          className="nx-uios-select"
-                          aria-label={locale === "en-US" ? "Focus Ring" : "聚焦样式"}
-                          value={appearance.focusStyle}
-                          options={[
-                            { value: "soft", label: locale === "en-US" ? "Soft" : "柔和" },
-                            { value: "minimal", label: locale === "en-US" ? "Minimal" : "极简" },
-                            {
-                              value: "a11y",
-                              label: locale === "en-US" ? "High Contrast A11y" : "高对比无障碍",
-                            },
-                          ]}
-                          onChange={(next) =>
-                            appearance.setFocusStyle(next as typeof appearance.focusStyle)
-                          }
-                        />
-                      </label>
-                      <label className="nx-field-stack">
-                        <span className="nx-field-label">
-                          {locale === "en-US" ? "Composer Density" : "输入框密度"}
-                        </span>
-                        <GlassSelect
-                          className="nx-uios-select"
-                          aria-label={locale === "en-US" ? "Composer Density" : "输入框密度"}
-                          value={appearance.composerDensity}
-                          options={[
-                            {
-                              value: "compact",
-                              label: locale === "en-US" ? "Compact · 2 rows" : "紧凑 · 2 行",
-                            },
-                            {
-                              value: "comfortable",
-                              label: locale === "en-US" ? "Comfortable · 3 rows" : "舒适 · 3 行",
-                            },
-                            {
-                              value: "spacious",
-                              label: locale === "en-US" ? "Spacious · 4 rows" : "宽松 · 4 行",
-                            },
-                          ]}
-                          onChange={(next) =>
-                            appearance.setComposerDensity(next as typeof appearance.composerDensity)
-                          }
-                        />
-                      </label>
+                {renderWallpaperStudio()}
+
+                <div className="nx-settings-simple-footer">
+                  <div>
+                    <div className="nx-info-card-title">
+                      {isEn
+                        ? "Need granular routing, subagent quotas, Git defaults, or MCP daemon settings?"
+                        : "需要精细调节模型路由、子代理配额、Git 默认项或冷启动守护进程参数？"}
                     </div>
-                    <label className="nx-ui-reduce-motion">
-                      <input
-                        type="checkbox"
-                        className="nx-uios-checkbox"
-                        checked={appearance.reduceMotion}
-                        onChange={(event) => appearance.setReduceMotion(event.target.checked)}
-                      />
-                      <span>{locale === "en-US" ? "Reduce interface motion" : "减少界面动效"}</span>
-                    </label>
-
-                    <div
-                      className="nx-info-card nx-tool-icon-auto-status"
-                      role="status"
-                      aria-label={
-                        locale === "en-US"
-                          ? "Automatic Tool Icon Resolution"
-                          : "自动工具图标解析"
-                      }
-                    >
-                      <div className="nx-schema-result-head">
-                        <span className="nx-info-card-title">
-                          {locale === "en-US"
-                            ? "Automatic Tool Icon Resolution"
-                            : "自动工具图标解析"}
-                        </span>
-                        <span className="nx-rwi-pill is-ok">
-                          {locale === "en-US" ? "Auto · Zero Config" : "自动溯源 · 免配置"}
-                        </span>
-                      </div>
-                      <p className="nx-info-card-body">
-                        {locale === "en-US"
-                          ? "Tool icons are resolved automatically at runtime from MCP service manifests, Skill metadata assets, and live RWI macOS target applications—no manual icon setup required."
-                          : "工具图标由系统自动溯源解析，无需手动配置：自动识别 MCP 服务图标、Skills 元数据图标，并在 RWI Computer Use 操控桌面时实时映射目标 macOS 应用图标。"}
-                      </p>
-                      <div className="nx-segment-row" aria-hidden="true">
-                        <span className="nx-rwi-pill is-muted">
-                          <Plug size={12} strokeWidth={1.75} />
-                          <span>{locale === "en-US" ? "MCP Services" : "MCP 服务"}</span>
-                        </span>
-                        <span className="nx-rwi-pill is-muted">
-                          <Sparkles size={12} strokeWidth={1.75} />
-                          <span>{locale === "en-US" ? "Skills Metadata" : "Skills 元数据"}</span>
-                        </span>
-                        <span className="nx-rwi-pill is-muted">
-                          <AppWindow size={12} strokeWidth={1.75} />
-                          <span>
-                            {locale === "en-US" ? "RWI Live App Icons" : "RWI 实时动态应用图标"}
-                          </span>
-                        </span>
-                      </div>
-                    </div>
-                  </section>
-                <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.appearancePresetHeading}</h3>
-                  <p className="nx-settings-sub">{dict.settings.appearancePresetSub}</p>
-                  <div className="nx-preset-grid">
-                    {THEME_PRESETS.map((preset) => {
-                      const active = themePreset === preset.id;
-                      const label = locale === "en-US" ? preset.nameEn : preset.nameZh;
-                      const desc = locale === "en-US" ? preset.descEn : preset.descZh;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          aria-pressed={active}
-                          className={`nx-preset-card ${active ? "is-selected" : ""}`}
-                          onClick={() => onSelectThemePreset(preset.id)}
-                          {...axProps(`nx-settings-btn-preset-${preset.id}`, label)}
-                        >
-                          <div className="nx-preset-swatches" aria-hidden="true">
-                            {preset.swatches.map((hex, i) => (
-                              <span
-                                key={i}
-                                className="nx-preset-swatch"
-                                style={{ backgroundColor: hex }}
-                              />
-                            ))}
-                          </div>
-                          <span className="nx-preset-title">{label}</span>
-                          <span className="nx-preset-desc">{desc}</span>
-                        </button>
-                      );
-                    })}
+                    <p className="nx-settings-sub">
+                      {isEn
+                        ? "Switch to Pro Full Control to access all 6 stratified engineering panes."
+                        : "随时切换至「专业全控」展开全部 6 大工程分层配置面板。"}
+                    </p>
                   </div>
-                </div>
-
-                <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.appearanceModeHeading}</h3>
-                  <p className="nx-settings-sub">{dict.settings.appearanceModeSub}</p>
-                  <div className="nx-appearance-cards">
-                    {(["auto", "dark", "light"] as const).map((mode) => {
-                      const active = themePreference === mode;
-                      const label = dict.appearance[mode];
-                      const desc =
-                        mode === "auto"
-                          ? dict.appearance.autoDesc
-                          : mode === "dark"
-                            ? dict.appearance.darkDesc
-                            : dict.appearance.lightDesc;
-                      const aria =
-                        mode === "auto"
-                          ? dict.appearance.autoAria
-                          : mode === "dark"
-                            ? dict.appearance.darkAria
-                            : dict.appearance.lightAria;
-                      return (
-                        <button
-                          key={mode}
-                          type="button"
-                          aria-pressed={active}
-                          className={`nx-appearance-card ${active ? "is-selected" : ""}`}
-                          onClick={() => onSelectTheme(mode)}
-                          {...axProps(`nx-settings-btn-theme-${mode}`, aria)}
-                        >
-                          <span className="nx-appearance-card-icon" aria-hidden="true">
-                            {mode === "auto" && <Monitor size={16} strokeWidth={1.75} />}
-                            {mode === "dark" && <Moon size={16} strokeWidth={1.75} />}
-                            {mode === "light" && <Sun size={16} strokeWidth={1.75} />}
-                          </span>
-                          <span className="nx-appearance-card-title">{label}</span>
-                          <span className="nx-appearance-card-desc">{desc}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="nx-settings-two-col">
-                  <div className="nx-settings-group">
-                    <h3 className="nx-settings-h3">{dict.settings.appearanceLanguageHeading}</h3>
-                    <div className="nx-segment-row">
-                      {(["zh-CN", "en-US"] as const).map((loc) => (
-                        <button
-                          key={loc}
-                          type="button"
-                          aria-pressed={locale === loc}
-                          className={`nx-segment-choice ${locale === loc ? "is-selected" : ""}`}
-                          onClick={() => onSelectLocale(loc)}
-                          {...axProps(
-                            `nx-settings-btn-locale-${loc.toLowerCase()}`,
-                            loc === "zh-CN" ? dict.language.zhCN : dict.language.enUS
-                          )}
-                        >
-                          {loc === "zh-CN" ? dict.language.zhCN : dict.language.enUS}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="nx-settings-group">
-                    <h3 className="nx-settings-h3">{dict.settings.appearanceDensityHeading}</h3>
-                    <div className="nx-segment-row">
-                      {(["comfortable", "compact"] as const).map((d) => (
-                        <button
-                          key={d}
-                          type="button"
-                          aria-pressed={density === d}
-                          className={`nx-segment-choice ${density === d ? "is-selected" : ""}`}
-                          onClick={() => onSelectDensity(d)}
-                          {...axProps(
-                            `nx-settings-btn-density-${d}`,
-                            d === "comfortable"
-                              ? dict.settings.densityComfortable
-                              : dict.settings.densityCompact
-                          )}
-                        >
-                          {d === "comfortable"
-                            ? dict.settings.densityComfortable
-                            : dict.settings.densityCompact}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.appearanceUiFontHeading}</h3>
-                  <div className="nx-segment-row">
-                    {UI_FONTS.map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        aria-pressed={uiFontFamily === f.id}
-                        className={`nx-segment-choice ${uiFontFamily === f.id ? "is-selected" : ""}`}
-                        onClick={() => onSelectUiFont(f.id)}
-                        {...axProps(`nx-settings-btn-uifont-${f.id}`, f.label)}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.appearanceMonoFontHeading}</h3>
-                  <div className="nx-segment-row">
-                    {MONO_FONTS.map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        aria-pressed={monoFontFamily === f.id}
-                        className={`nx-segment-choice ${monoFontFamily === f.id ? "is-selected" : ""}`}
-                        onClick={() => onSelectMonoFont(f.id)}
-                        {...axProps(`nx-settings-btn-monofont-${f.id}`, f.label)}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.appearanceFontSizeHeading}</h3>
-                  <div className="nx-segment-row">
-                    {FONT_SIZES.map((sz) => (
-                      <button
-                        key={sz}
-                        type="button"
-                        aria-pressed={fontSizePx === sz}
-                        className={`nx-segment-choice ${fontSizePx === sz ? "is-selected" : ""}`}
-                        onClick={() => onChangeFontSize(sz)}
-                        {...axProps(`nx-settings-btn-font-${sz}`, `${sz}px`)}
-                      >
-                        {sz}px
-                      </button>
-                    ))}
-                  </div>
+                  <button
+                    type="button"
+                    className="nx-primary-btn"
+                    onClick={() => setViewMode("pro")}
+                  >
+                    <Layers size={13} strokeWidth={1.9} aria-hidden="true" />
+                    <span>{isEn ? "Open Pro Full Control" : "展开专业全控"}</span>
+                  </button>
                 </div>
               </div>
-            )}
+            ) : (
+              <>
+                {/* TAB 1: Appearance, Materials & Three-Scene Dynamic Wallpaper */}
+                {normalizedTab === "appearance" && (
+                  <div className="nx-settings-stack">
+                    {renderWallpaperStudio()}
 
-            {/* TAB 2: Models & Resilience */}
-            {activeTab === "models" && (
-              <div className="nx-settings-stack">
-                <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.modelsMagpieUrlHeading}</h3>
-                  <p className="nx-settings-sub">{dict.settings.modelsMagpieUrlSub}</p>
-                  <form
-                    className="nx-schema-form"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void onSaveMagpieBaseUrl(magpieUrlDraft.trim());
-                    }}
-                  >
-                    <input
-                      type="url"
-                      value={magpieUrlDraft}
-                      placeholder="http://127.0.0.1:8787/v1"
-                      className="nx-text-input"
-                      onChange={(e) => setMagpieUrlDraft(e.target.value)}
-                      {...axProps("nx-settings-input-magpie-url", dict.settings.modelsMagpieUrlHeading)}
-                    />
-                    <button type="submit" className="nx-secondary-btn">
-                      {dict.settings.modelsSaveUrlBtn}
-                    </button>
-                  </form>
-                </div>
-
-                <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.modelsRolesHeading}</h3>
-                  <p className="nx-settings-sub">{dict.settings.modelsRolesSub}</p>
-                  <div className="nx-role-pool-list">
-                    {MODEL_ROLE_SLOTS.map((slot) => (
-                      <div key={slot.role} className="nx-role-pool-row">
-                        <label htmlFor={`nx-role-${slot.role}`} className="nx-role-pool-label">
-                          <span>{locale === "en-US" ? slot.labelEn : slot.labelZh}</span>
-                          <code className="nx-vault-card-key">{slot.configKey}</code>
-                        </label>
-                        <GlassSelect
-                          id={`nx-role-${slot.role}`}
-                          aria-label={locale === "en-US" ? slot.labelEn : slot.labelZh}
-                          value={modelRoles[slot.role]}
-                          options={MODEL_OPTIONS.map((opt) => ({
-                            value: opt.id,
-                            label: opt.label,
-                          }))}
-                          onChange={(next) => onSelectRoleModel(slot.role, next)}
-                          className="nx-compact-select nx-uios-select"
-                          size="sm"
-                        />
+                    <section className="nx-settings-group nx-ui-personalization">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">
+                          {isEn ? "Surface Material & Interaction" : "界面材质与交互"}
+                        </h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
                       </div>
-                    ))}
-                  </div>
-                </div>
+                      <div className="nx-ui-personalization-grid">
+                        <label className="nx-field-stack">
+                          <span className="nx-field-label">
+                            {isEn ? "Surface Material" : "界面材质"}
+                          </span>
+                          <GlassSelect
+                            className="nx-uios-select"
+                            aria-label={isEn ? "Surface Material" : "界面材质"}
+                            value={appearance.uiMaterial}
+                            options={[
+                              {
+                                value: "liquid-glass",
+                                label: isEn ? "Liquid Glass" : "液态玻璃",
+                              },
+                              {
+                                value: "neural-console",
+                                label: isEn ? "Neural Console" : "神经控制台",
+                              },
+                            ]}
+                            onChange={(next) =>
+                              appearance.setUiMaterial(next as typeof appearance.uiMaterial)
+                            }
+                          />
+                        </label>
+                        <label className="nx-field-stack">
+                          <span className="nx-field-label">
+                            {isEn ? "Focus Ring" : "聚焦样式"}
+                          </span>
+                          <GlassSelect
+                            className="nx-uios-select"
+                            aria-label={isEn ? "Focus Ring" : "聚焦样式"}
+                            value={appearance.focusStyle}
+                            options={[
+                              { value: "soft", label: isEn ? "Soft" : "柔和" },
+                              { value: "minimal", label: isEn ? "Minimal" : "极简" },
+                              {
+                                value: "a11y",
+                                label: isEn ? "High Contrast A11y" : "高对比无障碍",
+                              },
+                            ]}
+                            onChange={(next) =>
+                              appearance.setFocusStyle(next as typeof appearance.focusStyle)
+                            }
+                          />
+                        </label>
+                        <label className="nx-field-stack">
+                          <span className="nx-field-label">
+                            {isEn ? "Composer Density" : "输入框密度"}
+                          </span>
+                          <GlassSelect
+                            className="nx-uios-select"
+                            aria-label={isEn ? "Composer Density" : "输入框密度"}
+                            value={appearance.composerDensity}
+                            options={[
+                              {
+                                value: "compact",
+                                label: isEn ? "Compact · 2 rows" : "紧凑 · 2 行",
+                              },
+                              {
+                                value: "comfortable",
+                                label: isEn ? "Comfortable · 3 rows" : "舒适 · 3 行",
+                              },
+                              {
+                                value: "spacious",
+                                label: isEn ? "Spacious · 4 rows" : "宽松 · 4 行",
+                              },
+                            ]}
+                            onChange={(next) =>
+                              appearance.setComposerDensity(
+                                next as typeof appearance.composerDensity
+                              )
+                            }
+                          />
+                        </label>
+                      </div>
+                      <label className="nx-ui-reduce-motion">
+                        <input
+                          type="checkbox"
+                          className="nx-uios-checkbox"
+                          checked={appearance.reduceMotion}
+                          onChange={(event) => appearance.setReduceMotion(event.target.checked)}
+                        />
+                        <span>{isEn ? "Reduce interface motion" : "减少界面动效"}</span>
+                      </label>
 
-                <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.modelsResilienceHeading}</h3>
-                  <p className="nx-settings-sub">{dict.settings.modelsResilienceSub}</p>
-                  <div className="nx-resilience-grid">
-                    <label className="nx-field-stack">
-                      <span className="nx-field-label">{dict.settings.modelsFallbackLabel}</span>
-                      <input
-                        type="text"
-                        value={fallbackDraft}
-                        className="nx-text-input"
-                        onChange={(e) => setFallbackDraft(e.target.value)}
-                      />
-                    </label>
-                    <div className="nx-settings-two-col">
-                      <label className="nx-field-stack">
-                        <span className="nx-field-label">{dict.settings.modelsRetriesLabel}</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={8}
-                          value={retriesDraft}
-                          className="nx-text-input"
-                          onChange={(e) => setRetriesDraft(Number(e.target.value))}
-                        />
-                      </label>
-                      <label className="nx-field-stack">
-                        <span className="nx-field-label">{dict.settings.modelsBreakerLabel}</span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={10}
-                          value={breakerDraft}
-                          className="nx-text-input"
-                          onChange={(e) => setBreakerDraft(Number(e.target.value))}
-                        />
-                      </label>
-                    </div>
-                    <div>
-                      <button
-                        type="button"
-                        className="nx-secondary-btn"
-                        onClick={() =>
-                          void onSaveResilience(fallbackDraft, retriesDraft, breakerDraft)
+                      <div
+                        className="nx-info-card nx-tool-icon-auto-status"
+                        role="status"
+                        aria-label={
+                          isEn ? "Automatic Tool Icon Resolution" : "自动工具图标解析"
                         }
                       >
-                        {dict.settings.modelsSaveUrlBtn}
-                      </button>
-                    </div>
-                  </div>
-                </div>
+                        <div className="nx-schema-result-head">
+                          <span className="nx-info-card-title">
+                            {isEn ? "Automatic Tool Icon Resolution" : "自动工具图标解析"}
+                          </span>
+                          <span className="nx-rwi-pill is-ok">
+                            {isEn ? "Auto · Zero Config" : "自动溯源 · 免配置"}
+                          </span>
+                        </div>
+                        <p className="nx-info-card-body">
+                          {isEn
+                            ? "Tool icons are resolved automatically at runtime from MCP service manifests, Skill metadata assets, and live RWI macOS target applications—no manual icon setup required."
+                            : "工具图标由系统自动溯源解析，无需手动配置：自动识别 MCP 服务图标、Skills 元数据图标，并在 RWI Computer Use 操控桌面时实时映射目标 macOS 应用图标。"}
+                        </p>
+                        <div className="nx-segment-row" aria-hidden="true">
+                          <span className="nx-rwi-pill is-muted">
+                            <Plug size={12} strokeWidth={1.75} />
+                            <span>{isEn ? "MCP Services" : "MCP 服务"}</span>
+                          </span>
+                          <span className="nx-rwi-pill is-muted">
+                            <Sparkles size={12} strokeWidth={1.75} />
+                            <span>{isEn ? "Skills Metadata" : "Skills 元数据"}</span>
+                          </span>
+                          <span className="nx-rwi-pill is-muted">
+                            <AppWindow size={12} strokeWidth={1.75} />
+                            <span>
+                              {isEn ? "RWI Live App Icons" : "RWI 实时动态应用图标"}
+                            </span>
+                          </span>
+                        </div>
+                      </div>
+                    </section>
 
-                {providerHealth.length > 0 && (
-                  <div className="nx-settings-group">
-                    <h3 className="nx-settings-h3">{dict.settings.modelsHealthHeading}</h3>
-                    <div className="nx-health-table-wrap">
-                      <table className="nx-health-table">
-                        <thead>
-                          <tr>
-                            <th>{dict.inspector.traceColModel}</th>
-                            <th>{dict.inspector.traceColStatus}</th>
-                            <th>{dict.inspector.traceColTokens}</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {providerHealth.map((h) => (
-                            <tr key={`${h.provider_id}-${h.role}`}>
-                              <td>
-                                <span className="nx-rwi-mono">{h.model_id}</span>
-                              </td>
-                              <td>
-                                <span
-                                  className={`nx-rwi-pill ${
-                                    h.in_cooldown ? "is-warn" : h.healthy ? "is-ok" : "is-danger"
-                                  }`}
-                                >
-                                  {h.in_cooldown
-                                    ? dict.inspector.traceCooldown
-                                    : h.healthy
-                                      ? dict.inspector.traceHealthy
-                                      : dict.inspector.traceDegraded}
-                                </span>
-                              </td>
-                              <td className="nx-rwi-mono">
-                                {h.total_input_tokens}/{h.total_output_tokens}
-                              </td>
-                            </tr>
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">{dict.settings.appearancePresetHeading}</h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <p className="nx-settings-sub">{dict.settings.appearancePresetSub}</p>
+                      <div className="nx-preset-grid">
+                        {THEME_PRESETS.map((preset) => {
+                          const active = themePreset === preset.id;
+                          const label = isEn ? preset.nameEn : preset.nameZh;
+                          const desc = isEn ? preset.descEn : preset.descZh;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              aria-pressed={active}
+                              className={`nx-preset-card ${active ? "is-selected" : ""}`}
+                              onClick={() => onSelectThemePreset(preset.id)}
+                              {...axProps(`nx-settings-btn-preset-${preset.id}`, label)}
+                            >
+                              <div className="nx-preset-swatches" aria-hidden="true">
+                                {preset.swatches.map((hex, i) => (
+                                  <span
+                                    key={i}
+                                    className="nx-preset-swatch"
+                                    style={{ backgroundColor: hex }}
+                                  />
+                                ))}
+                              </div>
+                              <span className="nx-preset-title">{label}</span>
+                              <span className="nx-preset-desc">{desc}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">{dict.settings.appearanceModeHeading}</h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <p className="nx-settings-sub">{dict.settings.appearanceModeSub}</p>
+                      <div className="nx-appearance-cards">
+                        {(["auto", "dark", "light"] as const).map((mode) => {
+                          const active = themePreference === mode;
+                          const label = dict.appearance[mode];
+                          const desc =
+                            mode === "auto"
+                              ? dict.appearance.autoDesc
+                              : mode === "dark"
+                                ? dict.appearance.darkDesc
+                                : dict.appearance.lightDesc;
+                          const aria =
+                            mode === "auto"
+                              ? dict.appearance.autoAria
+                              : mode === "dark"
+                                ? dict.appearance.darkAria
+                                : dict.appearance.lightAria;
+                          return (
+                            <button
+                              key={mode}
+                              type="button"
+                              aria-pressed={active}
+                              className={`nx-appearance-card ${active ? "is-selected" : ""}`}
+                              onClick={() => onSelectTheme(mode)}
+                              {...axProps(`nx-settings-btn-theme-${mode}`, aria)}
+                            >
+                              <span className="nx-appearance-card-icon" aria-hidden="true">
+                                {mode === "auto" && <Monitor size={16} strokeWidth={1.75} />}
+                                {mode === "dark" && <Moon size={16} strokeWidth={1.75} />}
+                                {mode === "light" && <Sun size={16} strokeWidth={1.75} />}
+                              </span>
+                              <span className="nx-appearance-card-title">{label}</span>
+                              <span className="nx-appearance-card-desc">{desc}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="nx-settings-two-col">
+                      <div className="nx-settings-group">
+                        <div className="nx-settings-h3-row">
+                          <h3 className="nx-settings-h3">
+                            {dict.settings.appearanceLanguageHeading}
+                          </h3>
+                          <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                        </div>
+                        <div className="nx-segment-row">
+                          {(["zh-CN", "en-US"] as const).map((loc) => (
+                            <button
+                              key={loc}
+                              type="button"
+                              aria-pressed={locale === loc}
+                              className={`nx-segment-choice ${locale === loc ? "is-selected" : ""}`}
+                              onClick={() => onSelectLocale(loc)}
+                              {...axProps(
+                                `nx-settings-btn-locale-${loc.toLowerCase()}`,
+                                loc === "zh-CN" ? dict.language.zhCN : dict.language.enUS
+                              )}
+                            >
+                              {loc === "zh-CN" ? dict.language.zhCN : dict.language.enUS}
+                            </button>
                           ))}
-                        </tbody>
-                      </table>
+                        </div>
+                      </div>
+
+                      <div className="nx-settings-group">
+                        <div className="nx-settings-h3-row">
+                          <h3 className="nx-settings-h3">
+                            {dict.settings.appearanceDensityHeading}
+                          </h3>
+                          <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                        </div>
+                        <div className="nx-segment-row">
+                          {(["comfortable", "compact"] as const).map((d) => (
+                            <button
+                              key={d}
+                              type="button"
+                              aria-pressed={density === d}
+                              className={`nx-segment-choice ${density === d ? "is-selected" : ""}`}
+                              onClick={() => onSelectDensity(d)}
+                              {...axProps(
+                                `nx-settings-btn-density-${d}`,
+                                d === "comfortable"
+                                  ? dict.settings.densityComfortable
+                                  : dict.settings.densityCompact
+                              )}
+                            >
+                              {d === "comfortable"
+                                ? dict.settings.densityComfortable
+                                : dict.settings.densityCompact}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">{dict.settings.appearanceUiFontHeading}</h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <div className="nx-segment-row">
+                        {UI_FONTS.map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            aria-pressed={uiFontFamily === f.id}
+                            className={`nx-segment-choice ${
+                              uiFontFamily === f.id ? "is-selected" : ""
+                            }`}
+                            onClick={() => onSelectUiFont(f.id)}
+                            {...axProps(`nx-settings-btn-uifont-${f.id}`, f.label)}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">
+                          {dict.settings.appearanceMonoFontHeading}
+                        </h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <div className="nx-segment-row">
+                        {MONO_FONTS.map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            aria-pressed={monoFontFamily === f.id}
+                            className={`nx-segment-choice ${
+                              monoFontFamily === f.id ? "is-selected" : ""
+                            }`}
+                            onClick={() => onSelectMonoFont(f.id)}
+                            {...axProps(`nx-settings-btn-monofont-${f.id}`, f.label)}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">
+                          {dict.settings.appearanceFontSizeHeading}
+                        </h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <div className="nx-segment-row">
+                        {FONT_SIZES.map((sz) => (
+                          <button
+                            key={sz}
+                            type="button"
+                            aria-pressed={fontSizePx === sz}
+                            className={`nx-segment-choice ${fontSizePx === sz ? "is-selected" : ""}`}
+                            onClick={() => onChangeFontSize(sz)}
+                            {...axProps(`nx-settings-btn-font-${sz}`, `${sz}px`)}
+                          >
+                            {sz}px
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
                 )}
 
-                <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.modelsVaultHeading}</h3>
-                  <p className="nx-settings-sub">{dict.settings.modelsVaultSub}</p>
-                  {vaultNotice && <div className="nx-inline-notice">{vaultNotice}</div>}
-
-                  <div className="nx-vault-list">
-                    {VAULT_CREDENTIAL_SLOTS.map((slot) => {
-                      const sidecar = sidecars.find((sc) => sc.cred_id === slot.credId);
-                      const monogram = resolveEntityMonogram(slot.providerLabel);
-                      const slug = slot.credId.replace(/\./g, "-");
-                      const isSealing = sealingCred === slot.credId;
-
-                      return (
-                        <div key={slot.credId} className="nx-vault-card">
-                          <div className="nx-vault-card-top">
-                            <div className="nx-vault-card-ident">
-                              <EntityMonogramTile code={monogram.code} tone={monogram.tone} />
-                              <div>
-                                <div className="nx-vault-card-title">{slot.providerLabel}</div>
-                                <div className="nx-vault-card-key">{slot.credId}</div>
-                              </div>
-                            </div>
-                            <span className={`nx-rwi-pill ${sidecar ? "is-ok" : "is-muted"}`}>
-                              {sidecar
-                                ? `${dict.settings.modelsConfigured}${
-                                    sidecar.fingerprint_prefix
-                                      ? ` · ${dict.settings.modelsFingerprint} ${sidecar.fingerprint_prefix}`
-                                      : ""
-                                  }`
-                                : dict.settings.modelsNotConfigured}
-                            </span>
-                          </div>
-
-                          <div className="nx-vault-input-row">
-                            <input
-                              type="password"
-                              autoComplete="off"
-                              value={secretDrafts[slot.credId] ?? ""}
-                              placeholder={dict.settings.modelsInputPlaceholder}
-                              className="nx-text-input"
-                              onChange={(e) =>
-                                setSecretDrafts((prev) => ({
-                                  ...prev,
-                                  [slot.credId]: e.target.value,
-                                }))
-                              }
-                              {...axProps(
-                                `nx-vault-input-${slug}`,
-                                `${slot.providerLabel} ${slot.envKey}`
-                              )}
-                            />
-                            <button
-                              type="button"
-                              disabled={isSealing}
-                              className="nx-primary-btn"
-                              onClick={() => void handleSeal(slot.credId, slot.providerLabel)}
-                              {...axProps(
-                                `nx-vault-btn-seal-${slug}`,
-                                `${dict.settings.modelsSealBtn} ${slot.credId}`
-                              )}
-                            >
-                              {isSealing
-                                ? dict.settings.modelsSealingBtn
-                                : dict.settings.modelsSealBtn}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* TAB 3: Permissions & Security */}
-            {activeTab === "permissions" && (
-              <div className="nx-settings-stack">
-                <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.permissionsDefaultHeading}</h3>
-                  <p className="nx-settings-sub">{dict.settings.permissionsDefaultSub}</p>
-                  <div className="nx-segment-row">
-                    {PERMISSION_MODES.map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        aria-pressed={defaultPermissionMode === m}
-                        className={`nx-segment-choice ${
-                          defaultPermissionMode === m ? "is-selected" : ""
-                        }`}
-                        onClick={() => onSelectDefaultPermissionMode(m)}
-                        {...axProps(`nx-settings-btn-default-perm-${m}`, dict.permissions[m].label)}
+                {/* TAB 2: Models & Resilience */}
+                {normalizedTab === "models" && (
+                  <div className="nx-settings-stack">
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">{dict.settings.modelsMagpieUrlHeading}</h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <p className="nx-settings-sub">{dict.settings.modelsMagpieUrlSub}</p>
+                      <form
+                        className="nx-schema-form"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void onSaveMagpieBaseUrl(magpieUrlDraft.trim());
+                        }}
                       >
-                        {dict.permissions[m].short}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Granular ToolPermissionRule CRUD Table */}
-                <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.permissionsRulesHeading}</h3>
-                  <p className="nx-settings-sub">{dict.settings.permissionsRulesSub}</p>
-
-                  <form className="nx-perm-rule-form" onSubmit={(e) => void handleAddRule(e)}>
-                    <input
-                      type="text"
-                      value={newRuleTool}
-                      placeholder={dict.settings.permissionsToolPlaceholder}
-                      className="nx-text-input"
-                      onChange={(e) => setNewRuleTool(e.target.value)}
-                      {...axProps("nx-perm-input-tool", dict.settings.permissionsToolPlaceholder)}
-                    />
-                    <input
-                      type="text"
-                      value={newRuleArg}
-                      placeholder={dict.settings.permissionsArgPlaceholder}
-                      className="nx-text-input"
-                      onChange={(e) => setNewRuleArg(e.target.value)}
-                      {...axProps("nx-perm-input-arg", dict.settings.permissionsArgPlaceholder)}
-                    />
-                    <GlassSelect
-                      value={newRuleDecision}
-                      options={DECISIONS.map((d) => ({
-                        value: d,
-                        label: dict.permissionDecisions[d],
-                      }))}
-                      onChange={(next) => setNewRuleDecision(next as PermissionDecision)}
-                      className="nx-compact-select nx-uios-select"
-                      size="sm"
-                      {...axProps("nx-perm-select-decision", dict.settings.permissionsRulesHeading)}
-                    />
-                    <button
-                      type="submit"
-                      className="nx-primary-btn"
-                      {...axProps("nx-perm-btn-add-rule", dict.settings.permissionsAddRuleBtn)}
-                    >
-                      <Plus size={13} strokeWidth={1.8} aria-hidden="true" />
-                      <span>{dict.settings.permissionsAddRuleBtn}</span>
-                    </button>
-                  </form>
-
-                  {permissionRules.length === 0 ? (
-                    <p className="nx-rwi-muted">{dict.settings.permissionsEmptyRules}</p>
-                  ) : (
-                    <div className="nx-perm-rules-list">
-                      {permissionRules.map((rule) => (
-                        <div key={rule.rule_id} className="nx-perm-rule-row">
-                          <div className="nx-perm-rule-main">
-                            <code className="nx-tool-name">{rule.tool_pattern}</code>
-                            {rule.argument_pattern && (
-                              <code className="nx-rwi-mono">{rule.argument_pattern}</code>
-                            )}
-                            <span
-                              className={`nx-rwi-pill ${
-                                rule.decision === "allow"
-                                  ? "is-ok"
-                                  : rule.decision === "deny"
-                                    ? "is-danger"
-                                    : "is-warn"
-                              }`}
-                            >
-                              {dict.permissionDecisions[rule.decision]}
-                            </span>
-                            {rule.note && <span className="nx-policy-desc">{rule.note}</span>}
-                          </div>
-                          <button
-                            type="button"
-                            className="nx-icon-btn"
-                            onClick={() => void onDeletePermissionRule(rule.rule_id)}
-                            {...axProps(
-                              `nx-perm-btn-del-${rule.rule_id.toLowerCase().replace(/[^a-z0-9-]/g, "-")}`,
-                              `${dict.settings.permissionsDeleteRuleAria} ${rule.tool_pattern}`
-                            )}
-                          >
-                            <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
-                          </button>
-                        </div>
-                      ))}
+                        <input
+                          type="url"
+                          value={magpieUrlDraft}
+                          placeholder="http://127.0.0.1:8787/v1"
+                          className="nx-text-input"
+                          onChange={(e) => setMagpieUrlDraft(e.target.value)}
+                          {...axProps(
+                            "nx-settings-input-magpie-url",
+                            dict.settings.modelsMagpieUrlHeading
+                          )}
+                        />
+                        <button type="submit" className="nx-secondary-btn">
+                          {dict.settings.modelsSaveUrlBtn}
+                        </button>
+                      </form>
                     </div>
-                  )}
-                </div>
 
-                {/* Touch ID + L2 Immutable Baselines */}
-                <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.securityTouchIdHeading}</h3>
-                  <p className="nx-settings-sub">{dict.settings.securityTouchIdSub}</p>
-                  <div className="nx-touchid-card">
-                    <div className="nx-touchid-status">
-                      {isUnlocked ? (
-                        <ShieldCheck size={18} strokeWidth={1.75} className="nx-status-ok-icon" />
-                      ) : (
-                        <Lock size={18} strokeWidth={1.75} />
-                      )}
-                      <div>
-                        <div className="nx-touchid-state-text">
-                          {isUnlocked
-                            ? dict.settings.securityUnlocked
-                            : dict.settings.securityLocked}
-                        </div>
-                        <div className="nx-touchid-detail">{biometrics.detail}</div>
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">{dict.settings.modelsRolesHeading}</h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <p className="nx-settings-sub">{dict.settings.modelsRolesSub}</p>
+                      <div className="nx-role-pool-list">
+                        {MODEL_ROLE_SLOTS.map((slot) => (
+                          <div key={slot.role} className="nx-role-pool-row">
+                            <label htmlFor={`nx-role-${slot.role}`} className="nx-role-pool-label">
+                              <span>{isEn ? slot.labelEn : slot.labelZh}</span>
+                              <code className="nx-vault-card-key">{slot.configKey}</code>
+                            </label>
+                            <GlassSelect
+                              id={`nx-role-${slot.role}`}
+                              aria-label={isEn ? slot.labelEn : slot.labelZh}
+                              value={modelRoles[slot.role]}
+                              options={MODEL_OPTIONS.map((opt) => ({
+                                value: opt.id,
+                                label: opt.label,
+                              }))}
+                              onChange={(next) => onSelectRoleModel(slot.role, next)}
+                              className="nx-compact-select nx-uios-select"
+                              size="sm"
+                            />
+                          </div>
+                        ))}
                       </div>
                     </div>
-                    <div className="nx-touchid-actions">
-                      <button
-                        type="button"
-                        className="nx-primary-btn"
-                        onClick={() => void onAuthenticateTouchId(false)}
-                        {...axProps("nx-security-btn-touchid-unlock", dict.settings.securityUnlockBtn)}
-                      >
-                        <Fingerprint size={14} strokeWidth={1.75} aria-hidden="true" />
-                        <span>{dict.settings.securityUnlockBtn}</span>
-                      </button>
-                      {biometrics.devFallbackPermitted && (
-                        <button
-                          type="button"
-                          className="nx-secondary-btn"
-                          onClick={() => void onAuthenticateTouchId(true)}
-                          {...axProps("nx-security-btn-dev-unlock", dict.settings.securityDevUnlockBtn)}
-                        >
-                          <span>{dict.settings.securityDevUnlockBtn}</span>
-                        </button>
-                      )}
+
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">{dict.settings.modelsResilienceHeading}</h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <p className="nx-settings-sub">{dict.settings.modelsResilienceSub}</p>
+                      <div className="nx-resilience-grid">
+                        <label className="nx-field-stack">
+                          <span className="nx-field-label">
+                            {dict.settings.modelsFallbackLabel}
+                          </span>
+                          <input
+                            type="text"
+                            value={fallbackDraft}
+                            className="nx-text-input"
+                            onChange={(e) => setFallbackDraft(e.target.value)}
+                          />
+                        </label>
+                        <div className="nx-settings-two-col">
+                          <label className="nx-field-stack">
+                            <span className="nx-field-label">
+                              {dict.settings.modelsRetriesLabel}
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={8}
+                              value={retriesDraft}
+                              className="nx-text-input"
+                              onChange={(e) => setRetriesDraft(Number(e.target.value))}
+                            />
+                          </label>
+                          <label className="nx-field-stack">
+                            <span className="nx-field-label">
+                              {dict.settings.modelsBreakerLabel}
+                            </span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={10}
+                              value={breakerDraft}
+                              className="nx-text-input"
+                              onChange={(e) => setBreakerDraft(Number(e.target.value))}
+                            />
+                          </label>
+                        </div>
+                        <div>
+                          <button
+                            type="button"
+                            className="nx-secondary-btn"
+                            onClick={() =>
+                              void onSaveResilience(fallbackDraft, retriesDraft, breakerDraft)
+                            }
+                          >
+                            {dict.settings.modelsSaveUrlBtn}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {providerHealth.length > 0 && (
+                      <div className="nx-settings-group">
+                        <div className="nx-settings-h3-row">
+                          <h3 className="nx-settings-h3">{dict.settings.modelsHealthHeading}</h3>
+                          <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                        </div>
+                        <div className="nx-health-table-wrap">
+                          <table className="nx-health-table">
+                            <thead>
+                              <tr>
+                                <th>{dict.inspector.traceColModel}</th>
+                                <th>{dict.inspector.traceColStatus}</th>
+                                <th>{dict.inspector.traceColTokens}</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {providerHealth.map((h) => (
+                                <tr key={`${h.provider_id}-${h.role}`}>
+                                  <td>
+                                    <span className="nx-rwi-mono">{h.model_id}</span>
+                                  </td>
+                                  <td>
+                                    <span
+                                      className={`nx-rwi-pill ${
+                                        h.in_cooldown
+                                          ? "is-warn"
+                                          : h.healthy
+                                            ? "is-ok"
+                                            : "is-danger"
+                                      }`}
+                                    >
+                                      {h.in_cooldown
+                                        ? dict.inspector.traceCooldown
+                                        : h.healthy
+                                          ? dict.inspector.traceHealthy
+                                          : dict.inspector.traceDegraded}
+                                    </span>
+                                  </td>
+                                  <td className="nx-rwi-mono">
+                                    {h.total_input_tokens}/{h.total_output_tokens}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">{dict.settings.modelsVaultHeading}</h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <p className="nx-settings-sub">{dict.settings.modelsVaultSub}</p>
+                      {vaultNotice && <div className="nx-inline-notice">{vaultNotice}</div>}
+
+                      <div className="nx-vault-list">
+                        {VAULT_CREDENTIAL_SLOTS.map((slot) => {
+                          const sidecar = sidecars.find((sc) => sc.cred_id === slot.credId);
+                          const monogram = resolveEntityMonogram(slot.providerLabel);
+                          const slug = slot.credId.replace(/\./g, "-");
+                          const isSealing = sealingCred === slot.credId;
+
+                          return (
+                            <div key={slot.credId} className="nx-vault-card">
+                              <div className="nx-vault-card-top">
+                                <div className="nx-vault-card-ident">
+                                  <EntityMonogramTile code={monogram.code} tone={monogram.tone} />
+                                  <div>
+                                    <div className="nx-vault-card-title">{slot.providerLabel}</div>
+                                    <div className="nx-vault-card-key">{slot.credId}</div>
+                                  </div>
+                                </div>
+                                <span className={`nx-rwi-pill ${sidecar ? "is-ok" : "is-muted"}`}>
+                                  {sidecar
+                                    ? `${dict.settings.modelsConfigured}${
+                                        sidecar.fingerprint_prefix
+                                          ? ` · ${dict.settings.modelsFingerprint} ${sidecar.fingerprint_prefix}`
+                                          : ""
+                                      }`
+                                    : dict.settings.modelsNotConfigured}
+                                </span>
+                              </div>
+
+                              <div className="nx-vault-input-row">
+                                <input
+                                  type="password"
+                                  autoComplete="off"
+                                  value={secretDrafts[slot.credId] ?? ""}
+                                  placeholder={dict.settings.modelsInputPlaceholder}
+                                  className="nx-text-input"
+                                  onChange={(e) =>
+                                    setSecretDrafts((prev) => ({
+                                      ...prev,
+                                      [slot.credId]: e.target.value,
+                                    }))
+                                  }
+                                  {...axProps(
+                                    `nx-vault-input-${slug}`,
+                                    `${slot.providerLabel} ${slot.envKey}`
+                                  )}
+                                />
+                                <button
+                                  type="button"
+                                  disabled={isSealing}
+                                  className="nx-primary-btn"
+                                  onClick={() => void handleSeal(slot.credId, slot.providerLabel)}
+                                  {...axProps(
+                                    `nx-vault-btn-seal-${slug}`,
+                                    `${dict.settings.modelsSealBtn} ${slot.credId}`
+                                  )}
+                                >
+                                  {isSealing
+                                    ? dict.settings.modelsSealingBtn
+                                    : dict.settings.modelsSealBtn}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
-                </div>
+                )}
 
-                <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.securityPoliciesHeading}</h3>
-                  <p className="nx-settings-sub">{dict.settings.securityPoliciesSub}</p>
-                  {!isUnlocked && (
-                    <div className="nx-inline-notice">{dict.settings.securityLockedHint}</div>
-                  )}
-                  <div className="nx-policy-list">
-                    {policyRows.map((row) => {
-                      const text = dict.settings.securityPolicyLabels[row.key];
-                      const slug = row.key.replace(/_/g, "-");
-                      return (
-                        <div
-                          key={row.key}
-                          className={`nx-policy-row ${!isUnlocked ? "is-locked" : ""}`}
+                {/* TAB 3: SubAgent Governance & Context Compaction */}
+                {normalizedTab === "subagents" && (
+                  <form
+                    className="nx-settings-stack"
+                    onSubmit={(e) => void handleSaveSubagents(e)}
+                  >
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">
+                          <Bot size={14} strokeWidth={1.85} aria-hidden="true" />
+                          <span>
+                            {isEn ? "SubAgent Tree Governance Quotas" : "子代理递归树配额治理"}
+                          </span>
+                        </h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <p className="nx-settings-sub">
+                        {isEn
+                          ? "Control maximum recursion depth, concurrent active subagents, and session-wide spawn ceiling."
+                          : "精细控制单会话内子代理的最大递归层级、并发运行上限及累计派生额度，保存后立即下发至调度器。"}
+                      </p>
+
+                      {subGovNotice && <div className="nx-inline-notice">{subGovNotice}</div>}
+
+                      <div className="nx-wp-sliders-grid">
+                        <div className="nx-wp-slider-item">
+                          <div className="nx-wp-slider-head">
+                            <label htmlFor="nx-set-sub-depth">
+                              {isEn ? "Max Recursion Depth (max_depth)" : "最大递归深度 (max_depth)"}
+                            </label>
+                            <strong>L{subGovDraft.max_depth}</strong>
+                          </div>
+                          <input
+                            id="nx-set-sub-depth"
+                            type="range"
+                            className="nx-uios-range"
+                            min={1}
+                            max={5}
+                            step={1}
+                            value={subGovDraft.max_depth}
+                            onChange={(e) =>
+                              setSubGovDraft((prev) => ({
+                                ...prev,
+                                max_depth: clampInt(Number(e.target.value), 1, 5),
+                              }))
+                            }
+                          />
+                        </div>
+
+                        <div className="nx-wp-slider-item">
+                          <div className="nx-wp-slider-head">
+                            <label htmlFor="nx-set-sub-concurrent">
+                              {isEn
+                                ? "Max Concurrent (max_concurrent)"
+                                : "单会话最大并发 (max_concurrent)"}
+                            </label>
+                            <strong>{subGovDraft.max_concurrent_per_session}</strong>
+                          </div>
+                          <input
+                            id="nx-set-sub-concurrent"
+                            type="range"
+                            className="nx-uios-range"
+                            min={1}
+                            max={16}
+                            step={1}
+                            value={subGovDraft.max_concurrent_per_session}
+                            onChange={(e) =>
+                              setSubGovDraft((prev) => ({
+                                ...prev,
+                                max_concurrent_per_session: clampInt(Number(e.target.value), 1, 16),
+                              }))
+                            }
+                          />
+                        </div>
+
+                        <div className="nx-wp-slider-item">
+                          <div className="nx-wp-slider-head">
+                            <label htmlFor="nx-set-sub-total">
+                              {isEn ? "Max Total Spawns (max_total)" : "单会话累计上限 (max_total)"}
+                            </label>
+                            <strong>{subGovDraft.max_total_per_session}</strong>
+                          </div>
+                          <input
+                            id="nx-set-sub-total"
+                            type="range"
+                            className="nx-uios-range"
+                            min={4}
+                            max={64}
+                            step={2}
+                            value={subGovDraft.max_total_per_session}
+                            onChange={(e) =>
+                              setSubGovDraft((prev) => ({
+                                ...prev,
+                                max_total_per_session: clampInt(Number(e.target.value), 4, 64),
+                              }))
+                            }
+                          />
+                        </div>
+
+                        <div className="nx-wp-slider-item">
+                          <div className="nx-wp-slider-head">
+                            <label htmlFor="nx-set-sub-compact">
+                              {isEn
+                                ? "Context Compaction Threshold"
+                                : "上下文自动压缩触发阈值"}
+                            </label>
+                            <strong>{compactionPct}%</strong>
+                          </div>
+                          <input
+                            id="nx-set-sub-compact"
+                            type="range"
+                            className="nx-uios-range"
+                            min={50}
+                            max={95}
+                            step={1}
+                            value={compactionPct}
+                            onChange={(e) =>
+                              setCompactionPct(clampInt(Number(e.target.value), 50, 95))
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <button
+                          type="submit"
+                          className="nx-primary-btn"
+                          disabled={savingSubGov}
+                          {...axProps(
+                            "nx-settings-btn-save-subagents",
+                            isEn ? "Save SubAgent Quotas" : "保存子代理与压缩配置"
+                          )}
                         >
+                          {savingSubGov && <Loader2 size={12} className="nx-spin" aria-hidden="true" />}
+                          <span>
+                            {isEn ? "Apply Governance Settings" : "保存并即时生效"}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                )}
+
+                {/* TAB 4: Git & Worktree Defaults */}
+                {normalizedTab === "git_defaults" && (
+                  <form
+                    className="nx-settings-stack"
+                    onSubmit={(e) => void handleSaveGitDefaults(e)}
+                  >
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">
+                          <GitBranch size={14} strokeWidth={1.85} aria-hidden="true" />
+                          <span>{isEn ? "Git & Worktree Defaults" : "Git 与工作树默认策略"}</span>
+                        </h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <p className="nx-settings-sub">
+                        {isEn
+                          ? "Configure default base branch and isolated worktree hygiene for new sessions, PR reviews, and issue fixes."
+                          : "统一设置新建会话、PR 审查与 Issue 修复时的默认主分支及隔离 Worktree 清理策略。"}
+                      </p>
+
+                      {gitNotice && <div className="nx-inline-notice">{gitNotice}</div>}
+
+                      <label className="nx-field-stack">
+                        <span className="nx-field-label">
+                          {isEn ? "Default Main Branch (git.default_branch)" : "默认主分支 (git.default_branch)"}
+                        </span>
+                        <input
+                          type="text"
+                          className="nx-text-input"
+                          value={gitDefaultBranch}
+                          placeholder="main"
+                          onChange={(e) => setGitDefaultBranch(e.target.value)}
+                          {...axProps(
+                            "nx-settings-input-git-branch",
+                            isEn ? "Default Main Branch" : "默认主分支"
+                          )}
+                        />
+                      </label>
+
+                      <div className="nx-policy-list">
+                        <div className="nx-policy-row">
                           <div>
-                            <div className="nx-policy-title">{text.title}</div>
-                            <div className="nx-policy-desc">{text.desc}</div>
+                            <div className="nx-policy-title">
+                              {isEn
+                                ? "Create Isolated Worktree by Default"
+                                : "默认启用隔离 Worktree 工作树"}
+                            </div>
+                            <div className="nx-policy-desc">
+                              {isEn
+                                ? "Start new coding tasks in a dedicated git worktree to keep the main checkout clean."
+                                : "新建任务会话时默认派生独立 git worktree，保护主分支工作目录零污染。"}
+                            </div>
                           </div>
                           <button
                             type="button"
                             role="switch"
-                            aria-checked={row.checked}
-                            disabled={!isUnlocked}
-                            className={`nx-switch nx-uios-switch ${row.checked ? "is-on" : ""}`}
-                            onClick={() => void onToggleL2Policy(row.key, !row.checked)}
-                            {...axProps(`nx-security-switch-${slug}`, text.title)}
+                            aria-checked={gitWorktreeByDefault}
+                            className={`nx-switch nx-uios-switch ${gitWorktreeByDefault ? "is-on" : ""}`}
+                            onClick={() => setGitWorktreeByDefault((v) => !v)}
+                            {...axProps(
+                              "nx-settings-switch-worktree-default",
+                              isEn ? "Worktree by default" : "默认启用隔离 Worktree"
+                            )}
                           >
                             <span className="nx-switch-thumb" aria-hidden="true" />
                           </button>
                         </div>
-                      );
-                    })}
-                  </div>
-                </div>
 
-                <div className="nx-settings-group">
-                  <h3 className="nx-settings-h3">{dict.settings.securitySchemaHeading}</h3>
-                  <p className="nx-settings-sub">{dict.settings.securitySchemaSub}</p>
-                  <form className="nx-schema-form" onSubmit={(e) => void handleExplainSubmit(e)}>
-                    <input
-                      type="text"
-                      value={explainKey}
-                      placeholder={dict.settings.securitySchemaPlaceholder}
-                      className="nx-text-input"
-                      onChange={(e) => setExplainKey(e.target.value)}
-                      {...axProps("nx-security-input-explain-key", dict.settings.securitySchemaHeading)}
-                    />
-                    <button
-                      type="submit"
-                      className="nx-secondary-btn"
-                      {...axProps("nx-security-btn-explain", dict.settings.securitySchemaExplainBtn)}
-                    >
-                      {dict.settings.securitySchemaExplainBtn}
-                    </button>
-                  </form>
-
-                  {explainedMeta && (
-                    <div className="nx-info-card">
-                      <div className="nx-schema-result-head">
-                        <code className="nx-rwi-mono">{explainedMeta.path.join(".")}</code>
-                        <span className="nx-rwi-pill is-muted">{explainedMeta.risk_level}</span>
-                      </div>
-                      <div className="nx-info-card-title">
-                        {locale === "en-US" && explainedMeta.title_en
-                          ? explainedMeta.title_en
-                          : explainedMeta.title}
-                      </div>
-                      <p className="nx-info-card-body">
-                        {locale === "en-US" && explainedMeta.description_en
-                          ? explainedMeta.description_en
-                          : explainedMeta.description_zh}
-                      </p>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* TAB 4: Config History & Rollback */}
-            {activeTab === "history" && (
-              <div className="nx-settings-stack">
-                <div className="nx-settings-group">
-                  <div className="nx-settings-row-head">
-                    <div>
-                      <h3 className="nx-settings-h3">{dict.settings.historyHeading}</h3>
-                      <p className="nx-settings-sub">{dict.settings.historySub}</p>
-                    </div>
-                    <span className="nx-rwi-mono">
-                      {dict.settings.historyCurrentRev(currentConfigRev)}
-                    </span>
-                  </div>
-
-                  {configHistory.length === 0 ? (
-                    <p className="nx-rwi-muted">{dict.settings.historyEmpty}</p>
-                  ) : (
-                    <div className="nx-history-list">
-                      {configHistory.map((entry) => (
-                        <div key={entry.revision} className="nx-history-row">
-                          <div className="nx-history-meta">
-                            <History size={13} strokeWidth={1.75} aria-hidden="true" />
-                            <span className="nx-rwi-mono">#{entry.revision}</span>
-                            <span className="nx-history-summary">{entry.summary}</span>
+                        <div className="nx-policy-row">
+                          <div>
+                            <div className="nx-policy-title">
+                              {isEn
+                                ? "Auto-Prune Merged Branches"
+                                : "自动清理已合并分支 (auto_prune_merged)"}
+                            </div>
+                            <div className="nx-policy-desc">
+                              {isEn
+                                ? "Automatically prune merged local worktree branches after PR merge or cleanup."
+                                : "当 PR 合并或会话归档后，自动清理已合并至主分支的本地临时分支。"}
+                            </div>
                           </div>
-                          {entry.revision !== currentConfigRev && (
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={gitAutoPruneMerged}
+                            className={`nx-switch nx-uios-switch ${gitAutoPruneMerged ? "is-on" : ""}`}
+                            onClick={() => setGitAutoPruneMerged((v) => !v)}
+                            {...axProps(
+                              "nx-settings-switch-auto-prune",
+                              isEn ? "Auto prune merged branches" : "自动清理已合并分支"
+                            )}
+                          >
+                            <span className="nx-switch-thumb" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <button
+                          type="submit"
+                          className="nx-primary-btn"
+                          disabled={gitSaving}
+                          {...axProps(
+                            "nx-settings-btn-save-git",
+                            isEn ? "Save Git Defaults" : "保存 Git 默认项"
+                          )}
+                        >
+                          {gitSaving && <Loader2 size={12} className="nx-spin" aria-hidden="true" />}
+                          <span>{isEn ? "Save Git Defaults" : "保存并即时生效"}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                )}
+
+                {/* TAB 5: Permissions & Security */}
+                {normalizedTab === "permissions" && (
+                  <div className="nx-settings-stack">
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">
+                          {dict.settings.permissionsDefaultHeading}
+                        </h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <p className="nx-settings-sub">{dict.settings.permissionsDefaultSub}</p>
+                      <div className="nx-segment-row">
+                        {PERMISSION_MODES.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            aria-pressed={defaultPermissionMode === m}
+                            className={`nx-segment-choice ${
+                              defaultPermissionMode === m ? "is-selected" : ""
+                            }`}
+                            onClick={() => onSelectDefaultPermissionMode(m)}
+                            {...axProps(
+                              `nx-settings-btn-default-perm-${m}`,
+                              dict.permissions[m].label
+                            )}
+                          >
+                            {dict.permissions[m].short}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Granular ToolPermissionRule CRUD Table */}
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">{dict.settings.permissionsRulesHeading}</h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <p className="nx-settings-sub">{dict.settings.permissionsRulesSub}</p>
+
+                      <form className="nx-perm-rule-form" onSubmit={(e) => void handleAddRule(e)}>
+                        <input
+                          type="text"
+                          value={newRuleTool}
+                          placeholder={dict.settings.permissionsToolPlaceholder}
+                          className="nx-text-input"
+                          onChange={(e) => setNewRuleTool(e.target.value)}
+                          {...axProps(
+                            "nx-perm-input-tool",
+                            dict.settings.permissionsToolPlaceholder
+                          )}
+                        />
+                        <input
+                          type="text"
+                          value={newRuleArg}
+                          placeholder={dict.settings.permissionsArgPlaceholder}
+                          className="nx-text-input"
+                          onChange={(e) => setNewRuleArg(e.target.value)}
+                          {...axProps("nx-perm-input-arg", dict.settings.permissionsArgPlaceholder)}
+                        />
+                        <GlassSelect
+                          value={newRuleDecision}
+                          options={DECISIONS.map((d) => ({
+                            value: d,
+                            label: dict.permissionDecisions[d],
+                          }))}
+                          onChange={(next) => setNewRuleDecision(next as PermissionDecision)}
+                          className="nx-compact-select nx-uios-select"
+                          size="sm"
+                          {...axProps(
+                            "nx-perm-select-decision",
+                            dict.settings.permissionsRulesHeading
+                          )}
+                        />
+                        <button
+                          type="submit"
+                          className="nx-primary-btn"
+                          {...axProps(
+                            "nx-perm-btn-add-rule",
+                            dict.settings.permissionsAddRuleBtn
+                          )}
+                        >
+                          <Plus size={13} strokeWidth={1.8} aria-hidden="true" />
+                          <span>{dict.settings.permissionsAddRuleBtn}</span>
+                        </button>
+                      </form>
+
+                      {permissionRules.length === 0 ? (
+                        <p className="nx-rwi-muted">{dict.settings.permissionsEmptyRules}</p>
+                      ) : (
+                        <div className="nx-perm-rules-list">
+                          {permissionRules.map((rule) => (
+                            <div key={rule.rule_id} className="nx-perm-rule-row">
+                              <div className="nx-perm-rule-main">
+                                <code className="nx-tool-name">{rule.tool_pattern}</code>
+                                {rule.argument_pattern && (
+                                  <code className="nx-rwi-mono">{rule.argument_pattern}</code>
+                                )}
+                                <span
+                                  className={`nx-rwi-pill ${
+                                    rule.decision === "allow"
+                                      ? "is-ok"
+                                      : rule.decision === "deny"
+                                        ? "is-danger"
+                                        : "is-warn"
+                                  }`}
+                                >
+                                  {dict.permissionDecisions[rule.decision]}
+                                </span>
+                                {rule.note && <span className="nx-policy-desc">{rule.note}</span>}
+                              </div>
+                              <button
+                                type="button"
+                                className="nx-icon-btn"
+                                onClick={() => void onDeletePermissionRule(rule.rule_id)}
+                                {...axProps(
+                                  `nx-perm-btn-del-${rule.rule_id
+                                    .toLowerCase()
+                                    .replace(/[^a-z0-9-]/g, "-")}`,
+                                  `${dict.settings.permissionsDeleteRuleAria} ${rule.tool_pattern}`
+                                )}
+                              >
+                                <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Touch ID + L2 Immutable Baselines */}
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">{dict.settings.securityTouchIdHeading}</h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <p className="nx-settings-sub">{dict.settings.securityTouchIdSub}</p>
+                      <div className="nx-touchid-card">
+                        <div className="nx-touchid-status">
+                          {isUnlocked ? (
+                            <ShieldCheck
+                              size={18}
+                              strokeWidth={1.75}
+                              className="nx-status-ok-icon"
+                            />
+                          ) : (
+                            <Lock size={18} strokeWidth={1.75} />
+                          )}
+                          <div>
+                            <div className="nx-touchid-state-text">
+                              {isUnlocked
+                                ? dict.settings.securityUnlocked
+                                : dict.settings.securityLocked}
+                            </div>
+                            <div className="nx-touchid-detail">{biometrics.detail}</div>
+                          </div>
+                        </div>
+                        <div className="nx-touchid-actions">
+                          <button
+                            type="button"
+                            className="nx-primary-btn"
+                            onClick={() => void onAuthenticateTouchId(false)}
+                            {...axProps(
+                              "nx-security-btn-touchid-unlock",
+                              dict.settings.securityUnlockBtn
+                            )}
+                          >
+                            <Fingerprint size={14} strokeWidth={1.75} aria-hidden="true" />
+                            <span>{dict.settings.securityUnlockBtn}</span>
+                          </button>
+                          {biometrics.devFallbackPermitted && (
                             <button
                               type="button"
-                              className="nx-mini-btn"
-                              onClick={() => void onRollbackConfig(entry.revision)}
+                              className="nx-secondary-btn"
+                              onClick={() => void onAuthenticateTouchId(true)}
                               {...axProps(
-                                `nx-settings-btn-rollback-${entry.revision}`,
-                                dict.settings.historyRollbackAria(entry.revision)
+                                "nx-security-btn-dev-unlock",
+                                dict.settings.securityDevUnlockBtn
                               )}
                             >
-                              <RotateCcw size={11} strokeWidth={1.75} aria-hidden="true" />
-                              <span>{dict.settings.historyRollback}</span>
+                              <span>{dict.settings.securityDevUnlockBtn}</span>
                             </button>
                           )}
                         </div>
-                      ))}
+                      </div>
                     </div>
-                  )}
-                </div>
-              </div>
+
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">{dict.settings.securityPoliciesHeading}</h3>
+                        <ApplyModeBadge mode="restart_required" isEn={isEn} />
+                      </div>
+                      <p className="nx-settings-sub">{dict.settings.securityPoliciesSub}</p>
+                      {!isUnlocked && (
+                        <div className="nx-inline-notice">{dict.settings.securityLockedHint}</div>
+                      )}
+                      <div className="nx-policy-list">
+                        {/* Explicit security.sandbox_enabled cold-start switch */}
+                        <div className="nx-policy-row">
+                          <div>
+                            <div className="nx-settings-h3-row">
+                              <span className="nx-policy-title">
+                                {isEn
+                                  ? "Process Sandbox Isolation (security.sandbox_enabled)"
+                                  : "进程沙箱隔离基线 (security.sandbox_enabled)"}
+                              </span>
+                              <ApplyModeBadge mode="restart_required" isEn={isEn} />
+                            </div>
+                            <div className="nx-policy-desc">
+                              {isEn
+                                ? "Enforces Seatbelt / OS sandbox boundaries on daemon worker spawns. Requires daemon restart."
+                                : "为守护进程派生的工具执行器启用操作系统级沙箱隔离边界，变更后需重启守护进程生效。"}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={sandboxEnabled}
+                            className={`nx-switch nx-uios-switch ${sandboxEnabled ? "is-on" : ""}`}
+                            onClick={() => {
+                              const next = !sandboxEnabled;
+                              setSandboxEnabled(next);
+                              void handleSaveColdConfigKey("security.sandbox_enabled", next);
+                            }}
+                            {...axProps(
+                              "nx-security-switch-sandbox-enabled",
+                              isEn ? "Process Sandbox Isolation" : "进程沙箱隔离基线"
+                            )}
+                          >
+                            <span className="nx-switch-thumb" aria-hidden="true" />
+                          </button>
+                        </div>
+
+                        {policyRows.map((row) => {
+                          const text = dict.settings.securityPolicyLabels[row.key];
+                          const slug = row.key.replace(/_/g, "-");
+                          const isColdPolicy = COLD_START_POLICY_KEYS.has(row.key);
+                          return (
+                            <div
+                              key={row.key}
+                              className={`nx-policy-row ${!isUnlocked ? "is-locked" : ""}`}
+                            >
+                              <div>
+                                <div className="nx-settings-h3-row">
+                                  <span className="nx-policy-title">{text.title}</span>
+                                  <ApplyModeBadge
+                                    mode={isColdPolicy ? "restart_required" : "hot_reload"}
+                                    isEn={isEn}
+                                  />
+                                </div>
+                                <div className="nx-policy-desc">{text.desc}</div>
+                              </div>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={row.checked}
+                                disabled={!isUnlocked}
+                                className={`nx-switch nx-uios-switch ${row.checked ? "is-on" : ""}`}
+                                onClick={() => void onToggleL2Policy(row.key, !row.checked)}
+                                {...axProps(`nx-security-switch-${slug}`, text.title)}
+                              >
+                                <span className="nx-switch-thumb" aria-hidden="true" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">{dict.settings.securitySchemaHeading}</h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <p className="nx-settings-sub">{dict.settings.securitySchemaSub}</p>
+                      <form
+                        className="nx-schema-form"
+                        onSubmit={(e) => void handleExplainSubmit(e)}
+                      >
+                        <input
+                          type="text"
+                          value={explainKey}
+                          placeholder={dict.settings.securitySchemaPlaceholder}
+                          className="nx-text-input"
+                          onChange={(e) => setExplainKey(e.target.value)}
+                          {...axProps(
+                            "nx-security-input-explain-key",
+                            dict.settings.securitySchemaHeading
+                          )}
+                        />
+                        <button
+                          type="submit"
+                          className="nx-secondary-btn"
+                          {...axProps(
+                            "nx-security-btn-explain",
+                            dict.settings.securitySchemaExplainBtn
+                          )}
+                        >
+                          {dict.settings.securitySchemaExplainBtn}
+                        </button>
+                      </form>
+
+                      {explainedMeta && (
+                        <div className="nx-info-card">
+                          <div className="nx-schema-result-head">
+                            <code className="nx-rwi-mono">{explainedMeta.path.join(".")}</code>
+                            <div className="nx-segment-row">
+                              <ApplyModeBadge mode={explainedApplyMode} isEn={isEn} />
+                              <span className="nx-rwi-pill is-muted">
+                                {explainedMeta.risk_level}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="nx-info-card-title">
+                            {isEn && explainedMeta.title_en
+                              ? explainedMeta.title_en
+                              : explainedMeta.title}
+                          </div>
+                          <p className="nx-info-card-body">
+                            {isEn && explainedMeta.description_en
+                              ? explainedMeta.description_en
+                              : explainedMeta.description_zh}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 6: MCP External Control Plane, Daemon Cold-Start & Audit History */}
+                {normalizedTab === "daemon_mcp" && (
+                  <div className="nx-settings-stack">
+                    {/* Pending Restart Alert Box */}
+                    {mergedPendingRestartKeys.length > 0 && (
+                      <div className="nx-restart-banner" role="status">
+                        <div className="nx-restart-banner-main">
+                          <span className="nx-restart-banner-icon" aria-hidden="true">
+                            <AlertTriangle size={15} strokeWidth={2} />
+                          </span>
+                          <div className="nx-restart-banner-copy">
+                            <div className="nx-restart-banner-headline">
+                              <strong>
+                                {isEn
+                                  ? `${mergedPendingRestartKeys.length} cold-start changes awaiting daemon restart`
+                                  : `当前有 ${mergedPendingRestartKeys.length} 项冷启动配置待重启生效`}
+                              </strong>
+                              <ApplyModeBadge mode="restart_required" isEn={isEn} />
+                            </div>
+                            <div className="nx-restart-banner-keys">
+                              {mergedPendingRestartKeys.map((k) => (
+                                <code key={k} className="nx-restart-key-chip">
+                                  {k}
+                                </code>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                        {onRestartDaemon && (
+                          <button
+                            type="button"
+                            className="nx-restart-btn-primary"
+                            disabled={restartingDaemon}
+                            onClick={() => void handleRestartDaemonNow()}
+                            {...axProps(
+                              "nx-settings-btn-restart-daemon",
+                              isEn ? "Restart Daemon Now" : "立即重启生效"
+                            )}
+                          >
+                            {restartingDaemon ? (
+                              <Loader2 size={12} className="nx-spin" aria-hidden="true" />
+                            ) : (
+                              <RefreshCw size={12} strokeWidth={2} aria-hidden="true" />
+                            )}
+                            <span>{isEn ? "Restart Daemon Now" : "立即重启生效"}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* External MCP Control Plane Status */}
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">
+                          <Plug size={14} strokeWidth={1.85} aria-hidden="true" />
+                          <span>
+                            {isEn
+                              ? "External MCP Control Plane (nexus mcp-server)"
+                              : "MCP 外部控制面（nexus mcp-server）"}
+                          </span>
+                        </h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <div className="nx-mcp-status-card">
+                        <div className="nx-mcp-status-top">
+                          <div>
+                            <div className="nx-info-card-title">
+                              {isEn
+                                ? "JSON-RPC 2.0 Stdio Control Plane Ready"
+                                : "JSON-RPC 2.0 Stdio 外部控制面已就绪"}
+                            </div>
+                            <p className="nx-settings-sub">
+                              {isEn
+                                ? `Exposes ${totalMcpTools} typed tools across ${MCP_CAPABILITY_DOMAINS.length} domains for external IDEs and peer agents.`
+                                : `面向外部 IDE 与多代理系统开放 ${MCP_CAPABILITY_DOMAINS.length} 大域、共 ${totalMcpTools} 项强类型控制工具。`}
+                            </p>
+                          </div>
+                          <span className="nx-rwi-pill is-ok">
+                            {isEn ? `Ready · ${totalMcpTools} Tools` : `就绪 · ${totalMcpTools} 能力`}
+                          </span>
+                        </div>
+
+                        <div className="nx-mcp-cap-grid">
+                          {MCP_CAPABILITY_DOMAINS.map((dom) => (
+                            <span key={dom.key} className="nx-rwi-pill is-muted">
+                              {isEn ? dom.en : dom.zh} · {dom.tools}
+                            </span>
+                          ))}
+                        </div>
+
+                        <div className="nx-mcp-cmd-bar">
+                          <code>nexus mcp-server --stdio</code>
+                          <button
+                            type="button"
+                            className="nx-mini-btn"
+                            onClick={handleCopyMcpCommand}
+                          >
+                            {copiedMcpCmd ? (
+                              <Check size={11} strokeWidth={2.2} aria-hidden="true" />
+                            ) : (
+                              <Copy size={11} strokeWidth={1.9} aria-hidden="true" />
+                            )}
+                            <span>
+                              {copiedMcpCmd
+                                ? isEn
+                                  ? "Copied"
+                                  : "已复制"
+                                : isEn
+                                  ? "Copy CLI"
+                                  : "复制启动命令"}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Cold-Start Daemon & Telemetry Settings */}
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">
+                          <Server size={14} strokeWidth={1.85} aria-hidden="true" />
+                          <span>
+                            {isEn
+                              ? "Daemon Socket, Telemetry & Proxy (Cold-Start)"
+                              : "守护进程、遥测与代理配置（冷启动项）"}
+                          </span>
+                        </h3>
+                        <ApplyModeBadge mode="restart_required" isEn={isEn} />
+                      </div>
+                      <p className="nx-settings-sub">
+                        {isEn
+                          ? "Changes here persist immediately to config storage and take effect after restarting nexusd."
+                          : "以下底层运行态参数会立即写入配置，并在重启守护进程后完全生效。"}
+                      </p>
+
+                      {coldNotice && <div className="nx-inline-notice">{coldNotice}</div>}
+
+                      <div className="nx-cold-config-list">
+                        {[
+                          {
+                            key: "daemon.socket_dir",
+                            label: isEn ? "Daemon Socket Directory" : "守护进程 Socket 目录",
+                            placeholder: "~/.nexus/run",
+                            value: daemonSocketDir,
+                            onChange: setDaemonSocketDir,
+                          },
+                          {
+                            key: "telemetry.otlp_endpoint",
+                            label: isEn ? "OpenTelemetry OTLP Endpoint" : "OpenTelemetry OTLP 上报地址",
+                            placeholder: "http://127.0.0.1:4317",
+                            value: telemetryOtlpEndpoint,
+                            onChange: setTelemetryOtlpEndpoint,
+                          },
+                          {
+                            key: "network.proxy_url",
+                            label: isEn ? "Outbound Network Proxy URL" : "全局网络代理地址",
+                            placeholder: "http://127.0.0.1:7890",
+                            value: networkProxyUrl,
+                            onChange: setNetworkProxyUrl,
+                          },
+                        ].map((field) => {
+                          const isPending = mergedPendingRestartKeys.includes(field.key);
+                          return (
+                            <div
+                              key={field.key}
+                              className={`nx-cold-config-card ${isPending ? "is-pending" : ""}`}
+                            >
+                              <div className="nx-cold-config-head">
+                                <div>
+                                  <span className="nx-field-label">{field.label}</span>{" "}
+                                  <code className="nx-vault-card-key">{field.key}</code>
+                                </div>
+                                <ApplyModeBadge mode="restart_required" isEn={isEn} />
+                              </div>
+                              <div className="nx-schema-form">
+                                <input
+                                  type="text"
+                                  className="nx-text-input"
+                                  value={field.value}
+                                  placeholder={field.placeholder}
+                                  aria-label={field.key}
+                                  onChange={(e) => field.onChange(e.target.value)}
+                                />
+                                <button
+                                  type="button"
+                                  className="nx-secondary-btn"
+                                  onClick={() =>
+                                    void handleSaveColdConfigKey(field.key, field.value.trim())
+                                  }
+                                >
+                                  {isEn ? "Save" : "保存"}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Config Catalog Apply-Mode Matrix (when provided) */}
+                    {configCatalog.length > 0 && (
+                      <div className="nx-settings-group">
+                        <div className="nx-settings-h3-row">
+                          <h3 className="nx-settings-h3">
+                            {isEn ? "Configuration Schema Catalog" : "全量配置生效模式目录"}
+                          </h3>
+                          <span className="nx-rwi-pill is-muted">{configCatalog.length}</span>
+                        </div>
+                        <div className="nx-catalog-table">
+                          {configCatalog.map((item) => (
+                            <div key={item.path} className="nx-catalog-row">
+                              <div className="nx-catalog-row-main">
+                                <code className="nx-rwi-mono">{item.path}</code>
+                                {item.description && (
+                                  <span className="nx-catalog-row-desc">{item.description}</span>
+                                )}
+                              </div>
+                              <div className="nx-segment-row">
+                                <ApplyModeBadge
+                                  mode={
+                                    item.apply_mode === "restart_required"
+                                      ? "restart_required"
+                                      : "hot_reload"
+                                  }
+                                  isEn={isEn}
+                                />
+                                {item.risk_level && (
+                                  <span className="nx-rwi-pill is-muted">{item.risk_level}</span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Schema Explain + Config Audit History & Rollback */}
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-row-head">
+                        <div>
+                          <div className="nx-settings-h3-row">
+                            <h3 className="nx-settings-h3">{dict.settings.historyHeading}</h3>
+                            <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                          </div>
+                          <p className="nx-settings-sub">{dict.settings.historySub}</p>
+                        </div>
+                        <span className="nx-rwi-mono">
+                          {dict.settings.historyCurrentRev(currentConfigRev)}
+                        </span>
+                      </div>
+
+                      {configHistory.length === 0 ? (
+                        <p className="nx-rwi-muted">{dict.settings.historyEmpty}</p>
+                      ) : (
+                        <div className="nx-history-list">
+                          {configHistory.map((entry) => (
+                            <div key={entry.revision} className="nx-history-row">
+                              <div className="nx-history-meta">
+                                <History size={13} strokeWidth={1.75} aria-hidden="true" />
+                                <span className="nx-rwi-mono">#{entry.revision}</span>
+                                <span className="nx-history-summary">{entry.summary}</span>
+                              </div>
+                              {entry.revision !== currentConfigRev && (
+                                <button
+                                  type="button"
+                                  className="nx-mini-btn"
+                                  onClick={() => void onRollbackConfig(entry.revision)}
+                                  {...axProps(
+                                    `nx-settings-btn-rollback-${entry.revision}`,
+                                    dict.settings.historyRollbackAria(entry.revision)
+                                  )}
+                                >
+                                  <RotateCcw size={11} strokeWidth={1.75} aria-hidden="true" />
+                                  <span>{dict.settings.historyRollback}</span>
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </section>

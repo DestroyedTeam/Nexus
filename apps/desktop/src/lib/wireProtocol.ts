@@ -29,6 +29,8 @@ export type SessionStatus =
 
 export type ConfigRiskLevel = "l0_safe" | "l1_sensitive" | "l2_forbidden";
 
+export type ConfigApplyMode = "hot_reload" | "restart_required";
+
 export type ApprovalDecision = "approve_once" | "approve_for_session" | "deny";
 
 export type ModelRole =
@@ -924,6 +926,34 @@ export interface ConfigFieldMeta {
   risk_level: ConfigRiskLevel;
   is_secret: boolean;
   volatile_hot_reload: boolean;
+  apply_mode?: ConfigApplyMode;
+  category?: string;
+}
+
+export interface SettingsPresetSummary {
+  id: string;
+  name: string;
+  description: string;
+  apply_mode: ConfigApplyMode;
+  patches: [string, unknown][];
+  subagent_governance: SubAgentGovernanceConfig;
+}
+
+export interface DaemonRestartStatus {
+  restart_required: boolean;
+  pending_keys: string[];
+  daemon_boot_id: string;
+}
+
+export interface DaemonRestartActionResult {
+  restarted: boolean;
+  reconnected: boolean;
+  managed: boolean;
+  previousBootId: string;
+  daemonBootId: string;
+  transportMode: string;
+  socketPath: string;
+  note: string;
 }
 
 export interface ConfigRevisionSummary {
@@ -1203,6 +1233,29 @@ export type ServerResponse =
   | { kind: "issue_action_result"; ok: boolean; summary: string }
   | { kind: "issue_worktree_session_result"; info: IssueWorktreeSessionInfo }
   | { kind: "usage_leaderboard_result"; leaderboard: UsageLeaderboardSnapshot }
+  | {
+      kind: "config_catalog_result";
+      fields: ConfigFieldMeta[];
+      pending_restart_keys: string[];
+      daemon_boot_id: string;
+    }
+  | {
+      kind: "daemon_restart_status_result";
+      status: DaemonRestartStatus;
+    }
+  | {
+      kind: "settings_presets_result";
+      presets: SettingsPresetSummary[];
+      active_preset: string;
+    }
+  | {
+      kind: "settings_preset_applied";
+      preset_id: string;
+      applied_keys: string[];
+      apply_mode: ConfigApplyMode;
+      restart_required_keys: string[];
+      subagent_governance: SubAgentGovernanceConfig;
+    }
   | { kind: "error"; code: string; message: string };
 
 export interface BiometricCapabilityInfo {

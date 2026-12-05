@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
+import { useAppearance } from "../lib/useAppearance";
+import { WallpaperLayer } from "./WallpaperLayer";
 
 export type ProjectWizardSourceKind = "git_clone" | "local_folder" | "blank_project";
 
@@ -63,6 +65,7 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
   onClose,
   onSubmitInit,
 }) => {
+  const appearance = useAppearance();
   const [source, setSource] = useState<ProjectWizardSourceKind>("git_clone");
 
   // Git Clone fields
@@ -200,11 +203,19 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
 
   return (
     <div
-      className="nx-modal-scrim"
+      className="nx-modal-scrim nx-project-wizard-scrim"
       onClick={(e) => {
         if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
+      <WallpaperLayer
+        scene="project_init"
+        config={appearance.wallpapers.project_init}
+        resolvedTheme={appearance.resolvedTheme}
+        material={appearance.uiMaterial}
+        reduceMotion={appearance.reduceMotion}
+        gpuBudget={appearance.gpuBudget}
+      />
       <dialog
         open
         role="dialog"

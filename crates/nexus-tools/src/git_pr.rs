@@ -257,7 +257,7 @@ impl GitWorktreePrEngine {
         res
     }
 
-    /// Controlled `git worktree add -b <branch> <worktree_path> [base_ref]`.
+    /// Controlled `git worktree add -b <branch> -- <worktree_path> [base_ref]`.
     pub fn create_worktree(
         &self,
         repo_dir: &Path,
@@ -265,10 +265,20 @@ impl GitWorktreePrEngine {
         branch: &str,
         base_ref: Option<&str>,
     ) -> Result<WorktreeEntry, ToolError> {
+        let branch = branch.trim();
+        validate_git_positional_arg(branch, "branch")?;
+        if branch.contains("..") {
+            return Err(ToolError::Git(format!("invalid branch name: '{branch}'")));
+        }
         let wt_str = worktree_path.to_string_lossy().to_string();
-        let mut args = vec!["worktree", "add", "-b", branch, &wt_str];
+        validate_git_positional_arg(&wt_str, "worktree_path")?;
         if let Some(base) = base_ref {
-            args.push(base);
+            let base = base.trim();
+            validate_git_positional_arg(base, "base_ref")?;
+        }
+        let mut args = vec!["worktree", "add", "-b", branch, "--", &wt_str];
+        if let Some(base) = base_ref {
+            args.push(base.trim());
         }
         self.run_git(repo_dir, &args, &[])?;
         let head_oid = self
@@ -324,10 +334,15 @@ impl GitWorktreePrEngine {
         force: bool,
     ) -> Result<(), ToolError> {
         let wt_str = worktree_path.to_string_lossy().to_string();
+        validate_git_positional_arg(&wt_str, "worktree_path")?;
         if force {
-            self.run_git(repo_dir, &["worktree", "remove", "--force", &wt_str], &[])?;
+            self.run_git(
+                repo_dir,
+                &["worktree", "remove", "--force", "--", &wt_str],
+                &[],
+            )?;
         } else {
-            self.run_git(repo_dir, &["worktree", "remove", &wt_str], &[])?;
+            self.run_git(repo_dir, &["worktree", "remove", "--", &wt_str], &[])?;
         }
         Ok(())
     }
@@ -381,6 +396,18 @@ impl GitWorktreePrEngine {
         }
         Ok(String::from_utf8_lossy(&out.stdout).to_string())
     }
+}
+
+fn validate_git_positional_arg(raw: &str, label: &str) -> Result<(), ToolError> {
+    if raw.is_empty() || raw.trim().is_empty() {
+        return Err(ToolError::Git(format!("{label} must not be empty")));
+    }
+    if raw.starts_with('-') || raw.trim_start().starts_with('-') || raw.contains('\0') {
+        return Err(ToolError::Git(format!(
+            "invalid {label} (leading '-' or NUL forbidden): '{raw}'"
+        )));
+    }
+    Ok(())
 }
 
 /// `GitHubRestPrClient`: HTTP client for GitHub PR status, check-runs, and review comments.

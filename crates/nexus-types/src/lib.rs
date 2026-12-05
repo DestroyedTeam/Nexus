@@ -86,6 +86,27 @@ pub enum ConfigRiskLevel {
     L2Forbidden,
 }
 
+/// Whether a configuration key takes effect immediately via hot reload or requires restarting `nexusd`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigApplyMode {
+    HotReload,
+    RestartRequired,
+}
+
+impl ConfigApplyMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::HotReload => "hot_reload",
+            Self::RestartRequired => "restart_required",
+        }
+    }
+}
+
+pub fn default_hot_reload_mode() -> ConfigApplyMode {
+    ConfigApplyMode::HotReload
+}
+
 /// DSH-inspired explainable metadata attached to every configuration field (bilingual zh-CN + en-US).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConfigFieldMeta {
@@ -99,6 +120,92 @@ pub struct ConfigFieldMeta {
     pub risk_level: ConfigRiskLevel,
     pub is_secret: bool,
     pub volatile_hot_reload: bool,
+    #[serde(default = "default_hot_reload_mode")]
+    pub apply_mode: ConfigApplyMode,
+    #[serde(default)]
+    pub category: String,
+}
+
+/// One-click performance / appearance / SubAgent governance preset profile.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SettingsPresetSummary {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub apply_mode: ConfigApplyMode,
+    pub patches: Vec<(String, serde_json::Value)>,
+    pub subagent_governance: SubAgentGovernanceConfig,
+}
+
+/// Runtime status of `restart_required` configuration keys waiting for a `nexusd` restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DaemonRestartStatus {
+    pub restart_required: bool,
+    pub pending_keys: Vec<String>,
+    pub daemon_boot_id: String,
+}
+
+/// Canonical three-tier game-style settings presets shared by `nexusd`, CLI, and Desktop.
+pub fn builtin_settings_presets() -> Vec<SettingsPresetSummary> {
+    vec![
+        SettingsPresetSummary {
+            id: "eco_battery".to_string(),
+            name: "轻量省电 (Eco Battery)".to_string(),
+            description: "降低 GPU 动效与背景渲染开销，优先紧凑排版与轻量 SubAgent 配额，适合续航与低噪办公。".to_string(),
+            apply_mode: ConfigApplyMode::HotReload,
+            patches: vec![
+                ("ui.material".to_string(), serde_json::json!("neural-console")),
+                ("ui.reduce_motion".to_string(), serde_json::json!(true)),
+                ("ui.gpu_budget".to_string(), serde_json::json!("low")),
+                ("ui.performance_profile".to_string(), serde_json::json!("eco_battery")),
+                ("ui.composer_density".to_string(), serde_json::json!("compact")),
+                ("context.compaction_threshold_pct".to_string(), serde_json::json!(70)),
+            ],
+            subagent_governance: SubAgentGovernanceConfig {
+                max_depth: 2,
+                max_concurrent_per_session: 2,
+                max_total_per_session: 8,
+            },
+        },
+        SettingsPresetSummary {
+            id: "balanced_flagship".to_string(),
+            name: "均衡旗舰 (Balanced Flagship)".to_string(),
+            description: "Liquid Glass 材质、流畅过渡动效与均衡多代理并发配额，兼顾观感与工程吞吐。".to_string(),
+            apply_mode: ConfigApplyMode::HotReload,
+            patches: vec![
+                ("ui.material".to_string(), serde_json::json!("liquid-glass")),
+                ("ui.reduce_motion".to_string(), serde_json::json!(false)),
+                ("ui.gpu_budget".to_string(), serde_json::json!("balanced")),
+                ("ui.performance_profile".to_string(), serde_json::json!("balanced_flagship")),
+                ("ui.composer_density".to_string(), serde_json::json!("comfortable")),
+                ("context.compaction_threshold_pct".to_string(), serde_json::json!(80)),
+            ],
+            subagent_governance: SubAgentGovernanceConfig {
+                max_depth: 3,
+                max_concurrent_per_session: 6,
+                max_total_per_session: 24,
+            },
+        },
+        SettingsPresetSummary {
+            id: "geek_max".to_string(),
+            name: "极客全开 (Geek Max)".to_string(),
+            description: "满血视觉预算、高密度信息流与最高 5 层 / 10 并发 SubAgent 调度配额，面向复杂多仓库攻坚。".to_string(),
+            apply_mode: ConfigApplyMode::HotReload,
+            patches: vec![
+                ("ui.material".to_string(), serde_json::json!("liquid-glass")),
+                ("ui.reduce_motion".to_string(), serde_json::json!(false)),
+                ("ui.gpu_budget".to_string(), serde_json::json!("high")),
+                ("ui.performance_profile".to_string(), serde_json::json!("geek_max")),
+                ("ui.composer_density".to_string(), serde_json::json!("compact")),
+                ("context.compaction_threshold_pct".to_string(), serde_json::json!(90)),
+            ],
+            subagent_governance: SubAgentGovernanceConfig {
+                max_depth: 5,
+                max_concurrent_per_session: 10,
+                max_total_per_session: 48,
+            },
+        },
+    ]
 }
 
 /// Redacted write-only credential sidecar summary exposed over UDS (`SealSecret` / `ListSecretSidecars`).

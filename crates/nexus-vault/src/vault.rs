@@ -646,12 +646,67 @@ impl NexusVault {
         let general = json!({
             "ui": {
                 "theme": "auto",
+                "appearance_mode": "auto",
                 "theme_preset": "tahoe-glass",
                 "language": "zh-CN",
                 "font_size": 14,
                 "font_family": "system",
                 "mono_font_family": "sf-mono",
-                "density": "comfortable"
+                "density": "comfortable",
+                "material": "liquid-glass",
+                "focus_style": "subtle-glow",
+                "composer_density": "comfortable",
+                "reduce_motion": false,
+                "performance_profile": "balanced_flagship",
+                "gpu_budget": "balanced",
+                "wallpaper": {
+                    "startup": {
+                        "mode": "gradient",
+                        "preset": "tahoe-aurora",
+                        "color": "#0b1020",
+                        "gradient": "radial-gradient(circle at 20% 20%, rgba(56,189,248,0.22), transparent 55%), radial-gradient(circle at 80% 30%, rgba(168,85,247,0.18), transparent 50%)",
+                        "mediaUrl": "",
+                        "opacity": 0.9,
+                        "blurPx": 0,
+                        "animate": true,
+                        "fpsCap": 30
+                    },
+                    "project_init": {
+                        "mode": "gradient",
+                        "preset": "midnight-mesh",
+                        "color": "#090d18",
+                        "gradient": "linear-gradient(135deg, rgba(14,165,233,0.16), rgba(99,102,241,0.14))",
+                        "mediaUrl": "",
+                        "opacity": 0.85,
+                        "blurPx": 0,
+                        "animate": true,
+                        "fpsCap": 30
+                    },
+                    "workspace": {
+                        "mode": "solid",
+                        "preset": "clean-studio",
+                        "color": "transparent",
+                        "gradient": "",
+                        "mediaUrl": "",
+                        "opacity": 0.6,
+                        "blurPx": 12,
+                        "animate": false,
+                        "fpsCap": 24
+                    }
+                }
+            },
+            "git": {
+                "default_branch": "main",
+                "worktree_by_default": false,
+                "auto_prune_merged": false
+            },
+            "daemon": {
+                "socket_dir": "",
+                "pty_shim_socket": "",
+                "enforce_apfs": true
+            },
+            "telemetry": {
+                "otlp_endpoint": ""
             },
             "permissions": {
                 "default_mode": "ask"

@@ -401,8 +401,31 @@ impl NexusEcosystemHub {
         token
     }
 
+    pub(crate) fn add_subagent_run_tokens(
+        &self,
+        run_id: &SubAgentRunId,
+        input_tokens: u64,
+        output_tokens: u64,
+    ) {
+        if let Some(e) = self.kernel.v3.subagent_runs.lock().get_mut(run_id) {
+            e.token_usage_in = e.token_usage_in.saturating_add(input_tokens);
+            e.token_usage_out = e.token_usage_out.saturating_add(output_tokens);
+        }
+    }
+
+    pub(crate) fn subagent_run_tokens(&self, run_id: &SubAgentRunId) -> (u64, u64) {
+        self.kernel
+            .v3
+            .subagent_runs
+            .lock()
+            .get(run_id)
+            .map(|e| (e.token_usage_in, e.token_usage_out))
+            .unwrap_or((0, 0))
+    }
+
     pub(crate) fn finish_subagent_run(&self, run_id: &SubAgentRunId, status: &str, summary: Option<String>) {
-        self.finish_subagent_run_with_metrics(run_id, status, summary, 0, 0, None);
+        let (acc_in, acc_out) = self.subagent_run_tokens(run_id);
+        self.finish_subagent_run_with_metrics(run_id, status, summary, acc_in, acc_out, None);
     }
 
     pub(crate) fn finish_subagent_run_with_metrics(
@@ -421,8 +444,8 @@ impl NexusEcosystemHub {
             e.summary.status = status.to_string();
             e.summary.finished_at_ms = Some(now_epoch_ms());
             e.summary.summary = summary.map(|s| bounded_preview(&s, 600));
-            e.token_usage_in = token_usage_in;
-            e.token_usage_out = token_usage_out;
+            e.token_usage_in = e.token_usage_in.max(token_usage_in);
+            e.token_usage_out = e.token_usage_out.max(token_usage_out);
             e.output_log = output_log.map(|s| bounded_preview(&s, MAX_SUBAGENT_OUTPUT_LOG_CHARS));
         }
     }
@@ -776,6 +799,16 @@ impl NexusEcosystemHub {
                     }
                     _ => None,
                 };
+                let wt_raw = worktree_path.to_string_lossy();
+                if wt_raw.trim().is_empty()
+                    || wt_raw.trim_start().starts_with('-')
+                    || wt_raw.contains('\0')
+                {
+                    return Some(err(
+                        "ERR_INVALID_GIT_WORKTREE",
+                        format!("invalid worktree_path: `{wt_raw}`"),
+                    ));
+                }
                 let root = workspace_root.clone();
                 let wt = worktree_path.clone();
                 match tokio::task::spawn_blocking(move || {
@@ -809,6 +842,16 @@ impl NexusEcosystemHub {
                     return Some(err(
                         nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
                         "git worktree removal requires a verified human surface",
+                    ));
+                }
+                let wt_raw = worktree_path.to_string_lossy();
+                if wt_raw.trim().is_empty()
+                    || wt_raw.trim_start().starts_with('-')
+                    || wt_raw.contains('\0')
+                {
+                    return Some(err(
+                        "ERR_INVALID_GIT_WORKTREE",
+                        format!("invalid worktree_path: `{wt_raw}`"),
                     ));
                 }
                 let root = workspace_root.clone();
@@ -1018,27 +1061,20 @@ impl NexusEcosystemHub {
                 output_preview,
                 workspace_root,
             } => {
-                let hub_clone = self.clone();
-                let tool_owned = tool_name.clone();
-                let args_owned = arguments_preview.clone();
-                let out_owned = output_preview.clone();
-                let ws_owned = workspace_root.clone();
                 let fallback_name = tool_name.trim().to_string();
                 let meta = match tokio::time::timeout(
                     Duration::from_secs(4),
-                    tokio::task::spawn_blocking(move || {
-                        hub_clone.resolve_tool_icon_auto(
-                            &tool_owned,
-                            args_owned.as_deref(),
-                            out_owned.as_deref(),
-                            ws_owned.as_deref(),
-                        )
-                    }),
+                    self.resolve_tool_icon_auto(
+                        tool_name,
+                        arguments_preview.as_deref(),
+                        output_preview.as_deref(),
+                        workspace_root.as_deref(),
+                    ),
                 )
                 .await
                 {
-                    Ok(Ok(meta)) => meta,
-                    Ok(Err(_)) | Err(_) => ToolIconRuntimeMeta {
+                    Ok(meta) => meta,
+                    Err(_) => ToolIconRuntimeMeta {
                         tool_name: fallback_name,
                         source: ToolIconSource::BuiltinSemantic,
                         icon_url: None,
@@ -1072,7 +1108,7 @@ impl NexusEcosystemHub {
 
     /// Automatically resolves runtime tool icon metadata from RWI target app, Skill metadata,
     /// MCP service manifest/origin, or built-in Nexus kernel semantics (zero manual config).
-    pub(crate) fn resolve_tool_icon_auto(
+    pub(crate) async fn resolve_tool_icon_auto(
         &self,
         tool_name: &str,
         arguments_preview: Option<&str>,
@@ -1096,7 +1132,8 @@ impl NexusEcosystemHub {
                 target_app.as_deref(),
                 target_domain.as_deref(),
                 &cache_dir,
-            );
+            )
+            .await;
             return ToolIconRuntimeMeta {
                 tool_name: trimmed.to_string(),
                 source: ToolIconSource::RwiDynamicApp,
@@ -1755,21 +1792,21 @@ fn default_icon_cache_dir() -> PathBuf {
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
-fn resolve_rwi_app_visual(
+async fn resolve_rwi_app_visual(
     app_name: Option<&str>,
     domain: Option<&str>,
 ) -> (Option<String>, String, String) {
     let cache_dir = default_icon_cache_dir();
-    resolve_rwi_app_visual_with_cache(app_name, domain, &cache_dir)
+    resolve_rwi_app_visual_with_cache(app_name, domain, &cache_dir).await
 }
 
-fn resolve_rwi_app_visual_with_cache(
+async fn resolve_rwi_app_visual_with_cache(
     app_name: Option<&str>,
     domain: Option<&str>,
     cache_dir: &Path,
 ) -> (Option<String>, String, String) {
     if let Some(app) = app_name {
-        if let Some(data_uri) = load_macos_app_bundle_icon_data_uri_with_cache(app, cache_dir) {
+        if let Some(data_uri) = load_macos_app_bundle_icon_data_uri_with_cache(app, cache_dir).await {
             return (Some(data_uri), "app-window".into(), "#38bdf8".into());
         }
         let (code, bg, fg, semantic) = match app.to_ascii_lowercase().as_str() {
@@ -1816,12 +1853,12 @@ static MACOS_APP_ICON_MEM_CACHE: OnceLock<parking_lot::Mutex<HashMap<String, Opt
     OnceLock::new();
 
 #[allow(dead_code)]
-fn load_macos_app_bundle_icon_data_uri(app_name: &str) -> Option<String> {
+async fn load_macos_app_bundle_icon_data_uri(app_name: &str) -> Option<String> {
     let cache_dir = default_icon_cache_dir();
-    load_macos_app_bundle_icon_data_uri_with_cache(app_name, &cache_dir)
+    load_macos_app_bundle_icon_data_uri_with_cache(app_name, &cache_dir).await
 }
 
-fn load_macos_app_bundle_icon_data_uri_with_cache(
+async fn load_macos_app_bundle_icon_data_uri_with_cache(
     app_name: &str,
     cache_dir: &Path,
 ) -> Option<String> {
@@ -1836,7 +1873,7 @@ fn load_macos_app_bundle_icon_data_uri_with_cache(
         if let Some(cached) = cache.lock().get(&mem_key) {
             return cached.clone();
         }
-        let resolved = extract_macos_app_bundle_icon_uncached(clean, cache_dir);
+        let resolved = extract_macos_app_bundle_icon_uncached(clean, cache_dir).await;
         cache.lock().insert(mem_key, resolved.clone());
         resolved
     }
@@ -1848,7 +1885,7 @@ fn load_macos_app_bundle_icon_data_uri_with_cache(
 }
 
 #[cfg(target_os = "macos")]
-fn extract_macos_app_bundle_icon_uncached(clean_app: &str, cache_dir: &Path) -> Option<String> {
+async fn extract_macos_app_bundle_icon_uncached(clean_app: &str, cache_dir: &Path) -> Option<String> {
     let mut bundles = vec![
         PathBuf::from("/Applications").join(format!("{clean_app}.app")),
         PathBuf::from("/System/Applications").join(format!("{clean_app}.app")),
@@ -1865,8 +1902,8 @@ fn extract_macos_app_bundle_icon_uncached(clean_app: &str, cache_dir: &Path) -> 
         if !bundle.is_dir() {
             continue;
         }
-        if let Some(icns_path) = locate_macos_bundle_icns(&bundle, clean_app)
-            && let Some(uri) = rasterize_icns_to_cached_png_data_uri(clean_app, &icns_path, cache_dir)
+        if let Some(icns_path) = locate_macos_bundle_icns(&bundle, clean_app).await
+            && let Some(uri) = rasterize_icns_to_cached_png_data_uri(clean_app, &icns_path, cache_dir).await
         {
             return Some(uri);
         }
@@ -1884,7 +1921,7 @@ fn extract_macos_app_bundle_icon_uncached(clean_app: &str, cache_dir: &Path) -> 
 }
 
 #[cfg(target_os = "macos")]
-fn locate_macos_bundle_icns(bundle_dir: &Path, clean_app: &str) -> Option<PathBuf> {
+async fn locate_macos_bundle_icns(bundle_dir: &Path, clean_app: &str) -> Option<PathBuf> {
     let res_dir = bundle_dir.join("Contents/Resources");
     if !res_dir.is_dir() {
         return None;
@@ -1892,7 +1929,7 @@ fn locate_macos_bundle_icns(bundle_dir: &Path, clean_app: &str) -> Option<PathBu
     let plist_path = bundle_dir.join("Contents/Info.plist");
     if plist_path.is_file() {
         for key in ["CFBundleIconFile", "CFBundleIconName"] {
-            if let Some(icon_name) = read_plist_string_key(&plist_path, key) {
+            if let Some(icon_name) = read_plist_string_key(&plist_path, key).await {
                 let icon_name = icon_name.trim();
                 if !icon_name.is_empty()
                     && !icon_name.contains('/')
@@ -1953,7 +1990,7 @@ fn locate_macos_bundle_icns(bundle_dir: &Path, clean_app: &str) -> Option<PathBu
 }
 
 #[cfg(target_os = "macos")]
-fn read_plist_string_key(plist_path: &Path, key: &str) -> Option<String> {
+async fn read_plist_string_key(plist_path: &Path, key: &str) -> Option<String> {
     if let Ok(raw) = std::fs::read_to_string(plist_path) {
         let needle = format!("<key>{key}</key>");
         if let Some(idx) = raw.find(&needle) {
@@ -1968,10 +2005,17 @@ fn read_plist_string_key(plist_path: &Path, key: &str) -> Option<String> {
             }
         }
     }
-    let out = Command::new("/usr/bin/plutil")
-        .args(["-extract", key, "raw", "-o", "-"])
+    let mut cmd = tokio::process::Command::new("/usr/bin/plutil");
+    cmd.args(["-extract", key, "raw", "-o", "-"])
         .arg(plist_path)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let child = cmd.spawn().ok()?;
+    let out = tokio::time::timeout(Duration::from_secs(4), child.wait_with_output())
+        .await
+        .ok()?
         .ok()?;
     if !out.status.success() {
         return None;
@@ -1981,7 +2025,7 @@ fn read_plist_string_key(plist_path: &Path, key: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn rasterize_icns_to_cached_png_data_uri(
+async fn rasterize_icns_to_cached_png_data_uri(
     clean_app: &str,
     icns_path: &Path,
     cache_dir: &Path,
@@ -2007,14 +2051,28 @@ fn rasterize_icns_to_cached_png_data_uri(
     }
     std::fs::create_dir_all(cache_dir).ok()?;
     let tmp_png = cache_dir.join(format!(".{safe_app}_{}.tmp.png", ulid::Ulid::new()));
-    let status = Command::new("/usr/bin/sips")
-        .args(["-s", "format", "png", "-z", "64", "64"])
+    let mut cmd = tokio::process::Command::new("/usr/bin/sips");
+    cmd.args(["-s", "format", "png", "-z", "64", "64"])
         .arg(icns_path)
         .arg("--out")
         .arg(&tmp_png)
-        .output()
-        .ok()?
-        .status;
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let status = match cmd.spawn() {
+        Ok(mut child) => match tokio::time::timeout(Duration::from_secs(4), child.wait()).await {
+            Ok(Ok(st)) => st,
+            _ => {
+                let _ = std::fs::remove_file(&tmp_png);
+                return None;
+            }
+        },
+        Err(_) => {
+            let _ = std::fs::remove_file(&tmp_png);
+            return None;
+        }
+    };
     if !status.success() {
         let _ = std::fs::remove_file(&tmp_png);
         return None;
@@ -2433,11 +2491,11 @@ mod preview_and_icon_tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    #[test]
-    fn auto_icon_helpers_resolve_rwi_app_and_skill_dir_svg() {
+    #[tokio::test]
+    async fn auto_icon_helpers_resolve_rwi_app_and_skill_dir_svg() {
         let app = extract_rwi_target_app(Some("{\"app_name\":\"Safari\"}"), None);
         assert_eq!(app.as_deref(), Some("Safari"));
-        let (uri, semantic, _) = resolve_rwi_app_visual(app.as_deref(), None);
+        let (uri, semantic, _) = resolve_rwi_app_visual(app.as_deref(), None).await;
         assert!(uri.as_deref().is_some_and(|u| u.starts_with("data:image/")));
         assert!(!semantic.is_empty());
 
@@ -2460,13 +2518,15 @@ mod preview_and_icon_tests {
     }
 
     #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_real_app_bundle_icns_extracts_png_data_uri_and_caches_in_icon_cache() {
+    #[tokio::test]
+    async fn macos_real_app_bundle_icns_extracts_png_data_uri_and_caches_in_icon_cache() {
         let cache_dir =
             std::env::temp_dir().join(format!("nexus_icns_cache_test_{}", ulid::Ulid::new()));
-        let uri = load_macos_app_bundle_icon_data_uri_with_cache("Safari", &cache_dir)
-            .or_else(|| load_macos_app_bundle_icon_data_uri_with_cache("Finder", &cache_dir))
-            .expect("macOS host must extract real PNG icon from Safari or Finder .icns via sips");
+        let uri = match load_macos_app_bundle_icon_data_uri_with_cache("Safari", &cache_dir).await {
+            Some(u) => Some(u),
+            None => load_macos_app_bundle_icon_data_uri_with_cache("Finder", &cache_dir).await,
+        }
+        .expect("macOS host must extract real PNG icon from Safari or Finder .icns via sips");
         assert!(
             uri.starts_with("data:image/png;base64,"),
             "expected real rasterized PNG data URI, got prefix: {}",
@@ -2486,8 +2546,10 @@ mod preview_and_icon_tests {
         assert!(png_count >= 1, "expected >=1 cached PNG inside icon_cache");
 
         // Second lookup must return the exact same cached URI from memory cache
-        let second = load_macos_app_bundle_icon_data_uri_with_cache("Safari", &cache_dir)
-            .or_else(|| load_macos_app_bundle_icon_data_uri_with_cache("Finder", &cache_dir));
+        let second = match load_macos_app_bundle_icon_data_uri_with_cache("Safari", &cache_dir).await {
+            Some(u) => Some(u),
+            None => load_macos_app_bundle_icon_data_uri_with_cache("Finder", &cache_dir).await,
+        };
         assert_eq!(second.as_deref(), Some(uri.as_str()));
 
         let _ = std::fs::remove_dir_all(&cache_dir);

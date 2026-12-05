@@ -6,8 +6,8 @@ use crate::error::{ERR_L2_FORBIDDEN_HARD_INTERCEPT, McpError, now_epoch_ms};
 use crate::router::{InProcessMcpServer, McpCallContext, McpToolDescriptor};
 use async_trait::async_trait;
 use nexus_types::{
-    ApprovalDecision, ApprovalId, ApprovalRequest, BenchmarkMetrics, CallerOrigin, ConfigFieldMeta,
-    ConfigPatchOp, ConfigRiskLevel, SessionId,
+    ApprovalDecision, ApprovalId, ApprovalRequest, BenchmarkMetrics, CallerOrigin, ConfigApplyMode,
+    ConfigFieldMeta, ConfigPatchOp, ConfigRiskLevel, SessionId,
 };
 use parking_lot::{Mutex, RwLock};
 use schemars::JsonSchema;
@@ -167,6 +167,7 @@ impl fmt::Debug for StagedConfigPatchOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ConfigExplainEntry {
     pub meta: ConfigFieldMeta,
+    pub apply_mode: ConfigApplyMode,
     pub description_en: String,
     pub current_value: Value,
 }
@@ -396,6 +397,8 @@ impl NexusConfigServer {
                 risk_level,
                 is_secret,
                 volatile_hot_reload: false,
+                apply_mode: ConfigApplyMode::RestartRequired,
+                category: category_for_dot_path(&dot).to_string(),
             },
             description_en: format!(
                 "Unregistered extension configuration key `{dot}` governed by fail-closed policy."
@@ -456,16 +459,28 @@ impl NexusConfigServer {
                 meta.description_zh = spec.description_en;
             }
 
+            let apply_mode = meta.apply_mode;
             entries.push(ConfigExplainEntry {
                 meta,
+                apply_mode,
                 description_en,
                 current_value,
             });
         }
 
+        let overall_apply_mode = if entries
+            .iter()
+            .any(|e| e.apply_mode == ConfigApplyMode::RestartRequired)
+        {
+            ConfigApplyMode::RestartRequired
+        } else {
+            ConfigApplyMode::HotReload
+        };
+
         Ok(json!({
             "revision": guard.revision,
             "locale": locale,
+            "apply_mode": overall_apply_mode.as_str(),
             "fields": entries,
         }))
     }
@@ -521,8 +536,16 @@ impl NexusConfigServer {
             .map(|s| s.meta.path.join("."))
             .collect();
 
+        let view_apply_mode = if prefix_dot.is_empty() {
+            ConfigApplyMode::HotReload
+        } else {
+            let segs: Vec<String> = prefix_dot.split('.').map(String::from).collect();
+            self.resolve_field_spec(&segs).meta.apply_mode
+        };
+
         Ok(json!({
             "revision": guard.revision,
+            "apply_mode": view_apply_mode.as_str(),
             "values": Value::Object(tree),
             "secrets": secrets_map,
             "secret_templates": secret_templates,
@@ -634,7 +657,27 @@ impl NexusConfigServer {
                 current_revision: guard.revision,
                 request,
             };
-            return Ok(serde_json::to_value(outcome)?);
+            let restart_keys: Vec<String> = touched_paths
+                .iter()
+                .filter(|dot| {
+                    let segs: Vec<String> = dot.split('.').map(String::from).collect();
+                    self.resolve_field_spec(&segs).meta.apply_mode
+                        == ConfigApplyMode::RestartRequired
+                })
+                .cloned()
+                .collect();
+            let apply_mode = if restart_keys.is_empty() {
+                ConfigApplyMode::HotReload
+            } else {
+                ConfigApplyMode::RestartRequired
+            };
+            let mut val = serde_json::to_value(outcome)?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("apply_mode".into(), json!(apply_mode.as_str()));
+                obj.insert("restart_required".into(), json!(!restart_keys.is_empty()));
+                obj.insert("restart_required_keys".into(), json!(restart_keys));
+            }
+            return Ok(val);
         }
 
         // Step 4: L0Safe immediate commit + snapshot push for instant rollback.
@@ -648,12 +691,32 @@ impl NexusConfigServer {
         guard.rollback_stack.push(snapshot);
         guard.revision += 1;
 
+        let restart_keys: Vec<String> = applied_paths
+            .iter()
+            .filter(|dot| {
+                let segs: Vec<String> = dot.split('.').map(String::from).collect();
+                self.resolve_field_spec(&segs).meta.apply_mode == ConfigApplyMode::RestartRequired
+            })
+            .cloned()
+            .collect();
+        let apply_mode = if restart_keys.is_empty() {
+            ConfigApplyMode::HotReload
+        } else {
+            ConfigApplyMode::RestartRequired
+        };
+
         let outcome = ConfigPatchOutcome::AppliedL0 {
             revision: guard.revision,
             previous_revision: prev_rev,
             applied_paths,
         };
-        Ok(serde_json::to_value(outcome)?)
+        let mut val = serde_json::to_value(outcome)?;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("apply_mode".into(), json!(apply_mode.as_str()));
+            obj.insert("restart_required".into(), json!(!restart_keys.is_empty()));
+            obj.insert("restart_required_keys".into(), json!(restart_keys));
+        }
+        Ok(val)
     }
 
     fn handle_resolve_l1_approval(
@@ -708,12 +771,29 @@ impl NexusConfigServer {
                 let applied_paths = self.apply_staged_ops_locked(&mut guard, &staged.ops)?;
                 guard.rollback_stack.push(snapshot);
                 guard.revision += 1;
+                let restart_keys: Vec<String> = applied_paths
+                    .iter()
+                    .filter(|dot| {
+                        let segs: Vec<String> = dot.split('.').map(String::from).collect();
+                        self.resolve_field_spec(&segs).meta.apply_mode
+                            == ConfigApplyMode::RestartRequired
+                    })
+                    .cloned()
+                    .collect();
+                let apply_mode = if restart_keys.is_empty() {
+                    ConfigApplyMode::HotReload
+                } else {
+                    ConfigApplyMode::RestartRequired
+                };
                 Ok(json!({
                     "status": "approved_and_applied",
                     "approval_id": parsed.approval_id,
                     "decision": parsed.decision,
                     "revision": guard.revision,
                     "applied_paths": applied_paths,
+                    "apply_mode": apply_mode.as_str(),
+                    "restart_required": !restart_keys.is_empty(),
+                    "restart_required_keys": restart_keys,
                     "request_title": staged.request.title,
                 }))
             }
@@ -875,10 +955,27 @@ impl NexusConfigServer {
         guard.secret_sidecars = snapshot.secret_sidecars;
         guard.revision += 1;
 
+        let restart_keys: Vec<String> = all_differing_keys
+            .iter()
+            .filter(|dot| {
+                let segs: Vec<String> = dot.split('.').map(String::from).collect();
+                self.resolve_field_spec(&segs).meta.apply_mode == ConfigApplyMode::RestartRequired
+            })
+            .cloned()
+            .collect();
+        let apply_mode = if restart_keys.is_empty() {
+            ConfigApplyMode::HotReload
+        } else {
+            ConfigApplyMode::RestartRequired
+        };
+
         Ok(json!({
             "status": "rolled_back",
             "restored_snapshot_revision": restored_from_revision,
             "revision": guard.revision,
+            "apply_mode": apply_mode.as_str(),
+            "restart_required": !restart_keys.is_empty(),
+            "restart_required_keys": restart_keys,
         }))
     }
 
@@ -1227,6 +1324,24 @@ fn sanitize_summary_against_staged_secrets(
     summary
 }
 
+fn category_for_dot_path(dot: &str) -> &'static str {
+    if dot.starts_with("ui.wallpaper.") {
+        return "wallpaper";
+    }
+    match dot.split('.').next().unwrap_or("") {
+        "ui" => "appearance",
+        "routing" | "providers" | "context" | "memory" | "rag" | "web" => "models",
+        "subagents" => "subagents",
+        "git" => "git",
+        "permissions" | "security" | "policy" | "vault" | "credentials" | "billing" | "budget" => {
+            "permissions"
+        }
+        "mcp" | "plugins" | "connectors" => "mcp",
+        "daemon" | "telemetry" | "network" | "logging" | "computer_use" => "daemon",
+        _ => "daemon",
+    }
+}
+
 fn build_canonical_schema() -> Vec<SchemaFieldSpec> {
     let entry = |dot: &str,
                  title: &str,
@@ -1245,6 +1360,12 @@ fn build_canonical_schema() -> Vec<SchemaFieldSpec> {
             risk_level,
             is_secret,
             volatile_hot_reload,
+            apply_mode: if volatile_hot_reload {
+                ConfigApplyMode::HotReload
+            } else {
+                ConfigApplyMode::RestartRequired
+            },
+            category: category_for_dot_path(dot).to_string(),
         },
         description_en: en.to_string(),
         default_value,
@@ -1281,6 +1402,166 @@ fn build_canonical_schema() -> Vec<SchemaFieldSpec> {
             false,
             true,
             Some(json!(13)),
+        ),
+        entry(
+            "ui.material",
+            "Surface Material",
+            "Desktop surface material ('liquid-glass' or 'neural-console').",
+            "桌面视觉材质（liquid-glass / neural-console），支持实时热重载。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            Some(json!("liquid-glass")),
+        ),
+        entry(
+            "ui.focus_style",
+            "Focus Ring Style",
+            "Keyboard & control focus style ('pill', 'subtle-glow', 'none').",
+            "键盘与控件聚焦视觉样式（pill / subtle-glow / none）。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            Some(json!("subtle-glow")),
+        ),
+        entry(
+            "ui.composer_density",
+            "Composer Density",
+            "Prompt composer vertical density ('compact' or 'comfortable').",
+            "输入框排版密度（compact / comfortable）。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            Some(json!("comfortable")),
+        ),
+        entry(
+            "ui.reduce_motion",
+            "Reduce Motion",
+            "Disable non-essential animations and animated wallpaper loops.",
+            "减弱界面动效并降低 GPU 渲染负载。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            Some(json!(false)),
+        ),
+        entry(
+            "ui.performance_profile",
+            "Performance Profile",
+            "Active one-click preset ('eco_battery', 'balanced_flagship', 'geek_max', 'custom').",
+            "当前生效的一键性能视觉预设。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            Some(json!("balanced_flagship")),
+        ),
+        entry(
+            "ui.gpu_budget",
+            "GPU Budget",
+            "Compositor & blur GPU budget ('low', 'balanced', 'high').",
+            "GPU 渲染预算档位（low / balanced / high）。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            Some(json!("balanced")),
+        ),
+        entry(
+            "ui.wallpaper.startup",
+            "Startup Scene Wallpaper",
+            "Startup welcome scene wallpaper configuration JSON.",
+            "启动欢迎页动态壁纸 JSON 配置。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            Some(json!({"mode":"gradient","preset":"tahoe-aurora","opacity":0.9,"blurPx":0,"animate":true,"fpsCap":30})),
+        ),
+        entry(
+            "ui.wallpaper.project_init",
+            "Project Init Scene Wallpaper",
+            "Project initialization wizard scene wallpaper configuration JSON.",
+            "项目初始化向导页壁纸 JSON 配置。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            Some(json!({"mode":"gradient","preset":"midnight-mesh","opacity":0.85,"blurPx":0,"animate":true,"fpsCap":30})),
+        ),
+        entry(
+            "ui.wallpaper.workspace",
+            "Workspace Scene Wallpaper",
+            "Main workspace scene wallpaper configuration JSON.",
+            "主工作区动态壁纸 JSON 配置。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            Some(json!({"mode":"solid","preset":"clean-studio","opacity":0.6,"blurPx":12,"animate":false,"fpsCap":24})),
+        ),
+        entry(
+            "git.default_branch",
+            "Default Git Branch",
+            "Default base branch name for new repositories and worktrees.",
+            "默认主分支名称（默认 main）。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            Some(json!("main")),
+        ),
+        entry(
+            "git.worktree_by_default",
+            "Use Worktree by Default",
+            "Enable isolated Git worktree mode by default.",
+            "默认启用隔离 Worktree 开发模式。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            Some(json!(false)),
+        ),
+        entry(
+            "git.auto_prune_merged",
+            "Auto-Prune Merged Branches",
+            "Automatically prune merged branches after worktree merge.",
+            "自动清理已合入主分支的本地分支。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            Some(json!(false)),
+        ),
+        entry(
+            "daemon.socket_dir",
+            "Daemon Socket Directory",
+            "Unix domain socket directory bound at nexusd startup (requires restart).",
+            "启动期绑定的守护进程 Socket 目录（需重启 nexusd 生效）。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            false,
+            Some(json!("")),
+        ),
+        entry(
+            "daemon.pty_shim_socket",
+            "PTY Shim Socket Path",
+            "External PTY shim Unix socket path bound at startup (requires restart).",
+            "启动期绑定的 PTY 隔离代理 Socket 路径（需重启 nexusd 生效）。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            false,
+            Some(json!("")),
+        ),
+        entry(
+            "daemon.enforce_apfs",
+            "Enforce Local APFS SSD",
+            "Require local APFS volume verification at startup (requires restart).",
+            "启动期强制本地 APFS SSD 校验（需重启 nexusd 生效）。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            false,
+            Some(json!(true)),
+        ),
+        entry(
+            "telemetry.otlp_endpoint",
+            "OTLP Telemetry Endpoint",
+            "OpenTelemetry OTLP exporter endpoint initialized at startup (requires restart).",
+            "启动期初始化的 OTLP 遥测上报端点（需重启 nexusd 生效）。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            false,
+            Some(json!("")),
         ),
         entry(
             "logging.level",

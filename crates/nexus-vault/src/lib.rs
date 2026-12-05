@@ -24,8 +24,9 @@ pub use keys::{
     KeyHierarchy, TouchIdProof, VaultKeyProvider,
 };
 pub use schema::{
-    REDACTED_SECRET_SENTINEL, builtin_config_catalog, classify_config_path, classify_patch_ops,
-    explain_config_path, normalize_language_code, normalize_theme_mode,
+    REDACTED_SECRET_SENTINEL, apply_mode_for_path, builtin_config_catalog, category_for_path,
+    classify_config_path, classify_patch_ops, explain_config_path, normalize_language_code,
+    normalize_theme_mode,
 };
 pub use vault::NexusVault;
 

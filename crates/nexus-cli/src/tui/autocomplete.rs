@@ -336,6 +336,13 @@ const SLASH_CATALOG: &[SlashSpec] = &[
         needs_arg: false,
     },
     SlashSpec {
+        cmd: "/status",
+        usage: "/status",
+        desc_zh: "查看连接态、UDS 路径、活跃会话、模型、权限模式与披露档位",
+        desc_en: "Show daemon connection, UDS socket, active session, model, permission mode & disclosure",
+        needs_arg: false,
+    },
+    SlashSpec {
         cmd: "/help",
         usage: "/help",
         desc_zh: "查看快捷键与斜杠命令速查卡",

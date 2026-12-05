@@ -172,22 +172,24 @@ impl NexusEcosystemHub {
                 );
             }
             Err(e) if cancel.is_cancelled() => {
+                let (acc_in, acc_out) = self.subagent_run_tokens(&run_id);
                 self.finish_subagent_run_with_metrics(
                     &run_id,
                     "cancelled",
                     Some(e.to_string()),
-                    0,
-                    0,
+                    acc_in,
+                    acc_out,
                     Some(e.to_string()),
                 );
             }
             Err(e) => {
+                let (acc_in, acc_out) = self.subagent_run_tokens(&run_id);
                 self.finish_subagent_run_with_metrics(
                     &run_id,
                     "failed",
                     Some(e.to_string()),
-                    0,
-                    0,
+                    acc_in,
+                    acc_out,
                     Some(e.to_string()),
                 );
             }
@@ -380,6 +382,7 @@ impl NexusEcosystemHub {
             let (assistant, usage, _finish) = acc.finish();
             input_tokens += usage.input_tokens;
             output_tokens += usage.output_tokens;
+            self.add_subagent_run_tokens(&req.run_id, usage.input_tokens, usage.output_tokens);
             self.record_provider_usage(
                 &req.parent_session_id,
                 &routed.model_id,

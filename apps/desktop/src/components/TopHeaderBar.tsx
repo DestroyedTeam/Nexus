@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   CalendarClock,
   FileDiff,
   GitBranch,
@@ -63,6 +64,9 @@ export interface TopHeaderBarProps {
   onOpenGitPanel?: () => void;
   onOpenScheduledTasks?: () => void;
   onOpenPromptXRay?: () => void;
+  pendingRestartCount?: number;
+  onOpenRestartSettings?: () => void;
+  locale?: "zh-CN" | "en-US";
 }
 
 const RING_RADIUS = 5.5;
@@ -102,6 +106,9 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
   onOpenGitPanel,
   onOpenScheduledTasks,
   onOpenPromptXRay,
+  pendingRestartCount = 0,
+  onOpenRestartSettings,
+  locale = "zh-CN",
 }) => {
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
@@ -228,6 +235,32 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
           >
             <ShieldAlert size={13} strokeWidth={1.75} aria-hidden="true" focusable="false" />
             <span>{dict.topbar.pendingApprovalBadge(pendingApprovalCount)}</span>
+          </button>
+        )}
+
+        {pendingRestartCount > 0 && (
+          <button
+            type="button"
+            className="nx-topbar-restart-pill"
+            onClick={onOpenRestartSettings}
+            title={
+              locale === "en-US"
+                ? `${pendingRestartCount} settings require daemon restart`
+                : `${pendingRestartCount} 项冷启动配置需重启守护进程生效`
+            }
+            {...axProps(
+              "nx-topbar-btn-restart-required",
+              locale === "en-US"
+                ? `Restart (${pendingRestartCount})`
+                : `需重启 (${pendingRestartCount})`
+            )}
+          >
+            <AlertTriangle size={12} strokeWidth={2} aria-hidden="true" focusable="false" />
+            <span>
+              {locale === "en-US"
+                ? `Restart (${pendingRestartCount})`
+                : `需重启 (${pendingRestartCount})`}
+            </span>
           </button>
         )}
 

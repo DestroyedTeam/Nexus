@@ -5,7 +5,7 @@
 //! and `L2Forbidden` mutations are rejected at the boundary.
 
 use nexus_protocol::{ClientRequest, ServerResponse};
-use nexus_types::{CommandId, ConfigFieldMeta, ConfigPatchOp, ConfigRiskLevel};
+use nexus_types::{CommandId, ConfigApplyMode, ConfigFieldMeta, ConfigPatchOp, ConfigRiskLevel};
 use serde::Serialize;
 
 use crate::cli::ConfigCommand;
@@ -21,96 +21,323 @@ pub struct ConfigRevisionEntry {
 }
 
 pub fn canonical_config_catalog() -> Vec<(ConfigFieldMeta, serde_json::Value)> {
-    vec![
+    let mk = |path: &[&str],
+              title: &str,
+              title_en: &str,
+              zh: &str,
+              en: &str,
+              risk_level: ConfigRiskLevel,
+              is_secret: bool,
+              volatile_hot_reload: bool,
+              category: &str,
+              default_val: serde_json::Value| {
         (
             ConfigFieldMeta {
-                path: vec!["ui".into(), "theme".into()],
-                title: "界面主题 (Theme)".into(),
-                title_en: "Appearance Theme".into(),
-                description_zh: "桌面与终端共享的外观主题（auto 跟随系统 / dark 深色 / light 浅色，L0 安全直通热切换）。".into(),
-                description_en: "Shared appearance mode across Nexus.app and CLI ('auto', 'dark', 'light'; L0 hot reload).".into(),
-                risk_level: ConfigRiskLevel::L0Safe,
-                is_secret: false,
-                volatile_hot_reload: true,
+                path: path.iter().map(|s| (*s).to_string()).collect(),
+                title: title.to_string(),
+                title_en: title_en.to_string(),
+                description_zh: zh.to_string(),
+                description_en: en.to_string(),
+                risk_level,
+                is_secret,
+                volatile_hot_reload,
+                apply_mode: if volatile_hot_reload {
+                    ConfigApplyMode::HotReload
+                } else {
+                    ConfigApplyMode::RestartRequired
+                },
+                category: category.to_string(),
             },
+            default_val,
+        )
+    };
+    vec![
+        mk(
+            &["ui", "theme"],
+            "界面主题 (Theme)",
+            "Appearance Theme",
+            "桌面与终端共享的外观主题（auto 跟随系统 / dark 深色 / light 浅色，L0 安全直通热切换）。",
+            "Shared appearance mode across Nexus.app and CLI ('auto', 'dark', 'light'; L0 hot reload).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            "appearance",
             serde_json::json!("auto"),
         ),
-        (
-            ConfigFieldMeta {
-                path: vec!["ui".into(), "language".into()],
-                title: "界面语言 (Language)".into(),
-                title_en: "Display Language".into(),
-                description_zh: "Nexus.app 与 nexus-cli 共享界面语言（zh-CN 简体中文 / en-US English，L0 实时生效）。".into(),
-                description_en: "Display language shared across Nexus.app and nexus-cli ('zh-CN' or 'en-US').".into(),
-                risk_level: ConfigRiskLevel::L0Safe,
-                is_secret: false,
-                volatile_hot_reload: true,
-            },
+        mk(
+            &["ui", "language"],
+            "界面语言 (Language)",
+            "Display Language",
+            "Nexus.app 与 nexus-cli 共享界面语言（zh-CN 简体中文 / en-US English，L0 实时生效）。",
+            "Display language shared across Nexus.app and nexus-cli ('zh-CN' or 'en-US').",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            "appearance",
             serde_json::json!("zh-CN"),
         ),
-        (
-            ConfigFieldMeta {
-                path: vec!["routing".into(), "role".into(), "session_primary".into()],
-                title: "主会话语义角色模型槽位".into(),
-                title_en: "Primary Session Model Slot".into(),
-                description_zh: "控制长程主会话默认选用的已授信模型槽位（L0 安全直通，同 session_id 保持 Prompt Cache 粘滞）。".into(),
-                description_en: "Trusted model slot used for primary interactive sessions with sticky prompt caching.".into(),
-                risk_level: ConfigRiskLevel::L0Safe,
-                is_secret: false,
-                volatile_hot_reload: true,
-            },
+        mk(
+            &["ui", "material"],
+            "桌面视觉材质",
+            "Surface Material",
+            "切换毛玻璃流体材质（liquid-glass）与神经控制台材质（neural-console）。",
+            "Switch between `liquid-glass` and `neural-console` surface materials.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            "appearance",
+            serde_json::json!("liquid-glass"),
+        ),
+        mk(
+            &["ui", "focus_style"],
+            "焦点高亮样式",
+            "Focus Ring Style",
+            "控制键盘与控件聚焦视觉样式（pill / subtle-glow / none）。",
+            "Control focus ring indicator style (`pill`, `subtle-glow`, `none`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            "appearance",
+            serde_json::json!("subtle-glow"),
+        ),
+        mk(
+            &["ui", "composer_density"],
+            "输入框排版密度",
+            "Composer Density",
+            "调整输入栏紧凑度（compact / comfortable）。",
+            "Adjust prompt composer vertical rhythm (`compact` or `comfortable`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            "appearance",
+            serde_json::json!("comfortable"),
+        ),
+        mk(
+            &["ui", "reduce_motion"],
+            "减弱界面动效",
+            "Reduce Motion",
+            "降低界面动效与动态壁纸帧循环以节省 GPU 功耗。",
+            "Disable non-essential motion and animated wallpaper loops.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            "appearance",
+            serde_json::json!(false),
+        ),
+        mk(
+            &["ui", "performance_profile"],
+            "全局性能视觉预设",
+            "Performance & Visual Preset",
+            "当前生效的一键预设（eco_battery / balanced_flagship / geek_max / custom）。",
+            "Active one-click preset (`eco_battery`, `balanced_flagship`, `geek_max`, `custom`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            "appearance",
+            serde_json::json!("balanced_flagship"),
+        ),
+        mk(
+            &["ui", "gpu_budget"],
+            "GPU 渲染预算档位",
+            "GPU Rendering Budget",
+            "控制渲染与毛玻璃预算（low / balanced / high）。",
+            "Control GPU rendering budget (`low`, `balanced`, `high`).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            "appearance",
+            serde_json::json!("balanced"),
+        ),
+        mk(
+            &["ui", "wallpaper", "startup"],
+            "启动欢迎页动态壁纸",
+            "Startup Scene Wallpaper",
+            "配置启动欢迎屏背景 JSON。",
+            "Configure Startup scene wallpaper JSON.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            "wallpaper",
+            serde_json::json!({"mode":"gradient","preset":"tahoe-aurora","opacity":0.9,"blurPx":0,"animate":true,"fpsCap":30}),
+        ),
+        mk(
+            &["ui", "wallpaper", "project_init"],
+            "项目初始化向导壁纸",
+            "Project Init Scene Wallpaper",
+            "配置项目初始化向导页背景 JSON。",
+            "Configure Project Init scene wallpaper JSON.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            "wallpaper",
+            serde_json::json!({"mode":"gradient","preset":"midnight-mesh","opacity":0.85,"blurPx":0,"animate":true,"fpsCap":30}),
+        ),
+        mk(
+            &["ui", "wallpaper", "workspace"],
+            "主工作区动态壁纸",
+            "Workspace Scene Wallpaper",
+            "配置主工作区背景 JSON。",
+            "Configure Workspace scene wallpaper JSON.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            "wallpaper",
+            serde_json::json!({"mode":"solid","preset":"clean-studio","opacity":0.6,"blurPx":12,"animate":false,"fpsCap":24}),
+        ),
+        mk(
+            &["git", "default_branch"],
+            "默认主分支名称",
+            "Default Git Branch",
+            "新建仓库或隔离 Worktree 的默认基线分支（默认 main）。",
+            "Default base branch name for repositories and worktrees.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            "git",
+            serde_json::json!("main"),
+        ),
+        mk(
+            &["git", "worktree_by_default"],
+            "默认启用隔离 Worktree",
+            "Use Isolated Worktree by Default",
+            "创建项目或会话时默认启用独立 Git Worktree。",
+            "Enable isolated Git worktree mode by default.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            "git",
+            serde_json::json!(false),
+        ),
+        mk(
+            &["git", "auto_prune_merged"],
+            "自动清理已合并分支",
+            "Auto-Prune Merged Branches",
+            "合并 Worktree 后自动清理已合并分支。",
+            "Automatically prune merged branches after worktree merge.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            "git",
+            serde_json::json!(false),
+        ),
+        mk(
+            &["daemon", "socket_dir"],
+            "守护进程 Socket 目录",
+            "Daemon Socket Directory",
+            "启动期绑定的 Socket 目录（需重启 nexusd 生效）。",
+            "Daemon Unix socket directory bound at boot (requires restart).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            false,
+            "daemon",
+            serde_json::json!(""),
+        ),
+        mk(
+            &["daemon", "pty_shim_socket"],
+            "PTY 隔离代理 Socket 路径",
+            "PTY Shim Socket Path",
+            "启动期绑定的 PTY 隔离代理 Socket 覆盖路径（需重启 nexusd 生效）。",
+            "External PTY shim Unix socket path bound at boot (requires restart).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            false,
+            "daemon",
+            serde_json::json!(""),
+        ),
+        mk(
+            &["daemon", "enforce_apfs"],
+            "强制本地 APFS SSD 校验",
+            "Enforce Local APFS SSD Check",
+            "启动期强制校验目录位于本地 APFS 卷（需重启 nexusd 生效）。",
+            "Enforce local APFS volume check at daemon boot (requires restart).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            false,
+            "daemon",
+            serde_json::json!(true),
+        ),
+        mk(
+            &["telemetry", "otlp_endpoint"],
+            "OTLP 遥测上报端点",
+            "OTLP Telemetry Endpoint",
+            "启动期初始化的 OTLP 遥测端点（需重启 nexusd 生效）。",
+            "OpenTelemetry OTLP exporter endpoint initialized at boot (requires restart).",
+            ConfigRiskLevel::L0Safe,
+            false,
+            false,
+            "daemon",
+            serde_json::json!(""),
+        ),
+        mk(
+            &["network", "proxy_url"],
+            "出站网络代理",
+            "Outbound Network Proxy",
+            "修改出站 HTTP/SOCKS5 代理地址，需人工审批并重启 nexusd 生效。",
+            "Outbound HTTP/SOCKS5 proxy URL (L1 approval + daemon restart required).",
+            ConfigRiskLevel::L1Sensitive,
+            false,
+            false,
+            "daemon",
+            serde_json::Value::Null,
+        ),
+        mk(
+            &["routing", "role", "session_primary"],
+            "主会话语义角色模型槽位",
+            "Primary Session Model Slot",
+            "控制长程主会话默认选用的已授信模型槽位（L0 安全直通，同 session_id 保持 Prompt Cache 粘滞）。",
+            "Trusted model slot used for primary interactive sessions with sticky prompt caching.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            "models",
             serde_json::json!("auto/deepseek-v4-pro"),
         ),
-        (
-            ConfigFieldMeta {
-                path: vec!["providers".into(), "custom_gateway".into(), "base_url".into()],
-                title: "第三方模型网关 Base URL".into(),
-                title_en: "Custom Provider Gateway Base URL".into(),
-                description_zh: "修改上游 HTTPS 网关端点可能改变代码上下文发往的外部域名（L1 敏感变更，需人类原生审批卡确认）。".into(),
-                description_en: "Changing an upstream HTTPS endpoint alters where code context is sent (L1 approval required).".into(),
-                risk_level: ConfigRiskLevel::L1Sensitive,
-                is_secret: false,
-                volatile_hot_reload: false,
-            },
+        mk(
+            &["providers", "custom_gateway", "base_url"],
+            "第三方模型网关 Base URL",
+            "Custom Provider Gateway Base URL",
+            "修改上游 HTTPS 网关端点可能改变代码上下文发往的外部域名（L1 敏感变更，需人类原生审批卡确认）。",
+            "Changing an upstream HTTPS endpoint alters where code context is sent (L1 approval required).",
+            ConfigRiskLevel::L1Sensitive,
+            false,
+            false,
+            "models",
             serde_json::json!("https://api.openai.com/v1"),
         ),
-        (
-            ConfigFieldMeta {
-                path: vec!["mcp".into(), "external".into(), "enabled_servers".into()],
-                title: "外部 MCP 进程挂载列表".into(),
-                title_en: "Enabled External MCP Servers".into(),
-                description_zh: "新增外部 MCP 子进程涉及本地工具执行面扩展（L1 敏感变更，需在 CLI 或 Nexus.app 确认 Diff 审批卡）。".into(),
-                description_en: "Mounting external MCP subprocesses expands tool execution surface (L1 approval required).".into(),
-                risk_level: ConfigRiskLevel::L1Sensitive,
-                is_secret: false,
-                volatile_hot_reload: false,
-            },
+        mk(
+            &["mcp", "external", "enabled_servers"],
+            "外部 MCP 进程挂载列表",
+            "Enabled External MCP Servers",
+            "新增外部 MCP 子进程涉及本地工具执行面扩展（L1 敏感变更，需在 CLI 或 Nexus.app 确认 Diff 审批卡）。",
+            "Mounting external MCP subprocesses expands tool execution surface (L1 approval required).",
+            ConfigRiskLevel::L1Sensitive,
+            false,
+            false,
+            "mcp",
             serde_json::json!([]),
         ),
-        (
-            ConfigFieldMeta {
-                path: vec!["providers".into(), "openai".into(), "api_key".into()],
-                title: "OpenAI API 密钥 (Write-Only Envelope Secret)".into(),
-                title_en: "OpenAI API Key (Write-Only Envelope Secret)".into(),
-                description_zh: "由 nexus-vault 以独立 DEK 信封加密存储于 vault.nxcfg；严格只写不读，CLI 与 AI 永远只能查询脱敏存在性状态。".into(),
-                description_en: "Envelope-encrypted with an independent DEK inside vault.nxcfg; strictly write-only.".into(),
-                risk_level: ConfigRiskLevel::L2Forbidden,
-                is_secret: true,
-                volatile_hot_reload: false,
-            },
+        mk(
+            &["providers", "openai", "api_key"],
+            "OpenAI API 密钥 (Write-Only Envelope Secret)",
+            "OpenAI API Key (Write-Only Envelope Secret)",
+            "由 nexus-vault 以独立 DEK 信封加密存储于 vault.nxcfg；严格只写不读，CLI 与 AI 永远只能查询脱敏存在性状态。",
+            "Envelope-encrypted with an independent DEK inside vault.nxcfg; strictly write-only.",
+            ConfigRiskLevel::L2Forbidden,
+            true,
+            false,
+            "permissions",
             serde_json::json!("<redacted:role=secret>"),
         ),
-        (
-            ConfigFieldMeta {
-                path: vec!["security".into(), "seatbelt_sandbox".into()],
-                title: "macOS Seatbelt 内核强制沙箱开关".into(),
-                title_en: "macOS Seatbelt Mandatory Sandbox".into(),
-                description_zh: "L2 核心安全红线（100% 硬拦截任何 CLI/MCP 关闭请求，仅限人类在 Nexus.app 安全中心刷 Touch ID 修改）。".into(),
-                description_en: "L2 security baseline (100% hard-blocked over CLI/MCP; requires Touch ID in Nexus.app).".into(),
-                risk_level: ConfigRiskLevel::L2Forbidden,
-                is_secret: false,
-                volatile_hot_reload: false,
-            },
+        mk(
+            &["security", "seatbelt_sandbox"],
+            "macOS Seatbelt 内核强制沙箱开关",
+            "macOS Seatbelt Mandatory Sandbox",
+            "L2 核心安全红线（100% 硬拦截任何 CLI/MCP 关闭请求，仅限人类在 Nexus.app 安全中心刷 Touch ID 修改）。",
+            "L2 security baseline (100% hard-blocked over CLI/MCP; requires Touch ID in Nexus.app).",
+            ConfigRiskLevel::L2Forbidden,
+            false,
+            false,
+            "permissions",
             serde_json::json!(true),
         ),
     ]
@@ -168,6 +395,24 @@ pub fn resolve_field_meta(
     };
 
     let canonical_key = parts.join(".");
+    let is_restart_key = matches!(
+        parts.first().map(String::as_str),
+        Some("daemon" | "telemetry" | "network" | "security" | "policy" | "credentials")
+    ) || risk_level != ConfigRiskLevel::L0Safe;
+    let volatile_hot_reload = !is_restart_key;
+    let category = if canonical_key.starts_with("ui.wallpaper.") {
+        "wallpaper"
+    } else {
+        match parts.first().map(String::as_str) {
+            Some("ui") => "appearance",
+            Some("routing" | "providers" | "context" | "rag" | "web") => "models",
+            Some("subagents") => "subagents",
+            Some("git") => "git",
+            Some("permissions" | "security" | "policy" | "credentials" | "budget") => "permissions",
+            Some("mcp" | "plugins") => "mcp",
+            _ => "daemon",
+        }
+    };
     Ok((
         ConfigFieldMeta {
             path: parts,
@@ -197,7 +442,13 @@ pub fn resolve_field_meta(
             },
             risk_level,
             is_secret: looks_secret,
-            volatile_hot_reload: risk_level == ConfigRiskLevel::L0Safe,
+            volatile_hot_reload,
+            apply_mode: if volatile_hot_reload {
+                ConfigApplyMode::HotReload
+            } else {
+                ConfigApplyMode::RestartRequired
+            },
+            category: category.to_string(),
         },
         if looks_secret {
             serde_json::json!("<redacted:role=secret>")
@@ -238,6 +489,7 @@ pub async fn execute_config_command(
                 }
                 println!("Risk Tier:   {:?}", meta.risk_level);
                 println!("Secret:      {} (write-only vault sidecar)", meta.is_secret);
+                println!("Apply Mode:  {}", meta.apply_mode.as_str());
                 println!("Hot Reload:  {}", meta.volatile_hot_reload);
                 println!("中文说明:     {}", meta.description_zh);
                 if !meta.description_en.is_empty() {
@@ -247,37 +499,52 @@ pub async fn execute_config_command(
             Ok(())
         }
         ConfigCommand::Get { key } => {
-            let (resolved_key, safe_value, redacted, risk_level, current_revision) = match client
-                .request(ClientRequest::GetConfig { key: key.clone() })
-                .await?
-            {
-                ServerResponse::ConfigValue {
-                    key,
-                    value,
-                    redacted,
-                    risk_level,
-                    current_revision,
-                    ..
-                } => (key, value, redacted, risk_level, Some(current_revision)),
-                ServerResponse::Error { code, .. } if code == "NOT_IMPLEMENTED_IN_LOOPBACK" => {
-                    let (meta, val) = resolve_field_meta(key)?;
-                    let sv = if meta.is_secret {
-                        serde_json::json!("<redacted:role=secret>")
-                    } else {
-                        val
-                    };
-                    (meta.path.join("."), sv, meta.is_secret, meta.risk_level, None)
-                }
-                ServerResponse::Error { code, message } => {
-                    return Err(TransportError::ServerError { code, message });
-                }
-                other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
-            };
+            let (resolved_key, safe_value, redacted, risk_level, current_revision, apply_mode) =
+                match client
+                    .request(ClientRequest::GetConfig { key: key.clone() })
+                    .await?
+                {
+                    ServerResponse::ConfigValue {
+                        key,
+                        value,
+                        redacted,
+                        risk_level,
+                        current_revision,
+                        meta,
+                    } => {
+                        let am = meta
+                            .map(|m| m.apply_mode)
+                            .unwrap_or(ConfigApplyMode::HotReload);
+                        (key, value, redacted, risk_level, Some(current_revision), am)
+                    }
+                    ServerResponse::Error { code, .. } if code == "NOT_IMPLEMENTED_IN_LOOPBACK" => {
+                        let (meta, val) = resolve_field_meta(key)?;
+                        let sv = if meta.is_secret {
+                            serde_json::json!("<redacted:role=secret>")
+                        } else {
+                            val
+                        };
+                        (
+                            meta.path.join("."),
+                            sv,
+                            meta.is_secret,
+                            meta.risk_level,
+                            None,
+                            meta.apply_mode,
+                        )
+                    }
+                    ServerResponse::Error { code, message } => {
+                        return Err(TransportError::ServerError { code, message });
+                    }
+                    other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+                };
             let payload = serde_json::json!({
                 "key": resolved_key,
                 "value": safe_value,
                 "redacted": redacted,
                 "risk_level": risk_level,
+                "apply_mode": apply_mode.as_str(),
+                "restart_required": apply_mode == ConfigApplyMode::RestartRequired,
                 "current_revision": current_revision,
             });
             if json_mode {
