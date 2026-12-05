@@ -9,6 +9,7 @@ use parking_lot::Mutex;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::MetadataExt;
@@ -106,6 +107,7 @@ pub enum ShimRpcResponse {
 struct LivePtyEntry {
     pty_id: String,
     child_pid: u32,
+    root_start: (u64, u64),
     tty_dev: Option<u32>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
@@ -217,9 +219,11 @@ impl PtySessionManager {
 
         let (output_tx, _) = broadcast::channel(256);
         let cap = spec.buffer_capacity.unwrap_or(DEFAULT_HEAD_TAIL_CAPACITY);
+        let root_start = process_table().into_iter().find(|row| row.pid == child_pid).map(|row| (row.start_sec, row.start_usec)).unwrap_or_default();
         let entry = Arc::new(LivePtyEntry {
             pty_id: pty_id.clone(),
             child_pid,
+            root_start,
             tty_dev,
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
@@ -365,7 +369,7 @@ impl PtySessionManager {
             .get(pty_id)
             .cloned()
             .ok_or_else(|| PtyShimError::SessionNotFound(pty_id.to_string()))?;
-        kill_process_tree(pty_id, entry.child_pid);
+        kill_process_tree(pty_id, entry.child_pid, entry.root_start);
         entry.killer.lock().kill()?;
         Ok(())
     }
@@ -395,45 +399,166 @@ impl PtySessionManager {
     }
 }
 
-fn process_table() -> Vec<(u32, u32, u64, String)> {
-    let Ok(out) = std::process::Command::new("ps").args(["-axo", "pid=,ppid=,rss=,command="]).output() else { return Vec::new() };
-    String::from_utf8_lossy(&out.stdout).lines().filter_map(|line| {
-        let mut cols = line.split_whitespace();
-        Some((cols.next()?.parse().ok()?, cols.next()?.parse().ok()?, cols.next()?.parse::<u64>().ok()? * 1024, cols.collect::<Vec<_>>().join(" ")))
+#[derive(Clone)]
+struct ProcRow { pid: u32, ppid: u32, pgid: u32, uid: u32, rss: u64, command: String, nfiles: u32, start_sec: u64, start_usec: u64 }
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Default)]
+struct ProcBsdInfo {
+    flags: u32, status: u32, xstatus: u32, pid: u32, ppid: u32,
+    uid: u32, gid: u32, ruid: u32, rgid: u32, svuid: u32, svgid: u32, rfu: u32,
+    comm: [u8; 16], name: [u8; 32], _nfiles: u32, pgid: u32, pjobc: u32,
+    tdev: u32, tpgid: u32, nice: i32, start_sec: u64, start_usec: u64,
+}
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct RusageInfoV2 { uuid: [u8; 16], user: u64, system: u64, idle: u64, interrupts: u64, pageins: u64, wired: u64, resident: u64, physical: u64, rest: [u64; 24] }
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn proc_listallpids(buffer: *mut libc::c_void, buffersize: i32) -> i32;
+    fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut libc::c_void, buffersize: i32) -> i32;
+    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut libc::c_void) -> i32;
+}
+
+fn process_table() -> Vec<ProcRow> {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        const PROC_PIDTBSDINFO: i32 = 3;
+        const RUSAGE_INFO_V2: i32 = 2;
+        let mut pids = vec![0i32; 32768];
+        let count = proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * std::mem::size_of::<i32>()) as i32);
+        if count <= 0 { return Vec::new(); }
+        pids.truncate((count as usize).min(pids.len()));
+        let mut rows = Vec::with_capacity(pids.len());
+        for pid in pids.into_iter().filter(|pid| *pid > 0) {
+            let mut info = ProcBsdInfo::default();
+            if proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, (&mut info as *mut ProcBsdInfo).cast(), std::mem::size_of::<ProcBsdInfo>() as i32) <= 0 { continue; }
+            let mut usage: RusageInfoV2 = std::mem::zeroed();
+            let rss = if proc_pid_rusage(pid, RUSAGE_INFO_V2, (&mut usage as *mut RusageInfoV2).cast()) == 0 { usage.physical } else { 0 };
+            let command = String::from_utf8_lossy(&info.comm).trim_end_matches('\0').to_string();
+            rows.push(ProcRow { pid: info.pid, ppid: info.ppid, pgid: info.pgid, uid: info.uid, rss, command, nfiles: 0, start_sec: info.start_sec, start_usec: info.start_usec });
+        }
+        rows
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+        entries.filter_map(Result::ok).filter_map(|entry| {
+            let pid = entry.file_name().to_string_lossy().parse::<u32>().ok()?;
+            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            let end = stat.rfind(')')?;
+            let comm = stat.get(stat.find('(')? + 1..end)?.to_string();
+            let fields: Vec<&str> = stat[end + 1..].split_whitespace().collect();
+            let ppid = fields.get(1)?.parse().ok()?; let pgid = fields.get(2)?.parse().ok()?;
+            let rss = std::fs::read_to_string(entry.path().join("statm")).ok()?.split_whitespace().nth(1)?.parse::<u64>().ok()?.saturating_mul(4096);
+            let start_sec = fields.get(19)?.parse().ok()?;
+            let nfiles = std::fs::read_dir(entry.path().join("fd")).ok()?.count() as u32;
+            let uid = std::fs::read_to_string(entry.path().join("status")).ok()?.lines().find_map(|line| line.strip_prefix("Uid:").and_then(|s| s.split_whitespace().next()?.parse().ok()))?;
+            Some(ProcRow { pid, ppid, pgid, uid, rss, command: comm, nfiles, start_sec, start_usec: 0 })
+        }).collect()
+    }
+}
+
+fn process_cookie_pids(tag: &str, rows: &[ProcRow]) -> Vec<u32> {
+    let needle = format!("NEXUS_PTY_WATCHDOG_ID={tag}");
+    rows.iter().filter_map(|row| {
+        let pid = row.pid;
+        #[cfg(target_os = "macos")]
+        let matched = unsafe {
+            let mut mib = [libc::CTL_KERN, 49, pid as i32];
+            let mut size = 0usize;
+            if libc::sysctl(mib.as_mut_ptr(), mib.len() as u32, std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) != 0 || size == 0 { false }
+            else {
+                let mut buf = vec![0u8; size];
+                if libc::sysctl(mib.as_mut_ptr(), mib.len() as u32, buf.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) != 0 { false }
+                else { procargs_has_env(&buf, needle.as_bytes()) }
+            }
+        };
+        #[cfg(not(target_os = "macos"))]
+        let matched = std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|b| b.split(|c| *c == 0).any(|entry| entry == needle.as_bytes()));
+        matched.then_some(pid)
     }).collect()
 }
-fn tagged_processes(tag: &str) -> Vec<u32> {
-    let Ok(out) = std::process::Command::new("ps").args(["eww", "-A"]).output() else { return Vec::new() };
-    let marker = format!("NEXUS_PTY_WATCHDOG_ID={tag}");
-    String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains(&marker)).filter_map(|l| l.split_whitespace().next()?.parse().ok()).collect()
+
+#[cfg(target_os = "macos")]
+fn procargs_has_env(buf: &[u8], needle: &[u8]) -> bool {
+    if buf.len() < 5 { return false; }
+    let argc = i32::from_ne_bytes(buf[..4].try_into().unwrap_or([0; 4])).max(0) as usize;
+    let mut pos = 4usize;
+    let skip_string = |pos: &mut usize| {
+        if *pos >= buf.len() { return false; }
+        let Some(end) = buf[*pos..].iter().position(|b| *b == 0) else { return false; };
+        *pos += end + 1; true
+    };
+    if !skip_string(&mut pos) { return false; }
+    while pos < buf.len() && buf[pos] == 0 { pos += 1; }
+    for _ in 0..argc { if !skip_string(&mut pos) { return false; } }
+    buf[pos..].split(|b| *b == 0).any(|entry| entry == needle)
 }
-fn tracked_process_tree(tag: &str, root: u32) -> Vec<u32> {
-    let rows = process_table(); let mut pids = vec![root]; pids.extend(tagged_processes(tag));
-    let mut changed = true;
-    while changed { changed = false; for (pid, ppid, _, _) in &rows { if pids.contains(ppid) && !pids.contains(pid) { pids.push(*pid); changed = true; } } }
-    pids.sort_unstable(); pids.dedup(); pids
+
+fn process_tree(root: u32, root_start: (u64,u64), tag: &str, include_detached: bool, known: &mut HashMap<u32,(u64,u64)>, rows: &[ProcRow]) -> Vec<u32> {
+    let identity = |row: &ProcRow| (row.start_sec, row.start_usec);
+    known.retain(|pid, id| rows.iter().any(|row| row.pid == *pid && identity(row) == *id));
+    if root_start != (0,0) && rows.iter().any(|row| row.pid == root && identity(row) == root_start) { known.insert(root, root_start); }
+    if include_detached {
+        for pid in process_cookie_pids(tag, rows) { if let Some(row) = rows.iter().find(|row| row.pid == pid) { known.insert(pid, identity(row)); } }
+    }
+    loop {
+        let before = known.len();
+        for row in rows { if known.contains_key(&row.ppid) { known.insert(row.pid, identity(row)); } }
+        if known.len() == before { break; }
+    }
+    known.retain(|pid, id| rows.iter().any(|row| row.pid == *pid && identity(row) == *id));
+    let mut pids: Vec<_> = known.keys().copied().collect(); pids.sort_unstable(); pids
 }
-fn signal_tracked(root: u32, sig: i32, pids: &[u32]) {
-    if root > 1 { unsafe { libc::kill(-(root as i32), sig); } }
-    for pid in pids.iter().copied().filter(|p| *p > 1 && *p != std::process::id()) { unsafe { libc::kill(pid as i32, sig); } }
+fn signal_tracked(sig: i32, expected: &HashMap<u32,(u64,u64)>) {
+    let rows = process_table();
+    for (pid, identity) in expected {
+        if *pid > 1 && *pid != std::process::id() && rows.iter().any(|r| r.pid == *pid && (r.start_sec,r.start_usec) == *identity) {
+            unsafe { libc::kill(*pid as i32, sig); }
+        }
+    }
 }
-fn kill_process_tree(tag: &str, root: u32) { let pids = tracked_process_tree(tag, root); signal_tracked(root, libc::SIGKILL, &pids); }
+fn tracked_processes_with_root(tag: &str, root: u32, root_start: (u64,u64)) -> HashMap<u32,(u64,u64)> {
+    let rows = process_table(); let mut known = HashMap::new();
+    process_tree(root, root_start, tag, true, &mut known, &rows); known
+}
+fn kill_process_tree(tag: &str, root: u32, root_start: (u64,u64)) { let pids = tracked_processes_with_root(tag, root, root_start); signal_tracked(libc::SIGKILL, &pids); }
+fn process_fd_count(pid: u32) -> u32 {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        const PROC_PIDLISTFDS: i32 = 1;
+        let size = proc_pidinfo(pid as i32, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0);
+        if size <= 0 { return 0; }
+        let mut buffer = vec![0u8; size as usize];
+        proc_pidinfo(pid as i32, PROC_PIDLISTFDS, 0, buffer.as_mut_ptr().cast(), size).max(0) as u32 / 8
+    }
+    #[cfg(not(target_os = "macos"))]
+    { std::fs::read_dir(format!("/proc/{pid}/fd")).map(|entries| entries.count() as u32).unwrap_or(0) }
+}
 fn monitor_resource_guard(entry: Arc<LivePtyEntry>, guard: nexus_types::ResourceGuardConfig) {
     use nexus_types::ResourcePressureLevel as Level;
     let cap = guard.max_tree_rss_bytes.max(1); let interval = Duration::from_millis(guard.sample_interval_ms.clamp(25,250));
-    let (mut prior_time, mut prior_rss) = (Instant::now(), 0u64); let mut paused_at = None;
+    let (mut prior_time, mut prior_rss) = (Instant::now(), 0u64); let mut paused_at = None; let mut known = HashMap::new();
     loop {
-        if entry.exit_code.lock().is_some() { break; }
-        let rows = process_table(); let tagged = if guard.reap_detached_sessions { tagged_processes(&entry.pty_id) } else { Vec::new() };
-        let mut members = vec![entry.child_pid]; members.extend(tagged);
-        let mut changed=true; while changed { changed=false; for (pid,ppid,_,_) in &rows { if members.contains(ppid) && !members.contains(pid) {members.push(*pid);changed=true;} } }
-        let total: u64 = rows.iter().filter(|(pid,_,_,_)|members.contains(pid)).map(|(_,_,rss,_)|*rss).sum();
-        let culprit = rows.iter().filter(|(pid,_,_,_)|members.contains(pid)).max_by_key(|(_,_,rss,_)|*rss);
+        let mut rows = process_table().into_iter().filter(|row| row.uid == unsafe { libc::geteuid() }).collect::<Vec<_>>();
+        let _ = process_tree(entry.child_pid, entry.root_start, &entry.pty_id, guard.reap_detached_sessions, &mut known, &rows);
+        for row in &mut rows { if known.contains_key(&row.pid) { row.nfiles = process_fd_count(row.pid); } }
+        let members: Vec<u32> = known.keys().copied().collect();
+        let live_descendants = rows.iter().filter(|r| members.contains(&r.pid) && r.pid != entry.child_pid).count();
+        if entry.exit_code.lock().is_some() && live_descendants == 0 { break; }
+        let total: u64 = rows.iter().filter(|row|members.contains(&row.pid)).map(|row|row.rss).sum();
+        let total_fds: u64 = rows.iter().filter(|row|members.contains(&row.pid)).map(|row|row.nfiles as u64).sum();
+        let culprit = rows.iter().filter(|row|members.contains(&row.pid)).max_by_key(|row|row.rss);
         let now=Instant::now(); let slope=total.saturating_sub(prior_rss) as f64 / now.duration_since(prior_time).as_secs_f64().max(0.001); prior_time=now; prior_rss=total;
-        let level=if total*100>=cap.saturating_mul(95)||paused_at.is_some_and(|at:Instant|at.elapsed()>=Duration::from_millis(250)){Some(Level::Killed95)}else if total*100>=cap.saturating_mul(80){Some(Level::Paused80)}else if total*100>=cap.saturating_mul(60){Some(Level::Warning60)}else{None};
-        if let Some(level)=level { let (cpid,ccmd)=culprit.map(|(p,_,_,c)|(*p,Some(c.clone()))).unwrap_or((entry.child_pid,None));
-            entry.resource_events.lock().push(nexus_types::ResourcePressureEvent{pid:entry.child_pid,pgid:entry.child_pid,tree_rss_bytes:total,slope_bytes_per_sec:slope,level,culprit_pid:Some(cpid),culprit_cmd:ccmd});
-            match level {Level::Paused80 if paused_at.is_none()=>{signal_tracked(entry.child_pid,libc::SIGSTOP,&members);paused_at=Some(now);},Level::Killed95=>{signal_tracked(entry.child_pid,libc::SIGKILL,&members);break;},_=>{}}
+        let over_child_limit = guard.max_child_procs > 0 && live_descendants > guard.max_child_procs as usize;
+        let over_fd_limit = guard.max_open_fds > 0 && total_fds > guard.max_open_fds as u64;
+        let level=if over_child_limit || over_fd_limit || total.saturating_mul(100)>=cap.saturating_mul(95)||paused_at.is_some_and(|at:Instant|at.elapsed()>=Duration::from_millis(250)){Some(Level::Killed95)}else if total.saturating_mul(100)>=cap.saturating_mul(80){Some(Level::Paused80)}else if total.saturating_mul(100)>=cap.saturating_mul(60){Some(Level::Warning60)}else{None};
+        if let Some(level)=level { let (cpid,cpgid,ccmd)=culprit.map(|row|(row.pid,row.pgid,Some(row.command.clone()))).unwrap_or((entry.child_pid,entry.child_pid,None));
+            entry.resource_events.lock().push(nexus_types::ResourcePressureEvent{pid:entry.child_pid,pgid:cpgid,tree_rss_bytes:total,slope_bytes_per_sec:slope,level,culprit_pid:Some(cpid),culprit_cmd:ccmd});
+            match level {Level::Paused80 if paused_at.is_none()=>{signal_tracked(libc::SIGSTOP,&known);paused_at=Some(now);},Level::Killed95=>{signal_tracked(libc::SIGKILL,&known);break;},_=>{}}
         }
         std::thread::sleep(interval);
     }

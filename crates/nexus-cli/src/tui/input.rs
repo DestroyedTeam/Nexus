@@ -105,7 +105,16 @@ pub fn handle_key_event(state: &mut TuiState, key: KeyEvent) -> TuiAction {
                 return TuiAction::None;
             }
             KeyCode::Char('o') if state.active_approval.is_none() => {
+                state.cycle_output_disclosure();
+                // Keep the established reasoning disclosure shortcut behavior while also
+                // cycling the transcript's three-level output detail setting.
                 state.toggle_reasoning_collapsed();
+                let label = match state.output_disclosure {
+                    nexus_types::OutputDisclosureLevel::Compact => "Compact",
+                    nexus_types::OutputDisclosureLevel::Balanced => "Balanced",
+                    nexus_types::OutputDisclosureLevel::Verbose => "Verbose",
+                };
+                state.set_toast(format!("Output disclosure: {label}"), ToastTone::Neutral);
                 return TuiAction::None;
             }
             KeyCode::Char('r') if state.active_approval.is_none() => {

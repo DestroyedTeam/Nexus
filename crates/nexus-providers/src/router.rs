@@ -262,6 +262,16 @@ impl RoleModelRouter {
             .unwrap_or_default()
     }
 
+    /// Returns the distinct live provider/model/family tuples from all configured role pools.
+    pub fn configured_models(&self) -> Vec<(String, String, String)> {
+        let state = self.state.read();
+        let mut models = BTreeMap::new();
+        for provider in state.role_pools.values().flatten() {
+            models.insert(provider.model_id().to_string(), (provider.id().to_string(), provider.model_id().to_string(), provider.model_family().to_string()));
+        }
+        models.into_values().collect()
+    }
+
     /// Removes every role pool while preserving durable health / sink / sticky state so that a
     /// rebuilt pool with the same provider ids keeps its resilience history.
     pub fn clear_role_pools(&self) {

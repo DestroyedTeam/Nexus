@@ -58,14 +58,12 @@ pub struct MediaIntegrityMeta {
 }
 
 /// Resolves `candidate` strictly inside `workspace_root`, rejecting `..` escapes and external symlinks.
-pub fn resolve_confined_path(
-    workspace_root: &Path,
-    candidate: &str,
-) -> Result<PathBuf, ToolError> {
-    let canon_root = std::fs::canonicalize(workspace_root).map_err(|_| ToolError::WorkspaceEscape {
-        path: candidate.to_string(),
-        workspace_root: workspace_root.to_path_buf(),
-    })?;
+pub fn resolve_confined_path(workspace_root: &Path, candidate: &str) -> Result<PathBuf, ToolError> {
+    let canon_root =
+        std::fs::canonicalize(workspace_root).map_err(|_| ToolError::WorkspaceEscape {
+            path: candidate.to_string(),
+            workspace_root: workspace_root.to_path_buf(),
+        })?;
 
     let raw = Path::new(candidate);
     let joined = if raw.is_absolute() {
@@ -150,6 +148,93 @@ pub fn resolve_confined_path(
     Ok(resolved)
 }
 
+/// Reject paths matched by workspace-root `.nexusignore` after resolving symlinks.
+pub fn check_nexusignore(workspace_root: &Path, target: &Path) -> Result<(), ToolError> {
+    let root = std::fs::canonicalize(workspace_root).map_err(|_| ToolError::WorkspaceEscape {
+        path: target.display().to_string(),
+        workspace_root: workspace_root.to_path_buf(),
+    })?;
+    let canonical_target = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    let relative = canonical_target
+        .strip_prefix(&root)
+        .map_err(|_| ToolError::WorkspaceEscape {
+            path: target.display().to_string(),
+            workspace_root: root.clone(),
+        })?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let ignore = root.join(".nexusignore");
+    let Ok(contents) = std::fs::read_to_string(ignore) else {
+        return Ok(());
+    };
+    for raw in contents.lines() {
+        let pattern = raw.trim();
+        if pattern.is_empty() || pattern.starts_with('#') {
+            continue;
+        }
+        let pattern = pattern.trim_start_matches('/');
+        if simple_glob_match(pattern, &relative, canonical_target.is_dir()) {
+            return Err(ToolError::NexusIgnoreDenied(target.to_path_buf()));
+        }
+    }
+    Ok(())
+}
+
+fn simple_glob_match(pattern: &str, path: &str, target_is_dir: bool) -> bool {
+    let path = path.trim_start_matches("./");
+    if let Some(prefix) = pattern.strip_suffix('/') {
+        let pattern: Vec<&str> = prefix.split('/').filter(|s| !s.is_empty()).collect();
+        let mut components: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        if !target_is_dir { components.pop(); }
+        for start in 0..components.len() {
+            for end in (start + 1)..=components.len() {
+                if glob_path_segments(&pattern, &components[start..end]) { return true; }
+            }
+        }
+        return false;
+    }
+    if !pattern.contains('/') {
+        return path.split('/').any(|part| wildcard_component(pattern, part));
+    }
+    let patterns: Vec<&str> = pattern.split('/').collect();
+    let paths: Vec<&str> = path.split('/').collect();
+    glob_path_segments(&patterns, &paths)
+}
+
+fn glob_path_segments(pattern: &[&str], path: &[&str]) -> bool {
+    if pattern.is_empty() { return path.is_empty(); }
+    if pattern[0] == "**" {
+        return (0..=path.len()).any(|skip| glob_path_segments(&pattern[1..], &path[skip..]));
+    }
+    !path.is_empty() && wildcard_component(pattern[0], path[0]) && glob_path_segments(&pattern[1..], &path[1..])
+}
+
+fn wildcard_component(pattern: &str, text: &str) -> bool {
+    let (mut p, mut t, mut star, mut retry) = (0usize, 0usize, None, 0usize);
+    let pb = pattern.as_bytes();
+    let tb = text.as_bytes();
+    while t < tb.len() {
+        if p < pb.len() && pb[p] == tb[t] {
+            p += 1;
+            t += 1;
+        } else if p < pb.len() && pb[p] == b'*' {
+            star = Some(p);
+            p += 1;
+            retry = t;
+        } else if let Some(s) = star {
+            p = s + 1;
+            retry += 1;
+            t = retry;
+        } else {
+            return false;
+        }
+    }
+    while p < pb.len() && pb[p] == b'*' {
+        p += 1;
+    }
+    p == pb.len()
+}
+
 #[derive(Debug, Clone)]
 pub struct FsReadEngine {
     workspace_root: PathBuf,
@@ -168,6 +253,7 @@ impl FsReadEngine {
 
     pub fn read(&self, req: &FsReadRequest) -> Result<FsReadResponse, ToolError> {
         let target = resolve_confined_path(&self.workspace_root, &req.path)?;
+        check_nexusignore(&self.workspace_root, &target)?;
         if !target.exists() {
             return Err(ToolError::FileNotFound(target));
         }
@@ -202,7 +288,10 @@ impl FsReadEngine {
             t.split('\n').count()
         };
         let s = req.start_line.unwrap_or(1).max(1);
-        let e = req.end_line.unwrap_or(total_lines.max(1)).min(total_lines.max(1));
+        let e = req
+            .end_line
+            .unwrap_or(total_lines.max(1))
+            .min(total_lines.max(1));
 
         let mut rendered = if req.include_hashlines {
             format_with_hashlines(text, Some(s), Some(e))
@@ -263,13 +352,14 @@ pub fn verify_media_bytes(path: &Path, bytes: &[u8]) -> Result<MediaIntegrityMet
     // 1. PNG check
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") || ext == "png" {
         verify_png_framing(path, bytes)?;
-        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).map_err(|e| {
-            ToolError::CorruptOrTruncatedMedia {
-                path: path.to_path_buf(),
-                format: "png".to_string(),
-                reason: format!("PNG pixel decode failed: {e}"),
-            }
-        })?;
+        let img =
+            image::load_from_memory_with_format(bytes, image::ImageFormat::Png).map_err(|e| {
+                ToolError::CorruptOrTruncatedMedia {
+                    path: path.to_path_buf(),
+                    format: "png".to_string(),
+                    reason: format!("PNG pixel decode failed: {e}"),
+                }
+            })?;
         return Ok(MediaIntegrityMeta {
             format: "png".to_string(),
             mime_type: "image/png".to_string(),
@@ -472,7 +562,9 @@ fn verify_gif_framing(path: &Path, bytes: &[u8]) -> Result<(u32, u32), ToolError
     let mut pos = 13usize;
     if (packed & 0x80) != 0 {
         let gct_len = 3usize << ((packed & 0x07) + 1);
-        pos = pos.checked_add(gct_len).ok_or_else(|| bad("GCT overflow"))?;
+        pos = pos
+            .checked_add(gct_len)
+            .ok_or_else(|| bad("GCT overflow"))?;
     }
     if pos >= bytes.len() {
         return Err(bad("truncated GIF global color table"));
@@ -525,7 +617,9 @@ fn verify_gif_framing(path: &Path, bytes: &[u8]) -> Result<(u32, u32), ToolError
                 pos += 10;
                 if (img_packed & 0x80) != 0 {
                     let lct_len = 3usize << ((img_packed & 0x07) + 1);
-                    pos = pos.checked_add(lct_len).ok_or_else(|| bad("LCT overflow"))?;
+                    pos = pos
+                        .checked_add(lct_len)
+                        .ok_or_else(|| bad("LCT overflow"))?;
                 }
                 if pos >= bytes.len() {
                     return Err(bad("missing GIF LZW minimum code size"));
@@ -564,7 +658,9 @@ fn verify_gif_framing(path: &Path, bytes: &[u8]) -> Result<(u32, u32), ToolError
         }
     }
     if !saw_image_frame || pos != bytes.len() {
-        return Err(bad("GIF has zero image frames or trailing garbage after 0x3B"));
+        return Err(bad(
+            "GIF has zero image frames or trailing garbage after 0x3B",
+        ));
     }
     Ok((width, height))
 }

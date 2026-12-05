@@ -2,12 +2,12 @@
 
 use nexus_protocol::{SemanticEvent, SemanticEventPayload, ServerResponse};
 use nexus_types::{
-    ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactRecord, BackgroundTaskSummary,
+    ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactRecord, BackgroundTaskSummary, OutputDisclosureLevel,
     ContextWindowBreakdown, DiffBatchId, GoalSpec, GraphNodeStatus, ModelRole, PermissionMode,
     PlanDraftRecord, PlanId, PlanStatus, QuestionId, QueuedPromptRecord, RewindScope,
     SessionAnnotation, SessionCostSummary, SessionId, SessionStatus, SessionSummary, SkillSummary,
     StagedDiffBatchSummary, SubAgentRunId, SubAgentRunSummary, TodoStepItem, ToolCallStatus,
-    ToolCallTrace, UserQuestionAnswer, UserQuestionRequest,
+    ToolCallTrace, ToolIconSpec, UserQuestionAnswer, UserQuestionRequest,
 };
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
@@ -548,6 +548,8 @@ pub struct TuiState {
     pub permission_mode: PermissionMode,
     pub config_revision: u64,
     pub model_slot: String,
+    pub output_disclosure: OutputDisclosureLevel,
+    pub tool_icons: BTreeMap<String, ToolIconSpec>,
     pub rwi_active: bool,
     pub rwi_hud_active: bool,
     pub rwi_active_leases: Vec<String>,
@@ -603,6 +605,8 @@ impl Default for TuiState {
             permission_mode: PermissionMode::Ask,
             config_revision: 1,
             model_slot: "auto/deepseek-v4-pro".to_string(),
+            output_disclosure: OutputDisclosureLevel::Balanced,
+            tool_icons: BTreeMap::new(),
             rwi_active: false,
             rwi_hud_active: false,
             rwi_active_leases: Vec::new(),
@@ -1035,6 +1039,9 @@ impl TuiState {
 
     pub fn apply_server_response(&mut self, resp: ServerResponse) {
         match resp {
+            ServerResponse::ToolIconList { items } => {
+                self.tool_icons = items.into_iter().collect();
+            }
             ServerResponse::SessionList { sessions } => {
                 for s in sessions {
                     self.upsert_session_summary(s);
@@ -2482,6 +2489,14 @@ impl TuiState {
         if let Some(view) = self.active_view_mut() {
             view.reasoning_collapsed = !view.reasoning_collapsed;
         }
+    }
+
+    pub fn cycle_output_disclosure(&mut self) {
+        self.output_disclosure = match self.output_disclosure {
+            OutputDisclosureLevel::Compact => OutputDisclosureLevel::Balanced,
+            OutputDisclosureLevel::Balanced => OutputDisclosureLevel::Verbose,
+            OutputDisclosureLevel::Verbose => OutputDisclosureLevel::Compact,
+        };
     }
 
     pub fn backspace_sidebar_filter(&mut self) {
