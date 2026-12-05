@@ -37,3 +37,15 @@ benchmarks/v020_m1_verify/screenshots/
 benchmarks/v020_m1_verify/*.mp4
 benchmarks/v020_m1_verify/*.json
 benchmarks/v020_m1_verify/*.py
+benchmarks/v020_m2_verify/screenshots/
+benchmarks/v020_m2_verify/*.mp4
+benchmarks/v020_m2_verify/*.json
+benchmarks/v020_m2_verify/*.py
+benchmarks/v020_m3_verify/screenshots/
+benchmarks/v020_m3_verify/*.mp4
+benchmarks/v020_m3_verify/*.json
+benchmarks/v020_m3_verify/*.py
+benchmarks/v020_m4_verify/screenshots/
+benchmarks/v020_m4_verify/*.mp4
+benchmarks/v020_m4_verify/*.json
+benchmarks/v020_m4_verify/*.py
