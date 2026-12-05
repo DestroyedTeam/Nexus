@@ -141,6 +141,70 @@ export interface ToolCallTrace {
   duration_ms: number | null;
 }
 
+export interface ModelOptionSchema {
+  model_id: string;
+  provider: string;
+  context_window: number;
+  max_output_tokens: number;
+  reasoning_efforts: string[];
+  service_tiers: string[];
+  verbosities: string[];
+  supports_thinking_budget: boolean;
+  supports_vision: boolean;
+  supports_pdf: boolean;
+  supports_prompt_caching: boolean;
+}
+
+export interface ModelRuntimeOptions {
+  reasoning_effort?: string | null;
+  service_tier?: string | null;
+  verbosity?: string | null;
+  thinking_budget_tokens?: number | null;
+  temperature?: number | null;
+}
+
+export interface ToolIconSpec {
+  kind: "lucide" | "emoji" | "asset_path";
+  value: string;
+  accent_color?: string | null;
+}
+
+export interface HtmlCardSpec {
+  title: string;
+  html: string;
+  height_px: number;
+  sandbox_policy: string;
+}
+
+export interface ScheduledTaskRecord {
+  task_id: string;
+  title: string;
+  trigger: { kind: "interval"; every_ms: number } | { kind: "cron"; expr: string } | { kind: "once"; run_at_ms: number } | { kind: "file_event"; glob: string };
+  enabled: boolean;
+}
+
+export interface PromptXRayReport {
+  segments: { layer: string; text: string; token_count: number; truncated: boolean }[];
+  truncation_warnings: string[];
+}
+
+export interface ApplyDiffHunkDecision {
+  session_id: string;
+  batch_id: string;
+  file_path: string;
+  hunk_index: number;
+  decision: "accept" | "reject";
+  persist_to_disk: boolean;
+}
+
+export interface SupplyChainAuditReport {
+  passed: boolean;
+  risk_score: number;
+  findings: string[];
+  unicode_tag_injection_stripped: boolean;
+  sha256: string;
+}
+
 export interface ProtocolStagedFileDiff {
   path: string;
   before_sha256: string | null;
@@ -437,7 +501,10 @@ export type SemanticEventPayload =
       decision: ApprovalDecision;
       resolved_by: string;
     }
-  | { event: "turn_completed"; summary: string }
+  | { event: "turn_completed"; summary: string; usage?: { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_creation_tokens: number; estimated_cost_usd: number } | null }
+  | { event: "html_card_rendered"; title: string; html: string }
+  | { event: "observer_intervention"; intervention: { stuck_class: string; action: string; detail: string } }
+  | { event: "stream_stalled"; idle_ms: number }
   | { event: "tool_call_observed"; trace: ToolCallTrace }
   | { event: "user_question_pending"; request: UserQuestionRequest }
   | {
@@ -769,6 +836,24 @@ export type ServerResponse =
     }
   | { kind: "annotation_list"; annotations: SessionAnnotation[] }
   | { kind: "annotation_upserted"; annotation: SessionAnnotation; new_state_rev?: number }
+  | { kind: "model_capabilities"; items: ModelOptionSchema[] }
+  | { kind: "session_model_options_set"; session_id: string }
+  | { kind: "output_disclosure_set"; level: "compact" | "balanced" | "verbose" }
+  | { kind: "tool_icon_upserted"; tool_name: string }
+  | { kind: "tool_icon_list"; items: [string, ToolIconSpec][] }
+  | { kind: "prompt_x_ray"; report: PromptXRayReport }
+  | { kind: "html_card_previewed"; title: string; accepted: boolean }
+  | { kind: "html_card_rendered"; title: string }
+  | { kind: "scheduled_tasks"; tasks: ScheduledTaskRecord[] }
+  | { kind: "scheduled_task_ran"; task_id: string; started: boolean }
+  | { kind: "scheduled_task_deleted"; task_id: string }
+  | { kind: "marketplace_search_results"; package_ids: string[] }
+  | { kind: "marketplace_package_installed"; package_id: string; installed: boolean; audit: SupplyChainAuditReport }
+  | { kind: "marketplace_package_uninstalled"; package_id: string }
+  | { kind: "diff_hunk_decision_applied"; persisted: boolean }
+  | { kind: "session_pty_spawned"; session_id: string; pty_id: number }
+  | { kind: "session_budget_set"; session_id: string }
+  | { kind: "session_sse_policy_set"; session_id: string }
   | { kind: "context_budget_report"; breakdown: ContextWindowBreakdown }
   | { kind: "session_cost_report"; cost: SessionCostSummary }
   | {

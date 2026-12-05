@@ -206,6 +206,172 @@ pub async fn rpc_submit_prompt(
 }
 
 #[tauri::command]
+pub async fn rpc_apply_diff_hunk_decision(
+    state: State<'_, Arc<DesktopShellState>>,
+    decision: nexus_types::ApplyDiffHunkDecision,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ApplyDiffHunkDecision { decision }).await
+}
+
+#[tauri::command]
+pub async fn spawn_session_pty(
+    state: State<'_, Arc<DesktopShellState>>, session_id: String,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::SpawnSessionPty { session_id: SessionId(session_id) }).await
+}
+
+#[tauri::command]
+pub async fn close_session_pty(
+    state: State<'_, Arc<DesktopShellState>>, session_id: String, pty_id: u64,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::CloseSessionPty { session_id: SessionId(session_id), pty_id }).await
+}
+
+#[tauri::command]
+pub async fn write_session_pty_stdin(
+    state: State<'_, Arc<DesktopShellState>>, session_id: String, pty_id: u64, data: String,
+) -> Result<(), String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::WriteSessionPtyStdin { session_id: SessionId(session_id), pty_id, data }).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_model_capabilities(
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListModelCapabilities).await
+}
+
+#[tauri::command]
+pub async fn set_session_model_options(
+    state: State<'_, Arc<DesktopShellState>>, session_id: String, options: nexus_types::ModelRuntimeOptions,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::SetSessionModelOptions { session_id: SessionId(session_id), options }).await
+}
+
+#[tauri::command]
+pub async fn set_output_disclosure(
+    state: State<'_, Arc<DesktopShellState>>, level: nexus_types::OutputDisclosureLevel,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::SetOutputDisclosure { level }).await
+}
+
+#[tauri::command]
+pub async fn upsert_tool_icon(
+    state: State<'_, Arc<DesktopShellState>>, tool_name: String, icon: nexus_types::ToolIconSpec,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::UpsertToolIcon { tool_name, icon }).await
+}
+
+#[tauri::command]
+pub async fn list_tool_icons(state: State<'_, Arc<DesktopShellState>>) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListToolIcons).await
+}
+
+#[tauri::command]
+pub async fn get_prompt_x_ray(
+    state: State<'_, Arc<DesktopShellState>>, session_id: String,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GetPromptXRay { session_id: SessionId(session_id) }).await
+}
+
+#[tauri::command]
+pub async fn preview_html_card(
+    state: State<'_, Arc<DesktopShellState>>, card: nexus_types::HtmlCardSpec,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::PreviewHtmlCard { card }).await
+}
+
+#[tauri::command]
+pub async fn render_html_card(
+    state: State<'_, Arc<DesktopShellState>>, session_id: String, card: nexus_types::HtmlCardSpec,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::RenderHtmlCard { session_id: SessionId(session_id), card }).await
+}
+
+#[tauri::command]
+pub async fn upsert_scheduled_task(
+    state: State<'_, Arc<DesktopShellState>>, task: nexus_types::ScheduledTaskRecord,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::UpsertScheduledTask { task }).await
+}
+
+#[tauri::command]
+pub async fn list_scheduled_tasks(state: State<'_, Arc<DesktopShellState>>) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListScheduledTasks).await
+}
+
+#[tauri::command]
+pub async fn delete_scheduled_task(
+    state: State<'_, Arc<DesktopShellState>>, task_id: String,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::DeleteScheduledTask { task_id }).await
+}
+
+#[tauri::command]
+pub async fn run_scheduled_task_now(
+    state: State<'_, Arc<DesktopShellState>>, task_id: String,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::RunScheduledTaskNow { task_id }).await
+}
+
+#[tauri::command]
+pub async fn search_public_marketplace(
+    state: State<'_, Arc<DesktopShellState>>, query: nexus_types::MarketplaceSearchQuery,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::SearchPublicMarketplace { query }).await
+}
+
+#[tauri::command]
+pub async fn install_marketplace_package(
+    state: State<'_, Arc<DesktopShellState>>, package_id: String, local_source_path: Option<PathBuf>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::InstallMarketplacePackage { package_id, local_source_path }).await
+}
+
+#[tauri::command]
+pub async fn uninstall_marketplace_package(
+    state: State<'_, Arc<DesktopShellState>>, package_id: String,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::UninstallMarketplacePackage { package_id }).await
+}
+
+#[tauri::command]
+pub async fn set_session_budget(
+    state: State<'_, Arc<DesktopShellState>>, session_id: String, budget: nexus_types::SessionBudget,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::SetSessionBudget { session_id: SessionId(session_id), budget }).await
+}
+
+#[tauri::command]
+pub async fn set_session_sse_policy(
+    state: State<'_, Arc<DesktopShellState>>, session_id: String, policy: nexus_types::SseStallPolicy,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::SetSessionSsePolicy { session_id: SessionId(session_id), policy }).await
+}
+
+#[tauri::command]
 pub async fn rpc_resolve_approval(
     session_id: String,
     approval_id: String,

@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   type ApprovalDecision,
   type ApprovalRequest,
+  type ApplyDiffHunkDecision,
   type ArtifactKind,
   type ArtifactRecord,
   type BackgroundTaskSummary,
@@ -14,6 +15,9 @@ import {
   type ExternalMcpServerConfig,
   FrameTag,
   type GoalSpec,
+  type HtmlCardSpec,
+  type ModelOptionSchema,
+  type ModelRuntimeOptions,
   type GraphNodeStatus,
   type L2SecurityPolicyState,
   type McpPromptDescriptor,
@@ -40,6 +44,7 @@ import {
   type SessionOrganizationMeta,
   type SessionSearchHit,
   type SessionSummary,
+  type ScheduledTaskRecord,
   type ShellBootstrapInfo,
   type SkillSummary,
   type StagedDiffBatchSummary,
@@ -48,6 +53,7 @@ import {
   type TodoStepItem,
   type TokenDeltaPacket,
   type ToolCallTrace,
+  type ToolIconSpec,
   type ToolPermissionRule,
   type TouchIdUnlockReceipt,
   type UserQuestionAnswer,
@@ -345,6 +351,9 @@ class BrowserPreviewFallbackDaemon {
     last_indexed_at_ms: 0,
   };
   private indexedPaths: string[] = [];
+  private scheduledTasks: ScheduledTaskRecord[] = [];
+  private toolIcons = new Map<string, ToolIconSpec>();
+  private nextPtyId = 1;
 
   private approvals = new Map<string, ApprovalRequest>();
   private resolvedBy = new Map<string, string>();
@@ -2124,6 +2133,30 @@ class BrowserPreviewFallbackDaemon {
     if (field === "keychain_anti_rollback_guard") this.policy.keychainAntiRollbackGuard = enabled;
     return structuredClone(this.policy);
   }
+
+  spawnPty(sessionId: string): ServerResponse {
+    return { kind: "session_pty_spawned", session_id: sessionId, pty_id: this.nextPtyId++ };
+  }
+
+  listTasks(): ScheduledTaskRecord[] {
+    return structuredClone(this.scheduledTasks);
+  }
+
+  upsertTask(task: ScheduledTaskRecord): void {
+    this.scheduledTasks = [...this.scheduledTasks.filter((item) => item.task_id !== task.task_id), structuredClone(task)];
+  }
+
+  deleteTask(taskId: string): void {
+    this.scheduledTasks = this.scheduledTasks.filter((task) => task.task_id !== taskId);
+  }
+
+  upsertIcon(toolName: string, icon: ToolIconSpec): void {
+    this.toolIcons.set(toolName, structuredClone(icon));
+  }
+
+  listIcons(): [string, ToolIconSpec][] {
+    return [...this.toolIcons.entries()].map(([name, icon]) => [name, structuredClone(icon)]);
+  }
 }
 
 let previewFallback = new BrowserPreviewFallbackDaemon();
@@ -2344,6 +2377,133 @@ export const nexusBridge = {
       });
     }
     return previewFallback.submitPrompt(sessionId, expectedStateRev, prompt);
+  },
+
+  async applyDiffHunkDecision(decision: ApplyDiffHunkDecision): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke("rpc_apply_diff_hunk_decision", { decision });
+    return { kind: "diff_hunk_decision_applied", persisted: decision.persist_to_disk } as ServerResponse;
+  },
+
+  async spawnSessionPty(sessionId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke("spawn_session_pty", { sessionId });
+    return previewFallback.spawnPty(sessionId);
+  },
+
+  async closeSessionPty(sessionId: string, ptyId: number): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke("close_session_pty", { sessionId, ptyId });
+    return { kind: "command_applied", command_id: `pty_close_${ptyId}`, new_state_rev: 0 } as ServerResponse;
+  },
+
+  async writeSessionPtyStdin(sessionId: string, ptyId: number, data: string): Promise<void> {
+    if (isTauriRuntime()) await invoke("write_session_pty_stdin", { sessionId, ptyId, data });
+  },
+
+  async listModelCapabilities(): Promise<ModelOptionSchema[]> {
+    if (isTauriRuntime()) {
+      const response = await invoke<ServerResponse>("list_model_capabilities");
+      return response.kind === "model_capabilities" ? response.items : [];
+    }
+    return [
+      { model_id: "auto/deepseek-v4-pro", provider: "Magpie", context_window: 128000, max_output_tokens: 8192, reasoning_efforts: ["low", "medium", "high"], service_tiers: ["default", "priority"], verbosities: ["low", "medium", "high"], supports_thinking_budget: true, supports_vision: true, supports_pdf: true, supports_prompt_caching: true },
+      { model_id: "auto/deepseek-v4.1-flash", provider: "Magpie", context_window: 128000, max_output_tokens: 8192, reasoning_efforts: ["low", "medium", "high"], service_tiers: ["default", "priority"], verbosities: ["low", "medium", "high"], supports_thinking_budget: true, supports_vision: true, supports_pdf: true, supports_prompt_caching: true },
+      { model_id: "group/chatgpt-auto", provider: "OpenAI", context_window: 200000, max_output_tokens: 16384, reasoning_efforts: ["low", "medium", "high"], service_tiers: ["default", "priority"], verbosities: ["low", "medium", "high"], supports_thinking_budget: true, supports_vision: true, supports_pdf: true, supports_prompt_caching: true },
+      { model_id: "codex/gpt-6-luna", provider: "OpenAI", context_window: 200000, max_output_tokens: 16384, reasoning_efforts: ["low", "medium", "high"], service_tiers: ["default", "priority"], verbosities: ["low", "medium", "high"], supports_thinking_budget: true, supports_vision: true, supports_pdf: true, supports_prompt_caching: true },
+    ];
+  },
+
+  async setSessionModelOptions(sessionId: string, options: ModelRuntimeOptions): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke("set_session_model_options", { sessionId, options });
+    return { kind: "session_model_options_set", session_id: sessionId } as ServerResponse;
+  },
+
+  async setOutputDisclosure(level: "compact" | "balanced" | "verbose"): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke("set_output_disclosure", { level });
+    return { kind: "output_disclosure_set", level } as ServerResponse;
+  },
+
+  async upsertToolIcon(toolName: string, icon: ToolIconSpec): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke("upsert_tool_icon", { toolName, icon });
+    previewFallback.upsertIcon(toolName, icon);
+    return { kind: "tool_icon_upserted", tool_name: toolName } as ServerResponse;
+  },
+
+  async listToolIcons(): Promise<[string, ToolIconSpec][]> {
+    if (isTauriRuntime()) {
+      const response = await invoke<ServerResponse>("list_tool_icons");
+      return response.kind === "tool_icon_list" ? response.items : [];
+    }
+    return previewFallback.listIcons();
+  },
+
+  async getPromptXRay(sessionId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke("get_prompt_x_ray", { sessionId });
+    return { kind: "prompt_x_ray", report: { segments: [], truncation_warnings: [] } } as ServerResponse;
+  },
+
+  async previewHtmlCard(card: HtmlCardSpec): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke("preview_html_card", { card });
+    return { kind: "html_card_previewed", title: card.title, accepted: true } as ServerResponse;
+  },
+
+  async renderHtmlCard(sessionId: string, card: HtmlCardSpec): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke("render_html_card", { sessionId, card });
+    return { kind: "html_card_rendered", title: card.title } as ServerResponse;
+  },
+
+  async upsertScheduledTask(task: ScheduledTaskRecord): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke("upsert_scheduled_task", { task });
+    previewFallback.upsertTask(task);
+    return { kind: "scheduled_tasks", tasks: previewFallback.listTasks() } as ServerResponse;
+  },
+
+  async listScheduledTasks(): Promise<ScheduledTaskRecord[]> {
+    if (isTauriRuntime()) {
+      const response = await invoke<ServerResponse>("list_scheduled_tasks");
+      return response.kind === "scheduled_tasks" ? response.tasks : [];
+    }
+    return previewFallback.listTasks();
+  },
+
+  async deleteScheduledTask(taskId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke("delete_scheduled_task", { taskId });
+    previewFallback.deleteTask(taskId);
+    return { kind: "scheduled_task_deleted", task_id: taskId } as ServerResponse;
+  },
+
+  async runScheduledTaskNow(taskId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke("run_scheduled_task_now", { taskId });
+    return { kind: "scheduled_task_ran", task_id: taskId, started: true } as ServerResponse;
+  },
+
+  async searchPublicMarketplace(query: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke("search_public_marketplace", { query: { query, limit: 30 } });
+    return { kind: "marketplace_search_results", package_ids: [] } as ServerResponse;
+  },
+
+  async installMarketplacePackage(packageId: string, localSourcePath?: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke("install_marketplace_package", { packageId, localSourcePath: localSourcePath ?? null });
+    return { kind: "marketplace_package_installed", package_id: packageId, installed: true, audit: {
+      passed: true,
+      risk_score: 0,
+      findings: [],
+      unicode_tag_injection_stripped: false,
+      sha256: computeShortFingerprint(packageId),
+    } };
+  },
+
+  async uninstallMarketplacePackage(packageId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke("uninstall_marketplace_package", { packageId });
+    return { kind: "marketplace_package_uninstalled", package_id: packageId } as ServerResponse;
+  },
+
+  async setSessionBudget(sessionId: string, budget: { max_tokens?: number | null; max_cost_usd?: number | null }): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke("set_session_budget", { sessionId, budget });
+    return { kind: "session_budget_set", session_id: sessionId } as ServerResponse;
+  },
+
+  async setSessionSsePolicy(sessionId: string, policy: { idle_timeout_ms: number; max_retries: number }): Promise<ServerResponse> {
+    if (isTauriRuntime()) return invoke("set_session_sse_policy", { sessionId, policy });
+    return { kind: "session_sse_policy_set", session_id: sessionId } as ServerResponse;
   },
 
   // --- Permissions & Interactive User Questions ---
