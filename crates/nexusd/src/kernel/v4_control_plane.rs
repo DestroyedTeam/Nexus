@@ -107,8 +107,10 @@ fn rejected_html(s: &str) -> bool {
         "data:text/html",
         "src=\"//",
         "src='//",
+        "src=//",
         "href=\"//",
         "href='//",
+        "href=//",
         "url(//",
         "<base",
         "http-equiv='refresh'",
@@ -137,17 +139,12 @@ pub(crate) async fn handle(
                 ("group/glm-5.4", "glm", "glm"),
                 ("group/kimi-k3.1-pro", "kimi", "kimi"),
             ];
-            Some(ServerResponse::ModelCapabilities {
-                items: ids
+            let mut items: Vec<ModelOptionSchema> = ids
                     .iter()
                     .map(|(id, provider, _)| ModelOptionSchema {
                         model_id: (*id).into(),
                         provider: (*provider).into(),
-                        context_window: if provider == &"deepseek" {
-                            1_000_000
-                        } else {
-                            128_000
-                        },
+                        context_window: match *provider { "deepseek" => 1_000_000, "glm" => 200_000, "kimi" => 256_000, _ => 128_000 },
                         max_output_tokens: 16_384,
                         reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
                         service_tiers: vec!["priority".into()],
@@ -157,8 +154,18 @@ pub(crate) async fn handle(
                         supports_pdf: true,
                         supports_prompt_caching: true,
                     })
-                    .collect(),
-            })
+                    .collect();
+            for (provider_id, model_id, family) in h.kernel.router.configured_models() {
+                if items.iter().any(|item| item.model_id == model_id) { continue; }
+                let context_window = match family.to_ascii_lowercase().as_str() { "deepseek" => 1_000_000, "glm" | "zhipu-glm" => 200_000, "kimi" => 256_000, "openai-gpt" | "gpt" => 400_000, _ => 128_000 };
+                items.push(ModelOptionSchema {
+                    model_id, provider: provider_id, context_window, max_output_tokens: 16_384,
+                    reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()], service_tiers: vec!["priority".into()],
+                    verbosities: vec!["low".into(), "medium".into(), "high".into()], supports_thinking_budget: true,
+                    supports_vision: true, supports_pdf: true, supports_prompt_caching: true,
+                });
+            }
+            Some(ServerResponse::ModelCapabilities { items })
         }
         ClientRequest::SetSessionModelOptions {
             session_id,

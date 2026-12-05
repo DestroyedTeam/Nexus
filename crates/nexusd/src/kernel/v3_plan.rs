@@ -613,7 +613,9 @@ impl NexusEcosystemHub {
                         format!("file not found in diff batch: {}", decision.file_path),
                     ));
                 };
-                if decision.hunk_index > 0 {
+                let file_diff = record.summary.files.iter().find(|f| f.path == decision.file_path).map(|f| f.unified_diff.as_str()).unwrap_or("");
+                let hunk_headers = file_diff.lines().filter(|line| line.starts_with("@@")).collect::<Vec<_>>();
+                if decision.hunk_index as usize >= hunk_headers.len().max(1) {
                     return Some(err("ERR_DIFF_HUNK_NOT_FOUND", "hunk index is out of range"));
                 }
                 let Ok(actor) = sessions.get_actor(&decision.session_id) else {
@@ -635,31 +637,50 @@ impl NexusEcosystemHub {
                     Ok(p) => p,
                     Err(e) => return Some(err("ERR_DIFF_PATH", e.to_string())),
                 };
+                let current_hash = std::fs::read(&full).ok().map(|bytes| crate::kernel::sha256_hex(&bytes));
+                if current_hash != snapshot.after_sha256 {
+                    return Some(err("ERR_DIFF_CAS_CONFLICT", "file changed since staged diff; refusing to apply hunk decision"));
+                }
                 if matches!(decision.decision, DiffHunkDecision::Reject) {
-                    let current = std::fs::read(&full)
-                        .ok()
-                        .map(|b| crate::kernel::sha256_hex(&b));
-                    if current != snapshot.after_sha256 {
-                        return Some(err(
-                            "ERR_DIFF_CAS_CONFLICT",
-                            "file changed since staged diff; refusing to overwrite",
-                        ));
-                    }
+                    let current_bytes = match std::fs::read(&full) { Ok(b) => b, Err(e) => return Some(err("ERR_DIFF_IO", e.to_string())) };
+                    let permissions = std::fs::metadata(&full).ok().map(|m| m.permissions());
                     match &snapshot.before_bytes {
-                        Some(bytes) => {
-                            if let Err(e) = std::fs::write(&full, bytes) {
-                                return Some(err("ERR_DIFF_IO", e.to_string()));
-                            }
+                        Some(before) => {
+                            let rejected = rejected_hunks(&record.summary.label);
+                            let updated_bytes = match reject_unified_hunk(before, &current_bytes, file_diff, decision.hunk_index as usize, &hunk_headers, &rejected) {
+                                Ok(bytes) => bytes,
+                                Err(e) => return Some(err("ERR_DIFF_HUNK", e)),
+                            };
+                            let tmp = full.with_file_name(format!(".nexus-hunk-{}.tmp", ulid::Ulid::new()));
+                            if let Err(e) = std::fs::write(&tmp, &updated_bytes) { return Some(err("ERR_DIFF_IO", e.to_string())); }
+                            if let Some(perms) = permissions && let Err(e) = std::fs::set_permissions(&tmp, perms) { let _ = std::fs::remove_file(&tmp); return Some(err("ERR_DIFF_IO", e.to_string())); }
+                            if let Err(e) = std::fs::rename(&tmp, &full) { let _ = std::fs::remove_file(&tmp); return Some(err("ERR_DIFF_IO", e.to_string())); }
+                            let mut updated = record.clone();
+                            updated.snapshots.iter_mut().find(|s| s.path == decision.file_path).unwrap().after_sha256 = Some(crate::kernel::sha256_hex(&updated_bytes));
+                            let mut rejected = rejected;
+                            rejected.insert(decision.hunk_index);
+                            let base = record.summary.label.split("|nexus-rejected:").next().unwrap_or(&record.summary.label);
+                            let accepted = record.summary.label.split_once("|nexus-accepted:").map(|(_,v)| format!("|nexus-accepted:{}", v.split('|').next().unwrap_or(v))).unwrap_or_default();
+                            updated.summary.label = format!("{base}|nexus-rejected:{}{accepted}", rejected.iter().map(u32::to_string).collect::<Vec<_>>().join(","));
+                            if rejected.len() == hunk_headers.len() { updated.rolled_back = true; updated.summary.rollback_available = false; }
+                            if storage.update_staged_diff_batch(&updated).await.is_err() { return Some(err("ERR_STORAGE", "failed to persist diff hunk decision")); }
                         }
                         None => {
                             if let Err(e) = std::fs::remove_file(&full) {
                                 return Some(err("ERR_DIFF_IO", e.to_string()));
                             }
+                            let mut updated = record.clone();
+                            updated.rolled_back = true;
+                            updated.summary.rollback_available = false;
+                            if storage.update_staged_diff_batch(&updated).await.is_err() { return Some(err("ERR_STORAGE", "failed to persist diff hunk decision")); }
                         }
                     }
-                    let _ = storage
-                        .mark_staged_diff_batch_rolled_back(&decision.batch_id)
-                        .await;
+                } else {
+                    // Accept persists the staged on-disk bytes, which are already the accepted state.
+                    let mut accepted = record.clone();
+                    let base = accepted.summary.label.split("|nexus-accepted:").next().unwrap_or(&accepted.summary.label);
+                    accepted.summary.label = format!("{base}|nexus-accepted:{}", decision.hunk_index);
+                    if storage.update_staged_diff_batch(&accepted).await.is_err() { return Some(err("ERR_STORAGE", "failed to persist accepted hunk decision")); }
                 }
                 ServerResponse::DiffHunkDecisionApplied { persisted: true }
             }
@@ -930,7 +951,9 @@ impl NexusEcosystemHub {
                     ));
                 }
                 let (target, batches) = self.undo_candidates(session_id, *target_ledger_seq);
-                if batches.is_empty() && *scope == RewindScope::CodeOnly {
+                let data_dir = self.vault.vault_path().parent().unwrap_or(Path::new(".")).to_path_buf();
+                let has_shadow = super::turn::shadow_manifest_exists(session_id, &data_dir);
+                if batches.is_empty() && !has_shadow && *scope == RewindScope::CodeOnly {
                     return Some(err("ERR_NOTHING_TO_UNDO", "no staged file edits to undo"));
                 }
                 let mut restored: Vec<String> = Vec::new();
@@ -960,7 +983,7 @@ impl NexusEcosystemHub {
                             .as_ref()
                             .map(|m| crate::ecosystem::resolve_session_workspace_root(&summary, m))
                             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-                        if let Ok(files) = super::turn::restore_shadow_manifest(session_id, &root) {
+                        if let Ok(files) = super::turn::restore_shadow_manifest(session_id, &root, &data_dir) {
                             for f in files {
                                 if !restored.contains(&f) {
                                     restored.push(f);
@@ -989,6 +1012,43 @@ impl NexusEcosystemHub {
         };
         Some(resp)
     }
+}
+
+fn rejected_hunks(label: &str) -> std::collections::BTreeSet<u32> {
+    label.split_once("|nexus-rejected:").map(|(_, values)| values.split('|').next().unwrap_or(values).split(',').filter_map(|v| v.parse().ok()).collect()).unwrap_or_default()
+}
+
+fn unified_range(raw: &str) -> Option<(usize, usize)> {
+    let (start, count) = raw.split_once(',').map_or((raw, "1"), |(a,b)| (a,b));
+    Some((start.parse().ok()?, count.parse().ok()?))
+}
+
+fn reject_unified_hunk(before: &[u8], current: &[u8], diff: &str, index: usize, headers: &[&str], rejected: &std::collections::BTreeSet<u32>) -> Result<Vec<u8>, String> {
+    let header = *headers.get(index).ok_or("hunk index is out of range")?;
+    let fields: Vec<&str> = header.trim_matches('@').split_whitespace().collect();
+    let old = fields.iter().find_map(|v| v.strip_prefix('-')).and_then(unified_range).ok_or("invalid old hunk range")?;
+    let new = fields.iter().find_map(|v| v.strip_prefix('+')).and_then(unified_range).ok_or("invalid new hunk range")?;
+    let delta: isize = rejected.iter().filter(|h| (**h as usize) < index).filter_map(|h| {
+        let hdr = headers.get(*h as usize)?;
+        let parts: Vec<&str> = hdr.trim_matches('@').split_whitespace().collect();
+        let a = parts.iter().find_map(|v| v.strip_prefix('-')).and_then(unified_range)?;
+        let b = parts.iter().find_map(|v| v.strip_prefix('+')).and_then(unified_range)?;
+        Some(a.1 as isize - b.1 as isize)
+    }).sum();
+    let before_lines: Vec<&[u8]> = before.split_inclusive(|b| *b == b'\n').collect();
+    let current_lines: Vec<&[u8]> = current.split_inclusive(|b| *b == b'\n').collect();
+    let old_start = if old.1 == 0 { old.0 } else { old.0.saturating_sub(1) };
+    let base_new = if new.1 == 0 { new.0 } else { new.0.saturating_sub(1) };
+    let new_start = if delta < 0 { base_new.saturating_sub(delta.unsigned_abs()) } else { base_new.saturating_add(delta as usize) };
+    let old_end = old_start.checked_add(old.1).ok_or("old hunk range overflow")?;
+    let new_end = new_start.checked_add(new.1).ok_or("new hunk range overflow")?;
+    if old_end > before_lines.len() || new_end > current_lines.len() { return Err("hunk range exceeds file length".into()); }
+    let mut out = Vec::new();
+    for line in &current_lines[..new_start] { out.extend_from_slice(line); }
+    for line in &before_lines[old_start..old_end] { out.extend_from_slice(line); }
+    for line in &current_lines[new_end..] { out.extend_from_slice(line); }
+    let _ = diff;
+    Ok(out)
 }
 
 #[cfg(test)]

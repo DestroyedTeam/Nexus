@@ -207,6 +207,9 @@ impl FsEditCasEngine {
         let mut sorted_unique_paths = BTreeSet::new();
         for m in &req.mutations {
             let canon = resolve_confined_path(&self.workspace_root, m.path())?;
+            if canon == std::fs::canonicalize(&self.workspace_root).unwrap_or_else(|_| self.workspace_root.clone()).join(".nexusignore") {
+                return Err(ToolError::NexusIgnoreDenied(canon));
+            }
             check_nexusignore(&self.workspace_root, &canon)?;
             if !sorted_unique_paths.insert(canon.clone()) {
                 return Err(ToolError::DuplicatePathInBatch(m.path().to_string()));
@@ -352,6 +355,7 @@ impl FsEditCasEngine {
                         return Err(ToolError::FileAlreadyExists(canon_path.clone()));
                     }
                     let created_dirs = ensure_parent_dirs(canon_path)?;
+                    validate_new_text(rel_path, None, content)?;
                     let post_bytes = content.as_bytes().to_vec();
                     let post_blake3 = Some(blake3::hash(&post_bytes).to_hex().to_string());
                     let staged =
@@ -412,6 +416,7 @@ impl FsEditCasEngine {
                         ops,
                         relocation_window.unwrap_or(DEFAULT_RELOCATION_WINDOW),
                     )?;
+                    validate_new_text(rel_path, Some(pre_text), &report.new_content)?;
                     let post_bytes = report.new_content.as_bytes().to_vec();
                     let post_blake3 = Some(blake3::hash(&post_bytes).to_hex().to_string());
                     let staged =
@@ -443,6 +448,7 @@ impl FsEditCasEngine {
                     let pre_text = std::str::from_utf8(&pre_bytes)
                         .map_err(|_| ToolError::BinaryFileUnsupported(canon_path.clone()))?;
                     let report = apply_tolerant_hunks(rel_path, pre_text, hunks)?;
+                    validate_new_text(rel_path, Some(pre_text), &report.new_content)?;
                     let post_bytes = report.new_content.as_bytes().to_vec();
                     let post_blake3 = Some(blake3::hash(&post_bytes).to_hex().to_string());
                     let staged =
@@ -480,16 +486,15 @@ impl FsEditCasEngine {
                                 .into(),
                         });
                     }
-                    let previous = String::from_utf8_lossy(&pre_bytes);
-                    if content.contains('\u{fffd}') && !previous.contains('\u{fffd}') {
-                        return Err(ToolError::BinaryFileUnsupported(canon_path.clone()));
-                    }
-                    let pre_text = String::from_utf8_lossy(&pre_bytes);
+                    let pre_text = std::str::from_utf8(&pre_bytes)
+                        .map_err(|_| ToolError::BinaryFileUnsupported(canon_path.clone()))?;
+                    let content = preserve_newline_and_bom(&pre_bytes, content);
+                    validate_new_text(rel_path, Some(pre_text), &content)?;
                     let post_bytes = content.as_bytes().to_vec();
                     let post_blake3 = Some(blake3::hash(&post_bytes).to_hex().to_string());
                     let staged =
                         write_synced_stage_file(canon_path, tx_id, idx, &post_bytes, Some(&perms))?;
-                    let diff = compute_unified_diff(rel_path, &pre_text, content);
+                    let diff = compute_unified_diff(rel_path, pre_text, &content);
                     prepared.push(PreparedOp {
                         rel_path: rel_path.clone(),
                         canonical_path: canon_path.clone(),
@@ -584,6 +589,26 @@ fn read_and_verify_cas(
         });
     }
     Ok((bytes, actual, perms))
+}
+
+fn validate_new_text(path: &str, old: Option<&str>, new: &str) -> Result<(), ToolError> {
+    if new.contains("... existing code ...") || new.contains("... existing code…") {
+        return Err(ToolError::PatchMatchFailed { path: path.to_string(), snippet: "lazy-elision placeholder is not valid replacement content".into() });
+    }
+    if new.contains('\u{fffd}') && !old.is_some_and(|text| text.contains('\u{fffd}')) {
+        return Err(ToolError::PatchMatchFailed { path: path.to_string(), snippet: "new U+FFFD replacement character is not allowed".into() });
+    }
+    Ok(())
+}
+
+fn preserve_newline_and_bom(original: &[u8], replacement: &str) -> String {
+    let had_bom = original.starts_with(&[0xef, 0xbb, 0xbf]);
+    let old_text = std::str::from_utf8(original).unwrap_or("");
+    let old_crlf = old_text.contains("\r\n");
+    let replacement = replacement.strip_prefix('\u{feff}').unwrap_or(replacement);
+    let normalized = replacement.replace("\r\n", "\n").replace('\r', "\n");
+    let normalized = if old_crlf { normalized.replace('\n', "\r\n") } else { normalized };
+    if had_bom { format!("\u{feff}{normalized}") } else { normalized }
 }
 
 fn ensure_parent_dirs(target: &Path) -> Result<Vec<PathBuf>, ToolError> {

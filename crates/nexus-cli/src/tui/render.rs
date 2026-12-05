@@ -297,6 +297,16 @@ fn compute_composer_height(area_h: u16, input: &str) -> u16 {
     desired.min(area_h.saturating_sub(3).max(3))
 }
 
+fn is_read_only_tool(name: &str) -> bool {
+    matches!(name.rsplit("__").next().unwrap_or(name), "fs_read" | "grep" | "glob" | "code_intel" | "git_status")
+}
+
+fn read_tool_target(trace: &nexus_types::ToolCallTrace) -> String {
+    let args = trace.arguments_preview.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+    let raw = args.as_ref().and_then(|v| v.get("path").or_else(|| v.get("root")).or_else(|| v.get("pattern"))).and_then(serde_json::Value::as_str).unwrap_or("");
+    std::path::Path::new(raw).file_name().and_then(|s| s.to_str()).unwrap_or(raw).to_string()
+}
+
 fn render_conversation_and_composer(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -517,15 +527,22 @@ pub fn render_transcript_entry_lines(
                 ToolCallStatus::Denied => (pal.tool_error_bg, "⊘".to_string(), pal.intent_danger),
             };
             let card_bg = if pal.no_color { Color::Reset } else { bg };
+            let bare_name = trace.tool_name.rsplit("__").next().unwrap_or(&trace.tool_name);
+            let icon = state.tool_icons.get(&trace.tool_name).or_else(|| state.tool_icons.get(bare_name))
+                .map(|spec| match spec.kind {
+                    nexus_types::ToolIconKind::Emoji => spec.value.clone(),
+                    nexus_types::ToolIconKind::AssetPath => "▣".to_string(),
+                    nexus_types::ToolIconKind::Lucide => lucide_tool_glyph(&spec.value).to_string(),
+                }).unwrap_or_else(|| "●".to_string());
             let dur = trace
                 .duration_ms
                 .map(|ms| format!(" ({ms}ms)"))
                 .unwrap_or_default();
             let header_raw = if trace.summary.trim().is_empty() {
-                format!("● {} {}{dur}", trace.tool_name, status_glyph)
+                format!("{icon} {} {}{dur}", trace.tool_name, status_glyph)
             } else {
                 format!(
-                    "● {} {} · {}{dur}",
+                    "{icon} {} {} · {}{dur}",
                     trace.tool_name, status_glyph, trace.summary
                 )
             };
@@ -545,9 +562,12 @@ pub fn render_transcript_entry_lines(
                 card_bg,
             ));
 
+            let compact_output = state.output_disclosure == nexus_types::OutputDisclosureLevel::Compact;
+            let verbose_output = state.output_disclosure == nexus_types::OutputDisclosureLevel::Verbose;
             if let Some(args) = &trace.arguments_preview
                 && !args.trim().is_empty()
-                && !view.reasoning_collapsed
+                && !compact_output
+                && (!view.reasoning_collapsed || verbose_output)
             {
                 let arg_line = truncate_to_cols(
                     &format!("  ⎿ args: {}", sanitize_single_line(args)),
@@ -566,7 +586,7 @@ pub fn render_transcript_entry_lines(
                 && !out_prev.trim().is_empty()
             {
                 let raw_out_lines: Vec<&str> = out_prev.lines().collect();
-                if view.reasoning_collapsed {
+                if compact_output || (view.reasoning_collapsed && !verbose_output) {
                     let hint = loc.tool_output_collapsed_hint(raw_out_lines.len().max(1));
                     let clipped = truncate_to_cols(&format!("  {hint}"), max_w, "…");
                     lines.push(tinted_full_line(
@@ -576,7 +596,8 @@ pub fn render_transcript_entry_lines(
                         card_bg,
                     ));
                 } else {
-                    for (li, raw_l) in raw_out_lines.iter().take(8).enumerate() {
+                    let visible_limit = if verbose_output { usize::MAX } else { 8 };
+                    for (li, raw_l) in raw_out_lines.iter().take(visible_limit).enumerate() {
                         let tree_pfx = if li == 0 { "  ⎿ " } else { "    " };
                         let budget = max_w.saturating_sub(display_width(tree_pfx) + 1).max(1);
                         let body = truncate_to_cols(raw_l, budget, "…");
@@ -587,8 +608,8 @@ pub fn render_transcript_entry_lines(
                             card_bg,
                         ));
                     }
-                    if raw_out_lines.len() > 8 {
-                        let more = format!("    … (+{} lines · Ctrl+O)", raw_out_lines.len() - 8);
+                    if !verbose_output && raw_out_lines.len() > visible_limit {
+                        let more = format!("    … (+{} lines · Ctrl+O)", raw_out_lines.len() - visible_limit);
                         lines.push(tinted_full_line(
                             &truncate_to_cols(&more, max_w, "…"),
                             max_w,
@@ -847,6 +868,13 @@ pub fn render_transcript_entry_lines(
     lines
 }
 
+fn lucide_tool_glyph(name: &str) -> &'static str {
+    match name.to_ascii_lowercase().as_str() {
+        "search" | "search-check" => "⌕", "file" | "file-code" => "▤", "terminal" => "›_",
+        "globe" => "◎", "pencil" | "edit" => "✎", "database" => "◫", _ => "●",
+    }
+}
+
 fn return_running_step_glyph(spinner: char, pal: TuiPalette) -> (&'static str, Color) {
     let glyph = match spinner {
         '⠋' => "⠋",
@@ -916,8 +944,31 @@ fn render_transcript_surface(frame: &mut Frame<'_>, area: Rect, state: &TuiState
 
     if let Some(view) = state.active_view() {
         let start_idx = view.flushed_scrollback_count.min(view.messages.len());
-        for idx in start_idx..view.messages.len() {
+        let mut idx = start_idx;
+        while idx < view.messages.len() {
             let entry = &view.messages[idx];
+            if state.output_disclosure == nexus_types::OutputDisclosureLevel::Compact
+                && let TranscriptEntry::ToolCall(first) = entry
+                && is_read_only_tool(&first.tool_name)
+                && first.status == ToolCallStatus::Succeeded
+            {
+                let mut end = idx + 1;
+                while end < view.messages.len()
+                    && matches!(&view.messages[end], TranscriptEntry::ToolCall(t) if is_read_only_tool(&t.tool_name) && t.status == ToolCallStatus::Succeeded)
+                { end += 1; }
+                if end - idx >= 2 {
+                    let targets = view.messages[idx..end].iter().filter_map(|entry| match entry {
+                        TranscriptEntry::ToolCall(trace) => Some(read_tool_target(trace)), _ => None,
+                    }).collect::<Vec<_>>();
+                    let label = if targets.iter().all(|t| t.is_empty()) { format!("{} read-only calls", end-idx) }
+                        else { targets.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ") };
+                    if !lines.is_empty() { lines.push(Line::from("")); }
+                    let capsule = truncate_to_cols(&format!("  ◉ Read: {label}"), max_w, "…");
+                    lines.push(Line::from(Span::styled(capsule, pal.muted_text())));
+                    idx = end;
+                    continue;
+                }
+            }
             if show_welcome
                 && matches!(
                     entry,
@@ -926,6 +977,7 @@ fn render_transcript_surface(frame: &mut Frame<'_>, area: Rect, state: &TuiState
                     )
                 )
             {
+                idx += 1;
                 continue;
             }
             // Keep consecutive SubAgent siblings tight without extra blank lines between `├─` and `└─`!
@@ -939,6 +991,7 @@ fn render_transcript_surface(frame: &mut Frame<'_>, area: Rect, state: &TuiState
                 lines.push(Line::from(""));
             }
             lines.extend(render_transcript_entry_lines(state, view, idx, max_w, pal));
+            idx += 1;
         }
     }
 

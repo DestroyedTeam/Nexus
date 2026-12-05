@@ -930,6 +930,10 @@ pub struct NexusEcosystemHub {
     pub(crate) session_tools:
         Arc<Mutex<BTreeMap<SessionId, Arc<Mutex<LazyToolAssembler>>>>>,
     pub(crate) background_tasks: Arc<Mutex<BTreeMap<String, BackgroundTaskRecord>>>,
+    pub(crate) session_ptys: Arc<Mutex<BTreeMap<(SessionId, u64), String>>>,
+    pub(crate) next_session_pty_id: Arc<AtomicU64>,
+    pub(crate) session_pty_sequence_path: PathBuf,
+    pub(crate) session_pty_sequence_lock: Arc<Mutex<()>>,
     pub(crate) session_skills: Arc<Mutex<BTreeMap<SessionId, ActiveSkill>>>,
     pub(crate) metrics: Arc<Mutex<BenchmarkMetrics>>,
     /// Persistent V2 kernel runtime state (resilience router, schedulers, pending questions,
@@ -1038,7 +1042,7 @@ impl NexusEcosystemHub {
         assembler.register_tools(mcp_router.all_tools());
         let plugin_overrides = Arc::new(RwLock::new(load_plugin_overrides(&vault)));
         let external_mcp = Arc::new(crate::external_mcp::ExternalMcpRegistry::new(
-            data_dir, user_home,
+            data_dir.clone(), user_home,
         ));
 
         Self {
@@ -1058,6 +1062,10 @@ impl NexusEcosystemHub {
             lazy_tools: Arc::new(Mutex::new(assembler)),
             session_tools: Arc::new(Mutex::new(BTreeMap::new())),
             background_tasks: Arc::new(Mutex::new(BTreeMap::new())),
+            session_ptys: Arc::new(Mutex::new(BTreeMap::new())),
+            next_session_pty_id: Arc::new(AtomicU64::new(1)),
+            session_pty_sequence_path: data_dir.join("session-pty-sequence"),
+            session_pty_sequence_lock: Arc::new(Mutex::new(())),
             session_skills: Arc::new(Mutex::new(BTreeMap::new())),
             metrics,
             kernel: Arc::new(crate::kernel::KernelRuntime::new()),
@@ -1111,6 +1119,26 @@ impl NexusEcosystemHub {
         for assembler in self.session_tools.lock().values() {
             assembler.lock().register_tools(tools.iter().cloned());
         }
+    }
+
+    pub(crate) fn allocate_session_pty_id(&self) -> Result<u64, String> {
+        let _guard = self.session_pty_sequence_lock.lock();
+        let persisted_next = std::fs::read_to_string(&self.session_pty_sequence_path).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(1);
+        let current = self.next_session_pty_id.load(Ordering::Relaxed);
+        let id = current.max(persisted_next);
+        self.next_session_pty_id.store(id.saturating_add(1), Ordering::Relaxed);
+        atomic_write(&self.session_pty_sequence_path, id.saturating_add(1).to_string().as_bytes()).map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    async fn add_external_resource_reader(&self, server_id: &str, mut tools: Vec<McpToolDescriptor>) -> Vec<McpToolDescriptor> {
+        // A successful resources/list round-trip is the protocol-level capability probe.
+        if self.external_mcp.list_resources(server_id).await.is_ok_and(|resources| !resources.is_empty()) {
+            tools.push(McpToolDescriptor::new(server_id, "resources_read", "Read a resource exposed by this MCP server", json!({
+                "type":"object", "properties":{"uri":{"type":"string"}}, "required":["uri"]
+            }), true));
+        }
+        tools
     }
 
     /// Removes an external MCP server's tools from the master catalog and every per-session assembler.
@@ -1368,6 +1396,7 @@ impl NexusEcosystemHub {
             ClientRequest::UpsertExternalMcpServer { config, .. } => {
                 match self.external_mcp.upsert(config.clone()).await {
                     Ok(tools) => {
+                        let tools = self.add_external_resource_reader(&config.server_id, tools).await;
                         let tool_count = tools.len();
                         self.register_external_tools(&tools);
                         Some(ServerResponse::ExternalMcpServerSaved {
@@ -1413,6 +1442,7 @@ impl NexusEcosystemHub {
                             ),
                         });
                     };
+                    let tools = self.add_external_resource_reader(server_id, tools).await;
                     let tool_count = tools.len();
                     self.register_external_tools(&tools);
                     Some(ServerResponse::ExternalMcpServerSaved {
@@ -1525,7 +1555,8 @@ impl NexusEcosystemHub {
                 {
                     for item in items {
                         let id = item
-                            .get("id")
+                            .get("package_id")
+                            .or_else(|| item.get("id"))
                             .and_then(Value::as_str)
                             .unwrap_or("unknown")
                             .to_string();
@@ -2850,11 +2881,17 @@ impl NexusEcosystemHub {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let root = args_val.get("root").and_then(Value::as_str).unwrap_or("");
-                match run_glob(root, pattern) {
-                    Ok(matches) => (
-                        json!({ "ok": true, "matches": matches }).to_string(),
-                        false,
-                    ),
+                let glob_root = match resolve_workspace_or_absolute_path(workspace_root, if root.trim().is_empty() { "." } else { root }) {
+                    Ok(path) => path,
+                    Err(e) => return (json!({ "ok": false, "error": e.to_string() }).to_string(), true),
+                };
+                let glob_root_s = glob_root.to_string_lossy().to_string();
+                match run_glob(&glob_root_s, pattern, workspace_root) {
+                    Ok(mut matches) => {
+                        let base = glob_root;
+                        matches.retain(|rel| !is_nexusignored(workspace_root, &base.join(rel)));
+                        (json!({ "ok": true, "matches": matches }).to_string(), false)
+                    }
                     Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
                 }
             }
@@ -2864,28 +2901,58 @@ impl NexusEcosystemHub {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let path = args_val.get("path").and_then(Value::as_str).unwrap_or("");
-                match run_grep(path, pattern) {
-                    Ok(lines) => (
-                        json!({ "ok": true, "matches": lines }).to_string(),
-                        false,
-                    ),
+                let search_path = match resolve_workspace_or_absolute_path(workspace_root, if path.trim().is_empty() { "." } else { path }) {
+                    Ok(path) => path,
+                    Err(e) => return (json!({ "ok": false, "error": e.to_string() }).to_string(), true),
+                };
+                let search_path_s = search_path.to_string_lossy().to_string();
+                match run_grep(&search_path_s, pattern, workspace_root) {
+                    Ok(mut lines) => {
+                        let base = search_path;
+                        lines.retain(|line| {
+                            let filename = line.split_once(": ").map(|(p, _)| p).unwrap_or("");
+                            let candidate = if base.is_dir() { base.join(filename) } else { base.clone() };
+                            !is_nexusignored(workspace_root, &candidate)
+                        });
+                        (json!({ "ok": true, "matches": lines }).to_string(), false)
+                    }
                     Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
                 }
             }
             "fs_write" => {
-                let path = args_val.get("path").and_then(Value::as_str).unwrap_or("");
+                let requested_path = args_val.get("path").and_then(Value::as_str).unwrap_or("");
                 let content = args_val
                     .get("content")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let before = std::fs::read(path).ok();
-                match run_fs_write(path, content) {
+                let workspace = std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+                let requested = Path::new(requested_path);
+                // Preserve the tool's existing support for explicit absolute paths outside the
+                // active workspace; .nexusignore is a workspace policy and applies to paths
+                // inside that workspace after canonicalization (including symlink targets).
+                let target = match resolve_confined_path(workspace_root, requested_path) {
+                    Ok(path) => path,
+                    Err(_e) if requested.is_absolute() => requested.to_path_buf(),
+                    Err(e) => return (json!({ "ok": false, "error": e.to_string() }).to_string(), true),
+                };
+                let canonical_target = std::fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
+                if canonical_target == workspace.join(".nexusignore") {
+                    return (json!({ "ok": false, "error": "ERR_NEXUSIGNORE_DENIED: editing .nexusignore is not allowed" }).to_string(), true);
+                }
+                if canonical_target.starts_with(&workspace)
+                    && let Err(e) = nexus_tools::fs_read::check_nexusignore(workspace_root, &canonical_target)
+                {
+                    return (json!({ "ok": false, "error": e.to_string() }).to_string(), true);
+                }
+                let path = canonical_target.to_string_lossy().to_string();
+                let before = std::fs::read(&canonical_target).ok();
+                match run_fs_write(&path, content) {
                     Ok(()) => {
-                        let after = std::fs::read(path).ok();
+                        let after = std::fs::read(&canonical_target).ok();
                         // Stage a rollback snapshot so `UndoLastTurn` can restore this file.
-                        self.stage_fs_write_snapshot(actor, summary, path, before, after)
+                        self.stage_fs_write_snapshot(actor, summary, requested_path, before, after)
                             .await;
-                        (json!({ "ok": true, "path": path }).to_string(), false)
+                        (json!({ "ok": true, "path": requested_path }).to_string(), false)
                     }
                     Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
                 }
@@ -3003,6 +3070,13 @@ impl NexusEcosystemHub {
                         .filter(|(sid, _)| self.external_mcp.has(sid));
                     match external {
                         Some((server_id, tool_name)) => {
+                            if tool_name == "resources_read" {
+                                let uri = args_val.get("uri").and_then(Value::as_str).unwrap_or("");
+                                return match self.external_mcp.read_resource(&server_id, uri).await {
+                                    Ok((mime_type, text)) => (json!({ "uri": uri, "mime_type": mime_type, "text": text }).to_string(), false),
+                                    Err(e) => (json!({ "ok": false, "code": "ERR_EXTERNAL_MCP_RESOURCE", "error": e }).to_string(), true),
+                                };
+                            }
                             match self
                                 .external_mcp
                                 .call_tool(&server_id, &tool_name, args_val)
@@ -3643,10 +3717,25 @@ fn glob_segment_match(pattern: &str, text: &str) -> bool {
 
 const SKIP_GLOB_DIRS: &[&str] = &[".git", "target", "node_modules", "dist", ".next", ".turbo"];
 
+fn resolve_workspace_or_absolute_path(workspace_root: &Path, candidate: &str) -> Result<PathBuf, String> {
+    match resolve_confined_path(workspace_root, candidate) {
+        Ok(path) => Ok(path),
+        Err(_err) if Path::new(candidate).is_absolute() => Ok(PathBuf::from(candidate)),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+fn is_nexusignored(workspace_root: &Path, target: &Path) -> bool {
+    let Ok(root) = std::fs::canonicalize(workspace_root) else { return false; };
+    let target = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    target.starts_with(&root) && nexus_tools::fs_read::check_nexusignore(&root, &target).is_err()
+}
+
 fn collect_glob_matches(
     base: &Path,
     dir: &Path,
     pattern: &str,
+    workspace_root: &Path,
     out: &mut Vec<String>,
     limit: usize,
 ) {
@@ -3665,11 +3754,12 @@ fn collect_glob_matches(
         let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
+        if is_nexusignored(workspace_root, &p) { continue; }
         if p.is_dir() {
             if SKIP_GLOB_DIRS.contains(&name) {
                 continue;
             }
-            collect_glob_matches(base, &p, pattern, out, limit);
+            collect_glob_matches(base, &p, pattern, workspace_root, out, limit);
         } else {
             let rel = p.strip_prefix(base).unwrap_or(&p);
             let rel_str = rel.to_string_lossy().replace('\\', "/");
@@ -3680,13 +3770,13 @@ fn collect_glob_matches(
     }
 }
 
-fn run_glob(root: &str, pattern: &str) -> Result<Vec<String>, String> {
+fn run_glob(root: &str, pattern: &str, workspace_root: &Path) -> Result<Vec<String>, String> {
     let root_path = Path::new(root);
     if !root_path.is_dir() {
         return Err(format!("glob root is not a directory: {root}"));
     }
     let mut out = Vec::new();
-    collect_glob_matches(root_path, root_path, pattern, &mut out, 10_000);
+    collect_glob_matches(root_path, root_path, pattern, workspace_root, &mut out, 10_000);
     out.sort();
     Ok(out)
 }
@@ -3714,6 +3804,7 @@ fn collect_grep_matches(
     base: &Path,
     dir: &Path,
     pattern: &str,
+    workspace_root: &Path,
     out: &mut Vec<String>,
     limit: usize,
 ) {
@@ -3732,25 +3823,28 @@ fn collect_grep_matches(
         let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
+        if is_nexusignored(workspace_root, &p) { continue; }
         if p.is_dir() {
             if SKIP_GLOB_DIRS.contains(&name) {
                 continue;
             }
-            collect_grep_matches(base, &p, pattern, out, limit);
+            collect_grep_matches(base, &p, pattern, workspace_root, out, limit);
         } else if p.is_file() {
             grep_file(base, &p, pattern, out, limit);
         }
     }
 }
 
-fn run_grep(path: &str, pattern: &str) -> Result<Vec<String>, String> {
+fn run_grep(path: &str, pattern: &str, workspace_root: &Path) -> Result<Vec<String>, String> {
     let p = Path::new(path);
     let mut out = Vec::new();
     if p.is_file() {
-        grep_file(p.parent().unwrap_or(p), p, pattern, &mut out, 10_000);
+        if !is_nexusignored(workspace_root, p) {
+            grep_file(p.parent().unwrap_or(p), p, pattern, &mut out, 10_000);
+        }
         Ok(out)
     } else if p.is_dir() {
-        collect_grep_matches(p, p, pattern, &mut out, 10_000);
+        collect_grep_matches(p, p, pattern, workspace_root, &mut out, 10_000);
         Ok(out)
     } else {
         Err(format!("grep path not found: {path}"))

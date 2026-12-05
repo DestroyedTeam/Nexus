@@ -56,6 +56,24 @@ pub use theme::{TuiPalette, TuiThemeMode};
 pub const CSI_SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
 pub const CSI_SYNC_END: &[u8] = b"\x1b[?2026l";
 
+/// Build an OSC 52 clipboard write sequence for terminals that explicitly support it.
+pub fn osc52_clipboard_sequence(text: &str) -> Vec<u8> {
+    format!("\x1b]52;c;{}\x07", encode_base64(text.as_bytes())).into_bytes()
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let a = chunk[0]; let b = *chunk.get(1).unwrap_or(&0); let c = *chunk.get(2).unwrap_or(&0);
+        out.push(TABLE[(a >> 2) as usize] as char);
+        out.push(TABLE[(((a & 3) << 4) | (b >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[(((b & 15) << 2) | (c >> 6)) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(c & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
 /// Kitty Keyboard Protocol push (`1|2|4 = 7`) and pop sequences.
 pub const KITTY_KBD_PUSH: &[u8] = b"\x1b[>7u";
 pub const KITTY_KBD_POP: &[u8] = b"\x1b[<u";

@@ -8,13 +8,14 @@ use crate::kernel::bounded_preview;
 use crate::kernel::v3_control::SubAgentRunEntry;
 use nexus_graph::CancellationToken;
 use nexus_protocol::{ClientRequest, SemanticEvent, SemanticEventPayload, ServerResponse};
+use nexus_pty_shim::{PtySpawnOutcome, PtySpawnSpec, ShimRpcRequest, ShimRpcResponse, PtyShimClient};
 use nexus_session::SessionManager;
 use nexus_types::{
-    CallerOrigin, SessionId, SessionSearchHit, SessionSummary, SubAgentRequest, SubAgentRunId,
+    CallerOrigin, CommandId, SessionId, SessionSearchHit, SessionSummary, SubAgentRequest, SubAgentRunId,
     SubAgentRunSummary,
 };
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 const MAX_FINISHED_SUBAGENT_RUNS: usize = 128;
 const DEFAULT_SEARCH_LIMIT: usize = 10;
@@ -179,8 +180,51 @@ impl NexusEcosystemHub {
         caller_origin: CallerOrigin,
         req: &ClientRequest,
     ) -> Option<ServerResponse> {
-        let _ = caller_origin;
         let resp = match req {
+            ClientRequest::SpawnSessionPty { session_id } => {
+                if !matches!(caller_origin, CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness) {
+                    return Some(err("ERR_AGENT_PRIVILEGE_DENIED", "session PTY requires a verified human surface"));
+                }
+                let Ok(actor) = sessions.get_actor(session_id) else { return Some(err("SESSION_NOT_FOUND", format!("session not found: {session_id}"))); };
+                let summary = match actor.summary().await { Ok(s) => s, Err(e) => return Some(e.to_server_error_response()) };
+                let Some(socket) = self.pty_shim_socket.as_ref() else { return Some(err("ERR_PTY_UNAVAILABLE", "pty-shim socket unavailable")); };
+                let numeric_id = match self.allocate_session_pty_id() {
+                    Ok(id) => id,
+                    Err(e) => return Some(err("ERR_PTY_ID_STORAGE", e)),
+                };
+                let shim_id = format!("pty_{numeric_id}");
+                let cwd = self.memory.as_ref().map(|m| crate::ecosystem::resolve_session_workspace_root(&summary, m)).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                let shell = std::env::var("SHELL").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "/bin/sh".into());
+                let client = PtyShimClient::new(socket);
+                let result = client.call(&ShimRpcRequest::Spawn { spec: Box::new(PtySpawnSpec {
+                    pty_id: Some(shim_id.clone()), program: shell, args: vec!["-i".into()], cwd: Some(cwd), env: BTreeMap::from([("TERM".into(), "xterm-256color".into())]),
+                    rows: 24, cols: 100, yield_time_ms: 100, buffer_capacity: None, seatbelt: None, resource_guard: None,
+                }) }).await;
+                match result {
+                    Ok(ShimRpcResponse::Spawned { outcome: PtySpawnOutcome::Running { .. } }) => {
+                        self.session_ptys.lock().insert((session_id.clone(), numeric_id), shim_id);
+                        ServerResponse::SessionPtySpawned { session_id: session_id.clone(), pty_id: numeric_id }
+                    }
+                    Ok(ShimRpcResponse::Spawned { outcome: PtySpawnOutcome::ExitedInline { .. } }) => err("ERR_PTY_EXITED", "interactive shell exited during startup"),
+                    Ok(ShimRpcResponse::Error { message }) => err("ERR_PTY_SPAWN", message),
+                    Ok(other) => err("ERR_PTY_SPAWN", format!("unexpected pty-shim response: {other:?}")),
+                    Err(e) => err("ERR_PTY_SPAWN", e.to_string()),
+                }
+            }
+            ClientRequest::WriteSessionPtyStdin { session_id, pty_id, data } => {
+                if !matches!(caller_origin, CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness) { return Some(err("ERR_AGENT_PRIVILEGE_DENIED", "session PTY requires a verified human surface")); }
+                let Some(shim_id) = self.session_ptys.lock().get(&(session_id.clone(), *pty_id)).cloned() else { return Some(err("ERR_PTY_NOT_FOUND", "session PTY not found")); };
+                let Some(socket) = self.pty_shim_socket.as_ref() else { return Some(err("ERR_PTY_UNAVAILABLE", "pty-shim socket unavailable")); };
+                let result = PtyShimClient::new(socket).call(&ShimRpcRequest::WriteStdin { pty_id: shim_id, data: data.as_bytes().to_vec() }).await;
+                match result { Ok(ShimRpcResponse::Ack) => ServerResponse::CommandApplied { command_id: CommandId::new(), new_state_rev: 0 }, Ok(ShimRpcResponse::Error { message }) => err("ERR_PTY_WRITE", message), Ok(other) => err("ERR_PTY_WRITE", format!("unexpected pty-shim response: {other:?}")), Err(e) => err("ERR_PTY_WRITE", e.to_string()) }
+            }
+            ClientRequest::CloseSessionPty { session_id, pty_id } => {
+                if !matches!(caller_origin, CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness) { return Some(err("ERR_AGENT_PRIVILEGE_DENIED", "session PTY requires a verified human surface")); }
+                let Some(shim_id) = self.session_ptys.lock().get(&(session_id.clone(), *pty_id)).cloned() else { return Some(err("ERR_PTY_NOT_FOUND", "session PTY not found")); };
+                let Some(socket) = self.pty_shim_socket.as_ref() else { return Some(err("ERR_PTY_UNAVAILABLE", "pty-shim socket unavailable")); };
+                let result = PtyShimClient::new(socket).call(&ShimRpcRequest::Kill { pty_id: shim_id }).await;
+                match result { Ok(ShimRpcResponse::Ack) => { self.session_ptys.lock().remove(&(session_id.clone(), *pty_id)); ServerResponse::CommandApplied { command_id: CommandId::new(), new_state_rev: 0 } }, Ok(ShimRpcResponse::Error { message }) => err("ERR_PTY_CLOSE", message), Ok(other) => err("ERR_PTY_CLOSE", format!("unexpected pty-shim response: {other:?}")), Err(e) => err("ERR_PTY_CLOSE", e.to_string()) }
+            }
             ClientRequest::SearchSessions { query, limit } => {
                 let Some(storage) = self.storage.as_ref() else {
                     return Some(err("ERR_STORAGE_UNAVAILABLE", "session search requires SQLite"));

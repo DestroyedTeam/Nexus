@@ -73,6 +73,7 @@ pub(super) enum V2WriteOp {
     InsertStagedDiffBatch {
         record: StagedDiffBatchRecord,
     },
+    UpdateStagedDiffBatch { record: StagedDiffBatchRecord },
     MarkStagedDiffBatchRolledBack {
         batch_id: DiffBatchId,
     },
@@ -472,6 +473,10 @@ impl SqliteStorage {
         )
     }
 
+    pub async fn update_staged_diff_batch(&self, record: &StagedDiffBatchRecord) -> Result<(), StorageError> {
+        expect_unit(self.submit_async(v2(V2WriteOp::UpdateStagedDiffBatch { record: record.clone() })).await?)
+    }
+
     pub fn insert_staged_diff_batch_blocking(
         &self,
         record: &StagedDiffBatchRecord,
@@ -840,6 +845,16 @@ pub(super) fn execute_v2_op(conn: &Connection, op: V2WriteOp) -> Result<WriteRep
                     record.summary.created_at_ms,
                 ],
             )?;
+            Ok(WriteReply::Unit)
+        }
+        V2WriteOp::UpdateStagedDiffBatch { record } => {
+            let files_json = serde_json::to_string(&record.summary.files)?;
+            let snapshots_json = serde_json::to_string(&record.snapshots)?;
+            let changed = conn.execute(
+                "UPDATE staged_diff_batches SET files_json = ?2, snapshots_json = ?3, rolled_back = ?4, label = ?5 WHERE batch_id = ?1",
+                params![record.summary.batch_id.as_str(), files_json, snapshots_json, i64::from(record.rolled_back), record.summary.label],
+            )?;
+            if changed == 0 { return Err(StorageError::NotFound(format!("staged diff batch {}", record.summary.batch_id))); }
             Ok(WriteReply::Unit)
         }
         V2WriteOp::MarkStagedDiffBatchRolledBack { batch_id } => {

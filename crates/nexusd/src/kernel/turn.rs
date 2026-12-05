@@ -108,6 +108,7 @@ struct TurnCtx {
     tools: Vec<CanonicalToolSpec>,
     repeated_calls: HashMap<String, u32>,
     observer_notified: bool,
+    shadow_manifest_captured: bool,
 }
 
 impl TurnCtx {
@@ -125,6 +126,7 @@ impl TurnCtx {
             tools: Vec::new(),
             repeated_calls: HashMap::new(),
             observer_notified: false,
+            shadow_manifest_captured: false,
         }
     }
 }
@@ -257,7 +259,6 @@ impl NexusEcosystemHub {
         // Strict per-session serialization: a racing second turn waits here.
         let (_slot, active) = self.acquire_turn_slot(&session_id).await;
         let summary = actor.summary().await.unwrap_or_else(|_| summary.clone());
-        capture_shadow_manifest(&session_id, workspace_root);
         let options = self.take_turn_options(&session_id, prompt);
         let ctx = Arc::new(AsyncMutex::new(TurnCtx::new()));
         let token = active.token.clone();
@@ -1159,9 +1160,32 @@ impl NexusEcosystemHub {
             if results[i].is_some() {
                 continue;
             }
-            let (content, is_error) = self
-                .execute_tool_gated(exec, &call.call_id, &call.name, &call.arguments_json)
-                .await;
+            let mut snapshot_failed = false;
+            if matches!(classify_tool(&call.name), ToolMutationClass::FileWrite | ToolMutationClass::PatchApply | ToolMutationClass::ShellExec) {
+                let needs_snapshot = {
+                    let mut state = ctx.lock().await;
+                    if state.shadow_manifest_captured { false } else {
+                        state.shadow_manifest_captured = true;
+                        true
+                    }
+                };
+                if needs_snapshot {
+                    let sid = exec.summary.session_id.clone();
+                    let root = exec.workspace_root.clone();
+                    let data_dir = self.vault.vault_path().parent().unwrap_or(&root).to_path_buf();
+                    let result = tokio::task::spawn_blocking(move || capture_shadow_manifest(&sid, &root, &data_dir)).await;
+                    if !matches!(result, Ok(Ok(()))) {
+                        let mut state = ctx.lock().await;
+                        state.shadow_manifest_captured = false;
+                        snapshot_failed = true;
+                    }
+                }
+            }
+            let (content, is_error) = if snapshot_failed {
+                ("shadow rewind snapshot failed; mutating tool was not run".to_string(), true)
+            } else {
+                self.execute_tool_gated(exec, &call.call_id, &call.name, &call.arguments_json).await
+            };
             if classify_tool(&call.name) == ToolMutationClass::FileWrite {
                 if is_error {
                     edit_failures += 1;
@@ -1366,65 +1390,77 @@ impl NexusEcosystemHub {
 }
 
 /// Persist a byte-exact snapshot of tracked workspace files without touching the user's `.git`.
-pub(crate) fn capture_shadow_manifest(session_id: &SessionId, root: &Path) {
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ShadowManifestEntry { path: String, digest: String, mode: u32 }
+
+pub(crate) fn capture_shadow_manifest(session_id: &SessionId, root: &Path, data_dir: &Path) -> Result<(), String> {
     let output = Command::new("git")
         .args(["ls-files", "-z"])
         .current_dir(root)
         .output();
-    let Ok(output) = output else {
-        return;
-    };
-    if !output.status.success() {
-        return;
+    let output = output.map_err(|e| e.to_string())?;
+    // Non-Git workspaces have no tracked-file set; keep ordinary file edits usable there.
+    if !output.status.success() { return Ok(()); }
+    let dir = data_dir.join("shadow-rewind").join(session_id.as_str());
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    let mut total_bytes = 0usize;
+    for p in output.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let Ok(rel) = std::str::from_utf8(p) else { continue; };
+        let path = root.join(rel);
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue; };
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 2 * 1024 * 1024 { continue; }
+        let content = std::fs::read(path).map_err(|e| e.to_string())?;
+        if total_bytes.saturating_add(content.len()) > 32 * 1024 * 1024 { continue; }
+        total_bytes += content.len();
+        let digest = blake3::hash(&content).to_hex().to_string();
+        let blob = dir.join(format!("{digest}.blob"));
+        if !blob.exists() {
+            let tmp_blob = dir.join(format!(".{digest}.{}.tmp", ulid::Ulid::new()));
+            std::fs::write(&tmp_blob, &content).map_err(|e| e.to_string())?;
+            std::fs::rename(tmp_blob, blob).map_err(|e| e.to_string())?;
+        }
+        #[cfg(unix)] let mode = { use std::os::unix::fs::PermissionsExt; meta.permissions().mode() };
+        #[cfg(not(unix))] let mode = 0;
+        files.push(ShadowManifestEntry { path: rel.to_string(), digest, mode });
     }
-    let files: Vec<(String, Vec<u8>)> = output
-        .stdout
-        .split(|b| *b == 0)
-        .filter(|p| !p.is_empty())
-        .filter_map(|p| {
-            let rel = std::str::from_utf8(p).ok()?;
-            let path = root.join(rel);
-            let bytes = std::fs::read(path).ok()?;
-            Some((rel.to_string(), bytes))
-        })
-        .collect();
-    let base = std::env::var_os("NEXUS_DATA_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("nexus-data"));
-    let dir = base.join("shadow-rewind");
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let path = dir.join(format!("{}.json", session_id.as_str()));
-    if let Ok(bytes) = serde_json::to_vec(&files) {
-        let _ = std::fs::write(path, bytes);
-    }
+    let path = dir.join("manifest.json");
+    let tmp = dir.join(format!(".{}.{}.tmp", session_id.as_str(), ulid::Ulid::new()));
+    let bytes = serde_json::to_vec(&files).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub(crate) fn restore_shadow_manifest(
     session_id: &SessionId,
     root: &Path,
+    data_dir: &Path,
 ) -> Result<Vec<String>, String> {
-    let base = std::env::var_os("NEXUS_DATA_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("nexus-data"));
-    let path = base
+    let dir = data_dir
         .join("shadow-rewind")
-        .join(format!("{}.json", session_id.as_str()));
+        .join(session_id.as_str());
+    let path = dir.join("manifest.json");
     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-    let files: Vec<(String, Vec<u8>)> =
+    let files: Vec<ShadowManifestEntry> =
         serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     let mut restored = Vec::new();
-    for (rel, content) in files {
-        let target = nexus_tools::resolve_confined_path(root, &rel).map_err(|e| e.to_string())?;
+    for entry in files {
+        let target = nexus_tools::resolve_confined_path(root, &entry.path).map_err(|e| e.to_string())?;
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        std::fs::write(target, content).map_err(|e| e.to_string())?;
-        restored.push(rel);
+        let content = std::fs::read(dir.join(format!("{}.blob", entry.digest))).map_err(|e| e.to_string())?;
+        std::fs::write(&target, content).map_err(|e| e.to_string())?;
+        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&target, std::fs::Permissions::from_mode(entry.mode)).map_err(|e| e.to_string())?; }
+        restored.push(entry.path);
     }
     let _ = std::fs::remove_file(path);
     Ok(restored)
+}
+
+pub(crate) fn shadow_manifest_exists(session_id: &SessionId, data_dir: &Path) -> bool {
+    data_dir.join("shadow-rewind").join(session_id.as_str()).join("manifest.json").is_file()
 }
 
 fn verify_edit_targets(root: &Path, targets: &[EditVerifyTarget]) -> VerificationReport {

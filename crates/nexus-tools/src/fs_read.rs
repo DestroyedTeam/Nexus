@@ -173,29 +173,40 @@ pub fn check_nexusignore(workspace_root: &Path, target: &Path) -> Result<(), Too
             continue;
         }
         let pattern = pattern.trim_start_matches('/');
-        if simple_glob_match(pattern, &relative) {
+        if simple_glob_match(pattern, &relative, canonical_target.is_dir()) {
             return Err(ToolError::NexusIgnoreDenied(target.to_path_buf()));
         }
     }
     Ok(())
 }
 
-fn simple_glob_match(pattern: &str, path: &str) -> bool {
-    // `.nexusignore` intentionally supports the common gitignore subset used for secrets:
-    // `*` matches within a path component; `**` may cross `/`; bare names match any component.
-    let p = pattern
-        .strip_suffix("/**")
-        .map(|p| format!("{p}/**"))
-        .unwrap_or_else(|| pattern.to_string());
-    if let Some(prefix) = p.strip_suffix("/**") {
-        return path == prefix || path.starts_with(&format!("{prefix}/"));
+fn simple_glob_match(pattern: &str, path: &str, target_is_dir: bool) -> bool {
+    let path = path.trim_start_matches("./");
+    if let Some(prefix) = pattern.strip_suffix('/') {
+        let pattern: Vec<&str> = prefix.split('/').filter(|s| !s.is_empty()).collect();
+        let mut components: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        if !target_is_dir { components.pop(); }
+        for start in 0..components.len() {
+            for end in (start + 1)..=components.len() {
+                if glob_path_segments(&pattern, &components[start..end]) { return true; }
+            }
+        }
+        return false;
     }
     if !pattern.contains('/') {
-        return path
-            .split('/')
-            .any(|part| wildcard_component(pattern, part));
+        return path.split('/').any(|part| wildcard_component(pattern, part));
     }
-    wildcard_component(pattern, path)
+    let patterns: Vec<&str> = pattern.split('/').collect();
+    let paths: Vec<&str> = path.split('/').collect();
+    glob_path_segments(&patterns, &paths)
+}
+
+fn glob_path_segments(pattern: &[&str], path: &[&str]) -> bool {
+    if pattern.is_empty() { return path.is_empty(); }
+    if pattern[0] == "**" {
+        return (0..=path.len()).any(|skip| glob_path_segments(&pattern[1..], &path[skip..]));
+    }
+    !path.is_empty() && wildcard_component(pattern[0], path[0]) && glob_path_segments(&pattern[1..], &path[1..])
 }
 
 fn wildcard_component(pattern: &str, text: &str) -> bool {

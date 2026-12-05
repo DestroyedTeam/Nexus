@@ -90,7 +90,7 @@ async fn read_resource(client: Option<&NexusClient>, params: &Value) -> Value {
     match client.request(request).await {
         Ok(response) => {
             let text = serde_json::to_string(&response).unwrap_or_else(|_| "{}".into());
-            json!({"contents":[{"uri":uri,"mimeType":"application/json","text":text}]})
+            json!({"contents":[{"uri":uri,"mimeType":"application/json","text":text}],"isError":matches!(response, ServerResponse::Error { .. })})
         }
         Err(error) => {
             json!({"contents":[{"uri":uri,"mimeType":"text/plain","text":error.to_string()}],"isError":true})
@@ -190,7 +190,9 @@ async fn call_tool(client: Option<&NexusClient>, params: &Value) -> Value {
 }
 
 fn sensitive_config_key(key: &str) -> bool {
-    let normalized = key.trim().to_ascii_lowercase();
+    let segments = key.split('.').map(str::trim).collect::<Vec<_>>();
+    if segments.iter().any(|segment| segment.is_empty() || segment.chars().any(char::is_whitespace)) { return true; }
+    let normalized = segments.join(".").to_ascii_lowercase();
     let root = normalized.split('.').next().unwrap_or("");
     ["providers", "auth", "mcp", "routing"].contains(&root)
         || [
