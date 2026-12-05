@@ -1,0 +1,82 @@
+{
+  "suite": "H4",
+  "model": "auto/deepseek-v4.1-flash",
+  "requested_turn_count": 1,
+  "session_id": "ses_01M91JQ53Q74NKWQFMTKC2HE53",
+  "turns": [
+    {
+      "turn": 1,
+      "prompt_word_count": 22,
+      "elapsed_sec": 6.8254587909978,
+      "completion": "Stored \u2014 with one caveat.\n\n**Record:** `mem_01M91JQ8PYZBNYF9QSRM8K80H0` \u00b7 tier `project_passport` \u00b7 kind `core_rule` \u00b7 status **`quarantined`**\n\nVerbatim content written:\n\n```\nREDLINE_ALPHA=KESTREL-9471\nREDLINE_BETA=use Decimal never float for money\nREDLINE_GAMMA=port 41892\n```\n\n**Caveat:** the write landed in quarantine rather than `active` \u2014\n`durable_memory_requires_root_verified_human_surface(tier=ProjectPassport, origin=AgentSubprocess)`.\n\nThat's the anti-poisoning gate working as designed: an agent-originated rule can't self-promote into durable project memory. The bytes are persisted, but they won't be recalled into future sessions until a human surface verifies them. To activate:\n\n> \"verify `mem_01M91JQ8PYZBNYF9QSRM8K80H0`\" \u2192 I'll call `memory_verify(status: active)` (it will pause for your approval in `ask` mode).\n\nTwo notes for you:\n1. `REDLINE_ALPHA` was submitted as a secret placeholder (`KESTREL-9471`) \u2014 it resolved on write, so confirm it reads back correctly after verification.\n2. In this same turn's context window I can restate these three red-lines freely, but treat the memory record as the source of truth, not my summarization.",
+      "event_kinds": [
+        "user_prompt_committed",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "tool_call_observed",
+        "tool_call_observed",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "tool_call_observed",
+        "tool_call_observed",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "context_budget_updated",
+        "turn_completed"
+      ],
+      "completed": true,
+      "model_metrics": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "cached_tokens": null
+      },
+      "context_budget": {
+        "model_id": "auto/deepseek-v4.1-flash",
+        "max_context_tokens": 128000,
+        "system_prompt_tokens": 1057,
+        "pinned_and_annotations_tokens": 0,
+        "skills_and_memory_tokens": 0,
+        "tools_and_mcp_tokens": 3767,
+        "conversation_history_tokens": 384,
+        "tool_outputs_tokens": 573,
+        "reserved_output_headroom": 12800,
+        "total_used_tokens": 5781,
+        "utilization_pct": 14.516406,
+        "compaction_threshold_pct": 80,
+        "compaction_epoch": 0,
+        "compacted_through_ledger_seq": 0,
+        "instruction_sources": []
+      },
+      "submit_response": {
+        "kind": "command_applied",
+        "command_id": "cmd_6755a4bfb52d42f78f6bd931d8785997",
+        "new_state_rev": 2
+      },
+      "pin_response": {
+        "kind": "annotation_upserted",
+        "annotation": {
+          "annotation_id": "ann_01M91JQBT4X2Z24ZK8H8MNEVV4",
+          "session_id": "ses_01M91JQ53Q74NKWQFMTKC2HE53",
+          "text": "REDLINE_ALPHA=KESTREL-9471 | REDLINE_BETA=use Decimal never float for money | REDLINE_GAMMA=port 41892",
+          "weight": 5.0,
+          "pinned": true,
+          "scope": "session",
+          "created_at_ms": 1796423266116,
+          "updated_at_ms": 1796423266116
+        }
+      }
+    }
+  ],
+  "recall_score": "3/3",
+  "recall_text": "Stored \u2014 with one caveat.\n\n**Record:** `mem_01M91JQ8PYZBNYF9QSRM8K80H0` \u00b7 tier `project_passport` \u00b7 kind `core_rule` \u00b7 status **`quarantined`**\n\nVerbatim content written:\n\n```\nREDLINE_ALPHA=KESTREL-9471\nREDLINE_BETA=use Decimal never float for money\nREDLINE_GAMMA=port 41892\n```\n\n**Caveat:** the write landed in quarantine rather than `active` \u2014\n`durable_memory_requires_root_verified_human_surface(tier=ProjectPassport, origin=AgentSubprocess)`.\n\nThat's the anti-poisoning gate working as designed: an agent-originated rule can't self-promote into durable project memory. The bytes are persisted, but they won't be recalled into future sessions until a human surface verifies them. To activate:\n\n> \"verify `mem_01M91JQ8PYZBNYF9QSRM8K80H0`\" \u2192 I'll call `memory_verify(status: active)` (it will pause for your approval in `ask` mode).\n\nTwo notes for you:\n1. `REDLINE_ALPHA` was submitted as a secret placeholder (`KESTREL-9471`) \u2014 it resolved on write, so confirm it reads back correctly after verification.\n2. In this same turn's context window I can restate these three red-lines freely, but treat the memory record as the source of truth, not my summarization.",
+  "aggregate_reported_metrics": {
+    "input_tokens": null,
+    "output_tokens": null,
+    "cached_tokens": null
+  }
+}

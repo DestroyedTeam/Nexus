@@ -1,0 +1,571 @@
+{
+  "P3_MCP": {
+    "cycles": 10,
+    "cycle_records": [
+      {
+        "cycle": 0,
+        "upsert_kind": "external_mcp_server_saved",
+        "upsert_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "restart_kind": "external_mcp_server_saved",
+        "restart_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "remove_kind": "command_applied",
+        "remove_response": {
+          "kind": "command_applied",
+          "command_id": "7eb1ab1a-4c96-4c66-b21b-8cc2744c1bf8",
+          "new_state_rev": 1
+        },
+        "latency_ms": 267.541,
+        "ok": true
+      },
+      {
+        "cycle": 1,
+        "upsert_kind": "external_mcp_server_saved",
+        "upsert_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "restart_kind": "external_mcp_server_saved",
+        "restart_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "remove_kind": "command_applied",
+        "remove_response": {
+          "kind": "command_applied",
+          "command_id": "090d904e-baf6-41d1-bedc-0ed9997e5a20",
+          "new_state_rev": 1
+        },
+        "latency_ms": 262.082,
+        "ok": true
+      },
+      {
+        "cycle": 2,
+        "upsert_kind": "external_mcp_server_saved",
+        "upsert_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "restart_kind": "external_mcp_server_saved",
+        "restart_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "remove_kind": "command_applied",
+        "remove_response": {
+          "kind": "command_applied",
+          "command_id": "7f0a3cd9-95d6-439d-9a96-42a3976ba200",
+          "new_state_rev": 1
+        },
+        "latency_ms": 255.587,
+        "ok": true
+      },
+      {
+        "cycle": 3,
+        "upsert_kind": "external_mcp_server_saved",
+        "upsert_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "restart_kind": "external_mcp_server_saved",
+        "restart_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "remove_kind": "command_applied",
+        "remove_response": {
+          "kind": "command_applied",
+          "command_id": "b7dc8e3a-5d01-4101-aa33-9afc966ee05a",
+          "new_state_rev": 1
+        },
+        "latency_ms": 274.226,
+        "ok": true
+      },
+      {
+        "cycle": 4,
+        "upsert_kind": "external_mcp_server_saved",
+        "upsert_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "restart_kind": "external_mcp_server_saved",
+        "restart_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "remove_kind": "command_applied",
+        "remove_response": {
+          "kind": "command_applied",
+          "command_id": "55c4ad54-96fa-4c5f-96c5-4d638d57d9f5",
+          "new_state_rev": 1
+        },
+        "latency_ms": 269.794,
+        "ok": true
+      },
+      {
+        "cycle": 5,
+        "upsert_kind": "external_mcp_server_saved",
+        "upsert_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "restart_kind": "external_mcp_server_saved",
+        "restart_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "remove_kind": "command_applied",
+        "remove_response": {
+          "kind": "command_applied",
+          "command_id": "1d3e6c81-b7ba-40b5-b9eb-939ae9a4727d",
+          "new_state_rev": 1
+        },
+        "latency_ms": 269.844,
+        "ok": true
+      },
+      {
+        "cycle": 6,
+        "upsert_kind": "external_mcp_server_saved",
+        "upsert_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "restart_kind": "external_mcp_server_saved",
+        "restart_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "remove_kind": "command_applied",
+        "remove_response": {
+          "kind": "command_applied",
+          "command_id": "70d175b2-2fc4-44da-831c-93ce3cc723b0",
+          "new_state_rev": 1
+        },
+        "latency_ms": 272.849,
+        "ok": true
+      },
+      {
+        "cycle": 7,
+        "upsert_kind": "external_mcp_server_saved",
+        "upsert_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "restart_kind": "external_mcp_server_saved",
+        "restart_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "remove_kind": "command_applied",
+        "remove_response": {
+          "kind": "command_applied",
+          "command_id": "58531e81-b774-4cd1-bd29-48a681fe0452",
+          "new_state_rev": 1
+        },
+        "latency_ms": 275.154,
+        "ok": true
+      },
+      {
+        "cycle": 8,
+        "upsert_kind": "external_mcp_server_saved",
+        "upsert_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "restart_kind": "external_mcp_server_saved",
+        "restart_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "remove_kind": "command_applied",
+        "remove_response": {
+          "kind": "command_applied",
+          "command_id": "6f47b156-d194-4413-b483-387b01625147",
+          "new_state_rev": 1
+        },
+        "latency_ms": 263.237,
+        "ok": true
+      },
+      {
+        "cycle": 9,
+        "upsert_kind": "external_mcp_server_saved",
+        "upsert_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "restart_kind": "external_mcp_server_saved",
+        "restart_response": {
+          "kind": "external_mcp_server_saved",
+          "config": {
+            "server_id": "pass2_live_fixture",
+            "transport": {
+              "type": "stdio",
+              "command": "/usr/bin/python3",
+              "args": [
+                "-u",
+                "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+              ],
+              "env": {}
+            },
+            "enabled": true,
+            "auto_start": true,
+            "description": "bounded Pass 2 local stdio fixture"
+          },
+          "tool_count": 0,
+          "status": "running"
+        },
+        "remove_kind": "command_applied",
+        "remove_response": {
+          "kind": "command_applied",
+          "command_id": "c9b24aaa-9fcf-46ba-aa4a-ad4c1a708a27",
+          "new_state_rev": 1
+        },
+        "latency_ms": 262.29,
+        "ok": true
+      }
+    ],
+    "all_cycles_succeeded": true,
+    "daemon_pid": 31682,
+    "fd_baseline": 23,
+    "fd_peak": 27,
+    "fd_post_2s": 23,
+    "fd_delta": 0,
+    "full_cycles": "upsert+restart+remove over live nexusd UDS; local stdio server"
+  },
+  "P6_MULTIATTACH": {
+    "sessions": [
+      "ses_01M91HKK96KW5SEZDRQV9HGCHE",
+      "ses_01M91HKK9RERT2C7HCN1FSZH9Y"
+    ],
+    "attach_response_kinds": [
+      "attached",
+      "attached"
+    ],
+    "single_socket_attach_count": 2,
+    "event_injection": "B1/B2 sent bounded PTY Stream frames; no prompt submitted",
+    "observed_frames": [
+      {
+        "tag": 4,
+        "channel": 11,
+        "payload": "PASS2_SESSION_ONE"
+      },
+      {
+        "tag": 4,
+        "channel": 12,
+        "payload": "PASS2_SESSION_TWO"
+      }
+    ],
+    "session_one_events": 1,
+    "session_two_events": 1,
+    "daemon_alive": true
+  }
+}

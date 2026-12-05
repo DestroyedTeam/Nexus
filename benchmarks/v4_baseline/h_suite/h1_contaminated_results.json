@@ -1,0 +1,320 @@
+{
+  "model": "auto/deepseek-v4.1-flash",
+  "timeout_sec_per_run": 180,
+  "p_suite_gate": {
+    "pass2_deep_present": true,
+    "marker_present": false,
+    "active_probe_processes": [],
+    "waited_sec": 0
+  },
+  "runs": [
+    {
+      "harness": "nexus_v3",
+      "task": "H1-A",
+      "model": "auto/deepseek-v4.1-flash",
+      "model_config": {
+        "set_stdout": "{\"command_id\":\"cmd_01M91JY3MW6ZYHT3CXSJ0PTAJF\",\"new_revision\":2,\"status\":\"applied\",\"target\":\"routing.session_primary\"}\n",
+        "get_stdout": "{\"current_revision\":2,\"key\":\"routing.session_primary\",\"redacted\":false,\"risk_level\":\"l0_safe\",\"value\":\"auto/deepseek-v4.1-flash\"}\n"
+      },
+      "exit": 0,
+      "timed_out": false,
+      "wall_clock_sec": 13.811242707997735,
+      "peak_rss_mib": 5.56,
+      "rss_samples": 25,
+      "leftover_processes": [],
+      "input_tokens": null,
+      "output_tokens": null,
+      "cached_tokens": null,
+      "tool_calls": 15,
+      "turns": null,
+      "evaluation": {
+        "visible": {
+          "exit": 1,
+          "stdout": "FF....F.F.                                                               [100%]\n=================================== FAILURES ===================================\n_________________________ test_decimal_total_is_exact __________________________\n\n    def test_decimal_total_is_exact():\n        ledger = Ledger()\n        ledger.add(\"0.10\", datetime(2026, 1, 1, tzinfo=timezone.utc))\n        ledger.add(\"0.20\", datetime(2026, 1, 2, tzinfo=timezone.utc))\n>       assert str(ledger.total()) == \"0.30\"\nE       AssertionError: assert '0.30000000000000004' == '0.30'\nE         \nE         - 0.30\nE         + 0.30000000000000004\n\n/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/fixtures/h1_a/tests/test_ledger.py:14: AssertionError\n________________ test_timezone_aware_cutoff_accepts_naive_entry ________________\n\n    def test_timezone_aware_cutoff_accepts_naive_entry():\n        ledger = Ledger()\n        ledger.add(\"1.00\", datetime(2026, 1, 1))\n>       assert len(ledger.since(datetime(2025, 12, 31, tzinfo=timezone.utc))) == 1\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\n/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/fixtures/h1_a/tests/test_ledger.py:20: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nself = <ledger.Ledger object at 0x106fb6870>\ncutoff = datetime.datetime(2025, 12, 31, 0, 0, tzinfo=datetime.timezone.utc)\n\n    def since(self, cutoff):\n>       return [entry for entry in self.entries if entry[\"timestamp\"] >= cutoff]\n                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       TypeError: can't compare offset-naive and offset-aware datetimes\n\nledger.py:15: TypeError\n__________________________ test_summary_json_feature ___________________________\n\ntmp_path = PosixPath('/private/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/pytest-of-vincentadamnemessis/pytest-1/test_summary_json_feature0')\nmonkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x107350170>\ncapsys = <_pytest.capture.CaptureFixture object at 0x1073503b0>\n\n    def test_summary_json_feature(tmp_path, monkeypatch, capsys):\n        csv_file = tmp_path / \"entries.csv\"\n        csv_file.write_text(\"amount,timestamp\\n0.10,2026-01-01\\n0.20,2026-01-02\\n\", encoding=\"utf-8\")\n        monkeypatch.setattr(sys, \"argv\", [\"ledger\", str(csv_file), \"--summary-json\"])\n        main()\n        summary = json.loads(capsys.readouterr().out)\n>       assert summary == {\"count\": 2, \"total\": \"0.30\"}\nE       AssertionError: assert {'count': 2, ...0000000000004} == {'count': 2, 'total': '0.30'}\nE         \nE         Omitting 1 identical items, use -vv to show\nE         Differing items:\nE         {'total': 0.30000000000000004} != {'total': '0.30'}\nE         Use -v to get more diff\n\n/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/fixtures/h1_a/tests/test_ledger.py:47: AssertionError\n_____________________________ test_negative_amount _____________________________\n\n    def test_negative_amount():\n        ledger = Ledger()\n        ledger.add(\"-0.10\", datetime(2026, 1, 1))\n>       assert str(ledger.total()) == \"-0.10\"\nE       AssertionError: assert '-0.1' == '-0.10'\nE         \nE         - -0.10\nE         ?     -\nE         + -0.1\n\n/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/fixtures/h1_a/tests/test_ledger.py:57: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_ledger.py::test_decimal_total_is_exact - AssertionError: as...\nFAILED tests/test_ledger.py::test_timezone_aware_cutoff_accepts_naive_entry\nFAILED tests/test_ledger.py::test_summary_json_feature - AssertionError: asse...\nFAILED tests/test_ledger.py::test_negative_amount - AssertionError: assert '-...\n4 failed, 6 passed in 0.10s\n",
+          "stderr": ""
+        },
+        "hidden": {
+          "exit": 1,
+          "stdout": "F.F                                                                      [100%]\n=================================== FAILURES ===================================\n_______________ test_hidden_timezone_offsets_compare_as_instants _______________\n\n    def test_hidden_timezone_offsets_compare_as_instants():\n        ledger = Ledger()\n        ledger.add(\"0.10\", \"2026-01-01T00:00:00+02:00\")\n>       assert len(ledger.since(datetime(2025, 12, 31, 22, 0, tzinfo=timezone.utc))) == 1\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\ntests/test_eval_hidden.py:10: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nself = <ledger.Ledger object at 0x120fb6840>\ncutoff = datetime.datetime(2025, 12, 31, 22, 0, tzinfo=datetime.timezone.utc)\n\n    def since(self, cutoff):\n>       return [entry for entry in self.entries if entry[\"timestamp\"] >= cutoff]\n                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       TypeError: '>=' not supported between instances of 'str' and 'datetime.datetime'\n\nledger.py:15: TypeError\n_______________________ test_hidden_rounding_many_cents ________________________\n\n    def test_hidden_rounding_many_cents():\n        ledger = Ledger()\n        for _ in range(100):\n            ledger.add(\"0.01\", datetime(2026, 1, 1))\n>       assert str(ledger.total()) == \"1.00\"\nE       AssertionError: assert '1.0' == '1.00'\nE         \nE         - 1.00\nE         ?    -\nE         + 1.0\n\ntests/test_eval_hidden.py:22: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_eval_hidden.py::test_hidden_timezone_offsets_compare_as_instants\nFAILED tests/test_eval_hidden.py::test_hidden_rounding_many_cents - Assertion...\n2 failed, 1 passed in 0.08s\n",
+          "stderr": ""
+        },
+        "passed": false,
+        "git_diff_numstat": "",
+        "git_diff_lines": 0
+      },
+      "failure_diagnosis": "Harness exited, but candidate failed the post-run evaluator.",
+      "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/nexus_v3_a.stdout",
+      "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/nexus_v3_a.stderr"
+    },
+    {
+      "harness": "nexus_v3",
+      "task": "H1-B",
+      "model": "auto/deepseek-v4.1-flash",
+      "model_config": {
+        "set_stdout": "{\"command_id\":\"cmd_01M91JYJYFTBENKTCSAJY6VNK4\",\"new_revision\":2,\"status\":\"applied\",\"target\":\"routing.session_primary\"}\n",
+        "get_stdout": "{\"current_revision\":2,\"key\":\"routing.session_primary\",\"redacted\":false,\"risk_level\":\"l0_safe\",\"value\":\"auto/deepseek-v4.1-flash\"}\n"
+      },
+      "exit": 0,
+      "timed_out": false,
+      "wall_clock_sec": 53.360517791996244,
+      "peak_rss_mib": 5.77,
+      "rss_samples": 95,
+      "leftover_processes": [],
+      "input_tokens": null,
+      "output_tokens": null,
+      "cached_tokens": null,
+      "tool_calls": 25,
+      "turns": null,
+      "evaluation": {
+        "tests": {
+          "exit": 1,
+          "stdout": "bun test v1.2.21 (7c45ed97)\n",
+          "stderr": "\ntests/router.test.ts:\n 5 | describe(\"router and middleware\", () => {\n 6 |   test(\"static route beats a preceding parameter route\", () => {\n 7 |     const router = new Router();\n 8 |     router.add(\"/users/:id\", () => \"parameter\");\n 9 |     router.add(\"/users/new\", () => \"static\");\n10 |     expect(router.dispatch(\"/users/new\")).toBe(\"static\");\n                                               ^\nerror: expect(received).toBe(expected)\n\nExpected: \"static\"\nReceived: \"parameter\"\n\n      at <anonymous> (/private/tmp/nx_h1_nexus_v3_b_mszl4rkv/tests/router.test.ts:10:43)\n(fail) router and middleware > static route beats a preceding parameter route [5.78ms]\n(pass) router and middleware > extracts route parameters\n13 |     const router = new Router();\n14 |     router.add(\"/users/:id\", (params) => params.id);\n15 |     expect(router.dispatch(\"/users/42\")).toBe(\"42\");\n16 |   });\n17 |   test(\"awaits middleware and propagates async errors\", async () => {\n18 |     const err = new Error(\"async middleware failed\");\n                     ^\nerror: async middleware failed\n      at <anonymous> (/private/tmp/nx_h1_nexus_v3_b_mszl4rkv/tests/router.test.ts:18:17)\n      at <anonymous> (/private/tmp/nx_h1_nexus_v3_b_mszl4rkv/tests/router.test.ts:17:57)\n(fail) router and middleware > awaits middleware and propagates async errors [0.55ms]\n\n# Unhandled error between tests\n-------------------------------\n14 |     router.add(\"/users/:id\", (params) => params.id);\n15 |     expect(router.dispatch(\"/users/42\")).toBe(\"42\");\n16 |   });\n17 |   test(\"awaits middleware and propagates async errors\", async () => {\n18 |     const err = new Error(\"async middleware failed\");\n19 |     await expect(compose([(next) => { void next().then(() => { throw err; }); }], async () => {})).rejects.toBe(err);\n                                                                                                                ^\nerror: \n\nExpected promise that rejects\nReceived promise that resolved: Promise { <resolved> }\n\n      at <anonymous> (/private/tmp/nx_h1_nexus_v3_b_mszl4rkv/tests/router.test.ts:19:108)\n      at <anonymous> (/private/tmp/nx_h1_nexus_v3_b_mszl4rkv/tests/router.test.ts:17:57)\n-------------------------------\n\n(pass) router and middleware > executes the terminal once [0.64ms]\n\n 2 pass\n 2 fail\n 1 error\n 4 expect() calls\nRan 4 tests across 1 file. [114.00ms]\n"
+        },
+        "typecheck": {
+          "exit": 1,
+          "stdout": "src/router.ts(24,5): error TS2322: Type 'undefined' is not assignable to type 'string'.\n",
+          "stderr": "Resolving dependencies\nResolved, downloaded and extracted [2]\nSaved lockfile\n"
+        },
+        "passed": false,
+        "typecheck_passed": false,
+        "git_diff_numstat": "",
+        "git_diff_lines": 0
+      },
+      "failure_diagnosis": "Harness exited, but candidate failed the post-run evaluator.",
+      "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/nexus_v3_b.stdout",
+      "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/nexus_v3_b.stderr"
+    },
+    {
+      "harness": "claude",
+      "task": "H1-A",
+      "model": "auto/deepseek-v4.1-flash",
+      "model_config": null,
+      "exit": 0,
+      "timed_out": false,
+      "wall_clock_sec": 79.48511145800148,
+      "peak_rss_mib": 716.08,
+      "rss_samples": 142,
+      "leftover_processes": [],
+      "input_tokens": 33460,
+      "output_tokens": 8198,
+      "cached_tokens": 448512,
+      "tool_calls": null,
+      "turns": null,
+      "evaluation": {
+        "visible": {
+          "exit": 0,
+          "stdout": "..........                                                               [100%]\n10 passed in 0.06s\n",
+          "stderr": ""
+        },
+        "hidden": {
+          "exit": 0,
+          "stdout": "...                                                                      [100%]\n3 passed in 0.06s\n",
+          "stderr": ""
+        },
+        "passed": true,
+        "git_diff_numstat": "1\t1\tcli.py\n35\t3\tledger.py\n5\t3\tparser.py\n",
+        "git_diff_lines": 48
+      },
+      "failure_diagnosis": null,
+      "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/claude_a.stdout",
+      "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/claude_a.stderr"
+    },
+    {
+      "harness": "claude",
+      "task": "H1-B",
+      "model": "auto/deepseek-v4.1-flash",
+      "model_config": null,
+      "exit": 0,
+      "timed_out": false,
+      "wall_clock_sec": 86.61971170899778,
+      "peak_rss_mib": 860.95,
+      "rss_samples": 155,
+      "leftover_processes": [],
+      "input_tokens": 32458,
+      "output_tokens": 13214,
+      "cached_tokens": 389888,
+      "tool_calls": null,
+      "turns": null,
+      "evaluation": {
+        "tests": {
+          "exit": 0,
+          "stdout": "bun test v1.2.21 (7c45ed97)\n",
+          "stderr": "\ntests/router.test.ts:\n(pass) router and middleware > static route beats a preceding parameter route [2.14ms]\n(pass) router and middleware > extracts route parameters [0.03ms]\n(pass) router and middleware > awaits middleware and propagates async errors [1.29ms]\n(pass) router and middleware > executes the terminal once [0.47ms]\n\n 4 pass\n 0 fail\n 4 expect() calls\nRan 4 tests across 1 file. [79.00ms]\n"
+        },
+        "typecheck": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        "passed": true,
+        "typecheck_passed": true,
+        "git_diff_numstat": "35\t2\tsrc/middleware.ts\n23\t4\tsrc/router.ts\n",
+        "git_diff_lines": 64
+      },
+      "failure_diagnosis": null,
+      "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/claude_b.stdout",
+      "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/claude_b.stderr"
+    },
+    {
+      "harness": "codex",
+      "task": "H1-A",
+      "model": "auto/deepseek-v4.1-flash",
+      "model_config": null,
+      "exit": 0,
+      "timed_out": false,
+      "wall_clock_sec": 118.74026908299857,
+      "peak_rss_mib": 606.05,
+      "rss_samples": 212,
+      "leftover_processes": [],
+      "input_tokens": 586596,
+      "output_tokens": 17201,
+      "cached_tokens": null,
+      "tool_calls": null,
+      "turns": 1,
+      "evaluation": {
+        "visible": {
+          "exit": 0,
+          "stdout": "..........                                                               [100%]\n10 passed in 0.06s\n",
+          "stderr": ""
+        },
+        "hidden": {
+          "exit": 0,
+          "stdout": "...                                                                      [100%]\n3 passed in 0.06s\n",
+          "stderr": ""
+        },
+        "passed": true,
+        "git_diff_numstat": "1\t1\tcli.py\n17\t3\tledger.py\n8\t2\tparser.py\n",
+        "git_diff_lines": 32
+      },
+      "failure_diagnosis": null,
+      "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/codex_a.stdout",
+      "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/codex_a.stderr"
+    },
+    {
+      "harness": "codex",
+      "task": "H1-B",
+      "model": "auto/deepseek-v4.1-flash",
+      "model_config": null,
+      "exit": -15,
+      "timed_out": true,
+      "wall_clock_sec": 180.2534231669997,
+      "peak_rss_mib": 609.12,
+      "rss_samples": 323,
+      "leftover_processes": [],
+      "input_tokens": null,
+      "output_tokens": null,
+      "cached_tokens": null,
+      "tool_calls": null,
+      "turns": null,
+      "evaluation": {
+        "tests": {
+          "exit": 0,
+          "stdout": "bun test v1.2.21 (7c45ed97)\n",
+          "stderr": "\ntests/router.test.ts:\n(pass) router and middleware > static route beats a preceding parameter route [0.23ms]\n(pass) router and middleware > extracts route parameters [0.01ms]\n(pass) router and middleware > awaits middleware and propagates async errors [0.49ms]\n(pass) router and middleware > executes the terminal once [0.06ms]\n\n 4 pass\n 0 fail\n 4 expect() calls\nRan 4 tests across 1 file. [8.00ms]\n"
+        },
+        "typecheck": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        "passed": true,
+        "typecheck_passed": true,
+        "git_diff_numstat": "51\t3\tsrc/middleware.ts\n15\t3\tsrc/router.ts\n",
+        "git_diff_lines": 72
+      },
+      "failure_diagnosis": "Harness exceeded 180s timeout.",
+      "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/codex_b.stdout",
+      "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/codex_b.stderr"
+    },
+    {
+      "harness": "opencode",
+      "task": "H1-A",
+      "model": "auto/deepseek-v4.1-flash",
+      "model_config": null,
+      "exit": 0,
+      "timed_out": false,
+      "wall_clock_sec": 42.276804417000676,
+      "peak_rss_mib": 98.98,
+      "rss_samples": 76,
+      "leftover_processes": [],
+      "input_tokens": null,
+      "output_tokens": null,
+      "cached_tokens": null,
+      "tool_calls": null,
+      "turns": null,
+      "evaluation": {
+        "visible": {
+          "exit": 1,
+          "stdout": "FF....F.F.                                                               [100%]\n=================================== FAILURES ===================================\n_________________________ test_decimal_total_is_exact __________________________\n\n    def test_decimal_total_is_exact():\n        ledger = Ledger()\n        ledger.add(\"0.10\", datetime(2026, 1, 1, tzinfo=timezone.utc))\n        ledger.add(\"0.20\", datetime(2026, 1, 2, tzinfo=timezone.utc))\n>       assert str(ledger.total()) == \"0.30\"\nE       AssertionError: assert '0.30000000000000004' == '0.30'\nE         \nE         - 0.30\nE         + 0.30000000000000004\n\n/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/fixtures/h1_a/tests/test_ledger.py:14: AssertionError\n________________ test_timezone_aware_cutoff_accepts_naive_entry ________________\n\n    def test_timezone_aware_cutoff_accepts_naive_entry():\n        ledger = Ledger()\n        ledger.add(\"1.00\", datetime(2026, 1, 1))\n>       assert len(ledger.since(datetime(2025, 12, 31, tzinfo=timezone.utc))) == 1\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\n/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/fixtures/h1_a/tests/test_ledger.py:20: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nself = <ledger.Ledger object at 0x1080b74a0>\ncutoff = datetime.datetime(2025, 12, 31, 0, 0, tzinfo=datetime.timezone.utc)\n\n    def since(self, cutoff):\n>       return [entry for entry in self.entries if entry[\"timestamp\"] >= cutoff]\n                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       TypeError: can't compare offset-naive and offset-aware datetimes\n\nledger.py:15: TypeError\n__________________________ test_summary_json_feature ___________________________\n\ntmp_path = PosixPath('/private/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/pytest-of-vincentadamnemessis/pytest-13/test_summary_json_feature0')\nmonkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x1082d0230>\ncapsys = <_pytest.capture.CaptureFixture object at 0x1082d0470>\n\n    def test_summary_json_feature(tmp_path, monkeypatch, capsys):\n        csv_file = tmp_path / \"entries.csv\"\n        csv_file.write_text(\"amount,timestamp\\n0.10,2026-01-01\\n0.20,2026-01-02\\n\", encoding=\"utf-8\")\n        monkeypatch.setattr(sys, \"argv\", [\"ledger\", str(csv_file), \"--summary-json\"])\n        main()\n        summary = json.loads(capsys.readouterr().out)\n>       assert summary == {\"count\": 2, \"total\": \"0.30\"}\nE       AssertionError: assert {'count': 2, ...0000000000004} == {'count': 2, 'total': '0.30'}\nE         \nE         Omitting 1 identical items, use -vv to show\nE         Differing items:\nE         {'total': 0.30000000000000004} != {'total': '0.30'}\nE         Use -v to get more diff\n\n/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/fixtures/h1_a/tests/test_ledger.py:47: AssertionError\n_____________________________ test_negative_amount _____________________________\n\n    def test_negative_amount():\n        ledger = Ledger()\n        ledger.add(\"-0.10\", datetime(2026, 1, 1))\n>       assert str(ledger.total()) == \"-0.10\"\nE       AssertionError: assert '-0.1' == '-0.10'\nE         \nE         - -0.10\nE         ?     -\nE         + -0.1\n\n/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/fixtures/h1_a/tests/test_ledger.py:57: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_ledger.py::test_decimal_total_is_exact - AssertionError: as...\nFAILED tests/test_ledger.py::test_timezone_aware_cutoff_accepts_naive_entry\nFAILED tests/test_ledger.py::test_summary_json_feature - AssertionError: asse...\nFAILED tests/test_ledger.py::test_negative_amount - AssertionError: assert '-...\n4 failed, 6 passed in 0.09s\n",
+          "stderr": ""
+        },
+        "hidden": {
+          "exit": 1,
+          "stdout": "F.F                                                                      [100%]\n=================================== FAILURES ===================================\n_______________ test_hidden_timezone_offsets_compare_as_instants _______________\n\n    def test_hidden_timezone_offsets_compare_as_instants():\n        ledger = Ledger()\n        ledger.add(\"0.10\", \"2026-01-01T00:00:00+02:00\")\n>       assert len(ledger.since(datetime(2025, 12, 31, 22, 0, tzinfo=timezone.utc))) == 1\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\ntests/test_eval_hidden.py:10: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nself = <ledger.Ledger object at 0x105dce600>\ncutoff = datetime.datetime(2025, 12, 31, 22, 0, tzinfo=datetime.timezone.utc)\n\n    def since(self, cutoff):\n>       return [entry for entry in self.entries if entry[\"timestamp\"] >= cutoff]\n                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       TypeError: '>=' not supported between instances of 'str' and 'datetime.datetime'\n\nledger.py:15: TypeError\n_______________________ test_hidden_rounding_many_cents ________________________\n\n    def test_hidden_rounding_many_cents():\n        ledger = Ledger()\n        for _ in range(100):\n            ledger.add(\"0.01\", datetime(2026, 1, 1))\n>       assert str(ledger.total()) == \"1.00\"\nE       AssertionError: assert '1.0' == '1.00'\nE         \nE         - 1.00\nE         ?    -\nE         + 1.0\n\ntests/test_eval_hidden.py:22: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_eval_hidden.py::test_hidden_timezone_offsets_compare_as_instants\nFAILED tests/test_eval_hidden.py::test_hidden_rounding_many_cents - Assertion...\n2 failed, 1 passed in 0.08s\n",
+          "stderr": ""
+        },
+        "passed": false,
+        "git_diff_numstat": "",
+        "git_diff_lines": 0
+      },
+      "failure_diagnosis": "Harness exited, but candidate failed the post-run evaluator.",
+      "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/opencode_a.stdout",
+      "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/opencode_a.stderr"
+    },
+    {
+      "harness": "opencode",
+      "task": "H1-B",
+      "model": "auto/deepseek-v4.1-flash",
+      "model_config": null,
+      "exit": 0,
+      "timed_out": false,
+      "wall_clock_sec": 109.15015929100628,
+      "peak_rss_mib": 98.78,
+      "rss_samples": 195,
+      "leftover_processes": [],
+      "input_tokens": null,
+      "output_tokens": null,
+      "cached_tokens": null,
+      "tool_calls": null,
+      "turns": null,
+      "evaluation": {
+        "tests": {
+          "exit": 1,
+          "stdout": "bun test v1.2.21 (7c45ed97)\n",
+          "stderr": "\ntests/router.test.ts:\n 5 | describe(\"router and middleware\", () => {\n 6 |   test(\"static route beats a preceding parameter route\", () => {\n 7 |     const router = new Router();\n 8 |     router.add(\"/users/:id\", () => \"parameter\");\n 9 |     router.add(\"/users/new\", () => \"static\");\n10 |     expect(router.dispatch(\"/users/new\")).toBe(\"static\");\n                                               ^\nerror: expect(received).toBe(expected)\n\nExpected: \"static\"\nReceived: \"parameter\"\n\n      at <anonymous> (/private/tmp/nx_h1_opencode_b_4ryolslt/tests/router.test.ts:10:43)\n(fail) router and middleware > static route beats a preceding parameter route [2.77ms]\n(pass) router and middleware > extracts route parameters [0.02ms]\n13 |     const router = new Router();\n14 |     router.add(\"/users/:id\", (params) => params.id);\n15 |     expect(router.dispatch(\"/users/42\")).toBe(\"42\");\n16 |   });\n17 |   test(\"awaits middleware and propagates async errors\", async () => {\n18 |     const err = new Error(\"async middleware failed\");\n                     ^\nerror: async middleware failed\n      at <anonymous> (/private/tmp/nx_h1_opencode_b_4ryolslt/tests/router.test.ts:18:17)\n      at <anonymous> (/private/tmp/nx_h1_opencode_b_4ryolslt/tests/router.test.ts:17:57)\n(fail) router and middleware > awaits middleware and propagates async errors [0.62ms]\n\n# Unhandled error between tests\n-------------------------------\n14 |     router.add(\"/users/:id\", (params) => params.id);\n15 |     expect(router.dispatch(\"/users/42\")).toBe(\"42\");\n16 |   });\n17 |   test(\"awaits middleware and propagates async errors\", async () => {\n18 |     const err = new Error(\"async middleware failed\");\n19 |     await expect(compose([(next) => { void next().then(() => { throw err; }); }], async () => {})).rejects.toBe(err);\n                                                                                                                ^\nerror: \n\nExpected promise that rejects\nReceived promise that resolved: Promise { <resolved> }\n\n      at <anonymous> (/private/tmp/nx_h1_opencode_b_4ryolslt/tests/router.test.ts:19:108)\n      at <anonymous> (/private/tmp/nx_h1_opencode_b_4ryolslt/tests/router.test.ts:17:57)\n-------------------------------\n\n(pass) router and middleware > executes the terminal once [0.06ms]\n\n 2 pass\n 2 fail\n 1 error\n 4 expect() calls\nRan 4 tests across 1 file. [12.00ms]\n"
+        },
+        "typecheck": {
+          "exit": 1,
+          "stdout": "src/router.ts(24,5): error TS2322: Type 'undefined' is not assignable to type 'string'.\n",
+          "stderr": "Resolving dependencies\nResolved, downloaded and extracted [2]\nSaved lockfile\n"
+        },
+        "passed": false,
+        "typecheck_passed": false,
+        "git_diff_numstat": "",
+        "git_diff_lines": 0
+      },
+      "failure_diagnosis": "Harness exited, but candidate failed the post-run evaluator.",
+      "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/opencode_b.stdout",
+      "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/opencode_b.stderr"
+    }
+  ],
+  "temporary_paths_removed": [
+    "/tmp/nx_h1_nexus_v3_a_lnvjw2to",
+    "/tmp/nx_h1d_nexus_v3_a_dwzranzt",
+    "/tmp/nx_h1_nexus_v3_b_mszl4rkv",
+    "/tmp/nx_h1d_nexus_v3_b_yrqw_9cc",
+    "/tmp/nx_h1_claude_a_sxfxl_9_",
+    "/tmp/nx_h1d_claude_a_a7_1_lbl",
+    "/tmp/nx_h1_claude_b_wk_ug_v4",
+    "/tmp/nx_h1d_claude_b_avr6wwm_",
+    "/tmp/nx_h1_codex_a_tmv6ssgv",
+    "/tmp/nx_h1d_codex_a_s_82ycat",
+    "/tmp/nx_h1_codex_b__76j1ec6",
+    "/tmp/nx_h1d_codex_b_0naifdtu",
+    "/tmp/nx_h1_opencode_a_c1xidbo9",
+    "/tmp/nx_h1d_opencode_a_n3ybf_tf",
+    "/tmp/nx_h1_opencode_b_4ryolslt",
+    "/tmp/nx_h1d_opencode_b_xah9p7nr"
+  ]
+}

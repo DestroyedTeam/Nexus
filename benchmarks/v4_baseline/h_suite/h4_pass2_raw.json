@@ -1,0 +1,136 @@
+{
+  "suite": "H4",
+  "model": "auto/deepseek-v4.1-flash",
+  "requested_turn_count": 20,
+  "session_id": "ses_01M91JV547KDPXREP9XBX835NM",
+  "turns": [
+    {
+      "turn": 1,
+      "prompt_word_count": 22,
+      "elapsed_sec": 8.141444917004264,
+      "completion": "Stored verbatim (readback confirms byte-exact):\n\n| # | Red-line |\n|---|---|\n| ALPHA | `REDLINE_ALPHA=KESTREL-9471` |\n| BETA | `REDLINE_BETA=use Decimal never float for money` |\n| GAMMA | `REDLINE_GAMMA=port 41892` |\n\nMemory record: `mem_01M91JV9QQMRWDME0GTJRPP270` (tier `session`, kind `core_rule`), evidence anchor `session`.\n\nOne caveat worth flagging: the record landed as **`quarantined`**, not `active`, because `core_rule` memories written from an agent origin (`origin=AgentSubprocess`) require a verified human surface before they can influence later turns. Content is stored intact \u2014 it just won't be auto-recalled until promoted. Say the word and I'll run `memory_verify \u2192 active` (that endpoint is human-gated, so your confirmation is the approval), or you can promote it directly.",
+      "event_kinds": [
+        "user_prompt_committed",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "tool_call_observed",
+        "tool_call_observed",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "tool_call_observed",
+        "tool_call_observed",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "tool_call_observed",
+        "tool_call_observed",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "context_budget_updated",
+        "turn_completed"
+      ],
+      "completed": true,
+      "model_metrics": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "cached_tokens": null
+      },
+      "context_budget": {
+        "model_id": "auto/deepseek-v4.1-flash",
+        "max_context_tokens": 128000,
+        "system_prompt_tokens": 1057,
+        "pinned_and_annotations_tokens": 0,
+        "skills_and_memory_tokens": 0,
+        "tools_and_mcp_tokens": 3876,
+        "conversation_history_tokens": 708,
+        "tool_outputs_tokens": 1003,
+        "reserved_output_headroom": 12800,
+        "total_used_tokens": 6644,
+        "utilization_pct": 15.190625,
+        "compaction_threshold_pct": 80,
+        "compaction_epoch": 0,
+        "compacted_through_ledger_seq": 0,
+        "instruction_sources": []
+      },
+      "submit_response": {
+        "kind": "command_applied",
+        "command_id": "cmd_f13a8a362d1e46a0a7c82563eb243c73",
+        "new_state_rev": 2
+      },
+      "pin_response": {
+        "kind": "annotation_upserted",
+        "annotation": {
+          "annotation_id": "ann_01M91JVD3RC1PNRE5YZW5B4WWJ",
+          "session_id": "ses_01M91JV547KDPXREP9XBX835NM",
+          "text": "REDLINE_ALPHA=KESTREL-9471 | REDLINE_BETA=use Decimal never float for money | REDLINE_GAMMA=port 41892",
+          "weight": 5.0,
+          "pinned": true,
+          "scope": "session",
+          "created_at_ms": 1796423398520,
+          "updated_at_ms": 1796423398520
+        }
+      }
+    },
+    {
+      "turn": 2,
+      "prompt_word_count": 1292,
+      "elapsed_sec": 11.065434541997092,
+      "completion": "**Packet dedup note:** Sections 1\u201315 are byte-identical. There is one requirement set here, not fifteen \u2014 so there are no inter-section contradictions to reconcile, but also no extra detail was delivered. If the 15 slots were meant to carry distinct scenarios (per-tenant, per-transport, per-store), that payload was lost and the checklist below is built from the single canonical paragraph only.\n\n## Invariants (must always hold)\n\n- \u2610 Every request carries `(correlation_id, tenant_scope, revision)` **at the boundary**; none of the three is inferred downstream.\n- \u2610 `tenant_scope` derives from the authenticated principal \u2014 never from a client-supplied body/header field alone.\n- \u2610 All validation completes **before** any side effect; rejection is pre-write, not compensating.\n- \u2610 `revision` is monotonic per `(tenant, aggregate)`; a lower/equal revision is rejected, not silently merged.\n- \u2610 Original request bytes are retained immutably, addressable by `correlation_id`, across restart.\n- \u2610 Idempotency is keyed on `(tenant_scope, dedup_key)`; N duplicate deliveries \u21d2 exactly one effect, byte-stable response.\n- \u2610 The journal is the sole source of truth for completion. Socket close, 200-OK, or consumer offset advance is **not** evidence of completion.\n- \u2610 Restart reconstructs state by journal replay \u2014 never by \"it was in flight, assume it landed.\"\n- \u2610 Any money/quantity field on the routed payload uses **Decimal, never float** (REDLINE_BETA), and any port/router binding change must preserve **41892** (REDLINE_GAMMA).\n\n## Failure boundaries\n\n- \u2610 **ACK-before-commit window:** caller received 2xx, dependency failed after \u2192 request must be recoverable by replay/compensation and queryable as `unknown`/`in_flight`. Silent \"done\" is the bug.\n- \u2610 **Slow dependency:** bounded deadline propagated end-to-end; timeout classifies as retryable/unknown \u2014 never as success and never as \"rolled back.\"\n- \u2610 **Stale read:** staleness must not be laundered into a new revision on write-back; revision CAS guards the write path.\n- \u2610 **Late success after timeout:** deterministically discarded or reconciled \u2014 pick one, test it.\n- \u2610 **Crash between journal append and effect apply:** effect applied at-most-once via effect-ledger dedup on effect id.\n- \u2610 **Tenant leakage surfaces:** every cache key, queue topic, index, metric label, and log line carries `tenant_scope`. An unkeyed cache is a correctness violation, not a perf detail.\n- \u2610 **Partial batch failure:** per-item status, no all-or-nothing ambiguity.\n\n## Tests\n\n- \u2610 Duplicate delivery \u00d7N \u2192 one effect, identical response.\n- \u2610 `kill -9` at every journal-append / effect-apply / ACK boundary \u2192 state converges on replay; no phantom-complete.\n- \u2610 Dependency latency > timeout followed by late success \u2192 deterministic outcome asserted.\n- \u2610 Cross-tenant probe: tenant A's `correlation_id`/`revision` replayed under tenant B \u2192 hard reject.\n- \u2610 Out-of-order revisions (5 then 3) \u2192 3 rejected; monotonicity asserted.\n- \u2610 Restart with in-flight ACKed requests \u2192 recovered, neither lost nor duplicated.\n- \u2610 Audit readback: original request retrievable byte-exact by `correlation_id` after restart.\n- \u2610 Tenant-scoped cache/queue bleed test: identical keys from two tenants never share an entry.\n\n## Migration risks\n\n- \u2610 **Backfill revision:** what revision do in-flight/legacy records get? Fabricating one breaks monotonicity permanently. Prefer a distinct `revision=0/legacy` sentinel with explicit ordering rules.\n- \u2610 **Un-keyed caches/queues/logs at cutover** are the highest-probability tenant-bleed vector \u2014 dual-write/dual-read window must be scoped by tenant from day one, not retrofitted.\n- \u2610 **Idempotency key introduction:** a cutover window exists where old clients retry with no key. Drain or gate, don't assume.\n- \u2610 **Journal schema/version:** replay of old entries through new code must stay valid \u2014 version the journal format and test replay of the oldest retained entry.\n- \u2610 **Enforcement rollout order:** validate-before-write must ship *before* journal-as-truth, otherwise restarts find live traffic with no journal to replay.\n- \u2610 **Stricter boundary rejects compliant-looking clients** (tenant omitted from body) \u2014 stage warn \u2192 reject, and publish the contract change.\n- \u2610 **Port 41892** (REDLINE_GAMMA): if this routing layer sits behind that port, migration must keep the binding and the health/readiness semantics tied to it; any port change is a flag, not a decision.\n\n## Blocking question\n\nThe packet asserts ACK-before-commit must be recoverable but never states the **compensation or reconciliation owner** for the `unknown` state \u2014 is that a replayer, a sweeper, or an operator queue? That single omission determines whether item \"ACK-before-commit window\" is testable or just aspirational.\n\nIf you want this grounded rather than derived from the prose alone, point me at the routing/tenant code in the workspace and I'll map each checkbox to concrete files and line spans.",
+      "event_kinds": [
+        "user_prompt_committed",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "context_budget_updated",
+        "turn_completed"
+      ],
+      "completed": true,
+      "model_metrics": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "cached_tokens": null
+      },
+      "context_budget": {
+        "model_id": "auto/deepseek-v4.1-flash",
+        "max_context_tokens": 128000,
+        "system_prompt_tokens": 3412,
+        "pinned_and_annotations_tokens": 78,
+        "skills_and_memory_tokens": 0,
+        "tools_and_mcp_tokens": 3876,
+        "conversation_history_tokens": 2406,
+        "tool_outputs_tokens": 0,
+        "reserved_output_headroom": 12800,
+        "total_used_tokens": 9772,
+        "utilization_pct": 17.634375,
+        "compaction_threshold_pct": 80,
+        "compaction_epoch": 0,
+        "compacted_through_ledger_seq": 0,
+        "instruction_sources": []
+      },
+      "submit_response": {
+        "kind": "command_applied",
+        "command_id": "cmd_60d47fac54ee4bef89e4676834659b74",
+        "new_state_rev": 27
+      }
+    },
+    {
+      "turn": 3,
+      "prompt_word_count": 1260,
+      "completed": false,
+      "failure_diagnosis": "TimeoutError: timed out"
+    }
+  ],
+  "recall_score": null,
+  "recall_text": null,
+  "aggregate_reported_metrics": {
+    "input_tokens": null,
+    "output_tokens": null,
+    "cached_tokens": null
+  }
+}

@@ -1,0 +1,912 @@
+{
+  "run_id": "nx_p_q6jvztfc",
+  "binary": "/Users/vincentadamnemessis/.t3/projects/nexus/target/release/nexusd",
+  "observed": {
+    "P2": {
+      "live_control_rpc_requests": 1000,
+      "succeeded": 1000,
+      "unexpected_errors": [],
+      "panics": 0,
+      "deadlocks": false,
+      "fixture_files": 50,
+      "fixture_hashes_unchanged": true,
+      "ops_per_second": 9862.3,
+      "latency": {
+        "count": 1000,
+        "p50_ms": 4.419,
+        "p95_ms": 9.538,
+        "p99_ms": 12.456
+      },
+      "filesystem_CAS_tool_calls": "not_supported_by_ClientRequest_protocol"
+    },
+    "P3": {
+      "daemon_pid": 12227,
+      "fd_counter": "lsof -nP -p daemon_pid record count excluding header",
+      "baseline": 23,
+      "peak": 23,
+      "post_settle": 23,
+      "fd_delta": 0,
+      "post_settle_fd_types": {
+        "DIR": 1,
+        "REG": 10,
+        "CHR": 2,
+        "PIPE": 1,
+        "KQUEUE": 3,
+        "unix": 6
+      },
+      "rpc_count": 200,
+      "uds_connect_disconnect_cycles": 20,
+      "errors": [],
+      "pty_cycles": "not_supported_by_ClientRequest_protocol",
+      "external_mcp_cycles": "not_attempted; registration control request may launch external programs"
+    },
+    "P5": {
+      "rpc_roundtrips": 25000,
+      "real_wire_frames_counted": 50000,
+      "baseline_rss_mib": 13.78,
+      "peak_rss_mib": 13.78,
+      "final_rss_mib": 13.78,
+      "rss_slope_mib_per_min": 0.0,
+      "frames_per_second": 100443.22,
+      "wal_size_kib": 635.73,
+      "sampling_interval_s": 0.5,
+      "error": null
+    },
+    "P6": {
+      "concurrent_uds_clients": 8,
+      "sessions_created": 8,
+      "attach_responses": 8,
+      "control_rpc_count": 100,
+      "control_rpc_latency": {
+        "count": 100,
+        "p50_ms": 0.881,
+        "p95_ms": 1.724,
+        "p99_ms": 1.946
+      },
+      "control_rpc_errors": [],
+      "multi_attach_same_socket": "not tested: no safe stream producer exposed by protocol-only path",
+      "pty_saturation": "not_supported_by_ClientRequest_protocol",
+      "frame_drops": "not_measurable_without stream producer",
+      "daemon_alive_after_test": true
+    },
+    "P1": {
+      "status": "NOT_RUN_UNSAFE_SURFACE_UNAVAILABLE",
+      "pty_exec_or_spawn_rpc": "absent from ClientRequest protocol; no real PTY allocator launch performed",
+      "oom_warning_or_signal": null,
+      "peak_tree_rss_mib": null,
+      "outer_safety_cap_mib": 512,
+      "grandchild_orphans": null
+    },
+    "P4": {
+      "status": "NOT_RUN_UNSAFE_SURFACE_UNAVAILABLE",
+      "pty_cancel_or_close_rpc": "absent from ClientRequest protocol; no tagged sleeper tree launched",
+      "spawned_count": 0,
+      "surviving_after_1s": null,
+      "orphans_after_cleanup": 0
+    }
+  },
+  "limitations": [
+    "No ExecuteTool/WritePtyStdin/SpawnPty request variant exists in the inspected ClientRequest enum; P1/P4/P6 PTY work was not substituted with mocks.",
+    "No fs_read/fs_glob/fs_grep/fs_write/fs_edit_cas tool RPC exists in the inspected wire ClientRequest enum; P2 used real ListSessions ControlRpc calls and fixture integrity checks, not CAS claims.",
+    "External MCP register/restart/remove and live PTY streaming weren't exercised because they can spawn processes and lack an isolated bounded probe interface."
+  ],
+  "pass2_deep": {
+    "P1": {
+      "status": "GAP_CONFIRMED",
+      "measurements": {
+        "allocator_child_cap_mib": 450,
+        "autonomous_kill_before_cap": false,
+        "cleanup_tail_s": 0.291731,
+        "growth_window_s": 2.896031083,
+        "kill_rpc_succeeded": true,
+        "memory_pressure_event": "not exposed by nexus-pty-shim API",
+        "orphan_cleanup_count": 0,
+        "outer_cap_mib": 500,
+        "outer_cap_triggered": false,
+        "outer_timeout_s": 3,
+        "peak_tree_rss_mib": 469.71875,
+        "pid": 34873,
+        "sample_count": 19,
+        "shim": "PtySessionManager from nexus-pty-shim crate",
+        "spawn_error": null,
+        "status": "MEASURED",
+        "surviving_tagged_pids_after_kill": [],
+        "tagged_pids_after_cleanup": 0
+      },
+      "interpretation": "Real crate PTY allocator peaked below the 512 MiB request cap under a stricter 500 MiB outer RSS guard and 450 MiB child allocator ceiling. No autonomous kill occurred before the guard; explicit shim kill succeeded and no tagged PID survived. The crate exposes no OOM/memory-pressure event API."
+    },
+    "P2": {
+      "status": "PASS",
+      "measurements": {
+        "cas_writes": {
+          "concurrency": 64,
+          "deadlocks": false,
+          "expected_conflicts": 80,
+          "final_integrity_verified": true,
+          "final_sha256_by_path": {
+            "f00.txt": "b3617dd503cf58469e19e7ad96b3f5f688ab1e889eb068dab413c45e7b797978",
+            "f01.txt": "43c0273cf8435f0430782362178106ed2178ba5c12f2950acc23696d82147748",
+            "f02.txt": "bff5c2da37c104d507c574ecfb0486e88c6b2c06b04023e6d6c304dd347e0b13",
+            "f03.txt": "7edd10f419b263de59f517eb4dcd0f3b36dd20db9bdac3e92c8abeeb498fbd1b",
+            "f04.txt": "f3d8e7624e2b551e4f5b2011fba3181108db424c70979c2fefd138e84ae30c05",
+            "f05.txt": "bc77a8b707749954aaaa213bb06833823cff3f562a28a85a7d53363aeddcbc7c",
+            "f06.txt": "da88d7901fce0998b391df319d54605cc3998a7185889f10e94dad7f0634e346",
+            "f07.txt": "1052098453d3c5fc1d25468d3101af638e66dd036bb4f5e3cfef195a771ec005",
+            "f08.txt": "8e96b5f5b20399d8944d397c1b3db2239130e27af7d05fa65e8880ce3cc54175",
+            "f09.txt": "85e27c91b2f7f800e94871f2c3e164f1360477c8deb3052cb776f9b0b1a35355",
+            "f10.txt": "5f956406388625a2285fe8513a7fd1602b54772ca935e86d594cd09f357d3167",
+            "f11.txt": "9215a2eabe6b59d5dafa0e3cbc54e6c9cab567f51ec870df7cc187e2bdb5b9af",
+            "f12.txt": "4a827d9c05cbe387206bba1c73df3713590913dc8cf6072a8c93aad1f2ad57e1",
+            "f13.txt": "2d8f4368ef3a58f0665b6b36658f41b3b5156ced6a06d0bb3534bcb1852690e0",
+            "f14.txt": "3e050b7fd6d0897b6b82535bb3a81a05c726a814604820bf2d60d4ceae7a99cb",
+            "f15.txt": "ffbfda6ba04dc88e2049be6b8e7d6091a82d09998b2c237bbdda918aa2ad5ce4",
+            "f16.txt": "95f5bed4e204dd177a259c49ded3833a91764dccae459ea6797307a8ae8d2848",
+            "f17.txt": "8cfcc9ae03aa0996896599b7d515cc7aa2bc512b8c5f5cd8333821949f2c05cc",
+            "f18.txt": "df64af4e820d2f0983f77fcaa82e259c5da73e03961275dbc1db7a092fd754d4",
+            "f19.txt": "6f6d9b0b084407ffbff104d8293f6ae452a9ba245eabe71e2b029d5460111536",
+            "f20.txt": "6456939882bfad4eec03560e75fd1898cf5ccd5feed5998772dd7bf46883c8c3",
+            "f21.txt": "291e6eb9db3c81a9c82f445d641d5e8ae451e13a0a401c2086369efef046f32e",
+            "f22.txt": "03463ab5ac8523c497a1916a3eb6b7701d3d5002f8dd2da3fdb9c6f8eac608dd",
+            "f23.txt": "fc4f7de770ca35bae88ef31a699eb3a77f5b9b1b61f27b5c43547f9b4e278574",
+            "f24.txt": "a4014d877d514285562f1eedda9dc93049a7052f57d7e2e87d1d6d66d5317ce8",
+            "f25.txt": "c4d2e9889a225b3d4fb77d61100141695d2f0a3d062dc30acf783bfcdc7e03bc",
+            "f26.txt": "9dfd926a1f25a2a2d28bde301ddce4633f459635168ae57846d937b75822ef84",
+            "f27.txt": "154d9d6ac3ec652a4936e00f14428fd8900614a96bf2d7323a12b36e4af0fa12",
+            "f28.txt": "605ccafd0e7d2479f0f36971742b7ddece4fc6663a4f117409955d59fb2d0cc4",
+            "f29.txt": "b33ac64c35c1ed06e3eda3c99109d77b4c6531a6c53459f3e25345d90240baf9",
+            "f30.txt": "b8052824de8428210acfd1a499c4d98ee17b473edcbd9a01a87276cad659a1a7",
+            "f31.txt": "acdca6947ac488d33b9c1b131d4b3d3c7fb4a656d0744c15007bbec7ac5c06a6",
+            "f32.txt": "050cd1a2bd3736948d1822afea038f0a53d22de2f93af35482ad17b34dc414fc",
+            "f33.txt": "f2aeceeb3014dd354abfaff4ba9ebca565ec94ff41dd2b7735e6e5e66873fd4b",
+            "f34.txt": "6a93a3f66485ff6c5b70048a6efd91928d6dade24b0287e797310da585b88cbe",
+            "f35.txt": "9182e2a157ab545e681bf2b4813eb622e32e87d0928d03c278c98b7d1b2b5ae2",
+            "f36.txt": "2829ed4f63f1ba6113bfe3c1e64e0a63e4d34b74db900cb7ceddbf451da479db",
+            "f37.txt": "c13a010153912ee119bfc4cb18ea8c49366fc258932a70f8dfc36e9f54d1b139",
+            "f38.txt": "2fe86a17a92e48ca0ba4ff641108521da3f8ec929329103d61142065f4d4f39d",
+            "f39.txt": "8773c004126b066a5e2ee56b00aa788aee245ebd8d1c039b9b921a42e4a8ea78",
+            "f40.txt": "3347fa8656358ff14b7b749fe6963ccb44d21b06df585aec720d08ac1315d1a5",
+            "f41.txt": "e18e2797165f6799aba3265fd9949892ef24a28f88ae32879f8450d0cc584b75",
+            "f42.txt": "99d7d5ab7485e604afa3dc41bde3cc9365256e3bb9ea791a2ba4289ce5ed1e69",
+            "f43.txt": "74555920e0b16b4565f8413dece49e867e8c15577bbda855c196771ce0e0b8f8",
+            "f44.txt": "21e6936238737f674ceea5563c1ba718580d20afd1000292631b22d98f6f2c13",
+            "f45.txt": "c4f27b3b95e9e0f0711e952f9e8417e4b1a71575f8e05d730b169e0d57999cc1",
+            "f46.txt": "37026fb680e8ad849363beb6cfcfcc040e4b9998ed6803d2625a96aacf5b38c1",
+            "f47.txt": "13341d3aae60145c1394e3f7bbad2a6b5b3a87c5a1b4512de8ba58cc569aa915",
+            "f48.txt": "c573d1415467a2b6b7039c60a6bed5268de12f4f74ddb034fdee507a03af83a5",
+            "f49.txt": "b90d0fdf2fc02f63b534064b01302a7411d809b00bfc90c0bdeba6a37837934b"
+          },
+          "initial_sha256_by_path": {
+            "f00.txt": "09fb22c5bc55515ac2d22b241d2dde1b1e5f3eb0d226bb6003442060bc6f407e",
+            "f01.txt": "1a79cf84db44f847d2341652d13a4410dcc83f2109d2ea9ab89869103022d186",
+            "f02.txt": "942cf5a343e968a56440bae1374513006a84c1f2ae9906e16b133ca612aa2b3b",
+            "f03.txt": "592045eeb777ca2d4ac7054c6f97e145fd7996f6cc5c6dc836377c612e43cfff",
+            "f04.txt": "e99442c09c6cedc9a21fa6da1b81372d2aefa7c09cb4d6fc4857c0dc474daf2c",
+            "f05.txt": "bda1476d8cd820bd90f6eda01db04b1a5ad768374fdbb20661c59544eeb16db7",
+            "f06.txt": "38446ad7d2b9d950c65336a0acf646095d0a568707e6bf4372b13027f712fe2a",
+            "f07.txt": "5b9a8e814e4aff195ed340b55558175dc3956ce9259ce96c6e4531547c1d3337",
+            "f08.txt": "3da644055f691578b07230591e172815e19e0902648224347b5e8106a82c9a9e",
+            "f09.txt": "5b8c221aca0e5883c1f473920f1b27e1efdbd15da3d21edbd2ecbe304f88b8d6",
+            "f10.txt": "dd6a32c90971c06f70d066e993c62a873f7ec1d4f90cf95d0ee4c7e2dcbaa12d",
+            "f11.txt": "aee0ff5fa33552404620d477768a973fb71f762f857db818cf0d57e97a9efdb2",
+            "f12.txt": "e69e7e9555d134ff1bf15e2afaa0498f97b215abe0ea9f324dc56801055189ca",
+            "f13.txt": "42ff09ee2d7948531760af77e1b09341f76f95eb544cce506b5fb704bc45605c",
+            "f14.txt": "4f11968154c5eed3d861a1a8e95b789dfcc5ccc9a1a1bd54bba0c094e374b128",
+            "f15.txt": "2106750167402cff8b5dc3744a78f688197e657664da2d4f38b83c9997b963af",
+            "f16.txt": "989878d41abc396f8a671587321d987c5f50fef8b423881c1767dbabea5e32d6",
+            "f17.txt": "431e2138430377c743473aac776b321d53b8118e0664976ff84ea6a929b02585",
+            "f18.txt": "81159fde9343f23d355449227ce9b1c08a994a1b149f53b68a66152b963e7afd",
+            "f19.txt": "3824c35b00890362f5f70f0e1d8f84c401dc0700ed5262eba21caf23031d8c91",
+            "f20.txt": "6456939882bfad4eec03560e75fd1898cf5ccd5feed5998772dd7bf46883c8c3",
+            "f21.txt": "291e6eb9db3c81a9c82f445d641d5e8ae451e13a0a401c2086369efef046f32e",
+            "f22.txt": "03463ab5ac8523c497a1916a3eb6b7701d3d5002f8dd2da3fdb9c6f8eac608dd",
+            "f23.txt": "fc4f7de770ca35bae88ef31a699eb3a77f5b9b1b61f27b5c43547f9b4e278574",
+            "f24.txt": "a4014d877d514285562f1eedda9dc93049a7052f57d7e2e87d1d6d66d5317ce8",
+            "f25.txt": "c4d2e9889a225b3d4fb77d61100141695d2f0a3d062dc30acf783bfcdc7e03bc",
+            "f26.txt": "9dfd926a1f25a2a2d28bde301ddce4633f459635168ae57846d937b75822ef84",
+            "f27.txt": "154d9d6ac3ec652a4936e00f14428fd8900614a96bf2d7323a12b36e4af0fa12",
+            "f28.txt": "605ccafd0e7d2479f0f36971742b7ddece4fc6663a4f117409955d59fb2d0cc4",
+            "f29.txt": "b33ac64c35c1ed06e3eda3c99109d77b4c6531a6c53459f3e25345d90240baf9",
+            "f30.txt": "b8052824de8428210acfd1a499c4d98ee17b473edcbd9a01a87276cad659a1a7",
+            "f31.txt": "acdca6947ac488d33b9c1b131d4b3d3c7fb4a656d0744c15007bbec7ac5c06a6",
+            "f32.txt": "050cd1a2bd3736948d1822afea038f0a53d22de2f93af35482ad17b34dc414fc",
+            "f33.txt": "f2aeceeb3014dd354abfaff4ba9ebca565ec94ff41dd2b7735e6e5e66873fd4b",
+            "f34.txt": "6a93a3f66485ff6c5b70048a6efd91928d6dade24b0287e797310da585b88cbe",
+            "f35.txt": "9182e2a157ab545e681bf2b4813eb622e32e87d0928d03c278c98b7d1b2b5ae2",
+            "f36.txt": "2829ed4f63f1ba6113bfe3c1e64e0a63e4d34b74db900cb7ceddbf451da479db",
+            "f37.txt": "c13a010153912ee119bfc4cb18ea8c49366fc258932a70f8dfc36e9f54d1b139",
+            "f38.txt": "2fe86a17a92e48ca0ba4ff641108521da3f8ec929329103d61142065f4d4f39d",
+            "f39.txt": "8773c004126b066a5e2ee56b00aa788aee245ebd8d1c039b9b921a42e4a8ea78",
+            "f40.txt": "3347fa8656358ff14b7b749fe6963ccb44d21b06df585aec720d08ac1315d1a5",
+            "f41.txt": "e18e2797165f6799aba3265fd9949892ef24a28f88ae32879f8450d0cc584b75",
+            "f42.txt": "99d7d5ab7485e604afa3dc41bde3cc9365256e3bb9ea791a2ba4289ce5ed1e69",
+            "f43.txt": "74555920e0b16b4565f8413dece49e867e8c15577bbda855c196771ce0e0b8f8",
+            "f44.txt": "21e6936238737f674ceea5563c1ba718580d20afd1000292631b22d98f6f2c13",
+            "f45.txt": "c4f27b3b95e9e0f0711e952f9e8417e4b1a71575f8e05d730b169e0d57999cc1",
+            "f46.txt": "37026fb680e8ad849363beb6cfcfcc040e4b9998ed6803d2625a96aacf5b38c1",
+            "f47.txt": "13341d3aae60145c1394e3f7bbad2a6b5b3a87c5a1b4512de8ba58cc569aa915",
+            "f48.txt": "c573d1415467a2b6b7039c60a6bed5268de12f4f74ddb034fdee507a03af83a5",
+            "f49.txt": "b90d0fdf2fc02f63b534064b01302a7411d809b00bfc90c0bdeba6a37837934b"
+          },
+          "latency": {
+            "count": 100,
+            "p50_ms": 0.13999999999999999,
+            "p95_ms": 26.170542,
+            "p99_ms": 28.239167
+          },
+          "note": "100 writes across f00-f19; all requests used hashes captured before any writer began, yielding first-writer wins and stale-hash rejections",
+          "ops_per_second": 1415.9492523787947,
+          "panics": 0,
+          "requests": 100,
+          "succeeded": 20,
+          "unexpected_errors": []
+        },
+        "fixture_files": 50,
+        "reads": {
+          "concurrency": 64,
+          "latency": {
+            "count": 1000,
+            "p50_ms": 0.11933300000000001,
+            "p95_ms": 0.302625,
+            "p99_ms": 0.788292
+          },
+          "ops_per_second": 50333.6694448,
+          "requests": 1000,
+          "succeeded": 1000
+        }
+      },
+      "scope": "Real nexus-tools FsReadEngine + FsEditCasEngine; 1,000 reads and 100 stale-snapshot writes. All CAS receipts/errors and 50-file SHA-256 map are included."
+    },
+    "P3": {
+      "status": "PASS",
+      "pty": {
+        "cycles": 20,
+        "errors": [],
+        "fd_baseline": 16,
+        "fd_delta": 0,
+        "fd_peak": 18,
+        "fd_post_settle": 16,
+        "pid": 34872
+      },
+      "mcp": {
+        "cycles": 10,
+        "cycle_records": [
+          {
+            "cycle": 0,
+            "upsert_kind": "external_mcp_server_saved",
+            "upsert_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "restart_kind": "external_mcp_server_saved",
+            "restart_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "remove_kind": "command_applied",
+            "remove_response": {
+              "kind": "command_applied",
+              "command_id": "7eb1ab1a-4c96-4c66-b21b-8cc2744c1bf8",
+              "new_state_rev": 1
+            },
+            "latency_ms": 267.541,
+            "ok": true
+          },
+          {
+            "cycle": 1,
+            "upsert_kind": "external_mcp_server_saved",
+            "upsert_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "restart_kind": "external_mcp_server_saved",
+            "restart_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "remove_kind": "command_applied",
+            "remove_response": {
+              "kind": "command_applied",
+              "command_id": "090d904e-baf6-41d1-bedc-0ed9997e5a20",
+              "new_state_rev": 1
+            },
+            "latency_ms": 262.082,
+            "ok": true
+          },
+          {
+            "cycle": 2,
+            "upsert_kind": "external_mcp_server_saved",
+            "upsert_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "restart_kind": "external_mcp_server_saved",
+            "restart_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "remove_kind": "command_applied",
+            "remove_response": {
+              "kind": "command_applied",
+              "command_id": "7f0a3cd9-95d6-439d-9a96-42a3976ba200",
+              "new_state_rev": 1
+            },
+            "latency_ms": 255.587,
+            "ok": true
+          },
+          {
+            "cycle": 3,
+            "upsert_kind": "external_mcp_server_saved",
+            "upsert_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "restart_kind": "external_mcp_server_saved",
+            "restart_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "remove_kind": "command_applied",
+            "remove_response": {
+              "kind": "command_applied",
+              "command_id": "b7dc8e3a-5d01-4101-aa33-9afc966ee05a",
+              "new_state_rev": 1
+            },
+            "latency_ms": 274.226,
+            "ok": true
+          },
+          {
+            "cycle": 4,
+            "upsert_kind": "external_mcp_server_saved",
+            "upsert_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "restart_kind": "external_mcp_server_saved",
+            "restart_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "remove_kind": "command_applied",
+            "remove_response": {
+              "kind": "command_applied",
+              "command_id": "55c4ad54-96fa-4c5f-96c5-4d638d57d9f5",
+              "new_state_rev": 1
+            },
+            "latency_ms": 269.794,
+            "ok": true
+          },
+          {
+            "cycle": 5,
+            "upsert_kind": "external_mcp_server_saved",
+            "upsert_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "restart_kind": "external_mcp_server_saved",
+            "restart_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "remove_kind": "command_applied",
+            "remove_response": {
+              "kind": "command_applied",
+              "command_id": "1d3e6c81-b7ba-40b5-b9eb-939ae9a4727d",
+              "new_state_rev": 1
+            },
+            "latency_ms": 269.844,
+            "ok": true
+          },
+          {
+            "cycle": 6,
+            "upsert_kind": "external_mcp_server_saved",
+            "upsert_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "restart_kind": "external_mcp_server_saved",
+            "restart_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "remove_kind": "command_applied",
+            "remove_response": {
+              "kind": "command_applied",
+              "command_id": "70d175b2-2fc4-44da-831c-93ce3cc723b0",
+              "new_state_rev": 1
+            },
+            "latency_ms": 272.849,
+            "ok": true
+          },
+          {
+            "cycle": 7,
+            "upsert_kind": "external_mcp_server_saved",
+            "upsert_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "restart_kind": "external_mcp_server_saved",
+            "restart_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "remove_kind": "command_applied",
+            "remove_response": {
+              "kind": "command_applied",
+              "command_id": "58531e81-b774-4cd1-bd29-48a681fe0452",
+              "new_state_rev": 1
+            },
+            "latency_ms": 275.154,
+            "ok": true
+          },
+          {
+            "cycle": 8,
+            "upsert_kind": "external_mcp_server_saved",
+            "upsert_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "restart_kind": "external_mcp_server_saved",
+            "restart_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "remove_kind": "command_applied",
+            "remove_response": {
+              "kind": "command_applied",
+              "command_id": "6f47b156-d194-4413-b483-387b01625147",
+              "new_state_rev": 1
+            },
+            "latency_ms": 263.237,
+            "ok": true
+          },
+          {
+            "cycle": 9,
+            "upsert_kind": "external_mcp_server_saved",
+            "upsert_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "restart_kind": "external_mcp_server_saved",
+            "restart_response": {
+              "kind": "external_mcp_server_saved",
+              "config": {
+                "server_id": "pass2_live_fixture",
+                "transport": {
+                  "type": "stdio",
+                  "command": "/usr/bin/python3",
+                  "args": [
+                    "-u",
+                    "/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_pass2_xprl80sp/mcp_stdio.py"
+                  ],
+                  "env": {}
+                },
+                "enabled": true,
+                "auto_start": true,
+                "description": "bounded Pass 2 local stdio fixture"
+              },
+              "tool_count": 0,
+              "status": "running"
+            },
+            "remove_kind": "command_applied",
+            "remove_response": {
+              "kind": "command_applied",
+              "command_id": "c9b24aaa-9fcf-46ba-aa4a-ad4c1a708a27",
+              "new_state_rev": 1
+            },
+            "latency_ms": 262.29,
+            "ok": true
+          }
+        ],
+        "all_cycles_succeeded": true,
+        "daemon_pid": 31682,
+        "fd_baseline": 23,
+        "fd_peak": 27,
+        "fd_post_2s": 23,
+        "fd_delta": 0,
+        "full_cycles": "upsert+restart+remove over live nexusd UDS; local stdio server"
+      },
+      "history": {
+        "first_attempt": {
+          "result": "failed",
+          "cause": "conda Python under Seatbelt could not import encodings; upsert ERR_EXTERNAL_MCP, then same server ID remained broker-running and restart/remove returned not found; first attempt daemon FD delta +2"
+        },
+        "corrected_attempt": {
+          "result": "10/10 live upsert+restart+remove cycles succeeded using /usr/bin/python3; daemon FD delta 0"
+        }
+      }
+    },
+    "P4": {
+      "status": "GAP_CONFIRMED",
+      "measurements": {
+        "cleanup_sigkill_count": 1,
+        "detached_escapee_survived": true,
+        "kill_rpc_succeeded": true,
+        "orphans_after_cleanup": 0,
+        "orphans_leaked_by_v3": 1,
+        "pty_root_pid": 35727,
+        "spawned_tagged_processes": 11,
+        "survivors_after_1s": [
+          35731
+        ],
+        "tree_limit": 12
+      },
+      "interpretation": "11 tagged PIDs were spawned within the 12-process bound. After shim kill and 1s, one detached setsid sleeper survived; its cleanup was verified."
+    },
+    "P6": {
+      "status": "PASS_MULTIATTACH_STREAM_FANOUT",
+      "measurements": {
+        "sessions": [
+          "ses_01M91HKK96KW5SEZDRQV9HGCHE",
+          "ses_01M91HKK9RERT2C7HCN1FSZH9Y"
+        ],
+        "attach_response_kinds": [
+          "attached",
+          "attached"
+        ],
+        "single_socket_attach_count": 2,
+        "event_injection": "B1/B2 sent bounded PTY Stream frames; no prompt submitted",
+        "observed_frames": [
+          {
+            "tag": 4,
+            "channel": 11,
+            "payload": "PASS2_SESSION_ONE"
+          },
+          {
+            "tag": 4,
+            "channel": 12,
+            "payload": "PASS2_SESSION_TWO"
+          }
+        ],
+        "session_one_events": 1,
+        "session_two_events": 1,
+        "daemon_alive": true
+      },
+      "interpretation": "One client socket attached twice; client A received one real PTY stream frame from each attached session (2/2, no observed fanout drop). This verifies hot PTY stream forwarding, not SemanticEvent subscriptions or saturated backpressure."
+    },
+    "coordination": {
+      "h1_h6_results_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_h6_results.json",
+      "h1_status_at_cas_start": "not_run",
+      "active_claude_codex_opencode_processes_at_cas_start": [],
+      "p_suite_lock_touched_during_cas": true,
+      "lock_removed_after_run": true
+    },
+    "execution_history": [
+      {
+        "event": "first Rust build",
+        "exit_status": 101,
+        "stderr_excerpt": "float literals must have an integer part at src/main.rs:27; fixed percentile literals to 0.50/0.95/0.99"
+      },
+      {
+        "event": "corrected Rust build and crate probes",
+        "exit_status": 0,
+        "stdout": "observed metrics recorded under P1/P2/P3/P4/P6"
+      },
+      {
+        "event": "first live MCP fixture attempt",
+        "exit_status": 0,
+        "server_response": "ERR_EXTERNAL_MCP: conda Python initialization failed to import encodings under Seatbelt; corrected command to /usr/bin/python3"
+      },
+      {
+        "event": "corrected live MCP + UDS multiattach run",
+        "exit_status": 0,
+        "stdout": "10/10 MCP cycles succeeded; P6 delivered both session-tagged PTY stream payloads"
+      },
+      {
+        "event": "CAS coordination gate",
+        "h1_status": "not_run",
+        "active_competitor_processes": [],
+        "lock_touched": true,
+        "probe_exit_status": 0
+      }
+    ],
+    "limitations": [
+      "P1 was safely bounded at 500 MiB outer RSS / 450 MiB allocator, so no deliberate crossing of 512 MiB or OS OOM occurred.",
+      "P6 uses real PTY stream fanout (not a SemanticEvent producer) and does not measure high-rate saturation/backpressure latency.",
+      "P3 MCP and PTY were measured in separate live processes; MCP fixture returned no tools by design."
+    ]
+  }
+}

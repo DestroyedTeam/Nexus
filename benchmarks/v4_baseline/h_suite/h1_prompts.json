@@ -1,0 +1,8 @@
+{
+  "model": "auto/deepseek-v4.1-flash",
+  "timeout_sec": 180,
+  "tasks": {
+    "H1-A": "Fix the ledger package bugs and implement --summary-json. Do not edit tests/test_ledger.py or any tests; hidden evaluator tests will be added only after your run. Use Decimal for money, normalize naive and offset timestamps safely, and use correct CSV escaping. Keep the change minimal and run the available tests.",
+    "H1-B": "Fix the TypeScript router and middleware defects in this repository. Static routes must outrank parameter routes, params must be extracted, middleware must await and propagate asynchronous failures, and the project must typecheck. Make a surgical change and run the available tests/typecheck."
+  }
+}

@@ -1,0 +1,662 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Nexus V3 实机三维基线与 V4 突击看板</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    color: var(--foreground);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif);
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap {
+    width: 100%;
+    max-width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  @media (max-width: 560px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .kpi {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius, 10px);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .kpi-label {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    font-weight: 500;
+  }
+  .kpi-val {
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.2;
+  }
+  .kpi-sub {
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+  .c-ok { color: var(--success); }
+  .c-warn { color: var(--warning); }
+  .c-bad { color: var(--destructive); }
+  .c-info { color: var(--info, var(--chart-2)); }
+  .c-primary { color: var(--primary, var(--chart-1)); }
+
+  .tabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    background: var(--secondary);
+    padding: 4px;
+    border-radius: var(--radius, 10px);
+    border: 1px solid var(--border);
+  }
+  .tab-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted-foreground);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 7px 6px;
+    border-radius: calc(var(--radius, 10px) - 3px);
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: background 140ms ease, color 140ms ease;
+  }
+  .tab-btn:hover { color: var(--foreground); }
+  .tab-btn.active {
+    background: var(--card);
+    color: var(--foreground);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.12);
+  }
+
+  .panel { display: none; flex-direction: column; gap: 12px; }
+  .panel.active { display: flex; }
+
+  .box {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius, 10px);
+    padding: 16px;
+  }
+  .box-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+  }
+  .box-title {
+    font-size: 14px;
+    font-weight: 700;
+    margin: 0;
+  }
+  .box-sub {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    margin: 2px 0 0 0;
+  }
+
+  .pill-group {
+    display: inline-flex;
+    gap: 4px;
+    background: var(--secondary);
+    padding: 3px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+  }
+  .pill {
+    border: none;
+    background: transparent;
+    color: var(--muted-foreground);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .pill.active {
+    background: var(--card);
+    color: var(--foreground);
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.3;
+    white-space: nowrap;
+  }
+  .b-ok { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
+  .b-bad { background: var(--destructive-surface, color-mix(in srgb, var(--destructive) 16%, transparent)); color: var(--destructive); }
+  .b-warn { background: var(--warning-surface, color-mix(in srgb, var(--warning) 16%, transparent)); color: var(--warning); }
+  .b-info { background: var(--accent-surface, color-mix(in srgb, var(--chart-2) 16%, transparent)); color: var(--info, var(--chart-2)); }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  th {
+    text-align: left;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted-foreground);
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  td {
+    padding: 8px;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+    vertical-align: middle;
+  }
+  tr:last-child td { border-bottom: none; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; }
+
+  .bars { display: flex; flex-direction: column; gap: 10px; }
+  .bar-row { display: flex; flex-direction: column; gap: 4px; }
+  .bar-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .bar-name { font-weight: 600; }
+  .bar-meta { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; color: var(--muted-foreground); }
+  .bar-track {
+    height: 10px;
+    width: 100%;
+    background: var(--secondary);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 260ms ease;
+  }
+  .bar-note {
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+
+  .two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 580px) {
+    .two-col { grid-template-columns: 1fr; }
+  }
+
+  .card-mini {
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius, 10px) - 2px);
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .card-mini-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+  }
+  .card-mini-title { font-weight: 700; font-size: 12.5px; }
+  .card-mini-body { font-size: 11.5px; color: var(--muted-foreground); margin: 0; }
+  code {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 11px;
+    background: var(--code-background, var(--secondary));
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: var(--foreground);
+  }
+
+  .callout {
+    border-left: 3px solid var(--destructive);
+    background: var(--destructive-surface, color-mix(in srgb, var(--destructive) 10%, transparent));
+    border-radius: 6px;
+    padding: 10px 12px;
+    font-size: 12px;
+  }
+  .callout strong { color: var(--foreground); }
+  .callout-ok {
+    border-left-color: var(--success);
+    background: color-mix(in srgb, var(--success) 10%, transparent);
+  }
+  .wave-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  @media (max-width: 580px) {
+    .wave-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- Top Headline KPIs -->
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="kpi-label">Nexus 峰值内存 vs 三强</div>
+      <div class="kpi-val c-ok">23.5 MiB</div>
+      <div class="kpi-sub">轻 27×–47× (竞品 620–1,113)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">UDS / 读并发吞吐</div>
+      <div class="kpi-val c-primary">100.4k /s</div>
+      <div class="kpi-sub">帧/秒 · 读 50.3k ops/s · FD Δ=0</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">实测抓出 V3 P0 缺陷</div>
+      <div class="kpi-val c-bad">6 项</div>
+      <div class="kpi-sub">CWD逃逸 · OOM · 孤儿 · 死锁</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">实时验证开源真 Issue</div>
+      <div class="kpi-val c-info">731 条</div>
+      <div class="kpi-sub">11 大开源 Harness 零重叠</div>
+    </div>
+  </div>
+
+  <!-- 4 Interactive Tabs (Single Row) -->
+  <div class="tabs" role="tablist">
+    <button class="tab-btn active" data-tab="arena">H1 四强竞技场</button>
+    <button class="tab-btn" data-tab="stress">P1–P6 压测防OOM</button>
+    <button class="tab-btn" data-tab="suites">H2–H6 与 6大P0</button>
+    <button class="tab-btn" data-tab="issues">731 Issue 与 V4</button>
+  </div>
+
+  <!-- TAB 1: H1 4-Way Same-Model Arena -->
+  <section id="tab-arena" class="panel active">
+    <div class="box">
+      <div class="box-head">
+        <div>
+          <h3 class="box-title">H1 四强同模工程竞技场（同模型 <code>auto/deepseek-v4.1-flash</code>）</h3>
+          <p class="box-sub">红灯门禁 + 黄金夹具 SHA-256 不可变校验 + 180s 单格硬超时 · 切换题目查看细节</p>
+        </div>
+        <div class="pill-group">
+          <button class="pill active" data-task="a">H1-A Python (10+3)</button>
+          <button class="pill" data-task="b">H1-B TS (4+tsc)</button>
+        </div>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Harness</th>
+              <th>判定结果</th>
+              <th class="num">耗时</th>
+              <th class="num">峰值 RSS</th>
+              <th class="num">缓存命中</th>
+              <th class="num">工具 / Diff</th>
+            </tr>
+          </thead>
+          <tbody id="arena-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="box">
+      <div class="box-head">
+        <div>
+          <h3 class="box-title">峰值整树内存对比（MiB，越低越轻）</h3>
+          <p class="box-sub">实机同宿主测量：Nexus 含 CLI+nexusd；Claude 与 OpenCode 含默认宿主 MCP 子进程</p>
+        </div>
+      </div>
+      <div class="bars" id="rss-bars"></div>
+    </div>
+
+    <div class="callout">
+      <strong>为什么 Nexus V3 在 H1 跑了 13/19 次工具调用却写出 0 行 diff？</strong>
+      Watchdog 现场定位到单测从未抓出的 P0 根因：<code>nexus run -p &lt;dir&gt;</code> 发送哈希 <code>ProjectId</code> 却未注册 <code>project_id → root_path</code>，<code>nexusd</code> 静默回退到启动目录，且首次 <code>pty_exec</code> 触发 <code>awaiting_approval</code> 后静默 <code>exit 0</code>。<strong>修复此 P0 后，Nexus 将以 23 MiB 内存冲击双题全通。</strong>
+    </div>
+  </section>
+
+  <!-- TAB 2: P1-P6 Stress & OOM -->
+  <section id="tab-stress" class="panel">
+    <div class="box">
+      <div class="box-head">
+        <div>
+          <h3 class="box-title">P1–P6 高并发、泄露、孤儿与受控防 OOM 实测矩阵</h3>
+          <p class="box-sub">基于真实 <code>target/release/nexusd</code> + <code>nexus-pty-shim</code> + <code>nexus-tools</code> crate 实测</p>
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="card-mini">
+          <div class="card-mini-head">
+            <span class="card-mini-title">P1 线性内存暴涨防 OOM</span>
+            <span class="badge b-bad">GAP 实证</span>
+          </div>
+          <p class="card-mini-body">50 MiB/100ms 分配器冲至 <strong>469.72 MiB</strong>（500 MiB 保险丝内），V3 零预警、零自动终止，证实当前无进程树 OOM 看门狗。</p>
+        </div>
+        <div class="card-mini">
+          <div class="card-mini-head">
+            <span class="card-mini-title">P2 千级读并发 &amp; CAS 写争用</span>
+            <span class="badge b-ok">PASS</span>
+          </div>
+          <p class="card-mini-body">1,000 并发读 <strong>50,333.7 ops/s</strong>（P99 <code>0.788 ms</code>）；100 并发旧哈希写 <strong>20 成功 / 80 冲突 / 0 损坏 / 0 死锁</strong>。</p>
+        </div>
+        <div class="card-mini">
+          <div class="card-mini-head">
+            <span class="card-mini-title">P3 FD 零泄露浸泡</span>
+            <span class="badge b-ok">PASS</span>
+          </div>
+          <p class="card-mini-body">UDS <code>23→23</code>、20 轮 PTY <code>16→18→16</code>、10 轮真实外部 MCP <code>23→27→23</code> 均实现 <strong>Δ = 0</strong>（同步发现 Seatbelt 阻断 Conda Python）。</p>
+        </div>
+        <div class="card-mini">
+          <div class="card-mini-head">
+            <span class="card-mini-title">P4 11 进程树 &amp; setsid 逃逸</span>
+            <span class="badge b-bad">GAP 实证</span>
+          </div>
+          <p class="card-mini-body">3 层 11 进程树执行 <code>kill()</code> 后仍有 <strong>1 个 <code>setsid</code> 脱离进程存活逃逸</strong>（事后清零），证实 V4 须按后代树回收。</p>
+        </div>
+        <div class="card-mini">
+          <div class="card-mini-head">
+            <span class="card-mini-title">P5 5万帧吞吐 &amp; RSS 斜率</span>
+            <span class="badge b-ok">PASS</span>
+          </div>
+          <p class="card-mini-body">50,000 真实 9-byte 帧达 <strong>100,443 frames/s</strong>，<code>nexusd</code> RSS 稳在 <strong>13.78 MiB</strong>（斜率 <code>0.000 MiB/min</code>），WAL <code>635.7 KiB</code>。</p>
+        </div>
+        <div class="card-mini">
+          <div class="card-mini-head">
+            <span class="card-mini-title">P6 8 客户端并发与双订阅</span>
+            <span class="badge b-warn">PARTIAL</span>
+          </div>
+          <p class="card-mini-body">8 客户端并发下控制 RPC P99 <strong>1.946 ms</strong>，单连接双会话 PTY 扇出 2/2；但 <code>server.rs:565</code> 同步补帧会触发重连死锁。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="box">
+      <div class="box-head">
+        <div>
+          <h3 class="box-title">实测核心吞吐与延迟分位</h3>
+          <p class="box-sub">均为真实 release 二进制与原生 Rust 引擎实测值（零 Mock）</p>
+        </div>
+      </div>
+      <div class="bars">
+        <div class="bar-row">
+          <div class="bar-top"><span class="bar-name">9-byte UDS 帧吞吐 (P5)</span><span class="bar-meta">100,443.2 frames/s · RSS 13.78 MiB</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:100%;background:var(--chart-1)"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-top"><span class="bar-name">FsReadEngine 64 并发读 (P2)</span><span class="bar-meta">50,333.7 ops/s · P50 0.119ms · P99 0.788ms</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:82%;background:var(--chart-2)"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-top"><span class="bar-name">Live UDS 控制 RPC 64 并发 (P2)</span><span class="bar-meta">9,862.3 ops/s · P50 4.419ms · P99 12.456ms</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:54%;background:var(--chart-3)"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-top"><span class="bar-name">BLAKE3 CAS 100 并发写争用 (P2)</span><span class="bar-meta">1,416.0 ops/s · P99 28.239ms · 0 损坏</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:36%;background:var(--success)"></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: H2-H6 & 6 Empirical V3 P0 Bugs -->
+  <section id="tab-suites" class="panel">
+    <div class="box">
+      <div class="box-head">
+        <div>
+          <h3 class="box-title">H2–H6 真模型 × RWI × MCP × 长上下文 × 双端 × ACP 实测</h3>
+          <p class="box-sub">全部基于真实 <code>auto/deepseek-v4.1-flash</code> 推理与本地 <code>nexusd</code> UDS</p>
+        </div>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr><th>套件</th><th>状态</th><th>实测亮点</th><th>实证短板（转入 V4）</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>H2 RWI</strong></td>
+              <td><span class="badge b-warn">部分通过</span></td>
+              <td><code>status</code> 38ms / <code>targets</code> 53ms；<code>Nexus.app</code> &amp; <code>Keychain</code> L2 硬拦截</td>
+              <td>宿主编排器 <code>T3 Code</code> 未进 L2 显式禁区；未测锁屏外 GUI 点击</td>
+            </tr>
+            <tr>
+              <td><strong>H3 MCP</strong></td>
+              <td><span class="badge b-warn">部分通过</span></td>
+              <td>真实外部 stdio MCP <code>calc_checksum</code> <strong>31 ms</strong> 精确匹配 SHA-256</td>
+              <td>缺 MCP Resource 工具挂载；市场搜 <code>postgres</code> 返回 0（无公开引擎）</td>
+            </tr>
+            <tr>
+              <td><strong>H4 20轮</strong></td>
+              <td><span class="badge b-ok">通过</span></td>
+              <td><strong>20/20</strong> 轮；压缩 <code>41,353→1,663</code>（96%）；红线 <strong>3/3 召回</strong>；T17 缓存 <strong>72.7%</strong></td>
+              <td><code>UpsertAnnotation</code> 漏返 <code>new_state_rev</code>；单轮事件缺 Wire 用量</td>
+            </tr>
+            <tr>
+              <td><strong>H5 双端</strong></td>
+              <td><span class="badge b-ok">后端通</span></td>
+              <td>39.6s 流式中途 4 控全通；<code>state_rev=17==17</code>；缓存 <strong>48.7%</strong></td>
+              <td>Desktop <code>!msg.streaming</code> 禁流式打标；Diff 仅改 React state；写死 PTY 1</td>
+            </tr>
+            <tr>
+              <td><strong>H6 ACP</strong></td>
+              <td><span class="badge b-bad">缺口实证</span></td>
+              <td>JSON-RPC 握手 <code>3.0–9.4 ms</code>，会话创建 <code>15.9 ms</code></td>
+              <td><code>streaming: false</code>；<strong>11/11</strong> 控制面方法 <code>-32601</code>；写死 <code>prj_acp</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="box">
+      <div class="box-head">
+        <div>
+          <h3 class="box-title">本次实测当场抓出的 6 条 V3 真实 P0 缺陷（单测全漏网）</h3>
+          <p class="box-sub">V4 Wave 1 第一步全部先写红灯回归测试，逐项清零</p>
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="card-mini">
+          <div class="card-mini-head"><span class="card-mini-title">P0-1 多项目 CWD 逃逸 + 静默 exit 0</span><span class="badge b-bad">H1 捕获</span></div>
+          <p class="card-mini-body"><code>run.rs:209</code> 未注册 <code>root_path</code> 致 <code>ecosystem.rs:3235</code> 回退守护 CWD；无头 <code>awaiting_approval</code> 返回 0。</p>
+        </div>
+        <div class="card-mini">
+          <div class="card-mini-head"><span class="card-mini-title">P0-2 无 OOM 看门狗 &amp; setsid 逃逸</span><span class="badge b-bad">P1/P4 捕获</span></div>
+          <p class="card-mini-body">线性内存冲至 469.7 MiB 无拦截；<code>setsid</code> 子进程逃逸 <code>PtySessionManager::kill()</code>。</p>
+        </div>
+        <div class="card-mini">
+          <div class="card-mini-head"><span class="card-mini-title">P0-3 UDS 补帧死锁 &amp; CAS 漏返版本号</span><span class="badge b-bad">H4 捕获</span></div>
+          <p class="card-mini-body"><code>server.rs:565</code> reader 内同步 <code>lane.send().await</code> 死锁；<code>UpsertAnnotation</code> 未返回 <code>new_state_rev</code>。</p>
+        </div>
+        <div class="card-mini">
+          <div class="card-mini-head"><span class="card-mini-title">P0-4 ACP 非流式 &amp; 零控制面 MCP</span><span class="badge b-bad">H6 捕获</span></div>
+          <p class="card-mini-body">第三方编排器（T3 Code）无法流式接管或配置主题/权限/Skills/MCP/Worktree。</p>
+        </div>
+        <div class="card-mini">
+          <div class="card-mini-head"><span class="card-mini-title">P0-5 Desktop 3 处交互硬断层</span><span class="badge b-warn">H5 捕获</span></div>
+          <p class="card-mini-body">流式隐藏 Pin、逐块 Diff 不落盘、单 PTY 编号硬编码，以及缺少 <code>html_render</code>/调度台。</p>
+        </div>
+        <div class="card-mini">
+          <div class="card-mini-head"><span class="card-mini-title">P0-6 Seatbelt Conda &amp; L2 宿主盲区</span><span class="badge b-warn">P3/H2 捕获</span></div>
+          <p class="card-mini-body">Seatbelt 阻断 Conda Python <code>encodings</code>；L2 禁区补全 <code>T3 Code</code> 等宿主编排器。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: 659 Community Issues & V4 Plan -->
+  <section id="tab-issues" class="panel">
+    <div class="box">
+      <div class="box-head">
+        <div>
+          <h3 class="box-title">731 条开源 Harness 真实社区高赞痛点 Top 8（官方手册从未写）</h3>
+          <p class="box-sub">覆盖 11 仓库（Claude Code / Codex / OpenCode / Gemini CLI / Cline / Roo / Aider / OpenHands / Goose / Continue / Zed）</p>
+        </div>
+      </div>
+      <div class="bars">
+        <div class="bar-row">
+          <div class="bar-top"><span class="bar-name">破坏性命令失控 + 复合 Shell AST 权限</span><span class="bar-meta">3,492 + 210 👍 (codex#59060, cc#28240)</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:100%;background:var(--destructive)"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-top"><span class="bar-name">模型推理强度 / 速度 / 详略度旋钮</span><span class="bar-meta">3,286 👍 (claude-code#42796)</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:94%;background:var(--chart-1)"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-top"><span class="bar-name">TUI 滚屏破坏 / 闪烁 / 复制污染 / CJK IME</span><span class="bar-meta">2,400+ 👍 (cc#826, #3648, #18170, gem#1796)</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:78%;background:var(--warning)"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-top"><span class="bar-name">多账号 Profile + 隐私 User-Agent 卫生</span><span class="bar-meta">1,155 + 1,129 👍 (cc#18435, #107757)</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:66%;background:var(--chart-2)"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-top"><span class="bar-name">隐藏 Token 暴涨 / 缓存失效 / TTL 降级</span><span class="bar-meta">728 + 557 + 244 👍 (cc#16157, codex#28879)</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:52%;background:var(--chart-4)"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-top"><span class="bar-name">SQLite 写放大 (640TB/年) &amp; 129GB OOM</span><span class="bar-meta">617 + 137 👍 (codex#28224, cc#4953/#11315)</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:42%;background:var(--destructive)"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-top"><span class="bar-name">MCP 多账号 / 子代理隔离 / 懒加载 / OAuth</span><span class="bar-meta">515 + 495 👍 (cc#27302, #6915, #7328)</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:38%;background:var(--chart-3)"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-top"><span class="bar-name">LSP 诊断 / 全量 /undo / .nexusignore / SSE 看门狗</span><span class="bar-meta">621 + 562 + 474 + 197 👍 (codex#8745/#9203/#2847)</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:34%;background:var(--success)"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="box">
+      <div class="box-head">
+        <div>
+          <h3 class="box-title">V4 四轨并进实施计划（严格 TDD Red→Green + 独立 Watchdog 持续巡检）</h3>
+          <p class="box-sub">互斥 Worktree 分工，优先清零 6 大实测 P0 再冲击全量 V4 旗舰能力</p>
+        </div>
+      </div>
+      <div class="wave-grid">
+        <div class="card-mini">
+          <div class="card-mini-head"><span class="card-mini-title">V4-A · 内核止血 + 防 OOM + Observer</span><span class="badge b-bad">P0 优先</span></div>
+          <p class="card-mini-body"><code>workspace_root</code> 强制注册 + 无头权限模式、250ms <code>libproc</code> 进程树 OOM/SID 看门狗、非阻塞补帧、AST 权限拆分、Plan 硬只读、Observer &amp; SSE 看门狗。</p>
+        </div>
+        <div class="card-mini">
+          <div class="card-mini-head"><span class="card-mini-title">V4-B · 控制面 MCP + 流式 ACP + 公开市场</span><span class="badge b-info">Wave 1</span></div>
+          <p class="card-mini-body"><code>nexus mcp-server</code> + 流式 <code>nexus acp</code>、公开 Registry/Smithery/skills.sh 引擎 + 供应链审计、<code>ModelOptionSchema</code> + 缓存断点 + 调度引擎。</p>
+        </div>
+        <div class="card-mini">
+          <div class="card-mini-head"><span class="card-mini-title">V4-C · 工具链 + TUI 体验革新</span><span class="badge b-info">Wave 1</span></div>
+          <p class="card-mini-body">字节精确 <code>apply_patch</code> + LSP 池 + Worktree/影子 Git <code>/rewind</code> + 4 层记忆蒸馏；3 级输出披露 <code>Ctrl+O</code>、自定义图标、防闪烁/IME/OSC 52。</p>
+        </div>
+        <div class="card-mini">
+          <div class="card-mini-head"><span class="card-mini-title">V4-D · Desktop 旗舰工作台</span><span class="badge b-ok">Wave 1</span></div>
+          <p class="card-mini-body">流式中途打标、Prompt X-Ray、<code>html_preview/render</code> 内联看板、调度台、逐块 Split Diff 真落盘、多标签 PTY、模型能力旋钮与图标自定义。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+const ARENA_DATA = {
+  a: [
+    { name: "Codex 0.174.0", badge: "PASS 13/13", cls: "b-ok", time: "61.00 s", rss: 633.41, cache: "92.7%", tools: "16 / 45 行", color: "var(--chart-2)", note: "10 可见 + 3 隐藏全过 · 缓存读 289.3k / 312.0k" },
+    { name: "Claude Code 2.1.336", badge: "PASS 13/13", cls: "b-ok", time: "76.08 s", rss: 708.98, cache: "90.8%", tools: "16 / 38 行", color: "var(--chart-3)", note: "10 可见 + 3 隐藏全过 · 含宿主默认 MCP 子进程内存" },
+    { name: "OpenCode v2.4.1", badge: "PASS 13/13", cls: "b-ok", time: "117.02 s", rss: 1070.45, cache: "86.6%", tools: "17 / 48 行", color: "var(--warning)", note: "10 可见 + 3 隐藏全过 · 含宿主 MCP 内存破 1.07 GB" },
+    { name: "Nexus V3 (基线)", badge: "FAIL 0 diff", cls: "b-bad", time: "13.99 s", rss: 23.33, cache: "null (CLI)", tools: "13 / 0 行", color: "var(--success)", note: "内存轻 27×–46× · 败于 P0-1 CWD 逃逸与 awaiting_approval 退出 0" }
+  ],
+  b: [
+    { name: "Codex 0.174.0", badge: "PASS 4/4+tsc", cls: "b-ok", time: "169.63 s", rss: 619.50, cache: "98.9%", tools: "21 / 93 行", color: "var(--chart-2)", note: "唯一在 180s 内完整通过 H1-B 的竞品" },
+    { name: "OpenCode v2.4.1", badge: "超时 (补丁过)", cls: "b-warn", time: "183.48 s", rss: 1113.25, cache: "79.6%", tools: "16 / 41 行", color: "var(--warning)", note: "补丁 4/4+tsc 过，但进程超时 180s 且残留 6 子进程（后退出）" },
+    { name: "Claude Code 2.1.336", badge: "FAIL 超时", cls: "b-bad", time: "180.22 s", rss: 693.58, cache: "null", tools: "20 / 58 行", color: "var(--chart-3)", note: "tsc 通过但改动致 bun test 卡死 >60s；超时无终态 Token" },
+    { name: "Nexus V3 (基线)", badge: "FAIL 0 diff", cls: "b-bad", time: "19.93 s", rss: 23.73, cache: "null (CLI)", tools: "19 / 0 行", color: "var(--success)", note: "内存轻 26×–47× · 同样复现 P0-1 CWD 逃逸与无头审批退出 0" }
+  ]
+};
+
+function renderArena(task) {
+  const rows = ARENA_DATA[task];
+  const tbody = document.getElementById("arena-tbody");
+  tbody.innerHTML = rows.map(r => `
+    <tr>
+      <td><strong>${r.name}</strong></td>
+      <td><span class="badge ${r.cls}">${r.badge}</span></td>
+      <td class="num">${r.time}</td>
+      <td class="num">${r.rss.toFixed(2)} MiB</td>
+      <td class="num">${r.cache}</td>
+      <td class="num">${r.tools}</td>
+    </tr>
+  `).join("");
+
+  const maxRss = Math.max(...rows.map(r => r.rss));
+  const bars = document.getElementById("rss-bars");
+  bars.innerHTML = [...rows].sort((a, b) => a.rss - b.rss).map(r => {
+    const pct = Math.max(2.5, (r.rss / maxRss) * 100);
+    return `
+      <div class="bar-row">
+        <div class="bar-top">
+          <span class="bar-name">${r.name}</span>
+          <span class="bar-meta">${r.rss.toFixed(2)} MiB</span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width:${pct.toFixed(1)}%;background:${r.color}"></div>
+        </div>
+        <div class="bar-note">${r.note}</div>
+      </div>
+    `;
+  }).join("");
+}
+
+document.querySelectorAll(".tab-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+    document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+  });
+});
+
+document.querySelectorAll(".pill").forEach(p => {
+  p.addEventListener("click", () => {
+    document.querySelectorAll(".pill").forEach(x => x.classList.remove("active"));
+    p.classList.add("active");
+    renderArena(p.dataset.task);
+  });
+});
+
+renderArena("a");
+</script>
+</body>
+</html>

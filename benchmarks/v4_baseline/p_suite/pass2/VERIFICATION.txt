@@ -1,0 +1,45 @@
+# Pass 2 transaction verification
+
+TARGET/MODIFIED_FILE: /Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/p_suite/p1_p6_results.json
+DIFF_FILE: /Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/p_suite/pass2/p1_p6_results.patch
+VERIFICATION.txt: /Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/p_suite/pass2/VERIFICATION.txt
+ROLLBACK.sh: /Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/p_suite/pass2/ROLLBACK.sh
+BASELINE_FILE: /Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/p_suite/pass2/BASELINE_p1_p6_results.json
+
+Baseline SHA-256: 2585065ea2284acabb2425b999898362edc36731a05148f09440a19d22b5483a
+Modified SHA-256: 0be2fff3767e85fb920a343ecaef6523a962e82a2f1c057ff83bd73b57f85a91
+Changed field: top-level JSON `pass2_deep`; original Pass 1 keys and values preserved.
+
+Same command and input schema for each state: `python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("pass2_deep=present" if "pass2_deep" in d else "pass2_deep=absent")' <JSON_PATH>`
+
+BASELINE behavior:
+  stdout: pass2_deep=absent
+  stderr: ''
+  exit: 0
+MODIFIED behavior:
+  stdout: pass2_deep=present
+  stderr: ''
+  exit: 0
+ROLLBACK behavior (executed on separate modified copy):
+  rollback command: `sh /Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/p_suite/pass2/ROLLBACK.sh /var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_p_txn_0dt96_z6/p1_p6_results.json`
+  rollback stdout: ''
+  rollback stderr: ''
+  rollback exit: 0
+  same behavior probe stdout: pass2_deep=absent
+  same behavior probe stderr: ''
+  same behavior probe exit: 0
+  restored SHA-256: 2585065ea2284acabb2425b999898362edc36731a05148f09440a19d22b5483a
+  equals original: True
+
+DIFF_FILE check:
+  command: `patch -p1 -s` with baseline copied to a temporary `p1_p6_results.json`
+  stdout: ''
+  stderr: ''
+  exit: 0
+  reconstructed modified hash: 0be2fff3767e85fb920a343ecaef6523a962e82a2f1c057ff83bd73b57f85a91
+  equals modified: True
+
+Observed state transitions retained in JSON: P1 capped allocator explicit kill/zero survivors; P2 20 CAS commits + 80 clean conflicts; P3 20 PTY cycles and 10 MCP lifecycle cycles with zero post-settle daemon FD delta; P4 detached PID survived shim kill and was then cleaned; P6 both attached-session PTY stream payloads arrived.
+
+Other roles reopened after rollback and modified-target reapplication: /Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/p_suite/p1_p6_results.json; /Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/p_suite/pass2/BASELINE_p1_p6_results.json; /Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/p_suite/pass2/ROLLBACK.sh; /Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/p_suite/pass2/p1_p6_results.patch. This VERIFICATION.txt was rewritten with final literal results and is reopened in the final artifact inspection.
+Target was restored to the modified Pass 2 bytes after rollback verification.

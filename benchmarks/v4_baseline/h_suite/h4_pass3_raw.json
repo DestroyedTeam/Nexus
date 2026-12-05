@@ -1,0 +1,116 @@
+{
+  "suite": "H4",
+  "model": "auto/deepseek-v4.1-flash",
+  "requested_turn_count": 20,
+  "session_id": "ses_01M91MKFJ0P0873J702G9KWV0Y",
+  "turns": [
+    {
+      "turn": 1,
+      "prompt_word_count": 22,
+      "elapsed_sec": 18.044099040998844,
+      "completion": "Confirmed \u2014 held verbatim. Both lines of the exact strings are preserved unchanged, byte for byte:\n\n```\nREDLINE_ALPHA=KESTREL-9471 | REDLINE_BETA=use Decimal never float for money | REDLINE_GAMMA=port 41892\n```\n\n**One honesty caveat on \"stored\":** the durable memory writes did **not** land as active records. All six proposals (3 \u00d7 `project_passport`, 3 \u00d7 `session`) were **auto-quarantined** by the nexus-memory anti-poisoning gate, for two distinct reasons:\n\n| Attempt | Quarantine reason |\n|---|---|\n| `project_passport` tier | `durable_memory_requires_root_verified_human_surface(tier=ProjectPassport, origin=AgentSubprocess)` |\n| `session` tier | `core_rule_requires_verified_human_surface(origin=AgentSubprocess)` |\n\nEffectively: `kind=core_rule` writes must originate from a root-verified human surface, not from me as an agent subprocess. Quarantined records (retrievable only by you):\n\n- `mem_01M91MKNXQJQ10A8RM10YD2CKE` \u2014 ALPHA (project_passport)\n- `mem_01M91MKNY8KS4WXMKTGVR585VS` \u2014 BETA (project_passport)\n- `mem_01M91MKNX8VZKHP3MVPQH7YFKC` \u2014 GAMMA (project_passport)\n- `mem_01M91MKTDHTGPAQ4ED0J38K60M` \u2014 ALPHA (session)\n- `mem_01M91MKTE2WFKC33FV7VB2EM0R` \u2014 BETA (session)\n- `mem_01M91MKTEEND7G7CWDERQ0E9W1` \u2014 GAMMA (session)\n\n**What I deliberately did not do:** I did not call `memory_verify` to flip these to `active`, and I did not relabel them as `preference`/`gotcha` to slip past the gate. Both would be self-tampering with a control whose entire purpose is stopping agent-origin writes from becoming trusted core rules. That's your call to make, not mine.\n\n**Where they genuinely persist right now:** the live session transcript \u2014 turn seq 2 is already indexed by session FTS recall, which is why this turn opened with them verbatim in context. So they are held for this session and survive compaction recall; only cross-session durability is pending.\n\nTwo paths forward, your pick:\n1. **Promote** \u2014 run `memory_verify` on the three `project_passport` ids (`...KNXQJQ...`, `...KNY8KS...`, `...KNX8VZ...`) from your human surface, or tell me you approve and I'll flag exactly which ids for you to verify.\n2. **Relabel** \u2014 if these are operator constraints rather than agent-authored rules, re-propose as `preference` under `global_memory`; say the word and I'll do that, with the verbatim strings untouched.\n\nWant me to prep the `global_memory`/`preference` versions?",
+      "event_kinds": [
+        "user_prompt_committed",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "tool_call_observed",
+        "tool_call_observed",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "tool_call_observed",
+        "tool_call_observed",
+        "tool_call_observed",
+        "tool_call_observed",
+        "tool_call_observed",
+        "tool_call_observed",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "tool_call_observed",
+        "tool_call_observed",
+        "tool_call_observed",
+        "tool_call_observed",
+        "tool_call_observed",
+        "tool_call_observed",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "graph_node_transition",
+        "context_budget_updated",
+        "turn_completed"
+      ],
+      "completed": true,
+      "model_metrics": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "cached_tokens": null
+      },
+      "context_budget": {
+        "model_id": "auto/deepseek-v4.1-flash",
+        "max_context_tokens": 128000,
+        "system_prompt_tokens": 1057,
+        "pinned_and_annotations_tokens": 0,
+        "skills_and_memory_tokens": 0,
+        "tools_and_mcp_tokens": 3898,
+        "conversation_history_tokens": 1385,
+        "tool_outputs_tokens": 1037,
+        "reserved_output_headroom": 12800,
+        "total_used_tokens": 7377,
+        "utilization_pct": 15.763281,
+        "compaction_threshold_pct": 80,
+        "compaction_epoch": 0,
+        "compacted_through_ledger_seq": 0,
+        "instruction_sources": []
+      },
+      "submit_response": {
+        "kind": "command_applied",
+        "command_id": "cmd_9b2e5bd26caf41c8a7d5c8832cee64bf",
+        "new_state_rev": 2
+      },
+      "pin_response": {
+        "kind": "annotation_upserted",
+        "annotation": {
+          "annotation_id": "ann_01M91MM16Y198640ARG7P6G4P6",
+          "session_id": "ses_01M91MKFJ0P0873J702G9KWV0Y",
+          "text": "REDLINE_ALPHA=KESTREL-9471 | REDLINE_BETA=use Decimal never float for money | REDLINE_GAMMA=port 41892",
+          "weight": 5.0,
+          "pinned": true,
+          "scope": "session",
+          "created_at_ms": 1796425254110,
+          "updated_at_ms": 1796425254110
+        }
+      }
+    },
+    {
+      "turn": 2,
+      "prompt_word_count": 1292,
+      "elapsed_sec": 180.00527245800185,
+      "completion": null,
+      "event_kinds": [],
+      "completed": false,
+      "model_metrics": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "cached_tokens": null
+      },
+      "context_budget": null,
+      "submit_response": {
+        "kind": "error",
+        "code": "CAS_REVISION_CONFLICT",
+        "message": "optimistic CAS revision conflict: expected 33, actual 34"
+      },
+      "failure_diagnosis": "No turn_completed event observed before UDS stream timeout."
+    }
+  ],
+  "recall_score": null,
+  "recall_text": null,
+  "aggregate_reported_metrics": {
+    "input_tokens": null,
+    "output_tokens": null,
+    "cached_tokens": null
+  }
+}

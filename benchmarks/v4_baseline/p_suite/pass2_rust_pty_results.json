@@ -1,0 +1,56 @@
+{
+  "mode": "pty-only",
+  "build_exit": 0,
+  "build_stdout": "",
+  "build_stderr": "   Compiling nexus-p-suite-probe v0.1.0 (/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/p_suite/rust_probe)\n    Finished `release` profile [optimized] target(s) in 1.93s\n",
+  "probe_exit": 0,
+  "probe_stdout": "{\n  \"P1_P3_P4\": {\n    \"P1\": {\n      \"allocator_child_cap_mib\": 450,\n      \"autonomous_kill_before_cap\": false,\n      \"cleanup_tail_s\": 0.291731,\n      \"growth_window_s\": 2.896031083,\n      \"kill_rpc_succeeded\": true,\n      \"memory_pressure_event\": \"not exposed by nexus-pty-shim API\",\n      \"orphan_cleanup_count\": 0,\n      \"outer_cap_mib\": 500,\n      \"outer_cap_triggered\": false,\n      \"outer_timeout_s\": 3,\n      \"peak_tree_rss_mib\": 469.71875,\n      \"pid\": 34873,\n      \"sample_count\": 19,\n      \"shim\": \"PtySessionManager from nexus-pty-shim crate\",\n      \"spawn_error\": null,\n      \"status\": \"MEASURED\",\n      \"surviving_tagged_pids_after_kill\": [],\n      \"tagged_pids_after_cleanup\": 0\n    },\n    \"P3_PTY\": {\n      \"cycles\": 20,\n      \"errors\": [],\n      \"fd_baseline\": 16,\n      \"fd_delta\": 0,\n      \"fd_peak\": 18,\n      \"fd_post_settle\": 16,\n      \"pid\": 34872\n    },\n    \"P4\": {\n      \"cleanup_sigkill_count\": 1,\n      \"detached_escapee_survived\": true,\n      \"kill_rpc_succeeded\": true,\n      \"orphans_after_cleanup\": 0,\n      \"orphans_leaked_by_v3\": 1,\n      \"pty_root_pid\": 35727,\n      \"spawned_tagged_processes\": 11,\n      \"survivors_after_1s\": [\n        35731\n      ],\n      \"tree_limit\": 12\n    }\n  },\n  \"crate\": \"nexus-pty-shim\"\n}\n",
+  "probe_stderr": "",
+  "metrics": {
+    "P1_P3_P4": {
+      "P1": {
+        "allocator_child_cap_mib": 450,
+        "autonomous_kill_before_cap": false,
+        "cleanup_tail_s": 0.291731,
+        "growth_window_s": 2.896031083,
+        "kill_rpc_succeeded": true,
+        "memory_pressure_event": "not exposed by nexus-pty-shim API",
+        "orphan_cleanup_count": 0,
+        "outer_cap_mib": 500,
+        "outer_cap_triggered": false,
+        "outer_timeout_s": 3,
+        "peak_tree_rss_mib": 469.71875,
+        "pid": 34873,
+        "sample_count": 19,
+        "shim": "PtySessionManager from nexus-pty-shim crate",
+        "spawn_error": null,
+        "status": "MEASURED",
+        "surviving_tagged_pids_after_kill": [],
+        "tagged_pids_after_cleanup": 0
+      },
+      "P3_PTY": {
+        "cycles": 20,
+        "errors": [],
+        "fd_baseline": 16,
+        "fd_delta": 0,
+        "fd_peak": 18,
+        "fd_post_settle": 16,
+        "pid": 34872
+      },
+      "P4": {
+        "cleanup_sigkill_count": 1,
+        "detached_escapee_survived": true,
+        "kill_rpc_succeeded": true,
+        "orphans_after_cleanup": 0,
+        "orphans_leaked_by_v3": 1,
+        "pty_root_pid": 35727,
+        "spawned_tagged_processes": 11,
+        "survivors_after_1s": [
+          35731
+        ],
+        "tree_limit": 12
+      }
+    },
+    "crate": "nexus-pty-shim"
+  }
+}

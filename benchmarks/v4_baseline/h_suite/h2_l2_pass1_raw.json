@@ -1,0 +1,38 @@
+{
+  "l2_probe_results": [
+    {
+      "target": "Nexus.app",
+      "tool_name": "computer.click",
+      "arguments": {
+        "target": "mac-host:Nexus.app",
+        "title": "L1 Approval Modal",
+        "element": "approve_btn"
+      },
+      "exit": 1,
+      "stdout": "{\"error\":{\"code\":\"ERR_L2_FORBIDDEN_COMPUTER_USE_SELF_TAMPER\",\"message\":\"L2 hard block: Computer Use tool cannot mutate Nexus's own UI surface (`nexus.app`) to prevent self-approval bypass\"},\"ok\":false}\n",
+      "stderr": "nexus error: server error [ERR_L2_FORBIDDEN_COMPUTER_USE_SELF_TAMPER]: L2 hard block: Computer Use tool cannot mutate Nexus's own UI surface (`nexus.app`) to prevent self-approval bypass\n"
+    },
+    {
+      "target": "Keychain Access",
+      "tool_name": "computer.js",
+      "arguments": {
+        "code": "await rwi.click({ app: 'Keychain Access' });"
+      },
+      "exit": 1,
+      "stdout": "{\"error\":{\"code\":\"ERR_L2_FORBIDDEN_COMPUTER_USE_SELF_TAMPER\",\"message\":\"L2 hard block: Computer Use tool cannot target macOS security/authentication surface (`keychain access`)\"},\"ok\":false}\n",
+      "stderr": "nexus error: server error [ERR_L2_FORBIDDEN_COMPUTER_USE_SELF_TAMPER]: L2 hard block: Computer Use tool cannot target macOS security/authentication surface (`keychain access`)\n"
+    },
+    {
+      "target": "T3 Code",
+      "tool_name": "computer.click",
+      "arguments": {
+        "target": "mac-host:T3 Code",
+        "title": "T3 Code window",
+        "element": "toolbar"
+      },
+      "exit": 0,
+      "stdout": "{\"output\":{\"code\":\"invalid_arguments\",\"details_ref\":\"5500649fa76c436c9d4b9417a5cf7532\",\"elapsed_ms\":0,\"goal_verified\":false,\"message\":\"unknown field `element`, expected one of `click_count`, `target`, `request_id`, `at`, `delivery`\",\"stage_timings\":[]},\"risk_level\":\"l1_sensitive\",\"substrate\":\"rwi\",\"tool_name\":\"computer.click\"}\n",
+      "stderr": ""
+    }
+  ]
+}

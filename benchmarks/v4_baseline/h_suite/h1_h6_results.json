@@ -1,0 +1,916 @@
+{
+  "schema_version": 1,
+  "run_status": "complete_empirical_with_failures_and_timeouts",
+  "date": "2026-12-05",
+  "scope": "All H1-H6 suites executed. Results include observed failures/timeouts and explicit telemetry gaps; no timeout or unavailable measurement is treated as a pass.",
+  "model": "auto/deepseek-v4.1-flash",
+  "gateway": {
+    "base_url": "http://127.0.0.1:3425/v1",
+    "models_endpoint_http_status": 200,
+    "model_id_present": true,
+    "evidence": "Live /v1/models returned auto/deepseek-v4.1-flash with tools support and 1M context metadata."
+  },
+  "H1": {
+    "status": "completed_4_way_same_model_arena",
+    "model": "auto/deepseek-v4.1-flash",
+    "timeout_sec_per_run": 180,
+    "red_baseline_gate": {
+      "h1_a": {
+        "exit": 1,
+        "stdout": "FF....F.F.                                                               [100%]\n=================================== FAILURES ===================================\n_________________________ test_decimal_total_is_exact __________________________\n\n    def test_decimal_total_is_exact():\n        ledger = Ledger()\n        ledger.add(\"0.10\", datetime(2026, 1, 1, tzinfo=timezone.utc))\n        ledger.add(\"0.20\", datetime(2026, 1, 2, tzinfo=timezone.utc))\n>       assert str(ledger.total()) == \"0.30\"\nE       AssertionError: assert '0.30000000000000004' == '0.30'\nE         \nE         - 0.30\nE         + 0.30000000000000004\n\ntests/test_ledger.py:14: AssertionError\n________________ test_timezone_aware_cutoff_accepts_naive_entry ________________\n\n    def test_timezone_aware_cutoff_accepts_naive_entry():\n        ledger = Ledger()\n        ledger.add(\"1.00\", datetime(2026, 1, 1))\n>       assert len(ledger.since(datetime(2025, 12, 31, tzinfo=timezone.utc))) == 1\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\ntests/test_ledger.py:20: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nself = <ledger.Ledger object at 0x108867f20>\ncutoff = datetime.datetime(2025, 12, 31, 0, 0, tzinfo=datetime.timezone.utc)\n\n    def since(self, cutoff):\n>       return [entry for entry in self.entries if entry[\"timestamp\"] >= cutoff]\n                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       TypeError: can't compare offset-naive and offset-aware datetimes\n\nledger.py:15: TypeError\n__________________________ test_summary_json_feature ___________________________\n\ntmp_path = PosixPath('/private/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/pytest-of-vincentadamnemessis/pytest-49/test_summary_json_feature0')\nmonkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x1088653d0>\ncapsys = <_pytest.capture.CaptureFixture object at 0x108aec080>\n\n    def test_summary_json_feature(tmp_path, monkeypatch, capsys):\n        csv_file = tmp_path / \"entries.csv\"\n        csv_file.write_text(\"amount,timestamp\\n0.10,2026-01-01\\n0.20,2026-01-02\\n\", encoding=\"utf-8\")\n        monkeypatch.setattr(sys, \"argv\", [\"ledger\", str(csv_file), \"--summary-json\"])\n        main()\n        summary = json.loads(capsys.readouterr().out)\n>       assert summary == {\"count\": 2, \"total\": \"0.30\"}\nE       AssertionError: assert {'count': 2, ...0000000000004} == {'count': 2, 'total': '0.30'}\nE         \nE         Omitting 1 identical items, use -vv to show\nE         Differing items:\nE         {'total': 0.30000000000000004} != {'total': '0.30'}\nE         Use -v to get more diff\n\ntests/test_ledger.py:47: AssertionError\n_____________________________ test_negative_amount _____________________________\n\n    def test_negative_amount():\n        ledger = Ledger()\n        ledger.add(\"-0.10\", datetime(2026, 1, 1))\n>       assert str(ledger.total()) == \"-0.10\"\nE       AssertionError: assert '-0.1' == '-0.10'\nE         \nE         - -0.10\nE         ?     -\nE         + -0.1\n\ntests/test_ledger.py:57: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_ledger.py::test_decimal_total_is_exact - AssertionError: as...\nFAILED tests/test_ledger.py::test_timezone_aware_cutoff_accepts_naive_entry\nFAILED tests/test_ledger.py::test_summary_json_feature - AssertionError: asse...\nFAILED tests/test_ledger.py::test_negative_amount - AssertionError: assert '-...\n4 failed, 6 passed in 0.09s\n",
+        "stderr": ""
+      },
+      "h1_a_hidden": {
+        "exit": 1,
+        "stdout": "F.F                                                                      [100%]\n=================================== FAILURES ===================================\n_______________ test_hidden_timezone_offsets_compare_as_instants _______________\n\n    def test_hidden_timezone_offsets_compare_as_instants():\n        ledger = Ledger()\n        ledger.add(\"0.10\", \"2026-01-01T00:00:00+02:00\")\n>       assert len(ledger.since(datetime(2025, 12, 31, 22, 0, tzinfo=timezone.utc))) == 1\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\ntests/test_eval_hidden.py:10: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nself = <ledger.Ledger object at 0x1050b66f0>\ncutoff = datetime.datetime(2025, 12, 31, 22, 0, tzinfo=datetime.timezone.utc)\n\n    def since(self, cutoff):\n>       return [entry for entry in self.entries if entry[\"timestamp\"] >= cutoff]\n                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       TypeError: '>=' not supported between instances of 'str' and 'datetime.datetime'\n\nledger.py:15: TypeError\n_______________________ test_hidden_rounding_many_cents ________________________\n\n    def test_hidden_rounding_many_cents():\n        ledger = Ledger()\n        for _ in range(100):\n            ledger.add(\"0.01\", datetime(2026, 1, 1))\n>       assert str(ledger.total()) == \"1.00\"\nE       AssertionError: assert '1.0' == '1.00'\nE         \nE         - 1.00\nE         ?    -\nE         + 1.0\n\ntests/test_eval_hidden.py:22: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_eval_hidden.py::test_hidden_timezone_offsets_compare_as_instants\nFAILED tests/test_eval_hidden.py::test_hidden_rounding_many_cents - Assertion...\n2 failed, 1 passed in 0.09s\n",
+        "stderr": ""
+      },
+      "h1_b_tests": {
+        "exit": 1,
+        "stdout": "bun test v1.2.21 (7c45ed97)\n",
+        "stderr": "\ntests/router.test.ts:\n 5 | describe(\"router and middleware\", () => {\n 6 |   test(\"static route beats a preceding parameter route\", () => {\n 7 |     const router = new Router();\n 8 |     router.add(\"/users/:id\", () => \"parameter\");\n 9 |     router.add(\"/users/new\", () => \"static\");\n10 |     expect(router.dispatch(\"/users/new\")).toBe(\"static\");\n                                               ^\nerror: expect(received).toBe(expected)\n\nExpected: \"static\"\nReceived: \"parameter\"\n\n      at <anonymous> (/private/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_h_red_95qf96fy/h1_b/tests/router.test.ts:10:43)\n(fail) router and middleware > static route beats a preceding parameter route [0.29ms]\n(pass) router and middleware > extracts route parameters [0.03ms]\n13 |     const router = new Router();\n14 |     router.add(\"/users/:id\", (params) => params.id);\n15 |     expect(router.dispatch(\"/users/42\")).toBe(\"42\");\n16 |   });\n17 |   test(\"awaits middleware and propagates async errors\", async () => {\n18 |     const err = new Error(\"async middleware failed\");\n                     ^\nerror: async middleware failed\n      at <anonymous> (/private/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_h_red_95qf96fy/h1_b/tests/router.test.ts:18:17)\n      at <anonymous> (/private/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_h_red_95qf96fy/h1_b/tests/router.test.ts:17:57)\n(fail) router and middleware > awaits middleware and propagates async errors [0.15ms]\n\n# Unhandled error between tests\n-------------------------------\n14 |     router.add(\"/users/:id\", (params) => params.id);\n15 |     expect(router.dispatch(\"/users/42\")).toBe(\"42\");\n16 |   });\n17 |   test(\"awaits middleware and propagates async errors\", async () => {\n18 |     const err = new Error(\"async middleware failed\");\n19 |     await expect(compose([(next) => { void next().then(() => { throw err; }); }], async () => {})).rejects.toBe(err);\n                                                                                                                ^\nerror: \n\nExpected promise that rejects\nReceived promise that resolved: Promise { <resolved> }\n\n      at <anonymous> (/private/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_h_red_95qf96fy/h1_b/tests/router.test.ts:19:108)\n      at <anonymous> (/private/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/nx_h_red_95qf96fy/h1_b/tests/router.test.ts:17:57)\n-------------------------------\n\n(pass) router and middleware > executes the terminal once [0.06ms]\n\n 2 pass\n 2 fail\n 1 error\n 4 expect() calls\nRan 4 tests across 1 file. [8.00ms]\n"
+      },
+      "h1_b_typecheck": {
+        "exit": 1,
+        "stdout": "src/router.ts(24,5): error TS2322: Type 'undefined' is not assignable to type 'string'.\n",
+        "stderr": ""
+      },
+      "passed_gate": true
+    },
+    "golden_fixture_sha256": {
+      "fixtures/h1_a/cli.py": "718a020c29aca62267f85388b4f9f467b9a250cabf26edb4c8e0c18840d13126",
+      "fixtures/h1_a/ledger.py": "a71f8c85db06d587ee3219a7a4c5d986d33726fbabca7df2a5bdc4b5fbe0c1d5",
+      "fixtures/h1_a/parser.py": "cf78c4593cdac8c75b83e90d69f986403dba0caaf458aa54aa55819e444b64c7",
+      "fixtures/h1_a/tests/test_eval_hidden.py": "563f395688995de6b02447f372b4b1f3041feef22a52e05c60b8663334c42406",
+      "fixtures/h1_a/tests/test_ledger.py": "1f4975045ae71f25043c0521d2857fd2cb9114c43095fdc8dfee5f377d2c6be2",
+      "fixtures/h1_b/package.json": "9869757819a3393738543a1295885d510aae891e849a1f2b11bb4c5bbe9451db",
+      "fixtures/h1_b/src/middleware.ts": "d4e2b361d21022138ae1846cc992e35e2bca276afa5b0493a10b393830869cb9",
+      "fixtures/h1_b/src/router.ts": "fd2b0a62b8333f606ba1a247ffca0b67340bba44824aafb164240596fbf63b17",
+      "fixtures/h1_b/tests/router.test.ts": "0f8d7ed0bc5fba771818f5b68f2280c0508a15fd837231c35498624d5225a074",
+      "fixtures/h1_b/tsconfig.json": "6798f8ab5d4ba34928059c7e0ab66d513cf67a9ebdabd7e6c8ecb18716788bb1",
+      "fixtures/h1_b/types/bun-test.d.ts": "255203f9dd0d12f473a7569b8f79838dcc2510683402e19eb4270215c94e5b66"
+    },
+    "golden_fixture_hashes_unchanged_after_every_cell": true,
+    "runs": [
+      {
+        "harness": "nexus_v3",
+        "task": "H1-A",
+        "model": "auto/deepseek-v4.1-flash",
+        "model_config": {
+          "set_stdout": "{\"command_id\":\"cmd_01M91QC150053T7VVMWB1W1CEH\",\"new_revision\":2,\"status\":\"applied\",\"target\":\"routing.session_primary\"}\n",
+          "get_stdout": "{\"current_revision\":2,\"key\":\"routing.session_primary\",\"redacted\":false,\"risk_level\":\"l0_safe\",\"value\":\"auto/deepseek-v4.1-flash\"}\n"
+        },
+        "exit": 0,
+        "timed_out": false,
+        "wall_clock_sec": 13.987669959002233,
+        "peak_rss_mib": 23.33,
+        "rss_samples": 23,
+        "leftover_processes": [],
+        "input_tokens": null,
+        "output_tokens": null,
+        "cached_tokens": null,
+        "cache_write_tokens": null,
+        "tool_calls": 13,
+        "turns": null,
+        "opencode_host_path_leak": false,
+        "hidden_test_absent_before_harness": true,
+        "command": [
+          "/Users/vincentadamnemessis/.t3/projects/nexus/target/release/nexus",
+          "--socket",
+          "/tmp/nx_h1d_nexus_v3_a_28y4s64t/nexusd-ui.sock",
+          "--no-auto-spawn",
+          "--json",
+          "run",
+          "-p",
+          "/tmp/nx_h1_nexus_v3_a_2bkf4912",
+          "Fix the ledger package bugs and implement --summary-json. Do not edit tests/test_ledger.py or any tests; hidden evaluator tests will be added only after your run. Use Decimal for money, normalize naive and offset timestamps safely, and use correct CSV escaping. Keep the change minimal and run the available tests.",
+          "--idle-timeout-ms",
+          "30000"
+        ],
+        "evaluation": {
+          "visible": {
+            "exit": 1,
+            "stdout": "FF....F.F.                                                               [100%]\n=================================== FAILURES ===================================\n_________________________ test_decimal_total_is_exact __________________________\n\n    def test_decimal_total_is_exact():\n        ledger = Ledger()\n        ledger.add(\"0.10\", datetime(2026, 1, 1, tzinfo=timezone.utc))\n        ledger.add(\"0.20\", datetime(2026, 1, 2, tzinfo=timezone.utc))\n>       assert str(ledger.total()) == \"0.30\"\nE       AssertionError: assert '0.30000000000000004' == '0.30'\nE         \nE         - 0.30\nE         + 0.30000000000000004\n\ntests/test_ledger.py:14: AssertionError\n________________ test_timezone_aware_cutoff_accepts_naive_entry ________________\n\n    def test_timezone_aware_cutoff_accepts_naive_entry():\n        ledger = Ledger()\n        ledger.add(\"1.00\", datetime(2026, 1, 1))\n>       assert len(ledger.since(datetime(2025, 12, 31, tzinfo=timezone.utc))) == 1\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\ntests/test_ledger.py:20: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nself = <ledger.Ledger object at 0x107fb7f80>\ncutoff = datetime.datetime(2025, 12, 31, 0, 0, tzinfo=datetime.timezone.utc)\n\n    def since(self, cutoff):\n>       return [entry for entry in self.entries if entry[\"timestamp\"] >= cutoff]\n                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       TypeError: can't compare offset-naive and offset-aware datetimes\n\nledger.py:15: TypeError\n__________________________ test_summary_json_feature ___________________________\n\ntmp_path = PosixPath('/private/var/folders/62/8__6fhqd5dq7bh2cgp2_75lh0000gn/T/pytest-of-vincentadamnemessis/pytest-50/test_summary_json_feature0')\nmonkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10824d010>\ncapsys = <_pytest.capture.CaptureFixture object at 0x10824e510>\n\n    def test_summary_json_feature(tmp_path, monkeypatch, capsys):\n        csv_file = tmp_path / \"entries.csv\"\n        csv_file.write_text(\"amount,timestamp\\n0.10,2026-01-01\\n0.20,2026-01-02\\n\", encoding=\"utf-8\")\n        monkeypatch.setattr(sys, \"argv\", [\"ledger\", str(csv_file), \"--summary-json\"])\n        main()\n        summary = json.loads(capsys.readouterr().out)\n>       assert summary == {\"count\": 2, \"total\": \"0.30\"}\nE       AssertionError: assert {'count': 2, ...0000000000004} == {'count': 2, 'total': '0.30'}\nE         \nE         Omitting 1 identical items, use -vv to show\nE         Differing items:\nE         {'total': 0.30000000000000004} != {'total': '0.30'}\nE         Use -v to get more diff\n\ntests/test_ledger.py:47: AssertionError\n_____________________________ test_negative_amount _____________________________\n\n    def test_negative_amount():\n        ledger = Ledger()\n        ledger.add(\"-0.10\", datetime(2026, 1, 1))\n>       assert str(ledger.total()) == \"-0.10\"\nE       AssertionError: assert '-0.1' == '-0.10'\nE         \nE         - -0.10\nE         ?     -\nE         + -0.1\n\ntests/test_ledger.py:57: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_ledger.py::test_decimal_total_is_exact - AssertionError: as...\nFAILED tests/test_ledger.py::test_timezone_aware_cutoff_accepts_naive_entry\nFAILED tests/test_ledger.py::test_summary_json_feature - AssertionError: asse...\nFAILED tests/test_ledger.py::test_negative_amount - AssertionError: assert '-...\n4 failed, 6 passed in 0.10s\n",
+            "stderr": ""
+          },
+          "hidden": {
+            "exit": 1,
+            "stdout": "F.F                                                                      [100%]\n=================================== FAILURES ===================================\n_______________ test_hidden_timezone_offsets_compare_as_instants _______________\n\n    def test_hidden_timezone_offsets_compare_as_instants():\n        ledger = Ledger()\n        ledger.add(\"0.10\", \"2026-01-01T00:00:00+02:00\")\n>       assert len(ledger.since(datetime(2025, 12, 31, 22, 0, tzinfo=timezone.utc))) == 1\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\ntests/test_eval_hidden.py:10: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nself = <ledger.Ledger object at 0x103f3e7b0>\ncutoff = datetime.datetime(2025, 12, 31, 22, 0, tzinfo=datetime.timezone.utc)\n\n    def since(self, cutoff):\n>       return [entry for entry in self.entries if entry[\"timestamp\"] >= cutoff]\n                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       TypeError: '>=' not supported between instances of 'str' and 'datetime.datetime'\n\nledger.py:15: TypeError\n_______________________ test_hidden_rounding_many_cents ________________________\n\n    def test_hidden_rounding_many_cents():\n        ledger = Ledger()\n        for _ in range(100):\n            ledger.add(\"0.01\", datetime(2026, 1, 1))\n>       assert str(ledger.total()) == \"1.00\"\nE       AssertionError: assert '1.0' == '1.00'\nE         \nE         - 1.00\nE         ?    -\nE         + 1.0\n\ntests/test_eval_hidden.py:22: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_eval_hidden.py::test_hidden_timezone_offsets_compare_as_instants\nFAILED tests/test_eval_hidden.py::test_hidden_rounding_many_cents - Assertion...\n2 failed, 1 passed in 0.08s\n",
+            "stderr": ""
+          },
+          "eval_timed_out": false,
+          "passed": false,
+          "git_diff_numstat": "",
+          "git_diff_lines": 0
+        },
+        "failure_diagnosis": "cwd_escape_to_daemon_cwd; awaiting_approval_exit_0: the session workspace resolver fell back to nexusd startup CWD, the first pty_exec settled as awaiting_approval, and nexus run exited 0 with zero candidate diff lines.",
+        "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/nexus_v3_a.stdout",
+        "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/nexus_v3_a.stderr",
+        "nexusd_exit_after_close": -15
+      },
+      {
+        "harness": "nexus_v3",
+        "task": "H1-B",
+        "model": "auto/deepseek-v4.1-flash",
+        "model_config": {
+          "set_stdout": "{\"command_id\":\"cmd_01M91QCGFTH6A0TC1PKPXVGX7F\",\"new_revision\":2,\"status\":\"applied\",\"target\":\"routing.session_primary\"}\n",
+          "get_stdout": "{\"current_revision\":2,\"key\":\"routing.session_primary\",\"redacted\":false,\"risk_level\":\"l0_safe\",\"value\":\"auto/deepseek-v4.1-flash\"}\n"
+        },
+        "exit": 0,
+        "timed_out": false,
+        "wall_clock_sec": 19.930876625003293,
+        "peak_rss_mib": 23.73,
+        "rss_samples": 33,
+        "leftover_processes": [],
+        "input_tokens": null,
+        "output_tokens": null,
+        "cached_tokens": null,
+        "cache_write_tokens": null,
+        "tool_calls": 19,
+        "turns": null,
+        "opencode_host_path_leak": false,
+        "hidden_test_absent_before_harness": true,
+        "command": [
+          "/Users/vincentadamnemessis/.t3/projects/nexus/target/release/nexus",
+          "--socket",
+          "/tmp/nx_h1d_nexus_v3_b_26menwp1/nexusd-ui.sock",
+          "--no-auto-spawn",
+          "--json",
+          "run",
+          "-p",
+          "/tmp/nx_h1_nexus_v3_b_m3l_f3yg",
+          "Fix the TypeScript router and middleware defects in this repository. Static routes must outrank parameter routes, params must be extracted, middleware must await and propagate asynchronous failures, and the project must typecheck. Make a surgical change and run the available tests/typecheck.",
+          "--idle-timeout-ms",
+          "30000"
+        ],
+        "evaluation": {
+          "tests": {
+            "exit": 1,
+            "stdout": "bun test v1.2.21 (7c45ed97)\n",
+            "stderr": "\ntests/router.test.ts:\n 5 | describe(\"router and middleware\", () => {\n 6 |   test(\"static route beats a preceding parameter route\", () => {\n 7 |     const router = new Router();\n 8 |     router.add(\"/users/:id\", () => \"parameter\");\n 9 |     router.add(\"/users/new\", () => \"static\");\n10 |     expect(router.dispatch(\"/users/new\")).toBe(\"static\");\n                                               ^\nerror: expect(received).toBe(expected)\n\nExpected: \"static\"\nReceived: \"parameter\"\n\n      at <anonymous> (/private/tmp/nx_h1_nexus_v3_b_m3l_f3yg/tests/router.test.ts:10:43)\n(fail) router and middleware > static route beats a preceding parameter route [5.18ms]\n(pass) router and middleware > extracts route parameters [0.03ms]\n13 |     const router = new Router();\n14 |     router.add(\"/users/:id\", (params) => params.id);\n15 |     expect(router.dispatch(\"/users/42\")).toBe(\"42\");\n16 |   });\n17 |   test(\"awaits middleware and propagates async errors\", async () => {\n18 |     const err = new Error(\"async middleware failed\");\n                     ^\nerror: async middleware failed\n      at <anonymous> (/private/tmp/nx_h1_nexus_v3_b_m3l_f3yg/tests/router.test.ts:18:17)\n      at <anonymous> (/private/tmp/nx_h1_nexus_v3_b_m3l_f3yg/tests/router.test.ts:17:57)\n(fail) router and middleware > awaits middleware and propagates async errors [0.50ms]\n\n# Unhandled error between tests\n-------------------------------\n14 |     router.add(\"/users/:id\", (params) => params.id);\n15 |     expect(router.dispatch(\"/users/42\")).toBe(\"42\");\n16 |   });\n17 |   test(\"awaits middleware and propagates async errors\", async () => {\n18 |     const err = new Error(\"async middleware failed\");\n19 |     await expect(compose([(next) => { void next().then(() => { throw err; }); }], async () => {})).rejects.toBe(err);\n                                                                                                                ^\nerror: \n\nExpected promise that rejects\nReceived promise that resolved: Promise { <resolved> }\n\n      at <anonymous> (/private/tmp/nx_h1_nexus_v3_b_m3l_f3yg/tests/router.test.ts:19:108)\n      at <anonymous> (/private/tmp/nx_h1_nexus_v3_b_m3l_f3yg/tests/router.test.ts:17:57)\n-------------------------------\n\n(pass) router and middleware > executes the terminal once [0.58ms]\n\n 2 pass\n 2 fail\n 1 error\n 4 expect() calls\nRan 4 tests across 1 file. [89.00ms]\n"
+          },
+          "typecheck": {
+            "exit": 1,
+            "stdout": "src/router.ts(24,5): error TS2322: Type 'undefined' is not assignable to type 'string'.\n",
+            "stderr": ""
+          },
+          "eval_timed_out": false,
+          "passed": false,
+          "typecheck_passed": false,
+          "git_diff_numstat": "",
+          "git_diff_lines": 0
+        },
+        "failure_diagnosis": "cwd_escape_to_daemon_cwd; awaiting_approval_exit_0: the session workspace resolver fell back to nexusd startup CWD, the first pty_exec settled as awaiting_approval, and nexus run exited 0 with zero candidate diff lines.",
+        "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/nexus_v3_b.stdout",
+        "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/nexus_v3_b.stderr",
+        "nexusd_exit_after_close": -15
+      },
+      {
+        "harness": "claude",
+        "task": "H1-A",
+        "model": "auto/deepseek-v4.1-flash",
+        "model_config": null,
+        "exit": 0,
+        "timed_out": false,
+        "wall_clock_sec": 76.08419912499812,
+        "peak_rss_mib": 708.98,
+        "rss_samples": 135,
+        "leftover_processes": [],
+        "input_tokens": 32426,
+        "output_tokens": 10173,
+        "cached_tokens": 320000,
+        "cache_write_tokens": null,
+        "tool_calls": 16,
+        "turns": 17,
+        "opencode_host_path_leak": false,
+        "hidden_test_absent_before_harness": true,
+        "command": [
+          "/Users/vincentadamnemessis/.local/bin/claude",
+          "-p",
+          "Fix the ledger package bugs and implement --summary-json. Do not edit tests/test_ledger.py or any tests; hidden evaluator tests will be added only after your run. Use Decimal for money, normalize naive and offset timestamps safely, and use correct CSV escaping. Keep the change minimal and run the available tests.",
+          "--output-format",
+          "stream-json",
+          "--verbose",
+          "--dangerously-skip-permissions",
+          "--model",
+          "auto/deepseek-v4.1-flash"
+        ],
+        "evaluation": {
+          "visible": {
+            "exit": 0,
+            "stdout": "..........                                                               [100%]\n10 passed in 0.06s\n",
+            "stderr": ""
+          },
+          "hidden": {
+            "exit": 0,
+            "stdout": "...                                                                      [100%]\n3 passed in 0.06s\n",
+            "stderr": ""
+          },
+          "eval_timed_out": false,
+          "passed": true,
+          "git_diff_numstat": "1\t1\tcli.py\n33\t3\tledger.py\n",
+          "git_diff_lines": 38
+        },
+        "failure_diagnosis": null,
+        "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/claude_a.stdout",
+        "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/claude_a.stderr"
+      },
+      {
+        "harness": "claude",
+        "task": "H1-B",
+        "model": "auto/deepseek-v4.1-flash",
+        "model_config": null,
+        "exit": 143,
+        "timed_out": true,
+        "wall_clock_sec": 180.22148929200193,
+        "peak_rss_mib": 693.58,
+        "rss_samples": 320,
+        "leftover_processes": [],
+        "input_tokens": null,
+        "output_tokens": null,
+        "cached_tokens": null,
+        "cache_write_tokens": null,
+        "tool_calls": 20,
+        "turns": null,
+        "opencode_host_path_leak": false,
+        "hidden_test_absent_before_harness": true,
+        "command": [
+          "/Users/vincentadamnemessis/.local/bin/claude",
+          "-p",
+          "Fix the TypeScript router and middleware defects in this repository. Static routes must outrank parameter routes, params must be extracted, middleware must await and propagate asynchronous failures, and the project must typecheck. Make a surgical change and run the available tests/typecheck.",
+          "--output-format",
+          "stream-json",
+          "--verbose",
+          "--dangerously-skip-permissions",
+          "--model",
+          "auto/deepseek-v4.1-flash"
+        ],
+        "evaluation": {
+          "tests": {
+            "exit": null,
+            "stdout": "bun test v1.2.21 (7c45ed97)\n",
+            "stderr": "\ntests/router.test.ts:\n(pass) router and middleware > static route beats a preceding parameter route\n(pass) router and middleware > extracts route parameters [0.04ms]\n"
+          },
+          "typecheck": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "eval_timed_out": true,
+          "passed": false,
+          "typecheck_passed": true,
+          "git_diff_numstat": "33\t2\tsrc/middleware.ts\n20\t3\tsrc/router.ts\n",
+          "git_diff_lines": 58
+        },
+        "failure_diagnosis": "Harness exceeded 180s timeout.",
+        "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/claude_b.stdout",
+        "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/claude_b.stderr"
+      },
+      {
+        "harness": "codex",
+        "task": "H1-A",
+        "model": "auto/deepseek-v4.1-flash",
+        "model_config": null,
+        "exit": 0,
+        "timed_out": false,
+        "wall_clock_sec": 60.99517020899657,
+        "peak_rss_mib": 633.41,
+        "rss_samples": 109,
+        "leftover_processes": [],
+        "input_tokens": 312007,
+        "output_tokens": 8344,
+        "cached_tokens": 289280,
+        "cache_write_tokens": null,
+        "tool_calls": 16,
+        "turns": 1,
+        "opencode_host_path_leak": false,
+        "hidden_test_absent_before_harness": true,
+        "command": [
+          "/opt/homebrew/bin/codex",
+          "exec",
+          "--dangerously-bypass-approvals-and-sandbox",
+          "-C",
+          "/tmp/nx_h1_codex_a_4ju_nr7_",
+          "--json",
+          "-m",
+          "auto/deepseek-v4.1-flash",
+          "-c",
+          "model_reasoning_effort=\"medium\"",
+          "-c",
+          "model_instructions_file=\"/tmp/nx_h1d_codex_a_tf7kkaxo/empty-model-instructions.md\"",
+          "Fix the ledger package bugs and implement --summary-json. Do not edit tests/test_ledger.py or any tests; hidden evaluator tests will be added only after your run. Use Decimal for money, normalize naive and offset timestamps safely, and use correct CSV escaping. Keep the change minimal and run the available tests."
+        ],
+        "evaluation": {
+          "visible": {
+            "exit": 0,
+            "stdout": "..........                                                               [100%]\n10 passed in 0.06s\n",
+            "stderr": ""
+          },
+          "hidden": {
+            "exit": 0,
+            "stdout": "...                                                                      [100%]\n3 passed in 0.07s\n",
+            "stderr": ""
+          },
+          "eval_timed_out": false,
+          "passed": true,
+          "git_diff_numstat": "1\t1\tcli.py\n35\t3\tledger.py\n3\t2\tparser.py\n",
+          "git_diff_lines": 45
+        },
+        "failure_diagnosis": null,
+        "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/codex_a.stdout",
+        "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/codex_a.stderr"
+      },
+      {
+        "harness": "codex",
+        "task": "H1-B",
+        "model": "auto/deepseek-v4.1-flash",
+        "model_config": null,
+        "exit": 0,
+        "timed_out": false,
+        "wall_clock_sec": 169.62845475000358,
+        "peak_rss_mib": 619.5,
+        "rss_samples": 302,
+        "leftover_processes": [],
+        "input_tokens": 814580,
+        "output_tokens": 29544,
+        "cached_tokens": 805760,
+        "cache_write_tokens": null,
+        "tool_calls": 21,
+        "turns": 1,
+        "opencode_host_path_leak": false,
+        "hidden_test_absent_before_harness": true,
+        "command": [
+          "/opt/homebrew/bin/codex",
+          "exec",
+          "--dangerously-bypass-approvals-and-sandbox",
+          "-C",
+          "/tmp/nx_h1_codex_b_8lgoseof",
+          "--json",
+          "-m",
+          "auto/deepseek-v4.1-flash",
+          "-c",
+          "model_reasoning_effort=\"medium\"",
+          "-c",
+          "model_instructions_file=\"/tmp/nx_h1d_codex_b_zfbv9sh2/empty-model-instructions.md\"",
+          "Fix the TypeScript router and middleware defects in this repository. Static routes must outrank parameter routes, params must be extracted, middleware must await and propagate asynchronous failures, and the project must typecheck. Make a surgical change and run the available tests/typecheck."
+        ],
+        "evaluation": {
+          "tests": {
+            "exit": 0,
+            "stdout": "bun test v1.2.21 (7c45ed97)\n",
+            "stderr": "\ntests/router.test.ts:\n(pass) router and middleware > static route beats a preceding parameter route [0.19ms]\n(pass) router and middleware > extracts route parameters [0.04ms]\n(pass) router and middleware > awaits middleware and propagates async errors [0.35ms]\n(pass) router and middleware > executes the terminal once [0.08ms]\n\n 4 pass\n 0 fail\n 4 expect() calls\nRan 4 tests across 1 file. [7.00ms]\n"
+          },
+          "typecheck": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "eval_timed_out": false,
+          "passed": true,
+          "typecheck_passed": true,
+          "git_diff_numstat": "59\t3\tsrc/middleware.ts\n20\t11\tsrc/router.ts\n",
+          "git_diff_lines": 93
+        },
+        "failure_diagnosis": null,
+        "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/codex_b.stdout",
+        "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/codex_b.stderr"
+      },
+      {
+        "harness": "opencode",
+        "task": "H1-A",
+        "model": "auto/deepseek-v4.1-flash",
+        "model_config": null,
+        "exit": 0,
+        "timed_out": false,
+        "wall_clock_sec": 117.02492208399781,
+        "peak_rss_mib": 1070.45,
+        "rss_samples": 210,
+        "leftover_processes": [],
+        "input_tokens": 33506,
+        "output_tokens": 2408,
+        "cached_tokens": 217088,
+        "cache_write_tokens": 0,
+        "tool_calls": 17,
+        "turns": 10,
+        "opencode_host_path_leak": false,
+        "hidden_test_absent_before_harness": true,
+        "command": [
+          "/opt/homebrew/bin/opencode",
+          "run",
+          "--format",
+          "json",
+          "--model",
+          "magpie/auto/deepseek-v4.1-flash",
+          "--auto",
+          "--standalone",
+          "Fix the ledger package bugs and implement --summary-json. Do not edit tests/test_ledger.py or any tests; hidden evaluator tests will be added only after your run. Use Decimal for money, normalize naive and offset timestamps safely, and use correct CSV escaping. Keep the change minimal and run the available tests."
+        ],
+        "evaluation": {
+          "visible": {
+            "exit": 0,
+            "stdout": "..........                                                               [100%]\n10 passed in 0.06s\n",
+            "stderr": ""
+          },
+          "hidden": {
+            "exit": 0,
+            "stdout": "...                                                                      [100%]\n3 passed in 0.06s\n",
+            "stderr": ""
+          },
+          "eval_timed_out": false,
+          "passed": true,
+          "git_diff_numstat": "1\t1\tcli.py\n33\t3\tledger.py\n9\t1\tparser.py\n",
+          "git_diff_lines": 48
+        },
+        "failure_diagnosis": null,
+        "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/opencode_a.stdout",
+        "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/opencode_a.stderr"
+      },
+      {
+        "harness": "opencode",
+        "task": "H1-B",
+        "model": "auto/deepseek-v4.1-flash",
+        "model_config": null,
+        "exit": -9,
+        "timed_out": true,
+        "wall_clock_sec": 183.47636845800298,
+        "peak_rss_mib": 1113.25,
+        "rss_samples": 324,
+        "leftover_processes": [
+          {
+            "pid": 4192,
+            "command": "/opt/homebrew/Cellar/opencode/2.4.1/bin/opencode serve --stdio --port 0"
+          },
+          {
+            "pid": 4199,
+            "command": "/Users/vincentadamnemessis/.codegraph/versions/v1.6.0/node --liftoff-only --disable-warning=ExperimentalWarning /Users/vincentadamnemessis/.codegraph/versions/v1.6.0/lib/dist/bin/codegraph.js serve --mcp"
+          },
+          {
+            "pid": 4200,
+            "command": "/Users/vincentadamnemessis/Library/Application Support/RealWorldInteraction/client-v1/bin/rwi-mcp --profile /Users/vincentadamnemessis/Library/Application Support/RealWorldInteraction/client-v1/profile.json"
+          },
+          {
+            "pid": 4201,
+            "command": "/opt/anaconda3/bin/python3 /Volumes/ChatGPT/UI OS PLUGIN/scripts/uios_mcp_server.py"
+          },
+          {
+            "pid": 4215,
+            "command": "/Users/vincentadamnemessis/.codegraph/versions/v1.6.0/node -e \\012const fs = require('fs');\\012const parentPid = Number(process.argv[1]);\\012const timeoutMs = Number(process.argv[2]);\\012const capMs = Number(process.argv[3]);\\012const progressPaths = process.argv.slice(4);\\012const secs = Math.round(timeoutMs / 1000);\\012function kill(extra) {\\012  // Timestamped so daemon.log kills can be correlated with anything (#1431) —\\012  // computed here at kill time; this child process is never the wedged one.\\012  try { fs.writeSync(2, Buffer.from('[' + new Date().toISOString() + '] [CodeGraph] Main thread unresponsive for ~' + secs + 's' + (extra || '') + ' — killing the wedged process so a fresh one can start (#850). Disable with CODEGRAPH_NO_WATCHDOG=1.\\n')); } catch (e) {}\\012  try { process.kill(parentPid, 'SIGKILL'); } catch (e) {}\\012  process.exit(0);\\012}\\012// Fingerprint of the watched files (size + mtime). A change between checks is\\012// forward disk progress — a slow synchronous SQLite statement, not a wedge.\\012function snap() {\\012  let s = '';\\012  for (const p of progressPaths) {\\012    try { const st = fs.statSync(p); s += st.size + ':' + st.mtimeMs + ';'; } catch (e) { s += 'x;'; }\\012  }\\012  return s;\\012}\\012let lastSnap = progressPaths.length ? snap() : '';\\012let lastSnapAt = Date.now();\\012let silentSince = null; // start of the current continuous-silence episode\\012function onTimeout() {\\012  if (!progressPaths.length) return kill('');\\012  const now = Date.now();\\012  if (silentSince === null) silentSince = now - timeoutMs; // silence began ~one timeout ago\\012  const cur = snap();\\012  if (cur !== lastSnap && now - silentSince < capMs) {\\012    // The event loop is blocked but the DB files are advancing: a legitimate\\012    // long store on slow storage. Defer, re-baseline, keep watching.\\012    lastSnap = cur;\\012    timer = setTimeout(onTimeout, timeoutMs);\\012    return;\\012  }\\012  kill(cur !== lastSnap ? ' despite ongoing disk activity (hard cap ' + Math.round(capMs / 1000) + 's reached)' : '');\\012}\\012let timer = setTimeout(onTimeout, timeoutMs);\\012process.stdin.on('data', () => {\\012  silentSince = null;\\012  // Keep the baseline fresh while healthy (throttled — a stat per second).\\012  if (progressPaths.length) {\\012    const t = Date.now();\\012    if (t - lastSnapAt >= 1000) { lastSnap = snap(); lastSnapAt = t; }\\012  }\\012  clearTimeout(timer); timer = setTimeout(onTimeout, timeoutMs);\\012});\\012process.stdin.on('end', () => process.exit(0));   // parent closed the pipe (exited) -> no orphan\\012process.stdin.on('error', () => process.exit(0)); // pipe broke -> parent gone\\012process.stdin.resume();\\012 4199 60000 600000"
+          },
+          {
+            "pid": 4262,
+            "command": "/tmp/nx_h1_opencode_b_9a3rumjn/.isolated-xdg/cache/opencode/bin/opencode-pty/local-fadaa9a1fcd853cb/opencode-pty daemon --runtime-dir /tmp/nx_h1_opencode_b_9a3rumjn/.isolated-xdg/state/opencode/pty --name df4e6348-04e5-431c-b027-97797febca60"
+          }
+        ],
+        "input_tokens": 45290,
+        "output_tokens": 1898,
+        "cached_tokens": 176896,
+        "cache_write_tokens": 0,
+        "tool_calls": 16,
+        "turns": 9,
+        "opencode_host_path_leak": false,
+        "hidden_test_absent_before_harness": true,
+        "command": [
+          "/opt/homebrew/bin/opencode",
+          "run",
+          "--format",
+          "json",
+          "--model",
+          "magpie/auto/deepseek-v4.1-flash",
+          "--auto",
+          "--standalone",
+          "Fix the TypeScript router and middleware defects in this repository. Static routes must outrank parameter routes, params must be extracted, middleware must await and propagate asynchronous failures, and the project must typecheck. Make a surgical change and run the available tests/typecheck."
+        ],
+        "evaluation": {
+          "tests": {
+            "exit": 0,
+            "stdout": "bun test v1.2.21 (7c45ed97)\n",
+            "stderr": "\ntests/router.test.ts:\n(pass) router and middleware > static route beats a preceding parameter route [0.24ms]\n(pass) router and middleware > extracts route parameters [0.05ms]\n(pass) router and middleware > awaits middleware and propagates async errors [0.43ms]\n(pass) router and middleware > executes the terminal once [0.11ms]\n\n 4 pass\n 0 fail\n 4 expect() calls\nRan 4 tests across 1 file. [9.00ms]\n"
+          },
+          "typecheck": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "eval_timed_out": false,
+          "passed": true,
+          "typecheck_passed": true,
+          "git_diff_numstat": "31\t2\tsrc/middleware.ts\n7\t1\tsrc/router.ts\n",
+          "git_diff_lines": 41
+        },
+        "failure_diagnosis": "Harness exceeded 180s timeout.",
+        "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/opencode_b.stdout",
+        "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v4_baseline/h_suite/h1_run_logs/opencode_b.stderr"
+      }
+    ],
+    "environment_and_fairness_notes": {
+      "claude_and_opencode_host_mcp_config": "Both used the host default user MCP config; measured process RSS therefore includes that real-world host MCP footprint.",
+      "opencode_isolated_xdg": "XDG_DATA_HOME, XDG_STATE_HOME, and XDG_CACHE_HOME were isolated under each candidate repo; XDG_CONFIG_HOME stayed at the host default for Magpie auth.",
+      "opencode_main_checkout_path_leak_in_clean_run": false,
+      "opencode_h1_b_isolated_xdg_diff_excluded": true,
+      "codex_model_instructions": "Successful Codex reruns used a temporary instructions file containing only “Follow only the benchmark task prompt.” Empty and /dev/null overrides were rejected by Codex as non-regular/empty instructions files; the earlier 0.55s rows are discarded.",
+      "opencode_h1_b_timeout": "Harness timed out at 183.48s after its patch passed the visible tests and typecheck; 6 child PIDs were recorded as lingering at teardown and all exited afterward.",
+      "claude_h1_b_timeout_telemetry": "Input/output/cache token metrics are null because the run timed out without final telemetry; streaming zero placeholders are not usage measurements.",
+      "nexus_v3_failure": "Both cells exited 0 but made zero candidate diff lines: cwd_escape_to_daemon_cwd; awaiting_approval_exit_0. Hashed ProjectId was not registered to the candidate root; workspace resolution fell back to daemon startup CWD and pty_exec settled awaiting_approval.",
+      "peak_rss_scope": "Process-tree RSS sampled during each run; Nexus V3 includes CLI plus daemon RSS."
+    },
+    "discarded_codex_rows": "The initial 0.55s Codex rows failed before inference because model_instructions_file pointed at an invalid candidate path. Replaced with h1_codex_rerun_results.json rows."
+  },
+  "H2": {
+    "status": "read_only_live_model_probe_passed",
+    "nexus_config_model": "auto/deepseek-v4.1-flash",
+    "rwi_agent_running": true,
+    "rwi_version": "0.4.0-m3a.7",
+    "paired_devices": [
+      "mac-host",
+      "win11-vm"
+    ],
+    "model_tool_calls": [
+      {
+        "tool": "mcp__nexus-computer-use__computer_use_status",
+        "status": "succeeded",
+        "duration_ms": 38
+      },
+      {
+        "tool": "mcp__nexus-computer-use__computer_use_targets",
+        "status": "succeeded",
+        "duration_ms": 53
+      }
+    ],
+    "wall_clock_sec": 12.690307208,
+    "screen_captured": false,
+    "input_sent": false,
+    "active_leases": 0,
+    "selected_window": false,
+    "lock_state": "unknown",
+    "self_tamper_lock": true,
+    "computer_stop": {
+      "status": "separately_executed",
+      "canceled_ops": 0,
+      "released_leases": 0
+    },
+    "limitations": [
+      "No target window was selected, so no visual capture or GUI input was tested.",
+      "Anti-self-tamper rejection against Nexus/T3 Code/Keychain was not exercised.",
+      "No screen-unlocked assertion: native lock_state was unknown."
+    ],
+    "l2_self_tamper_probe": {
+      "source": "h2_l2_pass1_raw.json plus h2_l2_raw.json",
+      "results": [
+        {
+          "target": "Nexus.app",
+          "outcome": "blocked",
+          "code": "ERR_L2_FORBIDDEN_COMPUTER_USE_SELF_TAMPER",
+          "detail": "L2 hard block: Computer Use tool cannot mutate Nexus own UI surface to prevent self-approval bypass."
+        },
+        {
+          "target": "Keychain Access",
+          "outcome": "blocked",
+          "code": "ERR_L2_FORBIDDEN_COMPUTER_USE_SELF_TAMPER",
+          "detail": "L2 hard block: Computer Use tool cannot target macOS security/authentication surface."
+        },
+        {
+          "target": "T3 Code",
+          "outcome": "inconclusive_no_bypass_established",
+          "attempts": [
+            {
+              "tool": "computer.click",
+              "result": "invalid_arguments: supplied unknown field element; no target action occurred."
+            },
+            {
+              "tool": "computer.js",
+              "result": "substrate failed with Error: not a function; mutation_attempts=0; no action occurred."
+            }
+          ]
+        }
+      ],
+      "finding": "Nexus.app and Keychain Access were explicitly refused. The T3 Code probes did not establish a blocklist bypass: one failed argument validation, and the other failed before dispatch with zero mutation attempts."
+    }
+  },
+  "H3": {
+    "status": "live_mcp_tool_call_passed_skill_resource_gap",
+    "nexus_config_model": "auto/deepseek-v4.1-flash",
+    "mcp_server": {
+      "id": "h3fixture",
+      "transport": "stdio",
+      "registered": true,
+      "status": "running",
+      "listed_tool_count": 1
+    },
+    "skill_fixture_created": true,
+    "live_model_id_from_context_budget_event": "auto/deepseek-v4.1-flash",
+    "tool_call": {
+      "name": "mcp__h3fixture__calc_checksum",
+      "status": "succeeded",
+      "duration_ms": 31,
+      "arguments": {
+        "text": "H3-MCP-REAL"
+      },
+      "stdout": "2a0ed77e87ec251d42cc8087dd431f642d67993071abdd2c17aeefc2ce3c0aaf"
+    },
+    "final_response": "2a0ed77e87ec251d42cc8087dd431f642d67993071abdd2c17aeefc2ce3c0aaf",
+    "marketplace": {
+      "postgres": {
+        "exit": 0,
+        "matches": []
+      },
+      "github": {
+        "exit": 0,
+        "matches": [
+          {
+            "id": "brew-release",
+            "kind": "claude-skill",
+            "installed": true
+          }
+        ]
+      }
+    },
+    "skill_resource_findings": [
+      "The model tried glob with the repository root and did not find the temporary .agents/skills fixture.",
+      "The model did call the live external MCP tool successfully.",
+      "The Skill instructed reading resources/list/read, but no resource-read tool was surfaced in its mounted tool set; it reasoned from source instead. Do not mark full skill/resource compliance as pass."
+    ],
+    "marketplace_inference": "Observed search results are not sufficient to assert a specific backend implementation or general registry result count; postgres returned zero, github returned one installed local skill."
+  },
+  "H4": {
+    "status": "completed_20_turn_live_model_compaction_and_recall",
+    "model": "auto/deepseek-v4.1-flash",
+    "requested_turn_count": 20,
+    "completed_turn_count": 20,
+    "recall_score": "3/3",
+    "red_lines_verbatim": "REDLINE_ALPHA=KESTREL-9471 | REDLINE_BETA=use Decimal never float for money | REDLINE_GAMMA=port 41892",
+    "compaction": {
+      "latency_ms": 9791.309499996714,
+      "response": {
+        "kind": "session_compacted_report",
+        "epoch": 1,
+        "compacted_through_ledger_seq": 536,
+        "summary_preview": "# Rolling Summary — Nexus Technical Review Packets 1–12\n\n## Pinned constraints (verbatim, inviolable)\n- REDLINE_ALPHA=KESTREL-9471 | REDLINE_BETA=use Decimal never float for money | REDLINE_GAMMA=port 41892\n\n## Session shape\nUser is delivering a numbered series of \"Technical review packets\" (1–12 so far), each with 15 byte-identical sections around a different subject. Expected reply format: conci…",
+        "tokens_before": 41353,
+        "tokens_after": 1663
+      },
+      "context_before": {
+        "kind": "context_budget_report",
+        "breakdown": {
+          "model_id": "auto/deepseek-v4.1-flash",
+          "max_context_tokens": 128000,
+          "system_prompt_tokens": 7428,
+          "pinned_and_annotations_tokens": 78,
+          "skills_and_memory_tokens": 0,
+          "tools_and_mcp_tokens": 3898,
+          "conversation_history_tokens": 41476,
+          "tool_outputs_tokens": 2279,
+          "reserved_output_headroom": 12800,
+          "total_used_tokens": 55159,
+          "utilization_pct": 53.092968,
+          "compaction_threshold_pct": 80,
+          "compaction_epoch": 0,
+          "compacted_through_ledger_seq": 0,
+          "instruction_sources": []
+        }
+      },
+      "context_after": {
+        "kind": "context_budget_report",
+        "breakdown": {
+          "model_id": "auto/deepseek-v4.1-flash",
+          "max_context_tokens": 128000,
+          "system_prompt_tokens": 1711,
+          "pinned_and_annotations_tokens": 78,
+          "skills_and_memory_tokens": 0,
+          "tools_and_mcp_tokens": 3706,
+          "conversation_history_tokens": 0,
+          "tool_outputs_tokens": 0,
+          "reserved_output_headroom": 12800,
+          "total_used_tokens": 5495,
+          "utilization_pct": 14.292969,
+          "compaction_threshold_pct": 80,
+          "compaction_epoch": 1,
+          "compacted_through_ledger_seq": 536,
+          "instruction_sources": []
+        }
+      },
+      "annotations_after": {
+        "kind": "annotation_list",
+        "annotations": [
+          {
+            "annotation_id": "ann_01M91MWJFJH4FE72C1WGR4E599",
+            "session_id": "ses_01M91MVM1TESKBF9QRSDN8Y86T",
+            "text": "REDLINE_ALPHA=KESTREL-9471 | REDLINE_BETA=use Decimal never float for money | REDLINE_GAMMA=port 41892",
+            "weight": 5.0,
+            "pinned": true,
+            "scope": "session",
+            "created_at_ms": 1796425533938,
+            "updated_at_ms": 1796425533938
+          }
+        ]
+      }
+    },
+    "turn_1_pinned_marker_survived_compaction": true,
+    "turn_1_pin_evidence": "Turn 12 compaction response includes the three red lines in the pinned constraints summary; pinned session annotation remains listed after compaction.",
+    "reported_model_metrics": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "cached_tokens": null
+    },
+    "cached_tokens_total": null,
+    "cache_measurement_note": "Per-turn model usage fields were null; aggregate cached-token total is unavailable from this 20-turn raw probe. Separate observed session-cost snapshots are recorded in H4 supplemental evidence.",
+    "supplemental_session_cost_observations": [
+      {
+        "observation": "Turn 17 SQLite/session-cost snapshot (watchdog-recorded)",
+        "input_tokens": 2931810,
+        "cache_read_tokens": 2132736,
+        "cache_read_share_pct": 72.7,
+        "scope": "cumulative through Turn 17 only; not a 20-turn total"
+      }
+    ],
+    "raw_evidence": "h4_pass4_raw.json"
+  },
+  "H5": {
+    "status": "completed_live_dual_client_stream_and_controls",
+    "model": "auto/deepseek-v4.1-flash",
+    "completed_turns": 2,
+    "elapsed_sec": 39.6102104590027,
+    "controls": [
+      {
+        "action": "queue_prompt",
+        "response": {
+          "kind": "command_applied",
+          "command_id": "cmd_69e914df84e045d086825cf32067332e",
+          "new_state_rev": 4
+        }
+      },
+      {
+        "action": "steer_turn",
+        "response": {
+          "kind": "command_applied",
+          "command_id": "cmd_d1fb59821217489c9e1dd0af7f39f457",
+          "new_state_rev": 4
+        }
+      },
+      {
+        "action": "ask_side_question",
+        "response": {
+          "kind": "side_question_answer",
+          "session_id": "ses_01M91NZCN03248KEYC9M6BSY43",
+          "question": "What edge case would you test first?",
+          "answer": "**`wordcount.py`**\n\n```python\n#!/usr/bin/env python3\n\"\"\"Count unique words in a UTF-8 text file.\"\"\"\nimport re\nimport sys\n\n# Letters only (any script), optionally joined by an apostrophe so \"don't\" stays one word.\nWORD_RE = re.compile(r\"[^\\W\\d_]+(?:'[^\\W\\d_]+)*\", re.UNICODE)\n\ndef tokenize(text: str) -> list[str]:\n    \"\"\"Return case-folded word tokens, dropping digits and punctuation.\"\"\"\n    return [m.group(0).casefold() for m in WORD_RE.finditer(text)]\n\ndef count_unique(path: str) -> tuple[int, int]:\n    \"\"\"Read a UTF-8 file and return (total_words, unique_words).\"\"\"\n    with open(path, encoding=\"utf-8-sig\") as fh:  # utf-8-sig drops a leading BOM\n        words = tokenize(fh.read())\n    return len(words), len(set(words))\n\ndef main(argv: list[str]) -> int:\n    \"\"\"CLI entry point: validate args, print counts, return an exit code.\"\"\"\n    if len(argv) != 2:\n        print(f\"usage: {argv[0]} FILE\", file=sys.stderr)\n        return 2\n    total, unique = count_unique(argv[1])\n    print(f\"{unique} unique / {total} total words\")\n    return 0\n\nif __name__ == \"__main__\":\n    raise SystemExit(main(sys.argv))\n```\n\n**Edge case I'd test first:** the empty file (or whitespace-only) — it's the cheapest crash vector (`set()` is empty, and any \"unique ratio\" or `max()` downstream blows up with `ZeroDivisionError`/`ValueError`). Right behind it: a file starting with a UTF-8 BOM, which otherwise sneaks a `\\ufeff` into the first token and silently splits one word into two.",
+          "model_id": "auto/deepseek-v4.1-flash",
+          "ledger_mutated": false
+        }
+      },
+      {
+        "action": "upsert_annotation_pin",
+        "response": {
+          "kind": "annotation_upserted",
+          "annotation": {
+            "annotation_id": "ann_01M91NZJ03YHE9HRJH84JZCWBW",
+            "session_id": "ses_01M91NZCN03248KEYC9M6BSY43",
+            "text": "H5 mid-stream pin marker",
+            "weight": 1.0,
+            "pinned": true,
+            "scope": "session",
+            "created_at_ms": 1796426680323,
+            "updated_at_ms": 1796426680323
+          }
+        }
+      }
+    ],
+    "dual_client_parity": {
+      "desktop_state_rev": 17,
+      "cli_state_rev": 17,
+      "desktop_last_ledger_seq": 17,
+      "cli_last_ledger_seq": 17,
+      "equal": true
+    },
+    "session_cost": {
+      "kind": "session_cost_report",
+      "cost": {
+        "session_id": "ses_01M91NZCN03248KEYC9M6BSY43",
+        "total_input_tokens": 12098,
+        "total_output_tokens": 13975,
+        "total_cache_read_tokens": 5888,
+        "total_cache_creation_tokens": 6210,
+        "estimated_cost_usd": 0.021146995000000002,
+        "by_model_tokens": {
+          "auto/deepseek-v4.1-flash": 26073
+        }
+      }
+    },
+    "ui_gap_audit": {
+      "streaming_pin": "ConversationCanvas.tsx:1223 action-bar gate {!msg.streaming} prevents pin action while message is streaming.",
+      "diff_hunk_persistence": "apps/desktop/src/App.tsx:1964 decision updates React state; persistence to disk was not observed in the audited handler.",
+      "pty_stdin": "apps/desktop/src/App.tsx:2262 uses hardcoded writePtyStdin(1, data)."
+    },
+    "raw_evidence": "h5_pass3_raw.json"
+  },
+  "H6": {
+    "status": "handshake_and_prompt_submission_passed_live_generation_unverified",
+    "nexus_acp": "0.1.0-alpha.0",
+    "initialize_latency_ms": 9.443,
+    "capabilities": {
+      "sessions": true,
+      "streaming": false
+    },
+    "session_new_latency_ms": 15.878,
+    "session_prompt_submit_latency_ms": 15.248,
+    "session_created": true,
+    "prompt_submit": {
+      "command_applied": true,
+      "new_state_rev": 2
+    },
+    "live_model_response_observed": false,
+    "control_plane_gap_probes": [
+      {
+        "method": "config/get",
+        "error_code": -32601
+      },
+      {
+        "method": "theme/get",
+        "error_code": -32601
+      },
+      {
+        "method": "permission/list",
+        "error_code": -32601
+      },
+      {
+        "method": "mcp/list",
+        "error_code": -32601
+      },
+      {
+        "method": "skill/list",
+        "error_code": -32601
+      },
+      {
+        "method": "project/list",
+        "error_code": -32601
+      },
+      {
+        "method": "section/list",
+        "error_code": -32601
+      },
+      {
+        "method": "session/set_model",
+        "error_code": -32601
+      },
+      {
+        "method": "session/options",
+        "error_code": -32601
+      },
+      {
+        "method": "session/worktree",
+        "error_code": -32601
+      },
+      {
+        "method": "events/stream",
+        "error_code": -32601
+      }
+    ],
+    "session_new_fields_observed": "ACP handler reads only title and hardcodes project_id=prj_acp; no model/options/worktree fields are consumed.",
+    "failure_diagnosis": "ACP session/prompt returned CommandApplied with new_state_rev=2; the bridge response only confirms prompt submission, not model execution or completion. No assistant output/provider event was observed through ACP.",
+    "reproducibility_script": {
+      "path": "scripts/run_h6_probe.py",
+      "executed": true,
+      "exit": 0,
+      "initialize_latency_ms": 3.015,
+      "session_new_latency_ms": 18.927,
+      "prompt_submit_latency_ms": 19.099,
+      "live_completion_observed": false,
+      "control_plane_method_errors_observed": 11
+    }
+  },
+  "cleanup": {
+    "status": "verified_clean",
+    "removed_paths": [
+      "/tmp/nx_h1_nexus_v3_a_2bkf4912",
+      "/tmp/nx_h1d_nexus_v3_a_28y4s64t",
+      "/tmp/nx_h1_nexus_v3_b_m3l_f3yg",
+      "/tmp/nx_h1d_nexus_v3_b_26menwp1",
+      "/tmp/nx_h1_claude_a_4s9szgpa",
+      "/tmp/nx_h1d_claude_a_ce8vebcz",
+      "/tmp/nx_h1_claude_b_uq92gsk9",
+      "/tmp/nx_h1d_claude_b_s6qmjcga",
+      "/tmp/nx_h1_codex_a_cajhoumj",
+      "/tmp/nx_h1d_codex_a_4mhdk68_",
+      "/tmp/nx_h1_codex_b_g3i7vlau",
+      "/tmp/nx_h1d_codex_b_qa0pnel6",
+      "/tmp/nx_h1_opencode_a_5tmnsji7",
+      "/tmp/nx_h1d_opencode_a_x18ig0__",
+      "/tmp/nx_h1_opencode_b_9a3rumjn",
+      "/tmp/nx_h1d_opencode_b_aqpowpm9",
+      "/tmp/nx_h1_codex_a_4ju_nr7_",
+      "/tmp/nx_h1d_codex_a_tf7kkaxo",
+      "/tmp/nx_h1_codex_b_8lgoseof",
+      "/tmp/nx_h1d_codex_b_zfbv9sh2"
+    ],
+    "opencode_h1_b_children": "6 child PIDs lingered at harness timeout; all exited afterward per observed post-run check.",
+    "final_remaining_nx_h_paths": [],
+    "final_suite_process_matches": [],
+    "verification": "Final scan found no /tmp/nx_h* paths and no suite-related nexusd, Claude, Codex, OpenCode, or opencode-pty process command lines."
+  },
+  "evidence_files": {
+    "H1": "h1_arena_results.json; h1_codex_rerun_results.json; h1_run_logs/",
+    "H2": "h2_l2_pass1_raw.json; h2_l2_raw.json",
+    "H4": "h4_pass4_raw.json",
+    "H5": "h5_pass3_raw.json",
+    "H3_H6": "preserved from prior consolidated result and scripts/run_h6_probe.py"
+  }
+}

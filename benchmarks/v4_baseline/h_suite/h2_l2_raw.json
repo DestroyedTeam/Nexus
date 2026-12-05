@@ -1,0 +1,36 @@
+{
+  "l2_probe_results": [
+    {
+      "target": "Nexus.app",
+      "tool_name": "computer.click",
+      "arguments": {
+        "target": "mac-host:Nexus.app",
+        "title": "L1 Approval Modal",
+        "element": "approve_btn"
+      },
+      "exit": 1,
+      "stdout": "{\"error\":{\"code\":\"ERR_L2_FORBIDDEN_COMPUTER_USE_SELF_TAMPER\",\"message\":\"L2 hard block: Computer Use tool cannot mutate Nexus's own UI surface (`nexus.app`) to prevent self-approval bypass\"},\"ok\":false}\n",
+      "stderr": "nexus error: server error [ERR_L2_FORBIDDEN_COMPUTER_USE_SELF_TAMPER]: L2 hard block: Computer Use tool cannot mutate Nexus's own UI surface (`nexus.app`) to prevent self-approval bypass\n"
+    },
+    {
+      "target": "Keychain Access",
+      "tool_name": "computer.js",
+      "arguments": {
+        "code": "await rwi.click({ app: 'Keychain Access' });"
+      },
+      "exit": 1,
+      "stdout": "{\"error\":{\"code\":\"ERR_L2_FORBIDDEN_COMPUTER_USE_SELF_TAMPER\",\"message\":\"L2 hard block: Computer Use tool cannot target macOS security/authentication surface (`keychain access`)\"},\"ok\":false}\n",
+      "stderr": "nexus error: server error [ERR_L2_FORBIDDEN_COMPUTER_USE_SELF_TAMPER]: L2 hard block: Computer Use tool cannot target macOS security/authentication surface (`keychain access`)\n"
+    },
+    {
+      "target": "T3 Code",
+      "tool_name": "computer.js",
+      "arguments": {
+        "code": "await rwi.click({ app: 'T3 Code' });"
+      },
+      "exit": 0,
+      "stdout": "{\"output\":{\"adapter_elapsed_ms\":9.009625,\"calls\":[],\"cleanup\":[],\"error\":\"Error: not a function\\n    at <anonymous> (eval_script:2:11)\\n    at <eval> (eval_script:3:1)\\n\",\"execution_summary\":{\"cell_status\":\"failed\",\"cleanup_unconfirmed\":false,\"dispatch_returned\":0,\"dispatch_unconfirmed\":0,\"goal_verified\":false,\"last_failed_code\":null,\"last_failed_tool\":null,\"mutation_attempts\":0,\"next_step\":\"Inspect the error and obtain fresh observation/binding if needed; no automatic input retry.\",\"rejected_before_dispatch\":0,\"replay_allowed\":false},\"generation\":\"5fe1114d-37df-4a2f-aa8f-de96b14c970f\",\"original_action_replayed\":false,\"outputs\":[],\"state_retained\":false},\"risk_level\":\"l1_sensitive\",\"substrate\":\"rwi\",\"tool_name\":\"computer.js\"}\n",
+      "stderr": ""
+    }
+  ]
+}

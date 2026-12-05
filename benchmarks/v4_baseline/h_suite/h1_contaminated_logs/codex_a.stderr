@@ -1,0 +1,4 @@
+Reading additional input from stdin...
+2026-12-04T22:35:36.338255Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown
+2026-12-04T22:35:36.843801Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown
+2026-12-04T22:36:55.688354Z ERROR codex_core::tools::router: error=exec_command failed: CreateProcess { message: "Rejected(\"`/bin/zsh -c 'rm -rf __pycache__ tests/__pycache__/test_eval_hidden.cpython-312-pytest-9.0.3.pyc && rtk git status'` rejected: rm -f style commands are not permitted. Use a safer approach\")" }

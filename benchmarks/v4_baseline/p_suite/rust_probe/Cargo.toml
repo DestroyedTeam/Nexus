@@ -1,0 +1,18 @@
+[package]
+name = "nexus-p-suite-probe"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+nexus-pty-shim = { path = "../../../../crates/nexus-pty-shim" }
+nexus-tools = { path = "../../../../crates/nexus-tools" }
+nexus-protocol = { path = "../../../../crates/nexus-protocol" }
+nexus-types = { path = "../../../../crates/nexus-types" }
+tokio = { version = "1", features = ["full"] }
+serde_json = "1"
+sha2 = "0.10"
+blake3 = "1"
+hex = "0.4"
+libc = "0.2"

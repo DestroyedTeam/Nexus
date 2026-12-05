@@ -1,0 +1,93 @@
+{
+  "run_id": "nx_p_q6jvztfc",
+  "binary": "/Users/vincentadamnemessis/.t3/projects/nexus/target/release/nexusd",
+  "observed": {
+    "P2": {
+      "live_control_rpc_requests": 1000,
+      "succeeded": 1000,
+      "unexpected_errors": [],
+      "panics": 0,
+      "deadlocks": false,
+      "fixture_files": 50,
+      "fixture_hashes_unchanged": true,
+      "ops_per_second": 9862.3,
+      "latency": {
+        "count": 1000,
+        "p50_ms": 4.419,
+        "p95_ms": 9.538,
+        "p99_ms": 12.456
+      },
+      "filesystem_CAS_tool_calls": "not_supported_by_ClientRequest_protocol"
+    },
+    "P3": {
+      "daemon_pid": 12227,
+      "fd_counter": "lsof -nP -p daemon_pid record count excluding header",
+      "baseline": 23,
+      "peak": 23,
+      "post_settle": 23,
+      "fd_delta": 0,
+      "post_settle_fd_types": {
+        "DIR": 1,
+        "REG": 10,
+        "CHR": 2,
+        "PIPE": 1,
+        "KQUEUE": 3,
+        "unix": 6
+      },
+      "rpc_count": 200,
+      "uds_connect_disconnect_cycles": 20,
+      "errors": [],
+      "pty_cycles": "not_supported_by_ClientRequest_protocol",
+      "external_mcp_cycles": "not_attempted; registration control request may launch external programs"
+    },
+    "P5": {
+      "rpc_roundtrips": 25000,
+      "real_wire_frames_counted": 50000,
+      "baseline_rss_mib": 13.78,
+      "peak_rss_mib": 13.78,
+      "final_rss_mib": 13.78,
+      "rss_slope_mib_per_min": 0.0,
+      "frames_per_second": 100443.22,
+      "wal_size_kib": 635.73,
+      "sampling_interval_s": 0.5,
+      "error": null
+    },
+    "P6": {
+      "concurrent_uds_clients": 8,
+      "sessions_created": 8,
+      "attach_responses": 8,
+      "control_rpc_count": 100,
+      "control_rpc_latency": {
+        "count": 100,
+        "p50_ms": 0.881,
+        "p95_ms": 1.724,
+        "p99_ms": 1.946
+      },
+      "control_rpc_errors": [],
+      "multi_attach_same_socket": "not tested: no safe stream producer exposed by protocol-only path",
+      "pty_saturation": "not_supported_by_ClientRequest_protocol",
+      "frame_drops": "not_measurable_without stream producer",
+      "daemon_alive_after_test": true
+    },
+    "P1": {
+      "status": "NOT_RUN_UNSAFE_SURFACE_UNAVAILABLE",
+      "pty_exec_or_spawn_rpc": "absent from ClientRequest protocol; no real PTY allocator launch performed",
+      "oom_warning_or_signal": null,
+      "peak_tree_rss_mib": null,
+      "outer_safety_cap_mib": 512,
+      "grandchild_orphans": null
+    },
+    "P4": {
+      "status": "NOT_RUN_UNSAFE_SURFACE_UNAVAILABLE",
+      "pty_cancel_or_close_rpc": "absent from ClientRequest protocol; no tagged sleeper tree launched",
+      "spawned_count": 0,
+      "surviving_after_1s": null,
+      "orphans_after_cleanup": 0
+    }
+  },
+  "limitations": [
+    "No ExecuteTool/WritePtyStdin/SpawnPty request variant exists in the inspected ClientRequest enum; P1/P4/P6 PTY work was not substituted with mocks.",
+    "No fs_read/fs_glob/fs_grep/fs_write/fs_edit_cas tool RPC exists in the inspected wire ClientRequest enum; P2 used real ListSessions ControlRpc calls and fixture integrity checks, not CAS claims.",
+    "External MCP register/restart/remove and live PTY streaming weren't exercised because they can spawn processes and lack an isolated bounded probe interface."
+  ]
+}
