@@ -571,7 +571,12 @@ async fn serve_connection(
                     let catchup_tok = tx_tok.clone();
                     let catchup_pty = tx_pty.clone();
                     let fwd_sem = tokio::spawn(async move {
-                        while let Ok(ev) = sem_rx.recv().await {
+                        loop {
+                            let ev = match sem_rx.recv().await {
+                                Ok(ev) => ev,
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                            };
                             if let Ok(vec) = serde_json::to_vec(&ev)
                                 && tx_sem_clone
                                     .send(WireFrame {

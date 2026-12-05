@@ -430,7 +430,7 @@ fn split_shell_commands(command: &str) -> Vec<String> {
     while i < chars.len() {
         let c = chars[i];
         if escaped { leaf.push(c); escaped = false; i += 1; continue; }
-        if c == '\\' { leaf.push(c); escaped = true; i += 1; continue; }
+        if c == '\\' && quote != Some('\'') { leaf.push(c); escaped = true; i += 1; continue; }
         if quote.is_none() && c == '$' && chars.get(i + 1) == Some(&'(') {
             let v = leaf.trim(); if !v.is_empty() { out.push(v.to_string()); }
             leaf.clear(); i += 2; let start = i; let mut depth = 1usize;

@@ -471,7 +471,6 @@ impl NexusEcosystemHub {
                 if !is_human_origin(caller_origin) {
                     return Some(human_required("set_session_permission_mode"));
                 }
-                self.kernel.v3.permission_modes.lock().insert(session_id.clone(), *mode);
                 match storage {
                     None => storage_unavailable(),
                     Some(s) => {
@@ -486,6 +485,7 @@ impl NexusEcosystemHub {
                         if let Err(e) = s.upsert_session_meta(&meta, now_epoch_ms()).await {
                             return Some(err("ERR_STORAGE", e.to_string()));
                         }
+                        self.kernel.v3.permission_modes.lock().insert(session_id.clone(), *mode);
                         match actor
                             .commit_event(
                                 SemanticEventPayload::PermissionModeChanged {
