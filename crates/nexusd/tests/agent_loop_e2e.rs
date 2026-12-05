@@ -377,6 +377,8 @@ async fn e2e_seal_secret_live_openai_sse_fs_read_tool_loop_and_auto_pty_shim() {
             command_id: CommandId::new(),
             project_id: ProjectId(ws_tmp.path().to_string_lossy().into_owned()),
             title: "Live Agent Loop E2E".into(),
+            workspace_root: None,
+            permission_mode: None,
         })
         .await
         .unwrap();
@@ -526,6 +528,8 @@ async fn e2e_bilingual_offline_fallback_and_deterministic_slash_workspace_inspec
             command_id: CommandId::new(),
             project_id: ProjectId(ws_tmp.path().to_string_lossy().into_owned()),
             title: "Bilingual Offline & Slash Session".into(),
+            workspace_root: None,
+            permission_mode: None,
         })
         .await
         .unwrap();

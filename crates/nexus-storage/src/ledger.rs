@@ -44,7 +44,9 @@ pub fn default_event_index_text(payload: &SemanticEventPayload) -> String {
             }
         }
         SemanticEventPayload::ApprovalResolved { resolved_by, .. } => resolved_by.clone(),
-        SemanticEventPayload::TurnCompleted { summary } => summary.clone(),
+        SemanticEventPayload::TurnCompleted { summary, .. } => summary.clone(),
+        SemanticEventPayload::TurnCompletedV4 { summary, .. } => summary.clone(),
+        SemanticEventPayload::HtmlCardRendered { title, .. } => title.clone(),
         SemanticEventPayload::ToolCallObserved { trace } => {
             format!("{} {}", trace.tool_name, trace.summary)
         }
@@ -86,7 +88,11 @@ pub fn default_event_index_text(payload: &SemanticEventPayload) -> String {
             format!("{} {}", batch.label, files.join(" "))
         }
         SemanticEventPayload::ArtifactPublished { artifact } => {
-            format!("{} {}", artifact.title, artifact.content.chars().take(240).collect::<String>())
+            format!(
+                "{} {}",
+                artifact.title,
+                artifact.content.chars().take(240).collect::<String>()
+            )
         }
         SemanticEventPayload::PermissionModeChanged { mode, changed_by } => {
             format!("{:?} {}", mode, changed_by)
@@ -110,14 +116,14 @@ pub fn default_event_index_text(payload: &SemanticEventPayload) -> String {
             "context {} {}/{}",
             breakdown.model_id, breakdown.total_used_tokens, breakdown.max_context_tokens
         ),
-        SemanticEventPayload::SessionCompacted { summary_preview, .. } => summary_preview.clone(),
+        SemanticEventPayload::SessionCompacted {
+            summary_preview, ..
+        } => summary_preview.clone(),
         SemanticEventPayload::SessionModelSwitched { new_model, .. } => new_model.clone(),
         SemanticEventPayload::PlanProposed { plan } => format!("{} {}", plan.title, plan.markdown),
-        SemanticEventPayload::PlanDecisionRecorded { status, feedback, .. } => format!(
-            "{:?} {}",
-            status,
-            feedback.as_deref().unwrap_or_default()
-        ),
+        SemanticEventPayload::PlanDecisionRecorded {
+            status, feedback, ..
+        } => format!("{:?} {}", status, feedback.as_deref().unwrap_or_default()),
         SemanticEventPayload::TodoChecklistUpdated { steps } => steps
             .iter()
             .map(|s| s.title.as_str())

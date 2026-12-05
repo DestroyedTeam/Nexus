@@ -164,6 +164,8 @@ pub async fn rpc_create_session(
         command_id: CommandId::new(),
         project_id: ProjectId(project_id),
         title,
+        workspace_root: None,
+        permission_mode: None,
     })
     .await
 }

@@ -86,11 +86,9 @@ impl SessionManager {
     }
 
     pub fn get_actor(&self, session_id: &SessionId) -> Result<SessionActorHandle, SessionError> {
-        self.actors
-            .read()
-            .get(session_id)
-            .cloned()
-            .ok_or_else(|| SessionError::Protocol(ProtocolError::SessionNotFound(session_id.clone())))
+        self.actors.read().get(session_id).cloned().ok_or_else(|| {
+            SessionError::Protocol(ProtocolError::SessionNotFound(session_id.clone()))
+        })
     }
 
     /// Rehydrates persisted sessions from SQLite WAL on startup.
@@ -195,7 +193,9 @@ impl SessionManager {
             self.global_events_tx.clone(),
         );
         self.actors.write().insert(session_id, handle);
-        self.create_dedup.write().insert(command_id, summary.clone());
+        self.create_dedup
+            .write()
+            .insert(command_id, summary.clone());
         let _ = self.global_events_tx.send(ev);
         Ok(summary)
     }
@@ -257,7 +257,11 @@ impl SessionManager {
             });
         }
         let last_seq = replay.last().map(|e| e.ledger_seq).unwrap_or(1);
-        let last_rev = replay.last().map(|e| e.state_rev).unwrap_or(1).max(last_seq);
+        let last_rev = replay
+            .last()
+            .map(|e| e.state_rev)
+            .unwrap_or(1)
+            .max(last_seq);
 
         let summary = SessionSummary {
             session_id: new_id.clone(),
@@ -286,7 +290,9 @@ impl SessionManager {
             self.global_events_tx.clone(),
         );
         self.actors.write().insert(new_id, handle);
-        self.create_dedup.write().insert(command_id, summary.clone());
+        self.create_dedup
+            .write()
+            .insert(command_id, summary.clone());
         Ok((summary, cutoff))
     }
 
@@ -349,6 +355,7 @@ impl SessionManager {
                 command_id,
                 project_id,
                 title,
+                ..
             } => {
                 let summary = self
                     .create_session(command_id, project_id, title, Vec::new())
@@ -706,6 +713,28 @@ impl SessionManager {
                 code: "ERR_ECOSYSTEM_HUB_REQUIRED".to_string(),
                 message: "Ecosystem and Computer Use RPCs are served by nexusd::NexusEcosystemHub"
                     .to_string(),
+            }),
+            ClientRequest::SetSessionModelOptions { .. }
+            | ClientRequest::ListModelCapabilities
+            | ClientRequest::SetOutputDisclosure { .. }
+            | ClientRequest::UpsertToolIcon { .. }
+            | ClientRequest::ListToolIcons
+            | ClientRequest::GetPromptXRay { .. }
+            | ClientRequest::PreviewHtmlCard { .. }
+            | ClientRequest::RenderHtmlCard { .. }
+            | ClientRequest::UpsertScheduledTask { .. }
+            | ClientRequest::ListScheduledTasks
+            | ClientRequest::DeleteScheduledTask { .. }
+            | ClientRequest::RunScheduledTaskNow { .. }
+            | ClientRequest::SearchPublicMarketplace { .. }
+            | ClientRequest::InstallMarketplacePackage { .. }
+            | ClientRequest::UninstallMarketplacePackage { .. }
+            | ClientRequest::ApplyDiffHunkDecision { .. }
+            | ClientRequest::SpawnSessionPty { .. }
+            | ClientRequest::CloseSessionPty { .. }
+            | ClientRequest::WriteSessionPtyStdin { .. } => Ok(ServerResponse::Error {
+                code: "ERR_NOT_IMPLEMENTED".into(),
+                message: "V4 contract is frozen; implementation is pending".into(),
             }),
         }
     }

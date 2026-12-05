@@ -58,6 +58,8 @@ async fn desktop_resolution_auto_closes_cli_l1_modal_and_shows_approved_on_nexus
             command_id: CommandId::new(),
             project_id: ProjectId("prj_dual".into()),
             title: "双端审批竞态核验".into(),
+            workspace_root: None,
+            permission_mode: None,
         })
         .await
         .unwrap();
@@ -150,6 +152,8 @@ async fn stale_cli_keypress_after_desktop_deny_reconciles_to_denied_without_fals
             command_id: CommandId::new(),
             project_id: ProjectId("prj_race".into()),
             title: "Deny Race Test".into(),
+            workspace_root: None,
+            permission_mode: None,
         })
         .await
         .unwrap();

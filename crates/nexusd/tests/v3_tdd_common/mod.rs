@@ -311,6 +311,8 @@ impl V3Harness {
                     command_id: CommandId::new(),
                     project_id: ProjectId::new(),
                     title: title.into(),
+                    workspace_root: None,
+                    permission_mode: None,
                 },
             )
             .await

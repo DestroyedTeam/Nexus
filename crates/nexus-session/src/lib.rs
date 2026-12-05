@@ -216,6 +216,8 @@ mod tests {
                     command_id: CommandId::new(),
                     project_id: ProjectId::new(),
                     title: "GT-05 Relay".into(),
+                    workspace_root: None,
+                    permission_mode: None,
                 },
             )
             .await;

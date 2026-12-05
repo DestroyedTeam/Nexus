@@ -790,6 +790,8 @@ async fn ensure_active_session(
             command_id: CommandId::new(),
             project_id: ProjectId("prj_nexus_workspace".into()),
             title: clean_title,
+            workspace_root: None,
+            permission_mode: None,
         })
         .await?;
     state.apply_server_response(resp);
@@ -874,6 +876,8 @@ pub async fn dispatch_tui_action(
                     command_id: CommandId::new(),
                     project_id: ProjectId("prj_nexus_workspace".into()),
                     title,
+                    workspace_root: None,
+                    permission_mode: None,
                 })
                 .await?;
             state.apply_server_response(resp);

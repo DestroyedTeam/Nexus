@@ -280,6 +280,8 @@ async fn interactive_ask_user_question_card_submits_answer_and_permission_mode_s
             command_id: CommandId::new(),
             project_id: ProjectId("prj_qst".into()),
             title: "Interactive Question & Mode Test".into(),
+            workspace_root: None,
+            permission_mode: None,
         })
         .await
         .unwrap();

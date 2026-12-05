@@ -441,6 +441,8 @@ pub async fn seed_loopback_showcase(
             command_id: CommandId::new(),
             project_id: ProjectId("prj_nexus_workspace".to_string()),
             title: "统一传输层与 L1 差异审批联调".to_string(),
+            workspace_root: None,
+            permission_mode: None,
         })
         .await?;
 

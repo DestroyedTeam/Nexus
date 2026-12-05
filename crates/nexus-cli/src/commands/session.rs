@@ -56,6 +56,8 @@ pub async fn execute_session_command(
                     command_id: CommandId::new(),
                     project_id,
                     title: title.clone(),
+                    workspace_root: None,
+                    permission_mode: None,
                 })
                 .await?;
             match resp {

@@ -77,6 +77,8 @@ async fn t9_session_fork_command_uses_real_fork_session_rpc_replaying_ledger() {
                 command_id: CommandId::new(),
                 project_id: ProjectId::new(),
                 title: "Parent Session".into(),
+                workspace_root: None,
+                permission_mode: None,
             },
         )
         .await

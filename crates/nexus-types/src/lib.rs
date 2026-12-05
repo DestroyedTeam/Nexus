@@ -397,6 +397,65 @@ pub enum PermissionMode {
     FullAccess,
 }
 
+impl PermissionMode {
+    #[allow(non_upper_case_globals)] pub const PlanReadOnly: Self = Self::Plan;
+    #[allow(non_upper_case_globals)] pub const AutoAcceptEdits: Self = Self::AutoEdit;
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnUsageSummary { pub input_tokens: u64, pub output_tokens: u64, pub cache_read_tokens: u64, pub cache_creation_tokens: u64, pub estimated_cost_usd: f64 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourcePressureLevel { Normal, Warning60, Paused80, Killed95 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ResourceGuardConfig { pub max_tree_rss_bytes: u64, pub sample_interval_ms: u64, pub max_open_fds: u32, pub max_child_procs: u32, pub reap_detached_sessions: bool }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ResourcePressureEvent { pub pid: u32, pub pgid: u32, pub tree_rss_bytes: u64, pub slope_bytes_per_sec: f64, pub level: ResourcePressureLevel, pub culprit_pid: Option<u32>, pub culprit_cmd: Option<String> }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StuckClass { RepeatedToolCall, AlternatingLoop, IdleMonologue, PersistentError, NoProgress, RepetitionLoop }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ObserverAction { Continue, InjectSteer, EscalateOracle, PauseForHuman, AbortTurn }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ObserverInterventionEvent { pub stuck_class: StuckClass, pub action: ObserverAction, pub detail: String }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SseStallPolicy { pub idle_timeout_ms: u64, pub max_retries: u32 }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelOptionSchema { pub model_id: String, pub provider: String, pub context_window: u64, pub max_output_tokens: u64, pub reasoning_efforts: Vec<String>, pub service_tiers: Vec<String>, pub verbosities: Vec<String>, pub supports_thinking_budget: bool, pub supports_vision: bool, pub supports_pdf: bool, pub supports_prompt_caching: bool }
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelRuntimeOptions { pub reasoning_effort: Option<String>, pub service_tier: Option<String>, pub verbosity: Option<String>, pub thinking_budget_tokens: Option<u32>, pub temperature: Option<f32> }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CacheTelemetryWarning { pub message: String, pub model_id: Option<String> }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputDisclosureLevel { Compact, Balanced, Verbose }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolIconKind { Lucide, Emoji, AssetPath }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolIconSpec { pub kind: ToolIconKind, pub value: String, pub accent_color: Option<String> }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PromptXRaySegment { pub layer: String, pub text: String, pub token_count: u64, pub truncated: bool }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PromptXRayReport { pub segments: Vec<PromptXRaySegment>, pub truncation_warnings: Vec<String> }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HtmlCardSpec { pub title: String, pub html: String, pub height_px: u32, pub sandbox_policy: String }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScheduleTrigger { Interval { every_ms: u64 }, Cron { expr: String }, Once { run_at_ms: i64 }, FileEvent { glob: String } }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduledTaskRecord { pub task_id: String, pub title: String, pub trigger: ScheduleTrigger, pub enabled: bool }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MarketplaceSearchQuery { pub query: String, pub limit: Option<u32> }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SupplyChainAuditReport { pub passed: bool, pub risk_score: f32, pub findings: Vec<String>, pub unicode_tag_injection_stripped: bool, pub sha256: String }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffHunkDecision { Accept, Reject }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ApplyDiffHunkDecision { pub session_id: SessionId, pub batch_id: DiffBatchId, pub file_path: String, pub hunk_index: u32, pub decision: DiffHunkDecision, pub persist_to_disk: bool }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionDecision {
