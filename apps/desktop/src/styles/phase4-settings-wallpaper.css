@@ -619,8 +619,14 @@
 
 .nx-wp-preset-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
-  gap: 7px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .nx-wp-preset-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .nx-wp-preset-pill {
@@ -962,6 +968,13 @@
   border: none;
   border-top: 1px solid var(--nx-border);
   margin: 6px 0;
+}
+
+/* Ensure neural-console lets active workspace wallpaper show through with controlled contrast */
+:root[data-material="neural-console"]
+  .nx-app-shell[data-has-workspace-wallpaper="true"]
+  .nx-main-column {
+  background: color-mix(in srgb, var(--nx-canvas-bg) 22%, transparent);
 }
 
 /* SubAgent completed status pill icon alignment (M3-F1) */

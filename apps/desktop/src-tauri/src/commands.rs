@@ -694,6 +694,30 @@ pub struct DaemonRestartActionResult {
     pub note: String,
 }
 
+pub(crate) fn parse_lockfile_pid(raw: &str) -> Option<u32> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("pid=") {
+            if let Ok(pid) = rest.trim().parse::<u32>()
+                && pid > 0
+            {
+                return Some(pid);
+            }
+            return None;
+        }
+    }
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty()
+            && let Ok(pid) = trimmed.parse::<u32>()
+            && pid > 0
+        {
+            return Some(pid);
+        }
+    }
+    None
+}
+
 #[tauri::command]
 pub async fn rpc_restart_daemon(
     state: State<'_, Arc<DesktopShellState>>,
@@ -754,7 +778,7 @@ pub async fn rpc_restart_daemon(
         .and_then(|run_dir| run_dir.parent())
         .map(|data_dir| data_dir.join("nexusd.lock"))
         && let Ok(raw_pid) = std::fs::read_to_string(&lock_path)
-        && let Ok(pid) = raw_pid.trim().parse::<u32>()
+        && let Some(pid) = parse_lockfile_pid(&raw_pid)
         && pid > 1
         && pid != std::process::id()
     {
@@ -2598,5 +2622,19 @@ mod tests {
         assert_eq!(filtered, vec!["src/App.tsx".to_string()]);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parse_lockfile_pid_handles_kv_multiline_legacy_and_invalid_inputs() {
+        assert_eq!(parse_lockfile_pid("pid=12345\n"), Some(12345));
+        assert_eq!(parse_lockfile_pid("pid=42\nboot=abc\n"), Some(42));
+        assert_eq!(parse_lockfile_pid("boot=abc\npid=77\n"), Some(77));
+        assert_eq!(parse_lockfile_pid("9876\n"), Some(9876));
+        assert_eq!(parse_lockfile_pid(""), None);
+        assert_eq!(parse_lockfile_pid("   \n"), None);
+        assert_eq!(parse_lockfile_pid("pid=notanumber\n"), None);
+        assert_eq!(parse_lockfile_pid("pid=0\n"), None);
+        assert_eq!(parse_lockfile_pid("pid=-1\n"), None);
+        assert_eq!(parse_lockfile_pid("invalid_lock_content\n"), None);
     }
 }

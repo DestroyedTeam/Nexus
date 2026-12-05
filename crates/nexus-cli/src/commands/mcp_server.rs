@@ -1,5 +1,5 @@
 //! MCP 2025-03-26 stdio bridge for Nexus full-coverage external control-plane operations.
-use crate::commands::config::resolve_field_meta;
+use crate::commands::config::{canonical_config_catalog, resolve_field_meta};
 use crate::transport::{NexusClient, TransportError};
 use nexus_protocol::{ClientRequest, ServerResponse};
 use nexus_types::{
@@ -135,9 +135,12 @@ pub async fn execute_mcp_server_stdio(client: Option<&NexusClient>) -> Result<()
         let result = match method {
             "initialize" => Some(json!({
                 "protocolVersion": "2025-03-26",
-                "capabilities": {"tools": {"listChanged": false}},
+                "capabilities": {
+                    "tools": {"listChanged": false},
+                    "resources": {"listChanged": false}
+                },
                 "serverInfo": {
-                    "name": "nexus-control-plane",
+                    "name": "nexus-mcp-server",
                     "version": env!("CARGO_PKG_VERSION")
                 }
             })),
@@ -180,15 +183,102 @@ pub async fn execute_mcp_server_stdio(client: Option<&NexusClient>) -> Result<()
     Ok(())
 }
 
+fn insert_nested_config_value(map: &mut Map<String, Value>, path: &[String], leaf: Value) {
+    if let Some((head, tail)) = path.split_first() {
+        if tail.is_empty() {
+            map.insert(head.clone(), leaf);
+        } else {
+            let entry = map
+                .entry(head.clone())
+                .or_insert_with(|| Value::Object(Map::new()));
+            if !entry.is_object() {
+                *entry = Value::Object(Map::new());
+            }
+            if let Value::Object(child) = entry {
+                insert_nested_config_value(child, tail, leaf);
+            }
+        }
+    }
+}
+
+async fn read_redacted_config_resource(client: &NexusClient, uri: &str) -> Value {
+    let mut tree = Map::new();
+    let mut revision: Option<u64> = None;
+    let mut daemon_boot_id: Option<String> = None;
+
+    let catalog_fields = match client.request(ClientRequest::GetConfigCatalog).await {
+        Ok(ServerResponse::ConfigCatalogResult {
+            fields,
+            daemon_boot_id: boot_id,
+            ..
+        }) => {
+            daemon_boot_id = Some(boot_id);
+            fields
+        }
+        _ => canonical_config_catalog()
+            .into_iter()
+            .map(|(meta, _)| meta)
+            .collect(),
+    };
+
+    for field in catalog_fields {
+        let dot = field.path.join(".");
+        if field.is_secret {
+            insert_nested_config_value(
+                &mut tree,
+                &field.path,
+                json!("<redacted:role=secret>"),
+            );
+            continue;
+        }
+        if sensitive_config_key(&dot) {
+            insert_nested_config_value(&mut tree, &field.path, json!("<redacted>"));
+            continue;
+        }
+        if let Ok(ServerResponse::ConfigValue {
+            mut value,
+            redacted,
+            current_revision,
+            ..
+        }) = client
+            .request(ClientRequest::GetConfig { key: dot })
+            .await
+        {
+            revision = Some(current_revision);
+            let leaf = if redacted {
+                json!("<redacted:role=secret>")
+            } else {
+                redact_sensitive(&mut value);
+                value
+            };
+            insert_nested_config_value(&mut tree, &field.path, leaf);
+        }
+    }
+
+    let payload = json!({
+        "revision": revision,
+        "daemon_boot_id": daemon_boot_id,
+        "config": Value::Object(tree),
+    });
+    let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
+    json!({
+        "contents": [{"uri": uri, "mimeType": "application/json", "text": text}],
+        "isError": false
+    })
+}
+
 async fn read_resource(client: Option<&NexusClient>, params: &Value) -> Value {
     let uri = params["uri"].as_str().unwrap_or("");
+    if uri == "nexus://config/redacted" {
+        let Some(client) = client else {
+            return json!({"contents": [], "isError": true});
+        };
+        return read_redacted_config_resource(client, uri).await;
+    }
     let request = match uri {
         "nexus://control-plane/sessions" | "nexus://sessions" => Some(ClientRequest::ListSessions),
         "nexus://projects" => Some(ClientRequest::ListProjects),
         "nexus://control-plane/scheduled-tasks" => Some(ClientRequest::ListScheduledTasks),
-        "nexus://config/redacted" => Some(ClientRequest::GetConfig {
-            key: "ui.theme".into(),
-        }),
         "nexus://config/catalog" => Some(ClientRequest::GetConfigCatalog),
         "nexus://daemon/restart-status" => Some(ClientRequest::GetDaemonRestartStatus),
         "nexus://capabilities/models" => Some(ClientRequest::ListModelCapabilities),
@@ -202,10 +292,7 @@ async fn read_resource(client: Option<&NexusClient>, params: &Value) -> Value {
     };
     match client.request(request).await {
         Ok(response) => {
-            let mut payload = serde_json::to_value(&response).unwrap_or(Value::Null);
-            if uri == "nexus://config/redacted" {
-                redact_sensitive(&mut payload);
-            }
+            let payload = serde_json::to_value(&response).unwrap_or(Value::Null);
             let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
             json!({
                 "contents": [{"uri": uri, "mimeType": "application/json", "text": text}],
@@ -319,10 +406,13 @@ fn validate_wallpaper_payload(scene: &str, config: &Value) -> Result<Value, Stri
         return Err("wallpaper config must be a JSON object".to_string());
     };
     if let Some(mode) = obj.get("mode").and_then(Value::as_str)
-        && !matches!(mode, "solid" | "gradient" | "image" | "video" | "canvas")
+        && !matches!(
+            mode,
+            "none" | "solid" | "gradient" | "image" | "video" | "canvas"
+        )
     {
         return Err(format!(
-            "unsupported wallpaper mode '{mode}' (expected solid | gradient | image | video | canvas)"
+            "unsupported wallpaper mode '{mode}' (expected none | solid | gradient | image | video | canvas)"
         ));
     }
     if let Some(media) = obj.get("mediaUrl").and_then(Value::as_str) {
@@ -1091,9 +1181,29 @@ async fn call_tool(client: Option<&NexusClient>, params: &Value) -> Value {
                             json!(meta.apply_mode == ConfigApplyMode::RestartRequired),
                         );
                     }
+                } else if name == "config_rollback" && !failed {
+                    let (restart_required, restart_keys) = match client
+                        .request(ClientRequest::GetDaemonRestartStatus)
+                        .await
+                    {
+                        Ok(ServerResponse::DaemonRestartStatusResult { status }) => {
+                            (status.restart_required, status.pending_keys)
+                        }
+                        _ => (false, Vec::new()),
+                    };
+                    let apply_mode = if restart_required {
+                        ConfigApplyMode::RestartRequired
+                    } else {
+                        ConfigApplyMode::HotReload
+                    };
+                    if let Some(map) = value.as_object_mut() {
+                        map.insert("apply_mode".into(), json!(apply_mode.as_str()));
+                        map.insert("restart_required".into(), json!(restart_required));
+                        map.insert("restart_required_keys".into(), json!(restart_keys));
+                    }
                 } else if matches!(
                     name,
-                    "config_history" | "config_rollback" | "preset_list" | "subagent_governance_set"
+                    "config_history" | "preset_list" | "subagent_governance_set"
                 ) {
                     if let Some(map) = value.as_object_mut() {
                         map.insert(
@@ -1253,15 +1363,16 @@ fn tool_schema(name: &str) -> Value {
             json!({
                 "type": "object",
                 "properties": {
-                    "material": {"type": "string", "enum": ["liquid-glass", "neural-console"]},
-                    "focus_style": {"type": "string", "enum": ["pill", "subtle-glow", "none"]},
-                    "composer_density": {"type": "string", "enum": ["compact", "comfortable"]},
-                    "reduce_motion": {"type": "boolean"},
-                    "gpu_budget": {"type": "string", "enum": ["low", "balanced", "high"]},
-                    "theme_preset": {"type": "string"},
-                    "appearance_mode": {"type": "string", "enum": ["auto", "dark", "light"]},
-                    "theme": {"type": "string", "enum": ["auto", "dark", "light"]},
-                    "expected_revision": {"type": "integer"}
+                    "material": {"type": "string", "enum": ["liquid-glass", "neural-console"], "description": "Desktop surface material style"},
+                    "focus_style": {"type": "string", "enum": ["pill", "subtle-glow", "none", "minimal", "glow", "ring"], "description": "Focus indicator style"},
+                    "composer_density": {"type": "string", "enum": ["compact", "comfortable", "spacious"], "description": "Prompt composer vertical density"},
+                    "reduce_motion": {"type": "boolean", "description": "Disable non-essential animations and wallpaper loops"},
+                    "gpu_budget": {"type": "string", "enum": ["low", "balanced", "high"], "description": "GPU rendering & vibrancy budget tier"},
+                    "theme_preset": {"type": "string", "enum": ["tahoe-glass", "linear-carbon", "tokyo-night", "paper-light", "solarized"], "description": "Visual theme preset identifier"},
+                    "appearance_mode": {"type": "string", "enum": ["auto", "dark", "light"], "description": "Color appearance mode alias"},
+                    "theme": {"type": "string", "enum": ["auto", "dark", "light"], "description": "Shared appearance theme"},
+                    "performance_profile": {"type": "string", "enum": ["eco_battery", "balanced_flagship", "geek_max", "custom"], "description": "Active performance & visual preset profile"},
+                    "expected_revision": {"type": "integer", "description": "Optional optimistic CAS config revision"}
                 }
             })
         }
@@ -1274,7 +1385,7 @@ fn tool_schema(name: &str) -> Value {
                 "properties": {
                     "scene": {"type": "string", "enum": ["startup", "project_init", "workspace"]},
                     "config": {"type": "object"},
-                    "mode": {"type": "string", "enum": ["solid", "gradient", "image", "video", "canvas"]},
+                    "mode": {"type": "string", "enum": ["none", "solid", "gradient", "image", "video", "canvas"]},
                     "preset": {"type": "string"},
                     "color": {"type": "string"},
                     "gradient": {"type": "string"},
@@ -1395,7 +1506,17 @@ fn tool_schema(name: &str) -> Value {
             json!({"type": "object", "properties": {"session_id": {"type": "string"}, "expected_state_rev": {"type": "integer"}, "prompt": {"type": "string"}}, "required": ["session_id", "expected_state_rev", "prompt"]})
         }
         "session_fork" => {
-            json!({"type": "object", "properties": {"session_id": {"type": "string"}, "at_ledger_seq": {"type": "integer"}, "title": {"type": "string"}}, "required": ["session_id"]})
+            json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "Parent session ID to fork from"},
+                    "at_ledger_seq": {"type": "integer", "description": "Optional ledger sequence point to fork at"},
+                    "title": {"type": "string", "description": "Optional title for the forked session"},
+                    "target_project_id": {"type": "string", "description": "Optional destination project ID for the forked session"},
+                    "target_section_id": {"type": "string", "description": "Optional destination section ID for the forked session"}
+                },
+                "required": ["session_id"]
+            })
         }
         "prompt_xray" => {
             json!({"type": "object", "properties": {"session_id": {"type": "string"}}, "required": ["session_id"]})
@@ -1474,6 +1595,10 @@ mod tests {
                 &json!({"mode": "gradient", "preset": "tahoe-aurora", "opacity": 0.85, "blurPx": 8, "animate": true, "fpsCap": 30})
             )
             .is_ok()
+        );
+        assert!(
+            validate_wallpaper_payload("workspace", &json!({"mode": "none", "animate": false}))
+                .is_ok()
         );
     }
 }

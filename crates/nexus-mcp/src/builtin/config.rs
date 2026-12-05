@@ -1416,8 +1416,8 @@ fn build_canonical_schema() -> Vec<SchemaFieldSpec> {
         entry(
             "ui.focus_style",
             "Focus Ring Style",
-            "Keyboard & control focus style ('pill', 'subtle-glow', 'none').",
-            "键盘与控件聚焦视觉样式（pill / subtle-glow / none）。",
+            "Keyboard & control focus style ('pill', 'subtle-glow', 'none', 'minimal', 'glow', 'ring').",
+            "键盘与控件聚焦视觉样式（pill / subtle-glow / none / minimal / glow / ring）。",
             ConfigRiskLevel::L0Safe,
             false,
             true,
@@ -1426,8 +1426,8 @@ fn build_canonical_schema() -> Vec<SchemaFieldSpec> {
         entry(
             "ui.composer_density",
             "Composer Density",
-            "Prompt composer vertical density ('compact' or 'comfortable').",
-            "输入框排版密度（compact / comfortable）。",
+            "Prompt composer vertical density ('compact', 'comfortable', or 'spacious').",
+            "输入框排版密度（compact / comfortable / spacious）。",
             ConfigRiskLevel::L0Safe,
             false,
             true,

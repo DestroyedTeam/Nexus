@@ -20,7 +20,7 @@ export type UiFontFamily = "system" | "inter" | "geist" | "pingfang";
 export type MonoFontFamily = "sf-mono" | "jetbrains-mono" | "fira-code" | "menlo";
 export type UiDensity = "comfortable" | "compact";
 export type UiMaterial = "liquid-glass" | "neural-console";
-export type FocusStyle = "soft" | "minimal" | "a11y";
+export type FocusStyle = "pill" | "subtle-glow" | "none";
 export type ComposerDensity = "compact" | "comfortable" | "spacious";
 
 export const UI_FONT_STACKS: Record<UiFontFamily, string> = {
@@ -51,7 +51,13 @@ export const normalizeUiFontFamily: Normalizer<UiFontFamily> = (raw) => ["system
 export const normalizeMonoFontFamily: Normalizer<MonoFontFamily> = (raw) => ["sf-mono", "jetbrains-mono", "fira-code", "menlo"].includes(String(raw)) ? raw as MonoFontFamily : null;
 export const normalizeDensity: Normalizer<UiDensity> = (raw) => raw === "comfortable" || raw === "compact" ? raw : null;
 export const normalizeUiMaterial: Normalizer<UiMaterial> = (raw) => raw === "liquid-glass" || raw === "neural-console" ? raw : null;
-export const normalizeFocusStyle: Normalizer<FocusStyle> = (raw) => raw === "soft" || raw === "minimal" || raw === "a11y" ? raw : null;
+export const normalizeFocusStyle: Normalizer<FocusStyle> = (raw) => {
+  if (raw === "pill" || raw === "subtle-glow" || raw === "none") return raw;
+  if (raw === "soft") return "subtle-glow";
+  if (raw === "minimal") return "none";
+  if (raw === "a11y") return "pill";
+  return null;
+};
 export const normalizeComposerDensity: Normalizer<ComposerDensity> = (raw) => raw === "compact" || raw === "comfortable" || raw === "spacious" ? raw : null;
 export const normalizePerformanceProfile: Normalizer<PerformanceProfileSetting> = (raw) =>
   raw === "eco_battery" || raw === "balanced_flagship" || raw === "geek_max" || raw === "custom"
@@ -163,7 +169,7 @@ let snapshot: AppearanceSnapshot = {
   fontSizePx: Math.min(20, Math.max(12, Number(storageGet("nx-font-size")) || 14)),
   density: normalizeDensity(storageGet("nx-ui-density")) ?? "comfortable",
   uiMaterial: normalizeUiMaterial(storageGet("nx-ui-material")) ?? "liquid-glass",
-  focusStyle: normalizeFocusStyle(storageGet("nx-focus-style")) ?? "soft",
+  focusStyle: normalizeFocusStyle(storageGet("nx-focus-style")) ?? "subtle-glow",
   composerDensity: normalizeComposerDensity(storageGet("nx-composer-density")) ?? "comfortable",
   reduceMotion: storageGet("nx-reduce-motion") === "true",
   performanceProfile:

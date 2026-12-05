@@ -3363,6 +3363,12 @@ select:focus-visible {
   font-size: 12px;
 }
 
+.nx-inline-notice.is-error {
+  border: 1px solid color-mix(in srgb, var(--nx-danger) 48%, transparent);
+  background: color-mix(in srgb, var(--nx-danger) 14%, var(--nx-surface-elevated));
+  color: var(--nx-fg-primary);
+}
+
 .nx-touchid-card {
   padding: 12px;
   border-radius: 10px;
@@ -4769,6 +4775,10 @@ select:focus-visible {
   background: var(--nx-canvas-bg);
 }
 
+:root[data-material="neural-console"] .nx-app-shell[data-has-workspace-wallpaper="true"] .nx-main-column {
+  background: color-mix(in srgb, var(--nx-canvas-bg) 22%, transparent);
+}
+
 :root[data-material="neural-console"] .nx-sidebar {
   margin: 0;
   height: 100%;
@@ -5019,7 +5029,7 @@ select:focus-visible {
     background-color 160ms var(--nx-ui-ease);
 }
 
-:root[data-focus-style="soft"] .nx-composer-card:focus-within {
+:root[data-focus-style="subtle-glow"] .nx-composer-card:focus-within {
   border-color: color-mix(in srgb, var(--nx-fg-secondary) 34%, var(--nx-border-strong));
   box-shadow:
     inset 0 1px 0 var(--nx-specular-rim),
@@ -5027,19 +5037,19 @@ select:focus-visible {
     0 0 0 3px color-mix(in srgb, var(--nx-fg-secondary) 7%, transparent);
 }
 
-:root[data-focus-style="minimal"] .nx-composer-card:focus-within {
+:root[data-focus-style="none"] .nx-composer-card:focus-within {
   border-color: color-mix(in srgb, var(--nx-fg-secondary) 48%, var(--nx-border));
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--nx-fg-secondary) 14%, transparent);
 }
 
-:root[data-focus-style="a11y"] .nx-composer-card:focus-within {
+:root[data-focus-style="pill"] .nx-composer-card:focus-within {
   outline: 3px solid var(--nx-accent);
   outline-offset: 3px;
   border-color: var(--nx-accent);
 }
 
 @media (forced-colors: active) {
-  :root[data-focus-style="a11y"] .nx-composer-card:focus-within {
+  :root[data-focus-style="pill"] .nx-composer-card:focus-within {
     outline: 3px solid CanvasText;
   }
 }
@@ -9692,6 +9702,7 @@ select:disabled {
   display: grid;
   grid-template-columns: 180px minmax(0, 1fr);
   gap: 12px;
+  align-items: start;
 }
 
 .nx-wizard-toggle-row {

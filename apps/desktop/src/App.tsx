@@ -82,7 +82,11 @@ import type {
   GraphTransitionRecord,
   SubAgentRunRecord,
 } from "./components/TraceHealthPanel";
-import { SettingsModal, type SettingsConfigCatalogItem } from "./components/SettingsModal";
+import {
+  SettingsModal,
+  type SettingsConfigCatalogItem,
+  type SettingsTab,
+} from "./components/SettingsModal";
 import { RestartRequiredBanner } from "./components/RestartRequiredBanner";
 import { WallpaperLayer } from "./components/WallpaperLayer";
 import { MarketplaceView } from "./components/MarketplaceView";
@@ -526,6 +530,10 @@ export const App: React.FC = () => {
 
   // Modals & dedicated views
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [requestedSettingsTab, setRequestedSettingsTab] = useState<{
+    tab: SettingsTab;
+    nonce: number;
+  } | null>(null);
   const [marketplaceOpen, setMarketplaceOpen] = useState(false);
   const [ragOpen, setRagOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -4131,7 +4139,10 @@ export const App: React.FC = () => {
       .catch((error) => showToast(`终端关闭失败：${String(error)}`));
   };
 
-  const openSettingsOnTab = useCallback((_tab?: string) => {
+  const openSettingsOnTab = useCallback((tab?: SettingsTab) => {
+    if (tab) {
+      setRequestedSettingsTab((prev) => ({ tab, nonce: (prev?.nonce ?? 0) + 1 }));
+    }
     setSettingsOpen(true);
   }, []);
 
@@ -4165,24 +4176,46 @@ export const App: React.FC = () => {
     [applyPresetSnapshot, locale, refreshDaemonRestartStatus, refreshVaultAndEcosystem, showToast]
   );
 
-  const handleRestartDaemon = useCallback(async () => {
-    if (restartingDaemon) return;
+  const handleRestartDaemon = useCallback(async (): Promise<boolean> => {
+    if (restartingDaemon) return false;
     setRestartingDaemon(true);
     try {
       const result = await nexusBridge.restartDaemon();
-      setPendingRestartKeys([]);
-      setBootstrap((prev) => ({
-        ...prev,
-        daemonBootId: result.daemonBootId || prev.daemonBootId,
-      }));
-      await Promise.all([refreshDaemonRestartStatus(), refreshVaultAndEcosystem()]);
+      const didRestart =
+        result.restarted === true ||
+        (result.reconnected &&
+          Boolean(result.previousBootId) &&
+          Boolean(result.daemonBootId) &&
+          result.previousBootId !== result.daemonBootId);
+
+      if (didRestart) {
+        setPendingRestartKeys([]);
+        setBootstrap((prev) => ({
+          ...prev,
+          daemonBootId: result.daemonBootId || prev.daemonBootId,
+        }));
+        await Promise.all([refreshDaemonRestartStatus(), refreshVaultAndEcosystem()]);
+        showToast(
+          locale === "en-US"
+            ? `Daemon restarted (${result.daemonBootId}); cold-start settings applied.`
+            : `守护进程已重启（${result.daemonBootId}），冷启动配置已生效`
+        );
+        return true;
+      }
+
+      await refreshDaemonRestartStatus();
+      const noteDetail = result.note?.trim() ? `（${result.note.trim()}）` : "";
+      const noteDetailEn = result.note?.trim() ? ` (${result.note.trim()})` : "";
       showToast(
         locale === "en-US"
-          ? `Daemon restarted (${result.daemonBootId}); cold-start settings applied.`
-          : `守护进程已重启（${result.daemonBootId}），冷启动配置已生效`
+          ? `Connected to external unmanaged daemon; please restart nexusd manually to apply cold-start settings.${noteDetailEn}`
+          : `当前连接外部守护进程（未托管），请手动重启 nexusd 使冷启动配置生效${noteDetail}`
       );
+      return false;
     } catch (err) {
+      await refreshDaemonRestartStatus();
       showToast(String(err));
+      return false;
     } finally {
       setRestartingDaemon(false);
     }
@@ -4336,7 +4369,11 @@ export const App: React.FC = () => {
 
   return (
     <div className="nx-root">
-      <div ref={shellRootRef} className="nx-app-shell">
+      <div
+        ref={shellRootRef}
+        className="nx-app-shell"
+        data-has-workspace-wallpaper={wallpapers.workspace.mode !== "none" ? "true" : "false"}
+      >
         <WallpaperLayer
           scene="workspace"
           config={wallpapers.workspace}
@@ -4793,6 +4830,7 @@ export const App: React.FC = () => {
       {/* Dedicated Modals & Views */}
       <SettingsModal
         open={settingsOpen}
+        requestedTab={requestedSettingsTab}
         dict={dict}
         locale={locale}
         themePreference={themePreference}
@@ -4817,6 +4855,7 @@ export const App: React.FC = () => {
         currentConfigRev={currentConfigRev}
         onClose={() => {
           setSettingsOpen(false);
+          setRequestedSettingsTab(null);
           void refreshDaemonRestartStatus();
         }}
         onSelectTheme={setThemePreference}

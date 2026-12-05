@@ -926,12 +926,9 @@ impl NexusEcosystemHub {
                 target_branch,
                 delete_source_worktree,
             } => {
-                if !matches!(
-                    caller_origin,
-                    CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness
-                ) {
+                if !crate::kernel::is_human_origin(caller_origin) {
                     return Some(err(
-                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "ERR_ORIGIN_FORBIDDEN",
                         "git merge worktree requires a verified human surface",
                     ));
                 }
@@ -962,12 +959,9 @@ impl NexusEcosystemHub {
                 base_branch,
                 dry_run,
             } => {
-                if !matches!(
-                    caller_origin,
-                    CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness
-                ) {
+                if !crate::kernel::is_human_origin(caller_origin) {
                     return Some(err(
-                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "ERR_ORIGIN_FORBIDDEN",
                         "git prune merged branches requires a verified human surface",
                     ));
                 }

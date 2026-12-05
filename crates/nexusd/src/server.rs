@@ -27,6 +27,18 @@ use tokio::sync::{mpsc, watch};
 
 const MACOS_SUN_PATH_LIMIT: usize = 103;
 
+/// Effective cold-start daemon configuration resolved at boot from CLI/ENV overrides
+/// falling back to persisted `vault.nxcfg` values (`telemetry.otlp_endpoint`, `network.proxy_url`,
+/// `daemon.enforce_apfs`, `daemon.socket_dir`, `daemon.pty_shim_socket`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonColdConfig {
+    pub otlp_endpoint: Option<String>,
+    pub proxy_url: Option<String>,
+    pub enforce_apfs: bool,
+    pub socket_dir: PathBuf,
+    pub pty_shim_socket: Option<PathBuf>,
+}
+
 #[derive(Clone)]
 pub struct DaemonConfig {
     pub data_dir: PathBuf,
@@ -34,6 +46,16 @@ pub struct DaemonConfig {
     pub enforce_apfs: bool,
     pub pty_shim_socket: Option<PathBuf>,
     pub e2e_session_token: Option<String>,
+    /// True when `socket_dir` was explicitly supplied via CLI/ENV (prevents vault override).
+    pub socket_dir_overridden: bool,
+    /// True when `enforce_apfs` was explicitly supplied via CLI/ENV (prevents vault override).
+    pub enforce_apfs_overridden: bool,
+    /// True when `pty_shim_socket` was explicitly supplied via CLI/ENV (prevents vault override).
+    pub pty_shim_socket_overridden: bool,
+    /// Optional explicit CLI/ENV OTLP endpoint override; falls back to vault `telemetry.otlp_endpoint`.
+    pub otlp_endpoint: Option<String>,
+    /// Optional explicit CLI/ENV proxy URL override; falls back to vault `network.proxy_url`.
+    pub proxy_url: Option<String>,
 }
 
 impl DaemonConfig {
@@ -44,6 +66,11 @@ impl DaemonConfig {
             enforce_apfs: true,
             pty_shim_socket: None,
             e2e_session_token: None,
+            socket_dir_overridden: false,
+            enforce_apfs_overridden: false,
+            pty_shim_socket_overridden: false,
+            otlp_endpoint: None,
+            proxy_url: None,
         }
     }
 
@@ -106,6 +133,7 @@ impl Drop for EmbeddedPtyShimGuard {
 
 pub struct NexusDaemon {
     config: DaemonConfig,
+    cold_config: DaemonColdConfig,
     lock: Option<SingleInstanceLock>,
     embedded_pty_shim: Option<EmbeddedPtyShimGuard>,
     ui_listener: UnixListener,
@@ -119,6 +147,23 @@ pub struct NexusDaemon {
     shutdown_tx: watch::Sender<bool>,
 }
 
+fn read_vault_non_empty_string(vault: &NexusVault, path: &[&str]) -> Option<String> {
+    let segs: Vec<String> = path.iter().map(|s| (*s).to_string()).collect();
+    vault
+        .get_redacted_field(&segs)
+        .ok()
+        .and_then(|(val, _, _, _)| val.as_str().map(str::trim).map(str::to_string))
+        .filter(|s| !s.is_empty())
+}
+
+fn read_vault_bool(vault: &NexusVault, path: &[&str]) -> Option<bool> {
+    let segs: Vec<String> = path.iter().map(|s| (*s).to_string()).collect();
+    vault
+        .get_redacted_field(&segs)
+        .ok()
+        .and_then(|(val, _, _, _)| val.as_bool())
+}
+
 impl NexusDaemon {
     pub async fn boot(
         mut config: DaemonConfig,
@@ -126,16 +171,58 @@ impl NexusDaemon {
         inherited: Option<InheritedListeners>,
     ) -> Result<Self, NexusdError> {
         fs::create_dir_all(&config.data_dir)?;
-        fs::create_dir_all(&config.socket_dir)?;
         fs::set_permissions(&config.data_dir, fs::Permissions::from_mode(0o700))?;
+
+        let lock = SingleInstanceLock::acquire(config.lock_path())?;
+        let vault = Arc::new(NexusVault::open(config.vault_path(), key_provider)?);
+
+        // M4-B1: Consume persisted cold-start settings from `vault.nxcfg` when not explicitly
+        // overridden via CLI/ENV flags.
+        if !config.enforce_apfs_overridden
+            && config.enforce_apfs
+            && let Some(vault_enforce_apfs) = read_vault_bool(&vault, &["daemon", "enforce_apfs"])
+        {
+            config.enforce_apfs = vault_enforce_apfs;
+        }
+        if !config.socket_dir_overridden
+            && let Some(vault_socket_dir) =
+                read_vault_non_empty_string(&vault, &["daemon", "socket_dir"])
+        {
+            config.socket_dir = PathBuf::from(vault_socket_dir);
+        }
+        if !config.pty_shim_socket_overridden
+            && config.pty_shim_socket.is_none()
+            && let Some(vault_pty_sock) =
+                read_vault_non_empty_string(&vault, &["daemon", "pty_shim_socket"])
+        {
+            config.pty_shim_socket = Some(PathBuf::from(vault_pty_sock));
+        }
+
+        let resolved_otlp_endpoint = config
+            .otlp_endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| read_vault_non_empty_string(&vault, &["telemetry", "otlp_endpoint"]));
+        let resolved_proxy_url = config
+            .proxy_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| read_vault_non_empty_string(&vault, &["network", "proxy_url"]));
+
+        config.otlp_endpoint = resolved_otlp_endpoint.clone();
+        config.proxy_url = resolved_proxy_url.clone();
+
+        fs::create_dir_all(&config.socket_dir)?;
         fs::set_permissions(&config.socket_dir, fs::Permissions::from_mode(0o700))?;
 
         if config.enforce_apfs {
             verify_local_apfs_ssd(&config.data_dir)?;
             verify_local_apfs_ssd(&config.socket_dir)?;
         }
-
-        let lock = SingleInstanceLock::acquire(config.lock_path())?;
 
         let (effective_pty_socket, embedded_pty_shim) = match config.pty_shim_socket.clone() {
             Some(external_sock) => (external_sock, None),
@@ -162,6 +249,22 @@ impl NexusDaemon {
             }
         };
 
+        let cold_config = DaemonColdConfig {
+            otlp_endpoint: resolved_otlp_endpoint,
+            proxy_url: resolved_proxy_url,
+            enforce_apfs: config.enforce_apfs,
+            socket_dir: config.socket_dir.clone(),
+            pty_shim_socket: config.pty_shim_socket.clone(),
+        };
+        tracing::info!(
+            otlp_endpoint = ?cold_config.otlp_endpoint,
+            proxy_url = ?cold_config.proxy_url,
+            enforce_apfs = cold_config.enforce_apfs,
+            socket_dir = %cold_config.socket_dir.display(),
+            pty_shim_socket = ?cold_config.pty_shim_socket,
+            "nexusd cold-start configuration resolved"
+        );
+
         let storage = SqliteStorage::open(StorageConfig {
             root_dir: config.data_dir.clone(),
             group_commit_interval_ms: 5,
@@ -170,7 +273,6 @@ impl NexusDaemon {
         })?;
         let memory = MemoryEngine::new(storage.clone());
 
-        let vault = Arc::new(NexusVault::open(config.vault_path(), key_provider)?);
         let registry = Arc::new(AgentProcessRegistry::new());
         registry.set_e2e_session_token(config.e2e_session_token.clone());
 
@@ -248,6 +350,7 @@ impl NexusDaemon {
 
         Ok(Self {
             config,
+            cold_config,
             lock: Some(lock),
             embedded_pty_shim,
             ui_listener,
@@ -268,6 +371,10 @@ impl NexusDaemon {
 
     pub fn config(&self) -> &DaemonConfig {
         &self.config
+    }
+
+    pub fn cold_config(&self) -> &DaemonColdConfig {
+        &self.cold_config
     }
 
     pub fn vault(&self) -> &Arc<NexusVault> {
@@ -392,7 +499,7 @@ async fn serve_connection(
     e2e_token: Option<String>,
 ) -> Result<(), NexusdError> {
     let creds = registry.authenticate_unix_peer(&stream, None)?;
-    let effective_origin = match surface {
+    let mut effective_origin = match surface {
         SocketSurface::PrivilegedUi => creds.origin,
         // Hard capability demotion: connections on `nexusd-agent.sock` are ALWAYS `AgentSubprocess`
         SocketSurface::RestrictedAgent => {
@@ -480,6 +587,13 @@ async fn serve_connection(
 
                 if let ClientRequest::Hello { client_kind, .. } = &req {
                     client_label = format!("{client_kind:?}#{peer_pid}");
+                    if *client_kind == nexus_protocol::ClientKind::ExternalMcp
+                        && effective_origin != CallerOrigin::Untrusted
+                    {
+                        // M4-B2: External MCP hosts are monotonically demoted to non-human
+                        // `AgentSubprocess` unless explicitly launched with `--privileged-ui-socket`.
+                        effective_origin = CallerOrigin::AgentSubprocess;
+                    }
                 }
 
                 // If attaching to a session, wire live SemanticEvent + HotStream subscriptions!

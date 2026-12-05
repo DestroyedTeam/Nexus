@@ -12,7 +12,7 @@ pub use ecosystem::NexusEcosystemHub;
 #[cfg(target_os = "macos")]
 pub use lock::enable_macos_pt_deny_attach;
 pub use lock::SingleInstanceLock;
-pub use server::{DaemonConfig, InheritedListeners, NexusDaemon};
+pub use server::{DaemonColdConfig, DaemonConfig, InheritedListeners, NexusDaemon};
 #[doc(hidden)]
 pub use kernel::v4_scheduler::SchedulerLoopGuard;
 

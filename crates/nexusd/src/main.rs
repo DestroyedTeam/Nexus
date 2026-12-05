@@ -15,7 +15,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut socket_dir: Option<PathBuf> = std::env::var_os("NEXUS_UI_SOCKET")
         .map(PathBuf::from)
         .and_then(|p| p.parent().map(PathBuf::from));
-    let mut pty_shim_socket: Option<PathBuf> = None;
+    let mut pty_shim_socket: Option<PathBuf> = std::env::var_os("NEXUS_PTY_SHIM_SOCKET")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let mut enforce_apfs_override: Option<bool> = std::env::var("NEXUS_ENFORCE_APFS")
+        .ok()
+        .and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" => Some(true),
+            "0" | "false" | "no" => Some(false),
+            _ => None,
+        });
     let mut use_file_key_anchor =
         std::env::var("NEXUS_FILE_KEY_ANCHOR").as_deref() == Ok("1");
     let mut serve_mode = std::env::var("NEXUS_AUTO_SERVE").as_deref() == Ok("1")
@@ -33,6 +42,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 serve_mode = true;
             }
             "--pty-shim-socket" => pty_shim_socket = args.next().map(PathBuf::from),
+            "--enforce-apfs" => enforce_apfs_override = Some(true),
+            "--no-enforce-apfs" => enforce_apfs_override = Some(false),
             "--file-key-anchor" => use_file_key_anchor = true,
             "--version" | "-V" | "--help" | "-h" => {
                 println!(
@@ -69,10 +80,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .join(APP_NAMESPACE);
 
     let resolved_data = data_dir.unwrap_or_else(|| default_base.clone());
+    let socket_dir_overridden = socket_dir.is_some();
     let resolved_sock = socket_dir.unwrap_or_else(|| resolved_data.join("run"));
 
     let mut cfg = DaemonConfig::new(&resolved_data, &resolved_sock);
+    cfg.socket_dir_overridden = socket_dir_overridden;
+    cfg.pty_shim_socket_overridden = pty_shim_socket.is_some();
     cfg.pty_shim_socket = pty_shim_socket;
+    if let Some(enforce) = enforce_apfs_override {
+        cfg.enforce_apfs = enforce;
+        cfg.enforce_apfs_overridden = true;
+    }
+    cfg.otlp_endpoint = std::env::var("NEXUS_OTLP_ENDPOINT")
+        .ok()
+        .or_else(|| std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    cfg.proxy_url = std::env::var("HTTPS_PROXY")
+        .ok()
+        .or_else(|| std::env::var("https_proxy").ok())
+        .or_else(|| std::env::var("HTTP_PROXY").ok())
+        .or_else(|| std::env::var("http_proxy").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     cfg.e2e_session_token = std::env::var("NEXUS_E2E_SESSION_TOKEN").ok();
 
     let provider: Arc<dyn nexus_vault::VaultKeyProvider> = if use_file_key_anchor {

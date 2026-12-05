@@ -21,8 +21,8 @@ pub use framing::{
 };
 pub use loopback_bridge::{LoopbackTransportClient, LoopbackUdsServer, seed_loopback_showcase};
 pub use spawner::{
-    FsHealthReport, SpawnOptions, default_app_support_dir, default_ui_socket_path,
-    ensure_daemon_and_connect, inspect_filesystem, startup_lock_path_for,
+    FsHealthReport, SpawnOptions, default_agent_socket_path, default_app_support_dir,
+    default_ui_socket_path, ensure_daemon_and_connect, inspect_filesystem, startup_lock_path_for,
 };
 pub use uds::{UdsClientConfig, UdsTransportClient};
 
@@ -92,6 +92,7 @@ impl NexusClient {
                     ClientKind::CliHeadless => "nexus-cli-headless".to_string(),
                     ClientKind::MacOsDesktop => "Nexus.app".to_string(),
                     ClientKind::E2eHarness => "nexus-e2e".to_string(),
+                    ClientKind::ExternalMcp => "nexus-mcp-external".to_string(),
                 },
                 spawn: SpawnOptions {
                     auto_spawn: cfg.auto_spawn,
@@ -112,6 +113,7 @@ impl NexusClient {
             ClientKind::CliHeadless => "nexus-cli-headless",
             ClientKind::MacOsDesktop => "Nexus.app",
             ClientKind::E2eHarness => "nexus-e2e",
+            ClientKind::ExternalMcp => "nexus-mcp-external",
         };
         let client = LoopbackTransportClient::new(daemon, label);
         let _ = client

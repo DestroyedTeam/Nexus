@@ -366,7 +366,7 @@ export const PERFORMANCE_PRESETS: ReadonlyArray<PerformancePresetMeta> = [
     gpuBudget: "low",
     subagentMaxConcurrent: 2,
     subagentMaxDepth: 2,
-    subagentMaxTotal: 12,
+    subagentMaxTotal: 8,
     compactionThresholdPct: 75,
     wallpapers: {
       startup: applyPresetToSceneConfig("obsidian_minimal", { animate: false, fpsCap: 15 }),

@@ -429,7 +429,7 @@ pub(crate) async fn handle(
         } => {
             if !is_human_origin(origin) {
                 return Some(err(
-                    nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                    "ERR_ORIGIN_FORBIDDEN",
                     "pr_create requires a verified human surface",
                 ));
             }
@@ -501,7 +501,7 @@ pub(crate) async fn handle(
         } => {
             if !is_human_origin(origin) {
                 return Some(err(
-                    nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                    "ERR_ORIGIN_FORBIDDEN",
                     "issue_create requires a verified human surface",
                 ));
             }

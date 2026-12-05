@@ -98,6 +98,15 @@ function formatCompactTokens(value: number): string {
   return String(Math.round(value));
 }
 
+function formatSubAgentSummaryPreview(raw: string): string {
+  if (!raw) return "";
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*#{1,6}\s+/, "").trim())
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function resolveStatusTone(status: SubAgentNodeStatus): "running" | "ok" | "danger" | "muted" {
   if (status === "running" || status === "queued") return "running";
   if (status === "succeeded" || status === "completed") return "ok";
@@ -195,6 +204,7 @@ const SubAgentNodeBranch: React.FC<SubAgentNodeBranchProps> = ({
 
   const rawOutputLog = (node.output_log ?? node.outputLog ?? "").trim();
   const rawSummary = (node.summary ?? "").trim();
+  const cleanSummaryPreview = formatSubAgentSummaryPreview(rawSummary);
   const rawError = (node.error ?? "").trim();
   const fullLogContent = [
     rawOutputLog || rawSummary,
@@ -307,11 +317,11 @@ const SubAgentNodeBranch: React.FC<SubAgentNodeBranchProps> = ({
         </div>
 
         <p
-          className={`nx-subagent-summary is-clickable ${rawSummary ? "" : "is-placeholder"}`}
+          className={`nx-subagent-summary is-clickable ${cleanSummaryPreview ? "" : "is-placeholder"}`}
           onClick={() => onToggleLog(node.run_id)}
           title={isEn ? "Click to expand full output log" : "点击展开完整子代理输出与日志"}
         >
-          {rawSummary || dict.subagents.noSummaryFallback}
+          {cleanSummaryPreview || dict.subagents.noSummaryFallback}
         </p>
 
         <div className="nx-subagent-node-actions">

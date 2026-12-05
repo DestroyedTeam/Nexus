@@ -15,7 +15,9 @@ use nexus_types::SessionId;
 use std::process::ExitCode;
 
 use cli::{Cli, Commands, SessionCommand};
-use transport::{ConnectConfig, NexusClient, TransportError, default_ui_socket_path};
+use transport::{
+    ConnectConfig, NexusClient, TransportError, default_agent_socket_path, default_ui_socket_path,
+};
 
 pub async fn run_entrypoint() -> ExitCode {
     let parsed = Cli::parse();
@@ -67,11 +69,26 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
         return Ok(());
     }
 
-    if matches!(cli.command, Some(Commands::McpServer { .. })) {
+    if let Some(Commands::McpServer {
+        privileged_ui_socket,
+        ..
+    }) = cli.command
+    {
+        let (mcp_socket, mcp_client_kind) = if privileged_ui_socket {
+            (
+                cli.socket.clone().unwrap_or_else(default_ui_socket_path),
+                ClientKind::CliHeadless,
+            )
+        } else {
+            (
+                cli.socket.clone().unwrap_or_else(default_agent_socket_path),
+                ClientKind::ExternalMcp,
+            )
+        };
         let connected = NexusClient::connect(ConnectConfig {
             loopback: cli.loopback,
-            socket_path: socket_path.clone(),
-            client_kind: ClientKind::CliHeadless,
+            socket_path: mcp_socket,
+            client_kind: mcp_client_kind,
             auto_spawn,
         })
         .await

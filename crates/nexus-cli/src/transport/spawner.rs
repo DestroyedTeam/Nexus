@@ -62,6 +62,27 @@ pub fn default_ui_socket_path() -> PathBuf {
     default_app_support_dir().join("run").join("nexusd-ui.sock")
 }
 
+pub fn default_agent_socket_path() -> PathBuf {
+    if let Some(sock) = std::env::var_os("NEXUS_AGENT_SOCKET")
+        && !sock.is_empty()
+    {
+        return PathBuf::from(sock);
+    }
+    if let Some(ui_sock) = std::env::var_os("NEXUS_UI_SOCKET")
+        && !ui_sock.is_empty()
+    {
+        let p = PathBuf::from(ui_sock);
+        if let Some(parent) = p.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            return parent.join("nexusd-agent.sock");
+        }
+    }
+    default_app_support_dir()
+        .join("run")
+        .join("nexusd-agent.sock")
+}
+
 pub fn normalized_parent_dir(socket_path: &Path) -> &Path {
     match socket_path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,

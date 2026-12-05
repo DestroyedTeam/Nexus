@@ -150,8 +150,8 @@ pub fn builtin_config_catalog() -> Vec<ConfigFieldMeta> {
             &["ui", "focus_style"],
             "焦点高亮样式",
             "Focus Ring Style",
-            "控制键盘与控件聚焦视觉反馈（pill / subtle-glow / none）。",
-            "Control keyboard & control focus indicator style (`pill`, `subtle-glow`, `none`).",
+            "控制键盘与控件聚焦视觉反馈（pill / subtle-glow / none / minimal / glow / ring）。",
+            "Control keyboard & control focus indicator style (`pill`, `subtle-glow`, `none`, `minimal`, `glow`, `ring`).",
             ConfigRiskLevel::L0Safe,
             false,
             true,
@@ -160,8 +160,8 @@ pub fn builtin_config_catalog() -> Vec<ConfigFieldMeta> {
             &["ui", "composer_density"],
             "输入框排版密度",
             "Composer Density",
-            "调整底部提示词输入栏高度与工具条紧凑度（compact / comfortable）。",
-            "Adjust prompt composer vertical rhythm (`compact` or `comfortable`).",
+            "调整底部提示词输入栏高度与工具条紧凑度（compact / comfortable / spacious）。",
+            "Adjust prompt composer vertical rhythm (`compact`, `comfortable`, or `spacious`).",
             ConfigRiskLevel::L0Safe,
             false,
             true,
@@ -800,12 +800,20 @@ fn validate_op_value(op: &ConfigPatchOp) -> Result<(), VaultError> {
                     });
                 }
             }
-            "ui.density" | "ui.composer_density"
+            "ui.density"
                 if !matches!(value.as_str(), Some("comfortable" | "compact")) =>
             {
                 return Err(VaultError::InvalidConfigValue {
                     path: joined,
                     reason: "expected 'comfortable' or 'compact'".into(),
+                });
+            }
+            "ui.composer_density"
+                if !matches!(value.as_str(), Some("compact" | "comfortable" | "spacious")) =>
+            {
+                return Err(VaultError::InvalidConfigValue {
+                    path: joined,
+                    reason: "expected 'compact', 'comfortable', or 'spacious'".into(),
                 });
             }
             "ui.material"
@@ -817,11 +825,15 @@ fn validate_op_value(op: &ConfigPatchOp) -> Result<(), VaultError> {
                 });
             }
             "ui.focus_style"
-                if !matches!(value.as_str(), Some("pill" | "subtle-glow" | "none")) =>
+                if !matches!(
+                    value.as_str(),
+                    Some("pill" | "subtle-glow" | "none" | "minimal" | "glow" | "ring")
+                ) =>
             {
                 return Err(VaultError::InvalidConfigValue {
                     path: joined,
-                    reason: "expected 'pill', 'subtle-glow', or 'none'".into(),
+                    reason: "expected 'pill', 'subtle-glow', 'none', 'minimal', 'glow', or 'ring'"
+                        .into(),
                 });
             }
             "ui.reduce_motion"
@@ -861,12 +873,15 @@ fn validate_op_value(op: &ConfigPatchOp) -> Result<(), VaultError> {
                     });
                 };
                 if let Some(mode) = obj.get("mode").and_then(|v| v.as_str())
-                    && !matches!(mode, "solid" | "gradient" | "image" | "video" | "canvas")
+                    && !matches!(
+                        mode,
+                        "none" | "solid" | "gradient" | "image" | "video" | "canvas"
+                    )
                 {
                     return Err(VaultError::InvalidConfigValue {
                         path: joined,
                         reason: format!(
-                            "unsupported wallpaper mode '{mode}' (expected solid | gradient | image | video | canvas)"
+                            "unsupported wallpaper mode '{mode}' (expected none | solid | gradient | image | video | canvas)"
                         ),
                     });
                 }

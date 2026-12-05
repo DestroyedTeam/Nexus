@@ -866,6 +866,7 @@ pub enum ClientKind {
     CliHeadless,
     MacOsDesktop,
     E2eHarness,
+    ExternalMcp,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

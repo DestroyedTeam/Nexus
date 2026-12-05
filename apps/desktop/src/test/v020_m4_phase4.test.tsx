@@ -10,6 +10,7 @@ import { WallpaperLayer } from "../components/WallpaperLayer";
 import { DICTIONARIES } from "../lib/i18n";
 import { __resetPreviewFallbackForTests, nexusBridge } from "../lib/tauriBridge";
 import {
+  PERFORMANCE_PRESETS,
   applyPresetToSceneConfig,
   createDefaultSceneWallpapers,
   type SceneWallpaperConfig,
@@ -591,6 +592,285 @@ describe("Nexus v0.2.0-M4 Phase 4 Integration & Regression Suite", () => {
 
     await waitFor(() => {
       expect(listSchedSpy.mock.calls.length).toBeGreaterThan(callsBeforeTurn);
+    });
+  });
+
+  it("9. M4-B1-FE regression: handleRestartDaemon preserves pendingRestartKeys & shows honest toast when restarted=false, and clears only when restarted=true", async () => {
+    const getStatusSpy = vi.spyOn(nexusBridge, "getDaemonRestartStatus");
+    const restartSpy = vi.spyOn(nexusBridge, "restartDaemon");
+
+    render(<App />);
+
+    // Save a cold-start config key to trigger pendingRestartKeys
+    fireEvent.click(byAx("nx-sidebar-btn-settings"));
+    await waitFor(() => {
+      expect(document.querySelector(".nx-settings-rail")).not.toBeNull();
+    });
+    const rail = document.querySelector(".nx-settings-rail") as HTMLElement;
+    const tabs = within(rail).getAllByRole("tab");
+    fireEvent.click(tabs[tabs.length - 1]);
+
+    const otlpInput = await screen.findByLabelText("telemetry.otlp_endpoint");
+    fireEvent.change(otlpInput, { target: { value: "http://127.0.0.1:4317" } });
+    const coldCard = otlpInput.closest(".nx-cold-config-card") as HTMLElement;
+    fireEvent.click(within(coldCard).getByRole("button", { name: "保存" }));
+    fireEvent.click(byAx("nx-settings-btn-close"));
+
+    await waitFor(() => {
+      expect(queryByAx("nx-restart-required-banner")).not.toBeNull();
+      expect(byAx("nx-topbar-btn-restart-required")).toHaveTextContent("需重启 (1)");
+    });
+
+    // Case 1: external unmanaged daemon -> restarted: false (same boot ID)
+    restartSpy.mockResolvedValueOnce({
+      restarted: false,
+      reconnected: true,
+      managed: false,
+      previousBootId: "preview-boot-1",
+      daemonBootId: "preview-boot-1",
+      transportMode: "live_uds",
+      socketPath: "/tmp/external-nexusd.sock",
+      note: "External daemon is not managed by Desktop",
+    });
+    const statusCallsBefore = getStatusSpy.mock.calls.length;
+
+    fireEvent.click(byAx("nx-restart-banner-btn-restart"));
+
+    await waitFor(() => {
+      expect(restartSpy).toHaveBeenCalledTimes(1);
+      expect(getStatusSpy.mock.calls.length).toBeGreaterThan(statusCallsBefore);
+      expect(screen.getByText(/当前连接外部守护进程（未托管）/)).toBeInTheDocument();
+      expect(screen.getByText(/External daemon is not managed by Desktop/)).toBeInTheDocument();
+    });
+    // MUST NOT clear pendingRestartKeys when restarted=false
+    expect(queryByAx("nx-restart-required-banner")).not.toBeNull();
+    expect(byAx("nx-topbar-btn-restart-required")).toHaveTextContent("需重启 (1)");
+
+    // Case 2: real restart -> restarted: true (new boot ID) clears pendingRestartKeys
+    restartSpy.mockRestore();
+    const realRestartSpy = vi.spyOn(nexusBridge, "restartDaemon");
+    fireEvent.click(byAx("nx-restart-banner-btn-restart"));
+
+    await waitFor(() => {
+      expect(realRestartSpy).toHaveBeenCalledTimes(1);
+      expect(queryByAx("nx-restart-required-banner")).toBeNull();
+      expect(queryByAx("nx-topbar-btn-restart-required")).toBeNull();
+      expect(screen.getByText(/守护进程已重启/)).toBeInTheDocument();
+    });
+  });
+
+  it("10. M4-B4-FE regression: clicking TopHeaderBar '需重启 (1)' or RestartRequiredBanner '打开设置查看' opens SettingsModal directly on daemon_mcp tab", async () => {
+    render(<App />);
+
+    // Create a pending restart key first
+    await nexusBridge.setConfig("telemetry.otlp_endpoint", "http://127.0.0.1:4317");
+
+    await waitFor(() => {
+      expect(queryByAx("nx-topbar-btn-restart-required")).not.toBeNull();
+      expect(queryByAx("nx-restart-required-banner")).not.toBeNull();
+    });
+
+    // 1) Click TopHeaderBar capsule -> opens SettingsModal directly on daemon_mcp
+    fireEvent.click(byAx("nx-topbar-btn-restart-required"));
+    await waitFor(() => {
+      expect(byAx("nx-settings-tab-daemon_mcp")).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByLabelText("telemetry.otlp_endpoint")).toBeInTheDocument();
+    });
+
+    // Close modal
+    fireEvent.click(byAx("nx-settings-btn-close"));
+    await waitFor(() => {
+      expect(queryByAx("nx-settings-dialog-main")).toBeNull();
+    });
+
+    // 2) Click RestartRequiredBanner "打开设置查看" -> opens SettingsModal directly on daemon_mcp
+    const banner = byAx("nx-restart-required-banner");
+    fireEvent.click(within(banner).getByRole("button", { name: "打开设置查看" }));
+    await waitFor(() => {
+      expect(byAx("nx-settings-tab-daemon_mcp")).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByLabelText("telemetry.otlp_endpoint")).toBeInTheDocument();
+    });
+  });
+
+  it("11. M4-B4-FE regression: SettingsModal hydrates persisted backend values, writes context.compaction_threshold_pct (never session.*), rejects failed cold-config writes honestly, and aligns preset quotas", async () => {
+    // Verify preset numerical parity with backend
+    const eco = PERFORMANCE_PRESETS.find((p) => p.id === "eco_battery");
+    const bal = PERFORMANCE_PRESETS.find((p) => p.id === "balanced_flagship");
+    const max = PERFORMANCE_PRESETS.find((p) => p.id === "geek_max");
+    expect(eco).toMatchObject({
+      compactionThresholdPct: 75,
+      subagentMaxDepth: 2,
+      subagentMaxConcurrent: 2,
+      subagentMaxTotal: 8,
+    });
+    expect(bal).toMatchObject({
+      compactionThresholdPct: 82,
+      subagentMaxDepth: 3,
+      subagentMaxConcurrent: 6,
+      subagentMaxTotal: 24,
+    });
+    expect(max).toMatchObject({
+      compactionThresholdPct: 90,
+      subagentMaxDepth: 5,
+      subagentMaxConcurrent: 10,
+      subagentMaxTotal: 48,
+    });
+
+    // Seed persisted backend values before opening SettingsModal
+    await nexusBridge.setConfig("telemetry.otlp_endpoint", "http://10.0.0.8:4317");
+    await nexusBridge.setConfig("context.compaction_threshold_pct", 77);
+    await nexusBridge.setConfig("git.default_branch", "develop");
+
+    const setConfigSpy = vi.spyOn(nexusBridge, "setConfig");
+    const props = buildBaseSettingsProps();
+    props.pendingRestartKeys = [];
+
+    render(<SettingsModal {...props} />);
+
+    // Verify Chinese localized GPU preview caption (no mixed 'GPU: balanced')
+    await waitFor(() => {
+      expect(screen.getByText(/主题：.*· 均衡 GPU/)).toBeInTheDocument();
+    });
+
+    // Switch to SubAgents tab -> verify hydrated compaction threshold = 77% & save writes context.compaction_threshold_pct
+    fireEvent.click(byAx("nx-settings-tab-subagents"));
+    await waitFor(() => {
+      expect(screen.getByText("77%")).toBeInTheDocument();
+    });
+    fireEvent.click(byAx("nx-settings-btn-save-subagents"));
+    await waitFor(() => {
+      expect(setConfigSpy).toHaveBeenCalledWith("context.compaction_threshold_pct", 77);
+    });
+    const writtenKeys = setConfigSpy.mock.calls.map((c) => c[0]);
+    expect(writtenKeys).not.toContain("session.compaction_threshold_pct");
+
+    // Switch to Git tab -> verify hydrated git.default_branch
+    fireEvent.click(byAx("nx-settings-tab-git_defaults"));
+    await waitFor(() => {
+      expect(byAx("nx-settings-input-git-branch")).toHaveValue("develop");
+    });
+
+    // Switch to Daemon & MCP tab -> verify hydrated telemetry.otlp_endpoint
+    fireEvent.click(byAx("nx-settings-tab-daemon_mcp"));
+    await waitFor(() => {
+      expect(screen.getByLabelText("telemetry.otlp_endpoint")).toHaveValue("http://10.0.0.8:4317");
+    });
+
+    // Simulate backend L2Forbidden error on cold-config save -> MUST NOT claim saved or add pending key
+    setConfigSpy.mockResolvedValueOnce({
+      kind: "error",
+      code: "ERR_L2_FORBIDDEN",
+      message: "L2 baseline forbids writing network.proxy_url directly",
+    });
+
+    const proxyInput = screen.getByLabelText("network.proxy_url");
+    fireEvent.change(proxyInput, { target: { value: "http://127.0.0.1:7890" } });
+    const proxyCard = proxyInput.closest(".nx-cold-config-card") as HTMLElement;
+    fireEvent.click(within(proxyCard).getByRole("button", { name: "保存" }));
+
+    await waitFor(() => {
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent(/L2/);
+      expect(alert).toHaveTextContent(/ERR_L2_FORBIDDEN/);
+    });
+    expect(screen.queryByText(/已保存 network\.proxy_url/)).toBeNull();
+    expect(document.querySelector(".nx-restart-key-chip")).toBeNull();
+  });
+
+  it("12. M4-F5-FE & M4-F7 regression: nested inline code inside bold renders in PrConsoleView/IssueConsoleView, SubAgentTreePanel strips '## ' headings, and nx-app-shell exposes data-has-workspace-wallpaper", async () => {
+    const nestedMd = "**Multi-account support (stack `#15260`, planned)**";
+
+    const prRender = render(
+      <PrConsoleView
+        open
+        variant="page"
+        locale="zh-CN"
+        repoSlug="acme/nexus"
+        ghAvailable
+        hasGitHubRemote
+        pullRequests={[
+          {
+            number: 152,
+            title: "Nested Markdown PR",
+            state: "open",
+            author: "vincent",
+            headRef: "feat/m4f7",
+            baseRef: "main",
+            body: nestedMd,
+            comments: [],
+          },
+        ]}
+      />
+    );
+    const prCodeInStrong = prRender.container.querySelector("strong > code.nx-md-inline-code");
+    expect(prCodeInStrong).not.toBeNull();
+    expect(prCodeInStrong?.textContent).toBe("#15260");
+    expect(prRender.container.textContent).not.toContain("`#15260`");
+    prRender.unmount();
+
+    const issueRender = render(
+      <IssueConsoleView
+        open
+        variant="page"
+        locale="zh-CN"
+        repoSlug="acme/nexus"
+        ghAvailable
+        hasGitHubRemote
+        issues={[
+          {
+            number: 153,
+            title: "Nested Markdown Issue",
+            state: "open",
+            author: "auditor",
+            labels: [],
+            body: nestedMd,
+            comments: [],
+          },
+        ]}
+      />
+    );
+    const issueCodeInStrong = issueRender.container.querySelector("strong > code.nx-md-inline-code");
+    expect(issueCodeInStrong).not.toBeNull();
+    expect(issueCodeInStrong?.textContent).toBe("#15260");
+    expect(issueRender.container.textContent).not.toContain("`#15260`");
+    issueRender.unmount();
+
+    // SubAgentTreePanel strips raw Markdown '## ' heading prefix in summary preview
+    const subRender = render(
+      <SubAgentTreePanel
+        dict={zhDict}
+        nodes={[
+          {
+            run_id: "sub_md_heading",
+            parent_run_id: null,
+            depth: 1,
+            role: "subagent_review",
+            status: "completed",
+            summary: "## Final Audit Summary\nAll frontend checks green",
+            token_usage_in: 500,
+            token_usage_out: 250,
+            created_at_ms: Date.now() - 2000,
+            finished_at_ms: Date.now(),
+            children: [],
+          },
+        ]}
+        governance={{ max_depth: 3, max_concurrent_per_session: 6, max_total_per_session: 24 }}
+        activeCount={0}
+        totalCount={1}
+        onUpdateGovernance={vi.fn()}
+        onKillNode={vi.fn()}
+      />
+    );
+    const summaryEl = subRender.container.querySelector(".nx-subagent-summary");
+    expect(summaryEl?.textContent).toBe("Final Audit Summary · All frontend checks green");
+    expect(summaryEl?.textContent).not.toContain("## ");
+    subRender.unmount();
+
+    // M4-F5-FE: App shell sets data-has-workspace-wallpaper="true" when workspace wallpaper mode != "none"
+    const appRender = render(<App />);
+    await waitFor(() => {
+      const shell = appRender.container.querySelector(".nx-app-shell");
+      expect(shell).toHaveAttribute("data-has-workspace-wallpaper", "true");
     });
   });
 });

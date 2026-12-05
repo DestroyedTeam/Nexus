@@ -679,12 +679,21 @@ impl SessionManager {
                 target_revision,
                 expected_revision,
             } => {
-                self.policy.require_verified_human_surface(
+                if !matches!(
                     caller_origin,
-                    peer_pid,
-                    "rollback_config",
-                    now_epoch_ms(),
-                )?;
+                    CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness
+                ) {
+                    let _ = self.policy.require_verified_human_surface(
+                        caller_origin,
+                        peer_pid,
+                        "rollback_config",
+                        now_epoch_ms(),
+                    );
+                    return Ok(ServerResponse::Error {
+                        code: "ERR_ORIGIN_FORBIDDEN".to_string(),
+                        message: "config rollback requires a verified human surface".to_string(),
+                    });
+                }
                 let vault = self.policy.vault();
                 let current_rev = match vault.current_revision() {
                     Ok(r) => r,
@@ -703,11 +712,36 @@ impl SessionManager {
                         ),
                     });
                 }
+                let before_view = vault.redacted_config_view().ok();
                 match vault.rollback_l0(target_revision) {
-                    Ok(new_state_rev) => Ok(ServerResponse::CommandApplied {
-                        command_id,
-                        new_state_rev,
-                    }),
+                    Ok(new_state_rev) => {
+                        if let (Some(before), Ok(after)) =
+                            (before_view, vault.redacted_config_view())
+                        {
+                            let restart_candidates: [&[&str]; 4] = [
+                                &["daemon", "socket_dir"],
+                                &["daemon", "pty_shim_socket"],
+                                &["daemon", "enforce_apfs"],
+                                &["telemetry", "otlp_endpoint"],
+                            ];
+                            let mut changed_paths = Vec::new();
+                            for segs in restart_candidates {
+                                let ptr = format!("/{}", segs.join("/"));
+                                if before.pointer(&ptr) != after.pointer(&ptr) {
+                                    changed_paths.push(
+                                        segs.iter().map(|s| (*s).to_string()).collect::<Vec<_>>(),
+                                    );
+                                }
+                            }
+                            if !changed_paths.is_empty() {
+                                let _ = self.record_restart_required_raw_paths(&changed_paths);
+                            }
+                        }
+                        Ok(ServerResponse::CommandApplied {
+                            command_id,
+                            new_state_rev,
+                        })
+                    }
                     Err(err) => Ok(ServerResponse::Error {
                         code: "ERR_CONFIG_ROLLBACK".to_string(),
                         message: err.to_string(),

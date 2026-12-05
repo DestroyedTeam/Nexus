@@ -13,7 +13,7 @@ mod v3_tdd_common;
 
 use async_trait::async_trait;
 use futures_util::stream;
-use nexus_protocol::{ClientRequest, ServerResponse};
+use nexus_protocol::{ClientKind, ClientRequest, FrameTag, ServerResponse, WireFrame};
 use nexus_providers::{
     CanonicalRequest, CanonicalStreamChunk, FinishReason, ModelProvider, ProviderError,
     ProviderLocality, ProviderStream, ProviderTrack, TokenUsage,
@@ -357,7 +357,7 @@ async fn phase4_settings_presets_sync_vault_and_subagent_governance() {
             true,
             "low",
             "compact",
-            70u64,
+            75u64,
             SubAgentGovernanceConfig {
                 max_depth: 2,
                 max_concurrent_per_session: 2,
@@ -383,7 +383,7 @@ async fn phase4_settings_presets_sync_vault_and_subagent_governance() {
             false,
             "balanced",
             "comfortable",
-            80u64,
+            82u64,
             SubAgentGovernanceConfig {
                 max_depth: 3,
                 max_concurrent_per_session: 6,
@@ -582,4 +582,342 @@ async fn m3_f1_failed_subagent_preserves_accumulated_tokens_and_m3_f4_blocks_git
         matches!(bad_remove, ServerResponse::Error { ref code, .. } if code == "ERR_INVALID_GIT_WORKTREE"),
         "expected ERR_INVALID_GIT_WORKTREE, got {bad_remove:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn m4_b1_cold_start_loads_persisted_vault_config_and_clears_pending_restart() {
+    let mut h = boot_v3().await;
+
+    // 1. Write `telemetry.otlp_endpoint` (L0 RestartRequired) and `daemon.enforce_apfs` = false
+    let rev1 = h.daemon.vault().current_revision().unwrap();
+    let rev2 = match h
+        .rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::ProposeConfigPatch {
+                command_id: CommandId::new(),
+                expected_revision: rev1,
+                ops: vec![
+                    ConfigPatchOp::Set {
+                        path: vec!["telemetry".into(), "otlp_endpoint".into()],
+                        value: json!("http://127.0.0.1:4318"),
+                    },
+                    ConfigPatchOp::Set {
+                        path: vec!["daemon".into(), "enforce_apfs".into()],
+                        value: json!(false),
+                    },
+                ],
+            },
+        )
+        .await
+    {
+        ServerResponse::CommandApplied { new_state_rev, .. } => new_state_rev,
+        other => panic!("expected CommandApplied for cold-start L0 keys, got {other:?}"),
+    };
+
+    // 2. Write `network.proxy_url` (L1 RestartRequired) via human approval
+    let l1_outcome = h
+        .daemon
+        .policy()
+        .evaluate_config_patch(
+            CallerOrigin::VerifiedHumanSurface,
+            std::process::id(),
+            None,
+            1,
+            rev2,
+            vec![ConfigPatchOp::Set {
+                path: vec!["network".into(), "proxy_url".into()],
+                value: json!("http://127.0.0.1:7890"),
+            }],
+            1_700_000_001_000,
+        )
+        .expect("evaluate L1 network.proxy_url");
+    let approval_id = match l1_outcome {
+        nexus_policy::PolicyPatchOutcome::SuspendedForL1Approval {
+            approval_request, ..
+        } => approval_request.approval_id,
+        other => panic!("expected SuspendedForL1Approval, got {other:?}"),
+    };
+    let l1_paths = h.daemon.policy().pending_l1_paths(&approval_id).unwrap();
+    h.daemon
+        .policy()
+        .resolve_l1_config_approval(
+            CallerOrigin::VerifiedHumanSurface,
+            std::process::id(),
+            &approval_id,
+            ApprovalDecision::ApproveOnce,
+            1_700_000_001_100,
+        )
+        .unwrap();
+    h.daemon
+        .sessions()
+        .record_restart_required_raw_paths(&l1_paths);
+
+    // Pre-restart: pending_restart_keys must list both keys
+    match h
+        .rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::GetDaemonRestartStatus,
+        )
+        .await
+    {
+        ServerResponse::DaemonRestartStatusResult { status } => {
+            assert!(status.restart_required);
+            assert!(
+                status
+                    .pending_keys
+                    .contains(&"telemetry.otlp_endpoint".to_string())
+            );
+            assert!(
+                status
+                    .pending_keys
+                    .contains(&"network.proxy_url".to_string())
+            );
+        }
+        other => panic!("expected DaemonRestartStatusResult, got {other:?}"),
+    }
+
+    // 3. Cold-start a fresh nexusd instance against the persisted Vault
+    h.reboot().await;
+    let cold = h.daemon.cold_config();
+    assert_eq!(
+        cold.otlp_endpoint.as_deref(),
+        Some("http://127.0.0.1:4318"),
+        "cold-started nexusd must consume persisted telemetry.otlp_endpoint from vault"
+    );
+    assert_eq!(
+        cold.proxy_url.as_deref(),
+        Some("http://127.0.0.1:7890"),
+        "cold-started nexusd must consume persisted network.proxy_url from vault"
+    );
+    assert!(
+        !cold.enforce_apfs,
+        "cold-started nexusd must consume persisted daemon.enforce_apfs=false from vault"
+    );
+
+    // 4. pending_restart_keys must be completely empty after cold restart
+    match h
+        .rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::GetDaemonRestartStatus,
+        )
+        .await
+    {
+        ServerResponse::DaemonRestartStatusResult { status } => {
+            assert!(!status.restart_required);
+            assert!(status.pending_keys.is_empty());
+        }
+        other => panic!("expected DaemonRestartStatusResult after cold start, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn m4_b2_and_b4_external_mcp_origin_demotion_and_enum_alignment() {
+    use bytes::{Bytes, BytesMut};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixStream;
+
+    let sock = tempfile::TempDir::new_in("/tmp").unwrap();
+    let data = tempfile::TempDir::new().unwrap();
+    let keys = Arc::new(nexus_vault::InMemoryKeyProvider::new());
+    let mut cfg = nexusd::DaemonConfig::new(data.path(), sock.path());
+    cfg.enforce_apfs = false;
+    let ui_sock = cfg.ui_socket_path();
+
+    let daemon = nexusd::NexusDaemon::boot(cfg, keys, None).await.unwrap();
+    let shutdown = daemon.shutdown_handle();
+    let server_task = tokio::spawn(async move {
+        let _ = daemon.run().await;
+    });
+
+    async fn send_uds(
+        stream: &mut UnixStream,
+        buf: &mut BytesMut,
+        channel_id: u32,
+        req: &ClientRequest,
+    ) -> ServerResponse {
+        let frame = WireFrame {
+            tag: FrameTag::ControlRpc,
+            channel_id,
+            payload: Bytes::from(serde_json::to_vec(req).unwrap()),
+        };
+        stream.write_all(&frame.encode().unwrap()).await.unwrap();
+        let mut scratch = [0u8; 8192];
+        loop {
+            while let Some(f) = WireFrame::try_decode(buf).unwrap() {
+                if f.tag == FrameTag::ControlRpc && f.channel_id == channel_id {
+                    return serde_json::from_slice(&f.payload).unwrap();
+                }
+            }
+            let n = stream.read(&mut scratch).await.unwrap();
+            assert!(n > 0, "UDS closed unexpectedly");
+            buf.extend_from_slice(&scratch[..n]);
+        }
+    }
+
+    // 1. Default ExternalMcp connecting even to ui.sock MUST be demoted to AgentSubprocess!
+    let mut ext_stream = UnixStream::connect(&ui_sock).await.unwrap();
+    let mut ext_buf = BytesMut::with_capacity(8192);
+    let hello = send_uds(
+        &mut ext_stream,
+        &mut ext_buf,
+        1,
+        &ClientRequest::Hello {
+            protocol_version: nexus_types::PROTOCOL_VERSION,
+            client_kind: ClientKind::ExternalMcp,
+            client_version: "0.2.0".into(),
+        },
+    )
+    .await;
+    assert!(matches!(hello, ServerResponse::HelloAck { .. }));
+
+    // Read-only RPCs succeed
+    assert!(matches!(
+        send_uds(&mut ext_stream, &mut ext_buf, 2, &ClientRequest::GetConfigCatalog).await,
+        ServerResponse::ConfigCatalogResult { .. }
+    ));
+    assert!(matches!(
+        send_uds(&mut ext_stream, &mut ext_buf, 3, &ClientRequest::ListSettingsPresets).await,
+        ServerResponse::SettingsPresetsResult { .. }
+    ));
+    assert!(matches!(
+        send_uds(&mut ext_stream, &mut ext_buf, 4, &ClientRequest::GetDaemonRestartStatus).await,
+        ServerResponse::DaemonRestartStatusResult { .. }
+    ));
+
+    // Privileged writes MUST ALL be hard-blocked with ERR_ORIGIN_FORBIDDEN
+    let protected_writes = vec![
+        (
+            "config_rollback",
+            ClientRequest::RollbackConfig {
+                command_id: CommandId::new(),
+                target_revision: 1,
+                expected_revision: 1,
+            },
+        ),
+        (
+            "preset_apply",
+            ClientRequest::ApplySettingsPreset {
+                preset_id: "geek_max".into(),
+            },
+        ),
+        (
+            "git_worktree_merge",
+            ClientRequest::GitMergeWorktree {
+                repo_path: data.path().to_string_lossy().into_owned(),
+                source_branch: "feat/a".into(),
+                target_branch: "main".into(),
+                delete_source_worktree: false,
+            },
+        ),
+        (
+            "git_branch_prune",
+            ClientRequest::GitPruneMergedBranches {
+                repo_path: data.path().to_string_lossy().into_owned(),
+                base_branch: Some("main".into()),
+                dry_run: true,
+            },
+        ),
+        (
+            "pr_create",
+            ClientRequest::PrCreate {
+                repo_path: data.path().to_string_lossy().into_owned(),
+                title: "Blocked PR".into(),
+                body: String::new(),
+                base: None,
+                head: None,
+                draft: true,
+            },
+        ),
+        (
+            "issue_create",
+            ClientRequest::IssueCreate {
+                repo_path: data.path().to_string_lossy().into_owned(),
+                title: "Blocked Issue".into(),
+                body: String::new(),
+                labels: Vec::new(),
+            },
+        ),
+    ];
+
+    for (idx, (label, req)) in protected_writes.into_iter().enumerate() {
+        let resp = send_uds(&mut ext_stream, &mut ext_buf, 10 + idx as u32, &req).await;
+        assert!(
+            matches!(resp, ServerResponse::Error { ref code, .. } if code == "ERR_ORIGIN_FORBIDDEN"),
+            "ExternalMcp MUST be blocked with ERR_ORIGIN_FORBIDDEN for {label}, got {resp:?}"
+        );
+    }
+
+    // 2. Privileged CliHeadless on ui.sock succeeds and accepts M4-B4 aligned enum values!
+    let mut priv_stream = UnixStream::connect(&ui_sock).await.unwrap();
+    let mut priv_buf = BytesMut::with_capacity(8192);
+    let _ = send_uds(
+        &mut priv_stream,
+        &mut priv_buf,
+        1,
+        &ClientRequest::Hello {
+            protocol_version: nexus_types::PROTOCOL_VERSION,
+            client_kind: ClientKind::CliHeadless,
+            client_version: "0.2.0".into(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        send_uds(
+            &mut priv_stream,
+            &mut priv_buf,
+            2,
+            &ClientRequest::ApplySettingsPreset {
+                preset_id: "eco_battery".into(),
+            },
+        )
+        .await,
+        ServerResponse::SettingsPresetApplied { .. }
+    ));
+
+    let cur_rev = match send_uds(
+        &mut priv_stream,
+        &mut priv_buf,
+        3,
+        &ClientRequest::GetConfig {
+            key: "ui.focus_style".into(),
+        },
+    )
+    .await
+    {
+        ServerResponse::ConfigValue {
+            current_revision, ..
+        } => current_revision,
+        other => panic!("unexpected: {other:?}"),
+    };
+    let enum_patch = send_uds(
+        &mut priv_stream,
+        &mut priv_buf,
+        4,
+        &ClientRequest::ProposeConfigPatch {
+            command_id: CommandId::new(),
+            expected_revision: cur_rev,
+            ops: vec![
+                ConfigPatchOp::Set {
+                    path: vec!["ui".into(), "wallpaper".into(), "workspace".into()],
+                    value: json!({"mode": "none", "animate": false}),
+                },
+                ConfigPatchOp::Set {
+                    path: vec!["ui".into(), "focus_style".into()],
+                    value: json!("ring"),
+                },
+                ConfigPatchOp::Set {
+                    path: vec!["ui".into(), "composer_density".into()],
+                    value: json!("spacious"),
+                },
+            ],
+        },
+    )
+    .await;
+    assert!(
+        matches!(enum_patch, ServerResponse::CommandApplied { .. }),
+        "M4-B4 wallpaper mode='none', focus_style='ring', composer_density='spacious' must succeed, got {enum_patch:?}"
+    );
+
+    let _ = shutdown.send(true);
+    let _ = server_task.await;
 }

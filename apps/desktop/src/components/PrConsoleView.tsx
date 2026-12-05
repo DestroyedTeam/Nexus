@@ -170,10 +170,15 @@ function isSafeMarkdownHref(rawUrl: string): boolean {
   return /^https?:\/\/[^\s]+$/i.test(trimmed);
 }
 
-function renderInlineMarkdown(text: string, keyPrefix: string): React.ReactNode[] {
+function renderInlineMarkdown(
+  text: string,
+  keyPrefix: string,
+  depth = 0
+): React.ReactNode[] {
+  if (depth > 4) return [text];
   const nodes: React.ReactNode[] = [];
   const tokenRe =
-    /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]]+)\]\(([^)\s]+)\)|\*([^*\n]+)\*/g;
+    /`([^`\n]+)`|\*\*((?:`[^`\n]+`|(?!\*\*).)+?)\*\*|\[([^\]]+)\]\(([^)\s]+)\)|\*((?:`[^`\n]+`|[^*\n])+?)\*/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -190,8 +195,13 @@ function renderInlineMarkdown(text: string, keyPrefix: string): React.ReactNode[
         </code>
       );
     } else if (match[2] !== undefined) {
-      nodes.push(<strong key={tokenKey}>{match[2]}</strong>);
+      nodes.push(
+        <strong key={tokenKey}>
+          {renderInlineMarkdown(match[2], `${tokenKey}-b`, depth + 1)}
+        </strong>
+      );
     } else if (match[3] !== undefined && match[4] !== undefined) {
+      const linkChildren = renderInlineMarkdown(match[3], `${tokenKey}-a`, depth + 1);
       if (isSafeMarkdownHref(match[4])) {
         nodes.push(
           <a
@@ -201,14 +211,18 @@ function renderInlineMarkdown(text: string, keyPrefix: string): React.ReactNode[
             rel="noopener noreferrer"
             className="nx-md-link"
           >
-            {match[3]}
+            {linkChildren}
           </a>
         );
       } else {
-        nodes.push(match[3]);
+        nodes.push(<React.Fragment key={tokenKey}>{linkChildren}</React.Fragment>);
       }
     } else if (match[5] !== undefined) {
-      nodes.push(<em key={tokenKey}>{match[5]}</em>);
+      nodes.push(
+        <em key={tokenKey}>
+          {renderInlineMarkdown(match[5], `${tokenKey}-e`, depth + 1)}
+        </em>
+      );
     }
     lastIndex = match.index + match[0].length;
   }

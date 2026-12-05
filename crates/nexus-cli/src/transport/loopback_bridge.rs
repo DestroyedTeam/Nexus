@@ -383,6 +383,7 @@ async fn serve_uds_connection(
                         nexus_protocol::ClientKind::CliTui => "nexus-cli".to_string(),
                         nexus_protocol::ClientKind::CliHeadless => "nexus-cli-headless".to_string(),
                         nexus_protocol::ClientKind::E2eHarness => "nexus-e2e".to_string(),
+                        nexus_protocol::ClientKind::ExternalMcp => "nexus-mcp-external".to_string(),
                     };
                 }
                 let resp = match daemon.handle(&client_label, req).await {

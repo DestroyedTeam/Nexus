@@ -7,7 +7,7 @@
 use bytes::{Bytes, BytesMut};
 use nexus_cli::transport::ConnectionStatus;
 use nexus_cli::tui::{TuiState, try_handle_local_slash_command};
-use nexus_protocol::{ClientRequest, FrameTag, ServerResponse, WireFrame};
+use nexus_protocol::{ClientKind, ClientRequest, FrameTag, ServerResponse, WireFrame};
 use nexus_types::{
     ConfigApplyMode, ConfigFieldMeta, ConfigPatchOp, ConfigRiskLevel, DaemonRestartStatus,
     PROTOCOL_VERSION, SubAgentGovernanceConfig, builtin_settings_presets,
@@ -82,6 +82,7 @@ async fn spawn_mock_nexusd_uds(sock_path: &std::path::Path) -> tokio::task::Join
             let st = state.clone();
             tokio::spawn(async move {
                 let mut buf = BytesMut::with_capacity(8192);
+                let mut is_human_origin = true;
                 loop {
                     while let Ok(Some(frame)) = WireFrame::try_decode(&mut buf) {
                         if frame.tag != FrameTag::ControlRpc {
@@ -94,11 +95,16 @@ async fn spawn_mock_nexusd_uds(sock_path: &std::path::Path) -> tokio::task::Join
                         let resp = {
                             let mut guard = st.lock().await;
                             match req {
-                                ClientRequest::Hello { .. } => ServerResponse::HelloAck {
-                                    protocol_version: PROTOCOL_VERSION,
-                                    daemon_boot_id: guard.boot_id.clone(),
-                                    daemon_version: "0.2.0-m4-test".into(),
-                                },
+                                ClientRequest::Hello { client_kind, .. } => {
+                                    if client_kind == ClientKind::ExternalMcp {
+                                        is_human_origin = false;
+                                    }
+                                    ServerResponse::HelloAck {
+                                        protocol_version: PROTOCOL_VERSION,
+                                        daemon_boot_id: guard.boot_id.clone(),
+                                        daemon_version: "0.2.0".into(),
+                                    }
+                                }
                                 ClientRequest::GetConfigCatalog => {
                                     ServerResponse::ConfigCatalogResult {
                                         fields: vec![
@@ -194,7 +200,12 @@ async fn spawn_mock_nexusd_uds(sock_path: &std::path::Path) -> tokio::task::Join
                                     }
                                 }
                                 ClientRequest::ApplySettingsPreset { preset_id } => {
-                                    if let Some(p) = builtin_settings_presets()
+                                    if !is_human_origin {
+                                        ServerResponse::Error {
+                                            code: "ERR_ORIGIN_FORBIDDEN".into(),
+                                            message: "verified human required".into(),
+                                        }
+                                    } else if let Some(p) = builtin_settings_presets()
                                         .into_iter()
                                         .find(|p| p.id == preset_id)
                                     {
@@ -216,6 +227,37 @@ async fn spawn_mock_nexusd_uds(sock_path: &std::path::Path) -> tokio::task::Join
                                         ServerResponse::Error {
                                             code: "ERR_UNKNOWN_SETTINGS_PRESET".into(),
                                             message: preset_id,
+                                        }
+                                    }
+                                }
+                                ClientRequest::RollbackConfig { command_id, .. } => {
+                                    if !is_human_origin {
+                                        ServerResponse::Error {
+                                            code: "ERR_ORIGIN_FORBIDDEN".into(),
+                                            message: "config rollback requires verified human"
+                                                .into(),
+                                        }
+                                    } else {
+                                        guard.revision += 1;
+                                        ServerResponse::CommandApplied {
+                                            command_id,
+                                            new_state_rev: guard.revision,
+                                        }
+                                    }
+                                }
+                                ClientRequest::GitMergeWorktree { .. }
+                                | ClientRequest::GitPruneMergedBranches { .. }
+                                | ClientRequest::PrCreate { .. }
+                                | ClientRequest::IssueCreate { .. } => {
+                                    if !is_human_origin {
+                                        ServerResponse::Error {
+                                            code: "ERR_ORIGIN_FORBIDDEN".into(),
+                                            message: "verified human required".into(),
+                                        }
+                                    } else {
+                                        ServerResponse::Error {
+                                            code: "ERR_MOCK_OK".into(),
+                                            message: "authorized in mock".into(),
                                         }
                                     }
                                 }
@@ -271,6 +313,7 @@ async fn phase4_mcp_server_exposes_45_plus_tools_and_apply_mode_contract() {
             "--no-auto-spawn",
             "mcp-server",
             "--stdio",
+            "--privileged-ui-socket",
         ])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -284,10 +327,12 @@ async fn phase4_mcp_server_exposes_45_plus_tools_and_apply_mode_contract() {
         json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
         json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "config_catalog", "arguments": {}}}),
         json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "preset_apply", "arguments": {"preset_id": "geek_max"}}}),
-        json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "wallpaper_set", "arguments": {"scene": "workspace", "mode": "gradient", "preset": "tahoe-aurora", "opacity": 0.8, "blurPx": 10, "animate": true, "fpsCap": 30}}}),
+        json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "wallpaper_set", "arguments": {"scene": "workspace", "mode": "none", "opacity": 0.8, "blurPx": 10, "animate": false, "fpsCap": 30}}}),
         json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "config_set", "arguments": {"key": "telemetry.otlp_endpoint", "value": "http://127.0.0.1:4318"}}}),
         json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "daemon_restart_status", "arguments": {}}}),
         json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "config_set", "arguments": {"key": "ui.material", "value": "neural-console"}}}),
+        json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "config_rollback", "arguments": {"target_revision": 1}}}),
+        json!({"jsonrpc": "2.0", "id": 10, "method": "resources/read", "params": {"uri": "nexus://config/redacted"}}),
     ];
 
     let mut stdin_bytes = String::new();
@@ -320,6 +365,20 @@ async fn phase4_mcp_server_exposes_45_plus_tools_and_apply_mode_contract() {
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter_map(|v| Some((v.get("id")?.as_u64()?, v)))
         .collect();
+
+    // 0. M4-B3 + M4-F6: initialize serverInfo version is 0.2.0 & resources capability declared
+    let server_name = responses[&1]["result"]["serverInfo"]["name"]
+        .as_str()
+        .expect("serverInfo.name");
+    let server_version = responses[&1]["result"]["serverInfo"]["version"]
+        .as_str()
+        .expect("serverInfo.version");
+    assert_eq!(server_name, "nexus-mcp-server");
+    assert_eq!(server_version, "0.2.0");
+    assert_eq!(
+        responses[&1]["result"]["capabilities"]["resources"]["listChanged"],
+        false
+    );
 
     // 1. tools/list must expose 45+ tools including all Phase 4 additions
     let tools = responses[&2]["result"]["tools"]
@@ -424,6 +483,171 @@ async fn phase4_mcp_server_exposes_45_plus_tools_and_apply_mode_contract() {
     let hot_set = parse_tool_json(&responses[&8]);
     assert_eq!(hot_set["apply_mode"], "hot_reload");
     assert_eq!(hot_set["restart_required"], false);
+
+    // 8. M4-F6: config_rollback dynamically reflects daemon restart status instead of hardcoding hot_reload
+    assert_eq!(responses[&9]["result"]["isError"], false);
+    let rollback_res = parse_tool_json(&responses[&9]);
+    assert_eq!(rollback_res["apply_mode"], "restart_required");
+    assert_eq!(rollback_res["restart_required"], true);
+    assert_eq!(
+        rollback_res["restart_required_keys"],
+        json!(["telemetry.otlp_endpoint"])
+    );
+
+    // 9. M4-F6: resources/read nexus://config/redacted returns full catalog tree (not just ui.theme)
+    assert_eq!(responses[&10]["result"]["isError"], false);
+    let redacted_text = responses[&10]["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("redacted resource text");
+    let redacted_tree: Value = serde_json::from_str(redacted_text).unwrap();
+    assert_eq!(redacted_tree["config"]["ui"]["material"], "neural-console");
+    assert_eq!(
+        redacted_tree["config"]["telemetry"]["otlp_endpoint"],
+        "http://127.0.0.1:4318"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn m4_b2_default_external_mcp_blocks_privileged_writes_and_privileged_flag_allows_them() {
+    let app_support = tempfile::Builder::new()
+        .prefix("nx-m4b2-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let run_dir = app_support.path().join("run");
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let agent_sock = run_dir.join("nexusd-agent.sock");
+    let ui_sock = run_dir.join("nexusd-ui.sock");
+
+    let agent_server = spawn_mock_nexusd_uds(&agent_sock).await;
+    let ui_server = spawn_mock_nexusd_uds(&ui_sock).await;
+
+    // 1. Default `nexus mcp-server --stdio` (NO --privileged-ui-socket, NO --socket):
+    //    connects to nexusd-agent.sock with ClientKind::ExternalMcp.
+    let mut default_child = tokio::process::Command::new(env!("CARGO_BIN_EXE_nexus"))
+        .env("NEXUS_APP_SUPPORT_DIR", app_support.path())
+        .env_remove("NEXUS_UI_SOCKET")
+        .env_remove("NEXUS_AGENT_SOCKET")
+        .args(["--no-auto-spawn", "mcp-server", "--stdio"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let default_reqs = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "external-host", "version": "1.0"}}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "config_catalog", "arguments": {}}}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "preset_list", "arguments": {}}}),
+        json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "daemon_restart_status", "arguments": {}}}),
+        json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "config_rollback", "arguments": {"target_revision": 1}}}),
+        json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "git_worktree_merge", "arguments": {"repo_path": "/tmp", "source_branch": "feat/a", "target_branch": "main"}}}),
+        json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "preset_apply", "arguments": {"preset_id": "geek_max"}}}),
+    ];
+    let mut stdin_bytes = String::new();
+    for r in &default_reqs {
+        stdin_bytes.push_str(&r.to_string());
+        stdin_bytes.push('\n');
+    }
+    default_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin_bytes.as_bytes())
+        .await
+        .unwrap();
+
+    let default_out = tokio::time::timeout(Duration::from_secs(10), default_child.wait_with_output())
+        .await
+        .expect("default mcp-server must exit cleanly")
+        .unwrap();
+    assert!(default_out.status.success());
+
+    let default_resps: BTreeMap<u64, Value> = String::from_utf8_lossy(&default_out.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|v| Some((v.get("id")?.as_u64()?, v)))
+        .collect();
+
+    assert_eq!(default_resps[&1]["result"]["serverInfo"]["version"], "0.2.0");
+    // Read-only tools succeed
+    for ok_id in [2u64, 3, 4] {
+        assert_eq!(
+            default_resps[&ok_id]["result"]["isError"], false,
+            "read-only MCP tool id={ok_id} must succeed in default ExternalMcp mode: {:?}",
+            default_resps[&ok_id]
+        );
+    }
+    // Privileged write tools MUST fail with ERR_ORIGIN_FORBIDDEN
+    for denied_id in [5u64, 6, 7] {
+        assert_eq!(
+            default_resps[&denied_id]["result"]["isError"], true,
+            "privileged MCP write id={denied_id} must be blocked in default ExternalMcp mode"
+        );
+        let body = parse_tool_json(&default_resps[&denied_id]);
+        assert_eq!(
+            body["code"], "ERR_ORIGIN_FORBIDDEN",
+            "expected ERR_ORIGIN_FORBIDDEN for id={denied_id}, got {body}"
+        );
+    }
+
+    // 2. Explicit `--privileged-ui-socket`: connects to nexusd-ui.sock with CliHeadless and allows writes!
+    let mut priv_child = tokio::process::Command::new(env!("CARGO_BIN_EXE_nexus"))
+        .env("NEXUS_APP_SUPPORT_DIR", app_support.path())
+        .env_remove("NEXUS_UI_SOCKET")
+        .env_remove("NEXUS_AGENT_SOCKET")
+        .args([
+            "--no-auto-spawn",
+            "mcp-server",
+            "--stdio",
+            "--privileged-ui-socket",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let priv_reqs = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "local-privileged", "version": "1.0"}}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "preset_apply", "arguments": {"preset_id": "eco_battery"}}}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "wallpaper_set", "arguments": {"scene": "workspace", "mode": "none", "animate": false}}}),
+        json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "config_set", "arguments": {"key": "ui.material", "value": "neural-console"}}}),
+    ];
+    let mut priv_stdin = String::new();
+    for r in &priv_reqs {
+        priv_stdin.push_str(&r.to_string());
+        priv_stdin.push('\n');
+    }
+    priv_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(priv_stdin.as_bytes())
+        .await
+        .unwrap();
+
+    let priv_out = tokio::time::timeout(Duration::from_secs(10), priv_child.wait_with_output())
+        .await
+        .expect("privileged mcp-server must exit cleanly")
+        .unwrap();
+    agent_server.abort();
+    ui_server.abort();
+    assert!(priv_out.status.success());
+
+    let priv_resps: BTreeMap<u64, Value> = String::from_utf8_lossy(&priv_out.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|v| Some((v.get("id")?.as_u64()?, v)))
+        .collect();
+    for ok_id in [2u64, 3, 4] {
+        assert_eq!(
+            priv_resps[&ok_id]["result"]["isError"], false,
+            "privileged MCP write id={ok_id} must succeed with --privileged-ui-socket: {:?}",
+            priv_resps[&ok_id]
+        );
+    }
 }
 
 #[test]

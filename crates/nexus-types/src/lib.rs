@@ -159,7 +159,7 @@ pub fn builtin_settings_presets() -> Vec<SettingsPresetSummary> {
                 ("ui.gpu_budget".to_string(), serde_json::json!("low")),
                 ("ui.performance_profile".to_string(), serde_json::json!("eco_battery")),
                 ("ui.composer_density".to_string(), serde_json::json!("compact")),
-                ("context.compaction_threshold_pct".to_string(), serde_json::json!(70)),
+                ("context.compaction_threshold_pct".to_string(), serde_json::json!(75)),
             ],
             subagent_governance: SubAgentGovernanceConfig {
                 max_depth: 2,
@@ -178,7 +178,7 @@ pub fn builtin_settings_presets() -> Vec<SettingsPresetSummary> {
                 ("ui.gpu_budget".to_string(), serde_json::json!("balanced")),
                 ("ui.performance_profile".to_string(), serde_json::json!("balanced_flagship")),
                 ("ui.composer_density".to_string(), serde_json::json!("comfortable")),
-                ("context.compaction_threshold_pct".to_string(), serde_json::json!(80)),
+                ("context.compaction_threshold_pct".to_string(), serde_json::json!(82)),
             ],
             subagent_governance: SubAgentGovernanceConfig {
                 max_depth: 3,

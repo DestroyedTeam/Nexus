@@ -77,6 +77,7 @@ import type {
   PermissionMode,
   ProviderHealthEntry,
   SecretSidecarSummary,
+  ServerResponse,
   ToolPermissionRule,
   TouchIdUnlockReceipt,
 } from "../lib/wireProtocol";
@@ -151,6 +152,8 @@ export interface SettingsModalProps {
   onToggleL2Policy: (field: string, enabled: boolean) => Promise<void>;
 
   // Phase 4 (v0.2.0-M4) optional stratified props (100% backward-compatible)
+  initialTab?: SettingsTab;
+  requestedTab?: { tab: SettingsTab; nonce: number } | null;
   performanceProfile?: PerformanceProfileSetting;
   gpuBudget?: GpuBudgetLevel;
   wallpapers?: AllSceneWallpapers;
@@ -158,7 +161,7 @@ export interface SettingsModalProps {
   onApplyPreset?: (presetId: PerformanceProfileId) => Promise<void> | void;
   onChangeGpuBudget?: (budget: GpuBudgetLevel) => void;
   pendingRestartKeys?: string[];
-  onRestartDaemon?: () => Promise<void> | void;
+  onRestartDaemon?: () => Promise<boolean | void> | boolean | void;
   configCatalog?: SettingsConfigCatalogItem[];
   subagentGovernance?: SettingsSubagentGovernance;
   onSaveSubagentGovernance?: (cfg: SettingsSubagentGovernance) => Promise<void> | void;
@@ -221,6 +224,83 @@ function clampInt(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.round(val)));
 }
 
+interface InlineNoticeState {
+  text: string;
+  isError?: boolean;
+}
+
+function resolveConfigWriteError(
+  resp: ServerResponse | { ok?: boolean; code?: string; message?: string; error?: string } | null | undefined,
+  err: unknown,
+  isEn: boolean
+): string | null {
+  if (err !== undefined && err !== null) {
+    const raw = err instanceof Error ? err.message : String(err);
+    return isEn ? `Save failed: ${raw}` : `保存失败：${raw}`;
+  }
+  if (!resp) {
+    return isEn ? "Save failed: no response from daemon." : "保存失败：守护进程未返回响应。";
+  }
+  const maybeRecord = resp as {
+    kind?: string;
+    ok?: boolean;
+    code?: string;
+    message?: string;
+    error?: string;
+  };
+  if (maybeRecord.kind === "error" || maybeRecord.ok === false) {
+    const code = maybeRecord.code ?? "";
+    const msg = maybeRecord.message ?? maybeRecord.error ?? "";
+    const combined = `${code} ${msg}`.toLowerCase();
+    if (combined.includes("l2") || combined.includes("forbidden")) {
+      return isEn
+        ? `Blocked by L2 security baseline (${code || "L2Forbidden"}): ${msg || "Unlock with Touch ID or update via secure local policy."}`
+        : `受 L2 安全基线拦截（${code || "L2Forbidden"}）：${msg || "此项禁止直接写入，请通过 Touch ID 解锁或本地安全策略操作。"}`;
+    }
+    if (combined.includes("l1") || combined.includes("sensitive") || combined.includes("approval")) {
+      return isEn
+        ? `Human approval required (${code || "L1Sensitive"}): ${msg || "Please confirm this sensitive configuration change."}`
+        : `需要人工审批确认（${code || "L1Sensitive"}）：${msg || "请在审批弹窗或安全策略面板确认此敏感配置变更。"}`;
+    }
+    const detail = [code, msg].filter(Boolean).join(": ");
+    return isEn
+      ? `Save rejected: ${detail || "unknown error"}`
+      : `配置写入被拒绝：${detail || "未知错误"}`;
+  }
+  return null;
+}
+
+function formatGpuBudgetCaption(budget: GpuBudgetLevel, isEn: boolean): string {
+  if (isEn) {
+    if (budget === "low") return "Low GPU";
+    if (budget === "high") return "High GPU";
+    return "Balanced GPU";
+  }
+  if (budget === "low") return "低耗 GPU";
+  if (budget === "high") return "高帧 GPU";
+  return "均衡 GPU";
+}
+
+function formatWallpaperSceneMeta(cfg: SceneWallpaperConfig, isEn: boolean): string {
+  if (cfg.mode === "none") return isEn ? "Off" : "已关闭";
+  if (cfg.mode === "solid") return isEn ? "Solid" : "纯净单色";
+  if (cfg.mode === "gradient") return isEn ? "Gradient" : "多点渐变";
+  if (cfg.mode === "image") return isEn ? "Image" : "静态图片";
+  if (cfg.mode === "video") return isEn ? "Video" : "循环视频";
+  switch (cfg.canvasPreset) {
+    case "aurora_mesh":
+      return isEn ? "Aurora Mesh" : "极光流体";
+    case "liquid_prism":
+      return isEn ? "Liquid Prism" : "液态棱镜";
+    case "neural_grid":
+      return isEn ? "Neural Grid" : "神经网格";
+    case "starfield_drift":
+      return isEn ? "Starfield Drift" : "深空星尘";
+    default:
+      return cfg.canvasPreset;
+  }
+}
+
 const ApplyModeBadge: React.FC<{
   mode: "hot_reload" | "restart_required";
   isEn: boolean;
@@ -281,6 +361,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSealSecret,
   onAuthenticateTouchId,
   onToggleL2Policy,
+  initialTab,
+  requestedTab,
   performanceProfile: controlledProfile,
   gpuBudget: controlledGpuBudget,
   wallpapers: controlledWallpapers,
@@ -297,7 +379,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const appearance = useAppearance();
 
   const [viewMode, setViewMode] = useState<"pro" | "simple">("pro");
-  const [activeTab, setActiveTab] = useState<SettingsTab>("appearance");
+  const [activeTab, setActiveTab] = useState<SettingsTab>(
+    requestedTab?.tab ?? initialTab ?? "appearance"
+  );
 
   // Local fallback state when optional Phase 4 props are not controlled by parent
   const [localProfile, setLocalProfile] = useState<PerformanceProfileSetting>(
@@ -344,14 +428,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   });
   const [compactionPct, setCompactionPct] = useState<number>(82);
   const [savingSubGov, setSavingSubGov] = useState(false);
-  const [subGovNotice, setSubGovNotice] = useState<string | null>(null);
+  const [subGovNotice, setSubGovNotice] = useState<InlineNoticeState | null>(null);
 
   // Git & Worktree defaults drafts
   const [gitDefaultBranch, setGitDefaultBranch] = useState("main");
   const [gitWorktreeByDefault, setGitWorktreeByDefault] = useState(true);
   const [gitAutoPruneMerged, setGitAutoPruneMerged] = useState(false);
   const [gitSaving, setGitSaving] = useState(false);
-  const [gitNotice, setGitNotice] = useState<string | null>(null);
+  const [gitNotice, setGitNotice] = useState<InlineNoticeState | null>(null);
 
   // Cold-start Daemon / Telemetry / Proxy / Sandbox drafts
   const [daemonSocketDir, setDaemonSocketDir] = useState("~/.nexus/run");
@@ -359,7 +443,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [networkProxyUrl, setNetworkProxyUrl] = useState("");
   const [sandboxEnabled, setSandboxEnabled] = useState(true);
   const [localPendingKeys, setLocalPendingKeys] = useState<string[]>([]);
-  const [coldNotice, setColdNotice] = useState<string | null>(null);
+  const [coldNotice, setColdNotice] = useState<InlineNoticeState | null>(null);
   const [restartingDaemon, setRestartingDaemon] = useState(false);
   const [copiedMcpCmd, setCopiedMcpCmd] = useState(false);
 
@@ -397,11 +481,79 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    const targetTab = requestedTab?.tab ?? initialTab;
+    if (targetTab) {
+      setActiveTab(targetTab);
+      setViewMode("pro");
+    }
+  }, [open, requestedTab?.tab, requestedTab?.nonce, initialTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
     void nexusBridge.explainConfig("ui.theme_preset").then((resp) => {
-      if (resp.kind === "config_explained") {
+      if (!cancelled && resp.kind === "config_explained") {
         setExplainedMeta(resp.meta);
       }
     });
+    void Promise.all([
+      nexusBridge.getConfig("context.compaction_threshold_pct").catch(() => null),
+      nexusBridge.getConfig("git.default_branch").catch(() => null),
+      nexusBridge.getConfig("git.worktree_by_default").catch(() => null),
+      nexusBridge.getConfig("git.auto_prune_merged").catch(() => null),
+      nexusBridge.getConfig("daemon.socket_dir").catch(() => null),
+      nexusBridge.getConfig("telemetry.otlp_endpoint").catch(() => null),
+      nexusBridge.getConfig("network.proxy_url").catch(() => null),
+      nexusBridge.getConfig("security.sandbox_enabled").catch(() => null),
+    ]).then((results) => {
+      if (cancelled) return;
+      const [
+        compactionResp,
+        gitBranchResp,
+        gitWorktreeResp,
+        gitPruneResp,
+        socketDirResp,
+        otlpResp,
+        proxyResp,
+        sandboxResp,
+      ] = results;
+
+      if (compactionResp?.kind === "config_value" && typeof compactionResp.value === "number") {
+        setCompactionPct(clampInt(compactionResp.value, 50, 95));
+      }
+      if (
+        gitBranchResp?.kind === "config_value" &&
+        typeof gitBranchResp.value === "string" &&
+        gitBranchResp.value.trim().length > 0
+      ) {
+        setGitDefaultBranch(gitBranchResp.value);
+      }
+      if (gitWorktreeResp?.kind === "config_value" && typeof gitWorktreeResp.value === "boolean") {
+        setGitWorktreeByDefault(gitWorktreeResp.value);
+      }
+      if (gitPruneResp?.kind === "config_value" && typeof gitPruneResp.value === "boolean") {
+        setGitAutoPruneMerged(gitPruneResp.value);
+      }
+      if (
+        socketDirResp?.kind === "config_value" &&
+        typeof socketDirResp.value === "string" &&
+        socketDirResp.value.trim().length > 0
+      ) {
+        setDaemonSocketDir(socketDirResp.value);
+      }
+      if (otlpResp?.kind === "config_value" && typeof otlpResp.value === "string") {
+        setTelemetryOtlpEndpoint(otlpResp.value);
+      }
+      if (proxyResp?.kind === "config_value" && typeof proxyResp.value === "string") {
+        setNetworkProxyUrl(proxyResp.value);
+      }
+      if (sandboxResp?.kind === "config_value" && typeof sandboxResp.value === "boolean") {
+        setSandboxEnabled(sandboxResp.value);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [open]);
 
   const mergedPendingRestartKeys = useMemo(
@@ -540,24 +692,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (onSaveSubagentGovernance) {
         await onSaveSubagentGovernance(sanitized);
       } else {
-        await Promise.all([
-          nexusBridge.setConfig("subagents.max_depth", sanitized.max_depth).catch(() => null),
-          nexusBridge
-            .setConfig("subagents.max_concurrent_per_session", sanitized.max_concurrent_per_session)
-            .catch(() => null),
-          nexusBridge
-            .setConfig("subagents.max_total_per_session", sanitized.max_total_per_session)
-            .catch(() => null),
+        const govResps = await Promise.all([
+          nexusBridge.setConfig("subagents.max_depth", sanitized.max_depth),
+          nexusBridge.setConfig(
+            "subagents.max_concurrent_per_session",
+            sanitized.max_concurrent_per_session
+          ),
+          nexusBridge.setConfig("subagents.max_total_per_session", sanitized.max_total_per_session),
         ]);
+        for (const resp of govResps) {
+          const errMsg = resolveConfigWriteError(resp, null, isEn);
+          if (errMsg) {
+            setSubGovNotice({ text: errMsg, isError: true });
+            return;
+          }
+        }
       }
-      await nexusBridge
-        .setConfig("session.compaction_threshold_pct", clampInt(compactionPct, 50, 95))
-        .catch(() => null);
-      setSubGovNotice(
-        isEn
-          ? "SubAgent quotas and compaction threshold applied immediately."
-          : "子代理调度配额与上下文压缩阈值已即时生效。"
+      const compactionResp = await nexusBridge.setConfig(
+        "context.compaction_threshold_pct",
+        clampInt(compactionPct, 50, 95)
       );
+      const compactionErr = resolveConfigWriteError(compactionResp, null, isEn);
+      if (compactionErr) {
+        setSubGovNotice({ text: compactionErr, isError: true });
+        return;
+      }
+      setSubGovNotice({
+        text: isEn
+          ? "SubAgent quotas and compaction threshold applied immediately."
+          : "子代理调度配额与上下文压缩阈值已即时生效。",
+      });
+    } catch (err) {
+      setSubGovNotice({
+        text: resolveConfigWriteError(null, err, isEn) ?? String(err),
+        isError: true,
+      });
     } finally {
       setSavingSubGov(false);
     }
@@ -569,41 +738,86 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setGitNotice(null);
     try {
       const branch = gitDefaultBranch.trim() || "main";
-      await Promise.all([
-        nexusBridge.setConfig("git.default_branch", branch).catch(() => null),
-        nexusBridge.setConfig("git.worktree_by_default", gitWorktreeByDefault).catch(() => null),
-        nexusBridge.setConfig("git.auto_prune_merged", gitAutoPruneMerged).catch(() => null),
+      const resps = await Promise.all([
+        nexusBridge.setConfig("git.default_branch", branch),
+        nexusBridge.setConfig("git.worktree_by_default", gitWorktreeByDefault),
+        nexusBridge.setConfig("git.auto_prune_merged", gitAutoPruneMerged),
       ]);
-      setGitNotice(
-        isEn
+      for (const resp of resps) {
+        const errMsg = resolveConfigWriteError(resp, null, isEn);
+        if (errMsg) {
+          setGitNotice({ text: errMsg, isError: true });
+          return;
+        }
+      }
+      setGitNotice({
+        text: isEn
           ? "Git & Worktree defaults saved and applied immediately."
-          : "Git 与工作树默认项已保存并即时生效。"
-      );
+          : "Git 与工作树默认项已保存并即时生效。",
+      });
+    } catch (err) {
+      setGitNotice({
+        text: resolveConfigWriteError(null, err, isEn) ?? String(err),
+        isError: true,
+      });
     } finally {
       setGitSaving(false);
     }
   };
 
-  const handleSaveColdConfigKey = async (key: string, value: string | boolean) => {
+  const handleSaveColdConfigKey = async (
+    key: string,
+    value: string | boolean
+  ): Promise<boolean> => {
     setColdNotice(null);
-    await nexusBridge.setConfig(key, value).catch(() => null);
-    setLocalPendingKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
-    setColdNotice(
-      isEn
-        ? `Saved ${key}. Restart daemon to activate this cold-start setting.`
-        : `已保存 ${key}，重启守护进程后立即生效。`
-    );
+    try {
+      const resp = await nexusBridge.setConfig(key, value);
+      const errMsg = resolveConfigWriteError(resp, null, isEn);
+      if (errMsg) {
+        setColdNotice({ text: errMsg, isError: true });
+        return false;
+      }
+      setLocalPendingKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
+      setColdNotice({
+        text: isEn
+          ? `Saved ${key}. Restart daemon to activate this cold-start setting.`
+          : `已保存 ${key}，重启守护进程后立即生效。`,
+      });
+      return true;
+    } catch (err) {
+      setColdNotice({
+        text: resolveConfigWriteError(null, err, isEn) ?? String(err),
+        isError: true,
+      });
+      return false;
+    }
   };
 
   const handleRestartDaemonNow = async () => {
     if (!onRestartDaemon || restartingDaemon) return;
     setRestartingDaemon(true);
     try {
-      await onRestartDaemon();
+      const outcome = await onRestartDaemon();
+      if (outcome === false) {
+        setColdNotice({
+          text: isEn
+            ? "Connected to external unmanaged daemon; please restart nexusd manually to apply cold-start settings."
+            : "当前连接外部守护进程（未托管），请手动重启 nexusd 使冷启动配置生效。",
+          isError: true,
+        });
+        return;
+      }
       setLocalPendingKeys([]);
-      setColdNotice(
-        isEn ? "Daemon restarted and cold-start settings applied." : "守护进程已重启，冷启动配置全部生效。"
-      );
+      setColdNotice({
+        text: isEn
+          ? "Daemon restarted and cold-start settings applied."
+          : "守护进程已重启，冷启动配置全部生效。",
+      });
+    } catch (err) {
+      setColdNotice({
+        text: isEn ? `Daemon restart failed: ${String(err)}` : `守护进程重启失败：${String(err)}`,
+        isError: true,
+      });
     } finally {
       setRestartingDaemon(false);
     }
@@ -810,13 +1024,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             >
               <span className="nx-wp-scene-tab-title">{isEn ? sc.labelEn : sc.labelZh}</span>
               <span className="nx-wp-scene-tab-meta">
-                {scCfg.mode === "none"
-                  ? isEn
-                    ? "Off"
-                    : "已关闭"
-                  : scCfg.mode === "canvas"
-                    ? scCfg.canvasPreset
-                    : scCfg.mode}
+                {formatWallpaperSceneMeta(scCfg, isEn)}
               </span>
             </button>
           );
@@ -852,8 +1060,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </strong>
               <span>
                 {isEn
-                  ? `Theme: ${appearance.resolvedTheme} · GPU: ${effectiveGpuBudget}`
-                  : `主题: ${appearance.resolvedTheme === "dark" ? "深色" : "浅色"} · GPU: ${effectiveGpuBudget}`}
+                  ? `Theme: ${appearance.resolvedTheme === "dark" ? "Dark" : "Light"} · ${formatGpuBudgetCaption(effectiveGpuBudget, true)}`
+                  : `主题：${appearance.resolvedTheme === "dark" ? "深色" : "浅色"} · ${formatGpuBudgetCaption(effectiveGpuBudget, false)}`}
               </span>
             </div>
           </div>
@@ -1320,11 +1528,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             aria-label={isEn ? "Focus Ring" : "聚焦样式"}
                             value={appearance.focusStyle}
                             options={[
-                              { value: "soft", label: isEn ? "Soft" : "柔和" },
-                              { value: "minimal", label: isEn ? "Minimal" : "极简" },
                               {
-                                value: "a11y",
-                                label: isEn ? "High Contrast A11y" : "高对比无障碍",
+                                value: "subtle-glow",
+                                label: isEn ? "Subtle Glow" : "柔和微光",
+                              },
+                              {
+                                value: "pill",
+                                label: isEn ? "Pill Ring (High Contrast)" : "胶囊轮廓 · 高对比",
+                              },
+                              {
+                                value: "none",
+                                label: isEn ? "None (Minimal)" : "无光晕 · 极简",
                               },
                             ]}
                             onChange={(next) =>
@@ -1894,7 +2108,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           : "精细控制单会话内子代理的最大递归层级、并发运行上限及累计派生额度，保存后立即下发至调度器。"}
                       </p>
 
-                      {subGovNotice && <div className="nx-inline-notice">{subGovNotice}</div>}
+                      {subGovNotice && (
+                        <div
+                          className={`nx-inline-notice ${subGovNotice.isError ? "is-error" : ""}`}
+                          role={subGovNotice.isError ? "alert" : "status"}
+                        >
+                          {subGovNotice.text}
+                        </div>
+                      )}
 
                       <div className="nx-wp-sliders-grid">
                         <div className="nx-wp-slider-item">
@@ -2035,7 +2256,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           : "统一设置新建会话、PR 审查与 Issue 修复时的默认主分支及隔离 Worktree 清理策略。"}
                       </p>
 
-                      {gitNotice && <div className="nx-inline-notice">{gitNotice}</div>}
+                      {gitNotice && (
+                        <div
+                          className={`nx-inline-notice ${gitNotice.isError ? "is-error" : ""}`}
+                          role={gitNotice.isError ? "alert" : "status"}
+                        >
+                          {gitNotice.text}
+                        </div>
+                      )}
 
                       <label className="nx-field-stack">
                         <span className="nx-field-label">
@@ -2326,6 +2554,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {!isUnlocked && (
                         <div className="nx-inline-notice">{dict.settings.securityLockedHint}</div>
                       )}
+                      {coldNotice && (
+                        <div
+                          className={`nx-inline-notice ${coldNotice.isError ? "is-error" : ""}`}
+                          role={coldNotice.isError ? "alert" : "status"}
+                        >
+                          {coldNotice.text}
+                        </div>
+                      )}
                       <div className="nx-policy-list">
                         {/* Explicit security.sandbox_enabled cold-start switch */}
                         <div className="nx-policy-row">
@@ -2350,9 +2586,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             aria-checked={sandboxEnabled}
                             className={`nx-switch nx-uios-switch ${sandboxEnabled ? "is-on" : ""}`}
                             onClick={() => {
-                              const next = !sandboxEnabled;
+                              const prev = sandboxEnabled;
+                              const next = !prev;
                               setSandboxEnabled(next);
-                              void handleSaveColdConfigKey("security.sandbox_enabled", next);
+                              void handleSaveColdConfigKey("security.sandbox_enabled", next).then(
+                                (ok) => {
+                                  if (!ok) setSandboxEnabled(prev);
+                                }
+                              );
                             }}
                             {...axProps(
                               "nx-security-switch-sandbox-enabled",
@@ -2594,7 +2835,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           : "以下底层运行态参数会立即写入配置，并在重启守护进程后完全生效。"}
                       </p>
 
-                      {coldNotice && <div className="nx-inline-notice">{coldNotice}</div>}
+                      {coldNotice && (
+                        <div
+                          className={`nx-inline-notice ${coldNotice.isError ? "is-error" : ""}`}
+                          role={coldNotice.isError ? "alert" : "status"}
+                        >
+                          {coldNotice.text}
+                        </div>
+                      )}
 
                       <div className="nx-cold-config-list">
                         {[

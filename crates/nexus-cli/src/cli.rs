@@ -135,6 +135,10 @@ pub enum Commands {
     McpServer {
         #[arg(long, default_value_t = true)]
         stdio: bool,
+        /// Opt into connecting as a privileged human surface over `nexusd-ui.sock`.
+        /// Default (`false`) uses restricted `ExternalMcp` origin over `nexusd-agent.sock`.
+        #[arg(long, default_value_t = false)]
+        privileged_ui_socket: bool,
     },
 }
 
