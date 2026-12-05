@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Archive,
   ArchiveRestore,
@@ -865,8 +866,10 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         )}
       </div>
 
-      {/* Unified Right-Click + `...` Liquid Glass Session Context Menu */}
-      {menuSession && (
+      {/* Unified Right-Click + `...` Liquid Glass Session Context Menu (Portaled to body to prevent sidebar clipping) */}
+      {menuSession &&
+        typeof document !== "undefined" &&
+        createPortal(
         <div
           className="nx-thread-context-menu"
           role="menu"
@@ -1147,7 +1150,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               <span>{dict.sidebar.deleteThread}</span>
             </button>
           )}
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Single Ultra-Clean Sidebar Bottom Rail (ZERO stacked cards!) */}

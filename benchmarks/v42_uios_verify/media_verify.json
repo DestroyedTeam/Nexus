@@ -1,0 +1,156 @@
+{
+  "png_count": 10,
+  "all_pil_verified": true,
+  "pngs": [
+    {
+      "file": "01_liquid_glass_dark_main.png",
+      "path": "benchmarks/v42_uios_verify/screenshots/01_liquid_glass_dark_main.png",
+      "width": 2800,
+      "height": 1760,
+      "mode": "RGBA",
+      "bytes": 514301,
+      "pil_verify": "ok",
+      "title": "01 · Liquid Glass 深色主界面（悬浮毛玻璃侧栏 / 4 控件顶栏 / 3 行净化输入框）"
+    },
+    {
+      "file": "02_liquid_glass_light_main.png",
+      "path": "benchmarks/v42_uios_verify/screenshots/02_liquid_glass_light_main.png",
+      "width": 2800,
+      "height": 1760,
+      "mode": "RGBA",
+      "bytes": 591634,
+      "pil_verify": "ok",
+      "title": "02 · Liquid Glass 浅色全屏主题"
+    },
+    {
+      "file": "03_composer_unified_popover.png",
+      "path": "benchmarks/v42_uios_verify/screenshots/03_composer_unified_popover.png",
+      "width": 2800,
+      "height": 1760,
+      "mode": "RGBA",
+      "bytes": 631436,
+      "pil_verify": "ok",
+      "title": "03 · 输入框统一液态玻璃控制中心气泡（模型 / 披露三档 / RWI / 调度台 / X-Ray / HTML 卡片）"
+    },
+    {
+      "file": "04_topbar_more_popover.png",
+      "path": "benchmarks/v42_uios_verify/screenshots/04_topbar_more_popover.png",
+      "width": 2800,
+      "height": 1760,
+      "mode": "RGBA",
+      "bytes": 555292,
+      "pil_verify": "ok",
+      "title": "04 · 顶栏 ⋯ 玻璃收纳菜单（/btw / 制品 / 预览 / 变更 / 操控 / 追踪）"
+    },
+    {
+      "file": "05_git_worktree_panel.png",
+      "path": "benchmarks/v42_uios_verify/screenshots/05_git_worktree_panel.png",
+      "width": 2800,
+      "height": 1760,
+      "mode": "RGBA",
+      "bytes": 776438,
+      "pil_verify": "ok",
+      "title": "05 · 右侧第 1 位 Git & Worktree 面板（真实 main 分支 / 9a0ad0b / 29 Worktree）"
+    },
+    {
+      "file": "06_session_right_click_menu.png",
+      "path": "benchmarks/v42_uios_verify/screenshots/06_session_right_click_menu.png",
+      "width": 2800,
+      "height": 1760,
+      "mode": "RGBA",
+      "bytes": 590372,
+      "pil_verify": "ok",
+      "title": "06 · 侧栏原生右键完整会话生命周期菜单（置顶 / 重命名 / 分叉 / 移动 / CLI 接力 / 归档 / 删除）"
+    },
+    {
+      "file": "07_settings_liquid_glass.png",
+      "path": "benchmarks/v42_uios_verify/screenshots/07_settings_liquid_glass.png",
+      "width": 2800,
+      "height": 1760,
+      "mode": "RGBA",
+      "bytes": 673626,
+      "pil_verify": "ok",
+      "title": "07 · 设置弹窗统一液态玻璃质感（UIOS 双材质 / 聚焦 / 密度 / 工具图标管理）"
+    },
+    {
+      "file": "08_marketplace_liquid_glass.png",
+      "path": "benchmarks/v42_uios_verify/screenshots/08_marketplace_liquid_glass.png",
+      "width": 2800,
+      "height": 1760,
+      "mode": "RGBA",
+      "bytes": 629989,
+      "pil_verify": "ok",
+      "title": "08 · 扩展市场液态玻璃弹窗（公开市场远程结果 + 单行安装按钮）"
+    },
+    {
+      "file": "09_terminal_live_pty_echo.png",
+      "path": "benchmarks/v42_uios_verify/screenshots/09_terminal_live_pty_echo.png",
+      "width": 2800,
+      "height": 1760,
+      "mode": "RGBA",
+      "bytes": 575652,
+      "pil_verify": "ok",
+      "title": "09 · 共享多标签终端实时 PTY 回显（实测 NEXUS_V42_PTY_LIVE_OK & arm64）"
+    },
+    {
+      "file": "10_neural_console_switch.png",
+      "path": "benchmarks/v42_uios_verify/screenshots/10_neural_console_switch.png",
+      "width": 2800,
+      "height": 1760,
+      "mode": "RGBA",
+      "bytes": 317607,
+      "pil_verify": "ok",
+      "title": "10 · 一键切换 Neural Console 工程材质对比"
+    }
+  ],
+  "mp4": {
+    "path": "benchmarks/v42_uios_verify/v42_uios_walkthrough.mp4",
+    "written_frames": 397,
+    "ffprobe": {
+      "programs": [],
+      "stream_groups": [],
+      "streams": [
+        {
+          "codec_name": "h264",
+          "width": 1800,
+          "height": 1232,
+          "pix_fmt": "yuvj420p",
+          "r_frame_rate": "12/1",
+          "nb_frames": "397"
+        }
+      ],
+      "format": {
+        "filename": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v42_uios_verify/v42_uios_walkthrough.mp4",
+        "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+        "duration": "33.083333",
+        "size": "1764538",
+        "bit_rate": "426689"
+      }
+    }
+  },
+  "gif": {
+    "path": "benchmarks/v42_uios_verify/v42_uios_walkthrough.gif",
+    "written_frames": 118,
+    "ffprobe": {
+      "programs": [],
+      "stream_groups": [],
+      "streams": [
+        {
+          "codec_name": "gif",
+          "width": 960,
+          "height": 676,
+          "pix_fmt": "bgra",
+          "r_frame_rate": "6/1",
+          "nb_frames": "118"
+        }
+      ],
+      "format": {
+        "filename": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v42_uios_verify/v42_uios_walkthrough.gif",
+        "format_name": "gif",
+        "duration": "19.670000",
+        "size": "3961403",
+        "bit_rate": "1611145"
+      }
+    }
+  }
+}
