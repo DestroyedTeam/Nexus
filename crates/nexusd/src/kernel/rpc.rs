@@ -8,8 +8,9 @@ use nexus_session::SessionManager;
 use nexus_storage::SqliteStorage;
 use nexus_tools::resolve_confined_path;
 use nexus_types::{
-    ArtifactId, ArtifactRecord, CallerOrigin, ProjectRecord, SectionId, SectionRecord, SessionId,
-    SessionOrganizationMeta, SessionStatus, SubAgentRequest,
+    ArtifactId, ArtifactRecord, CallerOrigin, ProjectInitKind, ProjectRecord, SectionId,
+    SectionRecord, SessionId, SessionOrganizationMeta, SessionStatus, SubAgentRequest,
+    SubAgentRunId,
 };
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -349,6 +350,30 @@ impl NexusEcosystemHub {
                 Ok(project) => ServerResponse::ProjectRegistered { project },
                 Err(e) => *e,
             },
+            ClientRequest::InitWorkspaceProject {
+                kind,
+                name,
+                local_path,
+                remote_url,
+                default_branch,
+                worktree_by_default,
+                init_script,
+                ..
+            } => {
+                if !is_human_origin(caller_origin) {
+                    return Some(human_required("init_workspace_project"));
+                }
+                self.init_workspace_project(
+                    *kind,
+                    name,
+                    local_path,
+                    remote_url.as_deref(),
+                    default_branch.as_deref(),
+                    *worktree_by_default,
+                    init_script.as_deref(),
+                )
+                .await
+            }
             ClientRequest::ListSections { project_id } => match storage {
                 None => storage_unavailable(),
                 Some(s) => match s.list_sections(project_id.as_ref()) {
@@ -816,17 +841,223 @@ impl NexusEcosystemHub {
                 }
             }
             ClientRequest::DispatchSubAgent { request, .. } => {
-                self.dispatch_subagent_background(sessions, request.clone())
+                self.dispatch_subagent_background(sessions, request.clone(), None)
             }
+            ClientRequest::DispatchChildSubAgent {
+                parent_run_id,
+                request,
+                ..
+            } => self.dispatch_subagent_background(sessions, request.clone(), parent_run_id.clone()),
             _ => return None,
         };
         Some(resp)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn init_workspace_project(
+        &self,
+        kind: ProjectInitKind,
+        name: &str,
+        local_path: &Path,
+        remote_url: Option<&str>,
+        default_branch: Option<&str>,
+        worktree_by_default: bool,
+        init_script: Option<&str>,
+    ) -> ServerResponse {
+        if self.storage.is_none() {
+            return storage_unavailable();
+        }
+        if let Err(resp) = validate_project_local_path(local_path) {
+            return *resp;
+        }
+        let branch_clean = match default_branch.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(b) => match validate_init_branch_name(b) {
+                Ok(valid) => Some(valid),
+                Err(resp) => return *resp,
+            },
+            None => None,
+        };
+        let display_name = name.trim();
+        let effective_name = if display_name.is_empty() {
+            local_path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "workspace".to_string())
+        } else {
+            display_name.to_string()
+        };
+
+        let initialized_git = match kind {
+            ProjectInitKind::CloneGit => {
+                let raw_url = remote_url.map(str::trim).unwrap_or("");
+                if let Err(resp) = validate_git_remote_url(raw_url) {
+                    return *resp;
+                }
+                if local_path.exists() {
+                    let non_empty = local_path.is_file()
+                        || std::fs::read_dir(local_path)
+                            .map(|mut it| it.next().is_some())
+                            .unwrap_or(true);
+                    if non_empty {
+                        return err(
+                            "ERR_PROJECT_PATH_EXISTS",
+                            format!(
+                                "clone destination already exists and is not empty: {}",
+                                local_path.display()
+                            ),
+                        );
+                    }
+                }
+                let url_owned = raw_url.to_string();
+                let dest_owned = local_path.to_path_buf();
+                let branch_for_clone = branch_clean.clone();
+                let clone_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                    if let Some(parent) = dest_owned.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| format!("failed to create parent directory: {e}"))?;
+                    }
+                    let git_bin = if Path::new("/usr/bin/git").exists() {
+                        PathBuf::from("/usr/bin/git")
+                    } else {
+                        PathBuf::from("git")
+                    };
+                    let mut cmd = std::process::Command::new(git_bin);
+                    cmd.arg("clone");
+                    if let Some(ref br) = branch_for_clone {
+                        cmd.args(["--branch", br]);
+                    }
+                    cmd.arg("--")
+                        .arg(&url_owned)
+                        .arg(&dest_owned)
+                        .env("GIT_TERMINAL_PROMPT", "0")
+                        .env("LC_ALL", "C");
+                    let out = cmd
+                        .output()
+                        .map_err(|e| format!("failed to spawn git clone: {e}"))?;
+                    if !out.status.success() {
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        return Err(format!(
+                            "git clone failed ({:?}): {}",
+                            out.status.code(),
+                            stderr.trim()
+                        ));
+                    }
+                    Ok(())
+                })
+                .await;
+                match clone_res {
+                    Ok(Ok(())) => true,
+                    Ok(Err(e)) => return err("ERR_GIT_CLONE", e),
+                    Err(e) => return err("ERR_GIT_CLONE", format!("git clone join error: {e}")),
+                }
+            }
+            ProjectInitKind::AttachLocal => {
+                if !local_path.is_dir() {
+                    return err(
+                        "ERR_PROJECT_PATH_NOT_FOUND",
+                        format!(
+                            "local project directory does not exist: {}",
+                            local_path.display()
+                        ),
+                    );
+                }
+                false
+            }
+            ProjectInitKind::InitBlank => {
+                if local_path.exists() && !local_path.is_dir() {
+                    return err(
+                        "ERR_INVALID_PROJECT_PATH",
+                        format!(
+                            "target path exists and is not a directory: {}",
+                            local_path.display()
+                        ),
+                    );
+                }
+                let dest_owned = local_path.to_path_buf();
+                let init_branch = branch_clean.clone().unwrap_or_else(|| "main".to_string());
+                let readme_title = effective_name.clone();
+                let init_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                    std::fs::create_dir_all(&dest_owned)
+                        .map_err(|e| format!("failed to create project directory: {e}"))?;
+                    let git_bin = if Path::new("/usr/bin/git").exists() {
+                        PathBuf::from("/usr/bin/git")
+                    } else {
+                        PathBuf::from("git")
+                    };
+                    let out = std::process::Command::new(&git_bin)
+                        .current_dir(&dest_owned)
+                        .args(["init", "-b", &init_branch])
+                        .env("GIT_TERMINAL_PROMPT", "0")
+                        .env("LC_ALL", "C")
+                        .output()
+                        .map_err(|e| format!("failed to spawn git init: {e}"))?;
+                    if !out.status.success() {
+                        let fallback = std::process::Command::new(&git_bin)
+                            .current_dir(&dest_owned)
+                            .args(["init"])
+                            .env("GIT_TERMINAL_PROMPT", "0")
+                            .env("LC_ALL", "C")
+                            .output()
+                            .map_err(|e| format!("failed to spawn fallback git init: {e}"))?;
+                        if !fallback.status.success() {
+                            let stderr = String::from_utf8_lossy(&fallback.stderr);
+                            return Err(format!("git init failed: {}", stderr.trim()));
+                        }
+                        let _ = std::process::Command::new(&git_bin)
+                            .current_dir(&dest_owned)
+                            .args(["symbolic-ref", "HEAD", &format!("refs/heads/{init_branch}")])
+                            .output();
+                    }
+                    let readme_path = dest_owned.join("README.md");
+                    if !readme_path.exists() {
+                        let content = format!(
+                            "# {readme_title}\n\nInitialized by Nexus Workspace.\n"
+                        );
+                        std::fs::write(&readme_path, content)
+                            .map_err(|e| format!("failed to write README.md: {e}"))?;
+                    }
+                    Ok(())
+                })
+                .await;
+                match init_res {
+                    Ok(Ok(())) => true,
+                    Ok(Err(e)) => return err("ERR_PROJECT_INIT", e),
+                    Err(e) => return err("ERR_PROJECT_INIT", format!("project init join error: {e}")),
+                }
+            }
+        };
+
+        let _ = (worktree_by_default, init_script);
+        let root_str = local_path.to_string_lossy().into_owned();
+        match self
+            .register_project_record(Some(&effective_name), &root_str)
+            .await
+        {
+            Ok(project) => {
+                let branch = project.git_branch.clone().or_else(|| {
+                    if initialized_git {
+                        Some(branch_clean.unwrap_or_else(|| "main".to_string()))
+                    } else {
+                        None
+                    }
+                });
+                ServerResponse::WorkspaceProjectInitialized {
+                    project,
+                    branch,
+                    initialized_git,
+                }
+            }
+            Err(e) => *e,
+        }
     }
 
     fn dispatch_subagent_background(
         &self,
         sessions: &SessionManager,
         request: SubAgentRequest,
+        parent_run_id: Option<SubAgentRunId>,
     ) -> ServerResponse {
         if self.storage.is_none() {
             return storage_unavailable();
@@ -836,6 +1067,9 @@ impl NexusEcosystemHub {
                 "SESSION_NOT_FOUND",
                 format!("parent session not found: {}", request.parent_session_id),
             );
+        }
+        if let Err(rejection) = self.reserve_subagent_tree_slot(&request, parent_run_id) {
+            return *rejection;
         }
         let run_id = request.run_id.clone();
         let hub = self.clone();
@@ -984,5 +1218,129 @@ impl NexusEcosystemHub {
             batch_id: batch_id.clone(),
             restored_files,
         }
+    }
+}
+
+fn validate_project_local_path(path: &Path) -> Result<(), Box<ServerResponse>> {
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty() || raw.contains('\0') {
+        return Err(Box::new(err(
+            "ERR_INVALID_PROJECT_PATH",
+            "local_path must be non-empty and must not contain NUL bytes",
+        )));
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(Box::new(err(
+            "ERR_INVALID_PROJECT_PATH",
+            format!("local_path must not contain `..` traversal: {}", path.display()),
+        )));
+    }
+    Ok(())
+}
+
+fn validate_init_branch_name(raw: &str) -> Result<String, Box<ServerResponse>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || trimmed.contains("@{")
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\'))
+    {
+        return Err(Box::new(err(
+            "ERR_INVALID_GIT_BRANCH",
+            format!("invalid default_branch name: {raw:?}"),
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub(crate) fn validate_git_remote_url(raw: &str) -> Result<(), Box<ServerResponse>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(Box::new(err(
+            "ERR_INVALID_REMOTE_URL",
+            "remote_url is required for clone_git",
+        )));
+    }
+    if trimmed.starts_with('-') {
+        return Err(Box::new(err(
+            "ERR_INVALID_REMOTE_URL",
+            "remote_url must not begin with '-' (argument injection rejected)",
+        )));
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\0')
+    {
+        return Err(Box::new(err(
+            "ERR_INVALID_REMOTE_URL",
+            "remote_url must not contain whitespace or control characters",
+        )));
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("ssh://"))
+    {
+        let host = rest.split('/').next().unwrap_or("");
+        if host.is_empty() || host.starts_with('-') {
+            return Err(Box::new(err(
+                "ERR_INVALID_REMOTE_URL",
+                format!("remote_url missing valid host: {trimmed}"),
+            )));
+        }
+        return Ok(());
+    }
+    // SCP-like SSH syntax: `git@github.com:org/repo.git`
+    if let Some((user_host, repo_path)) = trimmed.split_once(':')
+        && let Some((user, host)) = user_host.split_once('@')
+        && !user.is_empty()
+        && !host.is_empty()
+        && !repo_path.is_empty()
+        && !user.starts_with('-')
+        && !host.starts_with('-')
+        && !user_host.contains('/')
+    {
+        return Ok(());
+    }
+    Err(Box::new(err(
+        "ERR_INVALID_REMOTE_URL",
+        format!(
+            "unsupported remote_url `{trimmed}`; only https://, ssh://, and git@host:path URLs are allowed"
+        ),
+    )))
+}
+
+#[cfg(test)]
+mod project_init_tests {
+    use super::*;
+
+    #[test]
+    fn git_remote_url_validation_allows_https_and_ssh_and_blocks_injection() {
+        assert!(validate_git_remote_url("https://github.com/example/nexus.git").is_ok());
+        assert!(validate_git_remote_url("ssh://git@github.com/example/nexus.git").is_ok());
+        assert!(validate_git_remote_url("git@github.com:example/nexus.git").is_ok());
+
+        // Block flag injection and non-HTTPS/SSH schemes
+        assert!(validate_git_remote_url("--upload-pack=sh").is_err());
+        assert!(validate_git_remote_url("-u").is_err());
+        assert!(validate_git_remote_url("file:///etc/passwd").is_err());
+        assert!(validate_git_remote_url("http://insecure.example.com/repo.git").is_err());
+        assert!(validate_git_remote_url("https://github.com/a b").is_err());
+        assert!(validate_git_remote_url("").is_err());
+    }
+
+    #[test]
+    fn project_init_branch_and_path_validation_blocks_traversal_and_flags() {
+        assert!(validate_init_branch_name("main").is_ok());
+        assert!(validate_init_branch_name("feat/phase-2").is_ok());
+        assert!(validate_init_branch_name("-bad").is_err());
+        assert!(validate_init_branch_name("a..b").is_err());
+        assert!(validate_project_local_path(Path::new("/tmp/safe-project")).is_ok());
+        assert!(validate_project_local_path(Path::new("/tmp/../escape")).is_err());
     }
 }

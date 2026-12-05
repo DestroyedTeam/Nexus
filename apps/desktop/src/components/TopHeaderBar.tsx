@@ -4,6 +4,7 @@ import {
   CalendarClock,
   FileDiff,
   GitBranch,
+  GitFork,
   Globe,
   Layers,
   MessageCircleQuestion,
@@ -41,6 +42,7 @@ export interface TopHeaderBarProps {
   terminalActive?: boolean;
   diffCount: number;
   artifactCount: number;
+  subagentCount?: number;
   contextPopoverOpen: boolean;
   contextBreakdown: ContextWindowBreakdown | null;
   sessionCost: SessionCostSummary | null;
@@ -79,6 +81,7 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
   terminalActive,
   diffCount,
   artifactCount,
+  subagentCount = 0,
   contextPopoverOpen,
   contextBreakdown,
   sessionCost,
@@ -131,7 +134,8 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
   const hasSecondaryActive =
     btwOpen ||
     (inspectorOpen &&
-      (inspectorTab === "artifacts" ||
+      (inspectorTab === "subagents" ||
+        inspectorTab === "artifacts" ||
         inspectorTab === "preview" ||
         inspectorTab === "diff" ||
         inspectorTab === "rwi" ||
@@ -386,6 +390,23 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
 
               <div className="nx-topbar-more-section">
                 <div className="nx-topbar-more-heading">{dict.topbar.moreGroupInspector}</div>
+                <button
+                  type="button"
+                  aria-pressed={inspectorOpen && inspectorTab === "subagents"}
+                  className={`nx-topbar-more-item ${
+                    inspectorOpen && inspectorTab === "subagents" ? "is-active" : ""
+                  }`}
+                  onClick={() => {
+                    onToggleInspectorTab("subagents");
+                    setMoreMenuOpen(false);
+                  }}
+                  {...axProps("nx-topbar-btn-inspector-subagents", dict.topbar.toggleSubagentsAria)}
+                >
+                  <GitFork size={13} strokeWidth={1.8} aria-hidden="true" focusable="false" />
+                  <span className="nx-topbar-more-label">{dict.topbar.toggleSubagents}</span>
+                  {subagentCount > 0 && <span className="nx-count-badge">{subagentCount}</span>}
+                </button>
+
                 <button
                   type="button"
                   aria-pressed={inspectorOpen && inspectorTab === "artifacts"}

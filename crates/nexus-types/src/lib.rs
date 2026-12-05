@@ -1007,6 +1007,71 @@ pub struct SubAgentRunSummary {
     pub summary: Option<String>,
 }
 
+/// Configurable recursive SubAgent governance bounds (depth, concurrency, and per-session total).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct SubAgentGovernanceConfig {
+    pub max_depth: u8,
+    pub max_concurrent_per_session: u16,
+    pub max_total_per_session: u16,
+}
+
+impl Default for SubAgentGovernanceConfig {
+    fn default() -> Self {
+        Self {
+            max_depth: 3,
+            max_concurrent_per_session: 6,
+            max_total_per_session: 24,
+        }
+    }
+}
+
+/// Recursive SubAgent tree node returned by `ListSubAgentTree`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct SubAgentTreeNode {
+    pub run_id: SubAgentRunId,
+    pub parent_run_id: Option<SubAgentRunId>,
+    pub session_id: SessionId,
+    pub depth: u8,
+    pub role: ModelRole,
+    pub status: String,
+    pub summary: Option<String>,
+    pub token_usage_in: u64,
+    pub token_usage_out: u64,
+    pub created_at_ms: i64,
+    pub finished_at_ms: Option<i64>,
+    pub children: Vec<SubAgentRunId>,
+}
+
+impl Default for SubAgentTreeNode {
+    fn default() -> Self {
+        Self {
+            run_id: SubAgentRunId::default(),
+            parent_run_id: None,
+            session_id: SessionId::default(),
+            depth: 1,
+            role: ModelRole::SubagentExplore,
+            status: "running".to_string(),
+            summary: None,
+            token_usage_in: 0,
+            token_usage_out: 0,
+            created_at_ms: 0,
+            finished_at_ms: None,
+            children: Vec::new(),
+        }
+    }
+}
+
+/// Three-source workspace project initialization mode for `InitWorkspaceProject`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectInitKind {
+    CloneGit,
+    AttachLocal,
+    InitBlank,
+}
+
 /// Full-text SQLite FTS5 session search hit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionSearchHit {

@@ -37,7 +37,7 @@ struct Store {
 
 /// Durable per-task runtime state (kept out of [`ScheduledTaskRecord`], whose 4-field shape is
 /// frozen by `t15`).
-#[derive(Default, Serialize, Deserialize, Clone)]
+#[derive(Default, Serialize, Deserialize, Clone, Debug)]
 struct TaskRuntime {
     #[serde(default)]
     last_run_at_ms: Option<i64>,
@@ -49,6 +49,10 @@ struct TaskRuntime {
     run_count: u64,
     #[serde(default)]
     next_run_at_ms: Option<i64>,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    file_event_fingerprint: Option<String>,
 }
 
 static LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
@@ -120,10 +124,39 @@ pub(crate) async fn handle(
                     message: "verified human required".into(),
                 });
             }
+            let now = now_epoch_ms();
+            let watch_root = resolve_scheduler_watch_root(h);
             let _g = lock();
             let mut s = read(&p);
-            s.tasks.insert(task.task_id.clone(), task.clone());
+            let previous = s.tasks.insert(task.task_id.clone(), task.clone());
+            let rt = s.runtime.entry(task.task_id.clone()).or_default();
+            if rt.project_id.is_none() {
+                rt.project_id = Some("prj_scheduled".into());
+            }
+            if !task.enabled {
+                // Explicitly paused: clear next_run_at_ms so it will not auto-fire while disabled.
+                rt.next_run_at_ms = None;
+            } else {
+                let trigger_changed = previous.as_ref().is_none_or(|prev| {
+                    prev.trigger != task.trigger || !prev.enabled
+                });
+                if trigger_changed {
+                    rt.next_run_at_ms = initial_next(&task.trigger, now);
+                    if let ScheduleTrigger::FileEvent { ref glob } = task.trigger {
+                        rt.file_event_fingerprint =
+                            compute_file_event_fingerprint(&watch_root, glob);
+                    } else {
+                        rt.file_event_fingerprint = None;
+                    }
+                }
+            }
             if let Err(e) = write(&p, &s) {
+                tracing::error!(
+                    task_id = %task.task_id,
+                    path = %p.display(),
+                    error = %e,
+                    "failed to persist upserted scheduled task"
+                );
                 return Some(ServerResponse::Error {
                     code: "ERR_SCHEDULER_STORAGE".into(),
                     message: e,
@@ -172,17 +205,69 @@ pub(crate) async fn handle(
                     message: "verified human required".into(),
                 });
             }
+            let fired_at = now_epoch_ms();
             let task = {
                 let _g = lock();
-                read(&p).tasks.get(task_id).cloned()
+                let mut s = read(&p);
+                let Some(task) = s.tasks.get(task_id).cloned() else {
+                    return Some(ServerResponse::Error {
+                        code: "ERR_SCHEDULED_TASK_NOT_FOUND".into(),
+                        message: task_id.clone(),
+                    });
+                };
+                let rt = s.runtime.entry(task_id.clone()).or_default();
+                rt.last_run_at_ms = Some(fired_at);
+                rt.last_run_status = Some("running".into());
+                if rt.project_id.is_none() {
+                    rt.project_id = Some("prj_scheduled".into());
+                }
+                if let Err(e) = write(&p, &s) {
+                    tracing::error!(
+                        task_id = %task_id,
+                        path = %p.display(),
+                        error = %e,
+                        "failed to persist running status before RunScheduledTaskNow"
+                    );
+                    return Some(ServerResponse::Error {
+                        code: "ERR_SCHEDULER_STORAGE".into(),
+                        message: e,
+                    });
+                }
+                task
             };
-            let Some(task) = task else {
-                return Some(ServerResponse::Error {
-                    code: "ERR_SCHEDULED_TASK_NOT_FOUND".into(),
-                    message: task_id.clone(),
-                });
-            };
-            match execute_task(h, sessions, h.memory.as_ref(), &task).await {
+            let result = execute_task(h, sessions, h.memory.as_ref(), &task).await;
+            {
+                let _g = lock();
+                let mut s = read(&p);
+                if s.tasks.contains_key(task_id) {
+                    let rt = s.runtime.entry(task_id.clone()).or_default();
+                    rt.last_run_at_ms = Some(fired_at);
+                    rt.run_count += 1;
+                    rt.project_id = Some("prj_scheduled".into());
+                    match &result {
+                        Ok(sid) => {
+                            rt.last_run_session_id = Some(sid.to_string());
+                            rt.last_run_status = Some("succeeded".into());
+                        }
+                        Err(e) => {
+                            rt.last_run_status = Some(format!("failed: {e}"));
+                        }
+                    }
+                    if let Err(e) = write(&p, &s) {
+                        tracing::error!(
+                            task_id = %task_id,
+                            path = %p.display(),
+                            error = %e,
+                            "failed to persist RunScheduledTaskNow outcome"
+                        );
+                        return Some(ServerResponse::Error {
+                            code: "ERR_SCHEDULER_STORAGE".into(),
+                            message: e,
+                        });
+                    }
+                }
+            }
+            match result {
                 Ok(_) => Some(ServerResponse::ScheduledTaskRan {
                     task_id: task_id.clone(),
                     started: true,
@@ -203,7 +288,36 @@ pub(crate) async fn scheduler_loop(hub: NexusEcosystemHub, sessions: SessionMana
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
-        fire_due_tasks(&hub, &sessions, &memory).await;
+        if let Err(e) = fire_due_tasks(&hub, &sessions, &memory).await {
+            tracing::error!(error = %e, "scheduled task tick encountered a persistence error");
+        }
+    }
+}
+
+/// Validates and submits the scheduled prompt to a session actor, never discarding errors.
+async fn submit_scheduled_prompt(
+    actor: &nexus_session::SessionActorHandle,
+    expected_state_rev: u64,
+    prompt: String,
+) -> Result<(), String> {
+    if prompt.trim().is_empty() {
+        return Err("scheduled task prompt/title must not be empty".into());
+    }
+    let resp = actor
+        .submit_prompt(
+            CallerOrigin::VerifiedE2eHarness,
+            CommandId::new(),
+            expected_state_rev,
+            prompt,
+        )
+        .await
+        .map_err(|e| format!("submit_prompt failed: {e}"))?;
+    match resp {
+        ServerResponse::CommandApplied { .. } => Ok(()),
+        ServerResponse::Error { code, message } => {
+            Err(format!("submit_prompt rejected ({code}): {message}"))
+        }
+        other => Err(format!("unexpected submit_prompt response: {other:?}")),
     }
 }
 
@@ -214,6 +328,9 @@ async fn execute_task(
     memory: Option<&MemoryEngine>,
     task: &ScheduledTaskRecord,
 ) -> Result<SessionId, String> {
+    if task.title.trim().is_empty() {
+        return Err("scheduled task title must not be empty".into());
+    }
     let title = format!("Scheduled: {}", task.title);
     let summary = sessions
         .create_session(
@@ -225,83 +342,332 @@ async fn execute_task(
         .await
         .map_err(|e| e.to_string())?;
     let sid = summary.session_id.clone();
-    // Really submit the prompt (not an empty session).
-    if let Ok(actor) = sessions.get_actor(&sid) {
-        let _ = actor
-            .submit_prompt(
-                CallerOrigin::VerifiedE2eHarness,
-                CommandId::new(),
-                summary.state_rev,
-                task.title.clone(),
-            )
-            .await;
-    }
+    let actor = sessions
+        .get_actor(&sid)
+        .map_err(|e| format!("session actor unavailable for {sid}: {e}"))?;
+    submit_scheduled_prompt(&actor, summary.state_rev, task.title.clone()).await?;
     if let Some(memory) = memory {
         h.spawn_turn_execution(sessions.clone(), memory.clone(), sid.clone(), task.title.clone());
     }
     Ok(sid)
 }
 
-/// One scheduler pass: advance due tasks and really execute them, persisting runtime state.
-async fn fire_due_tasks(hub: &NexusEcosystemHub, sessions: &SessionManager, memory: &MemoryEngine) {
+fn resolve_scheduler_watch_root(hub: &NexusEcosystemHub) -> PathBuf {
+    if let Some(storage) = hub.storage.as_ref()
+        && let Ok(projects) = storage.list_workspace_projects()
+        && let Some(first) = projects.first()
+    {
+        let p = PathBuf::from(&first.root_path);
+        if p.is_dir() {
+            return p;
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+/// One scheduler pass: advance due tasks (including `FileEvent` mtime polling) and really execute
+/// them, propagating any store write error with explicit `tracing::error!` logging.
+async fn fire_due_tasks(
+    hub: &NexusEcosystemHub,
+    sessions: &SessionManager,
+    memory: &MemoryEngine,
+) -> Result<usize, String> {
     let p = path(hub);
+    let watch_root = resolve_scheduler_watch_root(hub);
+    fire_due_tasks_at(&p, &watch_root, hub, sessions, memory).await
+}
+
+async fn fire_due_tasks_at(
+    p: &Path,
+    watch_root: &Path,
+    hub: &NexusEcosystemHub,
+    sessions: &SessionManager,
+    memory: &MemoryEngine,
+) -> Result<usize, String> {
     let now = now_epoch_ms();
 
-    // Phase 1 (re-entrancy lock): select due tasks and advance `next_run_at_ms` so a slow
-    // execution can never re-fire the same task in the same period.
+    // Phase 1 (re-entrancy lock): select due tasks and mark `"running"` / advance `next_run_at_ms`
+    // so a slow execution can never re-fire the same task in the same period.
     let due: Vec<(String, ScheduledTaskRecord)> = {
         let _g = lock();
-        let mut s = read(&p);
+        let mut s = read(p);
         let mut due = Vec::new();
+        let mut dirty = false;
         for (id, task) in &s.tasks {
+            let rt = s.runtime.entry(id.clone()).or_default();
+            if rt.project_id.is_none() {
+                rt.project_id = Some("prj_scheduled".into());
+            }
             if !task.enabled {
+                if rt.next_run_at_ms.is_some() {
+                    rt.next_run_at_ms = None;
+                    dirty = true;
+                }
                 continue;
             }
-            let rt = s.runtime.entry(id.clone()).or_default();
-            if rt.next_run_at_ms.is_none() {
-                rt.next_run_at_ms = initial_next(&task.trigger, now);
-            }
-            let Some(next) = rt.next_run_at_ms else {
-                continue; // e.g. FileEvent: never auto-fired by this ticker
-            };
-            if now >= next {
-                due.push((id.clone(), task.clone()));
+            match &task.trigger {
+                ScheduleTrigger::FileEvent { glob } => {
+                    if let Some(current_fp) = compute_file_event_fingerprint(watch_root, glob) {
+                        match rt.file_event_fingerprint.as_deref() {
+                            None => {
+                                // Record initial baseline without spuriously firing on first scan.
+                                rt.file_event_fingerprint = Some(current_fp);
+                                dirty = true;
+                            }
+                            Some(prev_fp) if prev_fp != current_fp => {
+                                rt.file_event_fingerprint = Some(current_fp);
+                                rt.last_run_at_ms = Some(now);
+                                rt.last_run_status = Some("running".into());
+                                due.push((id.clone(), task.clone()));
+                                dirty = true;
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                }
+                _ => {
+                    let already_ran_once =
+                        matches!(task.trigger, ScheduleTrigger::Once { .. }) && rt.run_count > 0;
+                    if rt.next_run_at_ms.is_none() && !already_ran_once {
+                        rt.next_run_at_ms = initial_next(&task.trigger, now);
+                        dirty = true;
+                    }
+                    let Some(next) = rt.next_run_at_ms else {
+                        continue;
+                    };
+                    if now >= next {
+                        rt.next_run_at_ms = next_after_fire(&task.trigger, now);
+                        rt.last_run_at_ms = Some(now);
+                        rt.last_run_status = Some("running".into());
+                        due.push((id.clone(), task.clone()));
+                        dirty = true;
+                    }
+                }
             }
         }
-        if !due.is_empty() {
-            let _ = write(&p, &s);
+        if dirty && let Err(e) = write(p, &s) {
+            tracing::error!(
+                path = %p.display(),
+                error = %e,
+                "failed to persist scheduled task queue before execution"
+            );
+            return Err(e);
         }
         due
     };
 
     if due.is_empty() {
-        return;
+        return Ok(0);
     }
 
+    let fired_count = due.len();
     // Phase 2: execute each due task outside the lock, then atomically persist the outcome.
     for (id, task) in due {
         let fired_at = now_epoch_ms();
         let result = execute_task(hub, sessions, Some(memory), &task).await;
         let _g = lock();
-        let mut s = read(&p);
+        let mut s = read(p);
         if !s.tasks.contains_key(&id) {
             continue; // task was deleted while executing — drop the outcome
         }
         let rt = s.runtime.entry(id.clone()).or_default();
         rt.last_run_at_ms = Some(fired_at);
         rt.run_count += 1;
+        rt.project_id = Some("prj_scheduled".into());
         rt.next_run_at_ms = next_after_fire(&task.trigger, fired_at);
         match result {
             Ok(sid) => {
                 rt.last_run_session_id = Some(sid.to_string());
-                rt.last_run_status = Some("ok".into());
+                rt.last_run_status = Some("succeeded".into());
             }
             Err(e) => {
-                rt.last_run_status = Some(format!("error:{e}"));
+                tracing::error!(
+                    task_id = %id,
+                    error = %e,
+                    "scheduled task execution failed"
+                );
+                rt.last_run_status = Some(format!("failed: {e}"));
             }
         }
-        let _ = write(&p, &s);
+        if let Err(e) = write(p, &s) {
+            tracing::error!(
+                task_id = %id,
+                path = %p.display(),
+                error = %e,
+                "failed to persist scheduled task execution outcome"
+            );
+            return Err(e);
+        }
     }
+    Ok(fired_count)
+}
+
+const FILE_EVENT_IGNORED_DIRS: &[&str] = &[".git", "target", "node_modules", "dist", ".next"];
+const FILE_EVENT_MAX_ENTRIES: usize = 2_000;
+
+/// Lightweight workspace mtime/size fingerprint for `ScheduleTrigger::FileEvent { glob }`.
+/// Returns a deterministic SHA-256 digest of all matching `(rel_path, len, mtime_ms)` entries.
+fn compute_file_event_fingerprint(default_root: &Path, raw_glob: &str) -> Option<String> {
+    let trimmed = raw_glob.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (scan_root, pattern) = split_glob_root_and_pattern(default_root, trimmed);
+    if !scan_root.exists() {
+        return None;
+    }
+
+    let mut records: Vec<(String, u64, u128)> = Vec::new();
+    if scan_root.is_file() {
+        if let Ok(meta) = std::fs::metadata(&scan_root) {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let name = scan_root
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            records.push((name, meta.len(), mtime));
+        }
+    } else {
+        let mut stack = vec![scan_root.clone()];
+        let mut scanned = 0usize;
+        while let Some(dir) = stack.pop() {
+            if scanned >= FILE_EVENT_MAX_ENTRIES {
+                break;
+            }
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in rd.filter_map(Result::ok) {
+                if scanned >= FILE_EVENT_MAX_ENTRIES {
+                    break;
+                }
+                scanned += 1;
+                let path = entry.path();
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
+                if ft.is_dir() {
+                    let name = entry.file_name();
+                    let name_str = name.to_string_lossy();
+                    if !FILE_EVENT_IGNORED_DIRS.contains(&name_str.as_ref()) {
+                        stack.push(path);
+                    }
+                } else if ft.is_file() {
+                    let rel = path
+                        .strip_prefix(&scan_root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    if glob_matches(&pattern, &rel)
+                        && let Ok(meta) = entry.metadata()
+                    {
+                        let mtime = meta
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0);
+                        records.push((rel, meta.len(), mtime));
+                    }
+                }
+            }
+        }
+    }
+
+    records.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut payload = String::new();
+    for (rel, len, mtime) in records {
+        payload.push_str(&format!("{rel}|{len}|{mtime}\n"));
+    }
+    Some(crate::kernel::sha256_hex(payload.as_bytes()))
+}
+
+fn split_glob_root_and_pattern(default_root: &Path, raw_glob: &str) -> (PathBuf, String) {
+    let normalized = raw_glob.replace('\\', "/");
+    let has_wildcards = normalized.contains('*') || normalized.contains('?');
+    let as_path = Path::new(&normalized);
+    if as_path.is_absolute() {
+        if !has_wildcards {
+            if as_path.is_dir() {
+                return (as_path.to_path_buf(), "**".to_string());
+            }
+            if let (Some(parent), Some(fname)) = (as_path.parent(), as_path.file_name()) {
+                return (parent.to_path_buf(), fname.to_string_lossy().into_owned());
+            }
+            return (as_path.to_path_buf(), "**".to_string());
+        }
+        let mut prefix = PathBuf::new();
+        let mut pat_parts: Vec<String> = Vec::new();
+        let mut in_pattern = false;
+        for comp in as_path.components() {
+            let s = comp.as_os_str().to_string_lossy();
+            if !in_pattern && (s.contains('*') || s.contains('?')) {
+                in_pattern = true;
+            }
+            if in_pattern {
+                pat_parts.push(s.into_owned());
+            } else {
+                prefix.push(comp);
+            }
+        }
+        let pat = if pat_parts.is_empty() {
+            "**".to_string()
+        } else {
+            pat_parts.join("/")
+        };
+        return (prefix, pat);
+    }
+    let clean_pat = normalized.trim_start_matches("./").to_string();
+    (default_root.to_path_buf(), clean_pat)
+}
+
+fn glob_matches(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    glob_match_slice(&p, &t)
+}
+
+fn glob_match_slice(p: &[char], t: &[char]) -> bool {
+    if p.is_empty() {
+        return t.is_empty();
+    }
+    if p.len() >= 2 && p[0] == '*' && p[1] == '*' {
+        let mut next_p = &p[2..];
+        if next_p.first() == Some(&'/') {
+            next_p = &next_p[1..];
+        }
+        if glob_match_slice(next_p, t) {
+            return true;
+        }
+        if !t.is_empty() {
+            return glob_match_slice(p, &t[1..]);
+        }
+        return false;
+    }
+    if p[0] == '*' {
+        if glob_match_slice(&p[1..], t) {
+            return true;
+        }
+        if !t.is_empty() && t[0] != '/' {
+            return glob_match_slice(p, &t[1..]);
+        }
+        return false;
+    }
+    if t.is_empty() {
+        return false;
+    }
+    if p[0] == '?' && t[0] != '/' || p[0] == t[0] {
+        return glob_match_slice(&p[1..], &t[1..]);
+    }
+    false
 }
 
 /// First-fire candidate for a task with no persisted `next_run_at_ms`.
@@ -557,5 +923,107 @@ mod tests {
     fn cron_impossible_date_returns_none() {
         // Feb 30 can never occur.
         assert!(next_cron_after("0 0 30 2 *", 1_577_836_800_000i64).is_none());
+    }
+
+    #[test]
+    fn file_event_fingerprint_detects_real_file_changes_and_matches_globs() {
+        let tmp = std::env::temp_dir().join(format!("nexus_file_event_{}", ulid::Ulid::new()));
+        std::fs::create_dir_all(tmp.join("src")).unwrap();
+        std::fs::write(tmp.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
+        std::fs::write(tmp.join("notes.txt"), "ignored\n").unwrap();
+
+        let fp1 = compute_file_event_fingerprint(&tmp, "**/*.rs").expect("fingerprint");
+        let fp1_repeat = compute_file_event_fingerprint(&tmp, "**/*.rs").expect("fingerprint");
+        assert_eq!(fp1, fp1_repeat, "unchanged directory must yield identical fingerprint");
+
+        // Unmatched file change must NOT perturb `**/*.rs` fingerprint
+        std::fs::write(tmp.join("notes.txt"), "changed ignored file\n").unwrap();
+        let fp_after_txt = compute_file_event_fingerprint(&tmp, "**/*.rs").expect("fingerprint");
+        assert_eq!(fp1, fp_after_txt);
+
+        // Matched `.rs` file change MUST change the fingerprint
+        std::fs::write(tmp.join("src/lib.rs"), "pub fn a() { println!(\"changed\"); }\n").unwrap();
+        let fp2 = compute_file_event_fingerprint(&tmp, "**/*.rs").expect("fingerprint");
+        assert_ne!(fp1, fp2, "modifying a matching file must trigger FileEvent fingerprint change");
+
+        // Absolute glob path must also work
+        let abs_glob = format!("{}/**/*.rs", tmp.display());
+        let fp_abs = compute_file_event_fingerprint(Path::new("/nonexistent"), &abs_glob)
+            .expect("absolute glob fingerprint");
+        assert_eq!(fp2, fp_abs);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn submit_scheduled_prompt_propagates_revision_conflict_instead_of_reporting_ok() {
+        let tmp = std::env::temp_dir().join(format!("nexus_sched_fail_{}", ulid::Ulid::new()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let storage = nexus_storage::SqliteStorage::open(nexus_storage::StorageConfig {
+            root_dir: tmp.clone(),
+            group_commit_interval_ms: 5,
+            max_batch_size: 64,
+            enforce_apfs: false,
+        })
+        .unwrap();
+        let vault = std::sync::Arc::new(
+            nexus_vault::NexusVault::open(
+                tmp.join("vault.enc"),
+                std::sync::Arc::new(nexus_vault::InMemoryKeyProvider::new()),
+            )
+            .unwrap(),
+        );
+        let policy = std::sync::Arc::new(
+            nexus_policy::PolicyEngine::with_restored_audit(
+                vault,
+                std::sync::Arc::new(nexus_policy::AgentProcessRegistry::new()),
+                Vec::new(),
+                None,
+            )
+            .unwrap(),
+        );
+        let sessions = SessionManager::new(storage, policy, None).unwrap();
+        let summary = sessions
+            .create_session(
+                CommandId::new(),
+                ProjectId("prj_scheduled".into()),
+                "Stale Rev Probe".into(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        let actor = sessions.get_actor(&summary.session_id).unwrap();
+
+        // Pass an intentionally stale expected_state_rev so submit_prompt fails cleanly
+        let err = submit_scheduled_prompt(
+            &actor,
+            summary.state_rev + 99,
+            "run nightly check".into(),
+        )
+        .await
+        .expect_err("stale revision must return Err and never be silently reported as ok");
+        assert!(
+            err.contains("submit_prompt"),
+            "error must report submit_prompt failure, got: {err}"
+        );
+
+        // Empty prompt must also fail
+        let empty_err = submit_scheduled_prompt(&actor, summary.state_rev, "   ".into())
+            .await
+            .expect_err("empty prompt must fail");
+        assert!(empty_err.contains("empty"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn write_propagates_storage_error_instead_of_swallowing() {
+        // Writing to a path where parent is an existing regular file must return Err
+        let tmp = std::env::temp_dir().join(format!("nexus_sched_ro_{}", ulid::Ulid::new()));
+        std::fs::write(&tmp, b"not-a-directory").unwrap();
+        let bad_store_path = tmp.join("v4-scheduled-tasks.json");
+        let res = write(&bad_store_path, &Store::default());
+        assert!(res.is_err(), "store write failure must be propagated, not swallowed");
+        let _ = std::fs::remove_file(&tmp);
     }
 }

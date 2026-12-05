@@ -71,16 +71,19 @@ import type {
   StagedDiffBatchSummary,
   TodoStepItem,
   ToolCallTrace,
+  ToolIconRuntimeMeta,
   UserQuestionAnswer,
   UserQuestionRequest,
 } from "../lib/wireProtocol";
 import { AskUserQuestionCard } from "./AskUserQuestionCard";
+import { EntityMonogramTile, resolveEntityMonogram } from "./EntityMonogramTile";
 import {
   formatCodeLangLabel,
   highlightCodeLines,
   HighlightedTokenLine,
   normalizeCodeLang,
 } from "./FilePreviewPane";
+import { GlassSelect } from "./GlassSelect";
 import { SessionDetailCard } from "./SessionDetailCard";
 import { SessionMinimap, type SessionMinimapEntry } from "./SessionMinimap";
 
@@ -101,6 +104,7 @@ export interface ConversationCanvasProps {
   sessionStatus: SessionStatus;
   projectName: string;
   projectRootPath: string | null;
+  worktreePath?: string | null;
   branchLabel: string;
   messages: ConversationMessage[];
   toolTraces: ToolCallTrace[];
@@ -169,6 +173,14 @@ const PERMISSION_MODES: ReadonlyArray<PermissionMode> = [
   "full_access",
 ];
 const htmlCardsBySession = new Map<string, { id: string; title: string; html: string; height: number }[]>();
+const toolIconMetaCache = new Map<string, ToolIconRuntimeMeta>();
+const toolIconInFlight = new Map<string, Promise<ToolIconRuntimeMeta>>();
+
+function buildToolIconCacheKey(trace: ToolCallTrace, workspaceRoot: string | null): string {
+  const argsSlice = (trace.arguments_preview ?? "").slice(0, 180);
+  const summarySlice = (trace.summary ?? "").slice(0, 120);
+  return `${trace.tool_name}::${workspaceRoot ?? ""}::${argsSlice}::${summarySlice}`;
+}
 function bridgeHtmlTheme(html: string, theme: "dark" | "light"): string {
   const dark = theme === "dark";
   const style = `<style>:root{color-scheme:${theme};--nx-fg-primary:${dark ? "#eceef2" : "#14171f"};--nx-canvas-bg:${dark ? "#111317" : "#ffffff"};--nx-accent:${dark ? "#5c9bff" : "#0066cc"};--nx-border:${dark ? "rgba(255,255,255,.12)" : "rgba(0,0,0,.12)"}}html,body{min-height:100%;margin:0;background:var(--nx-canvas-bg);color:var(--nx-fg-primary);font-family:-apple-system,BlinkMacSystemFont,sans-serif}body{overflow:auto}</style>`;
@@ -770,6 +782,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   sessionStatus,
   projectName,
   projectRootPath,
+  worktreePath = null,
   branchLabel,
   messages,
   toolTraces,
@@ -838,7 +851,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const [htmlTitleDraft, setHtmlTitleDraft] = useState("HTML 预览");
   const [htmlSourceDraft, setHtmlSourceDraft] = useState("<main><h1>你好，Nexus</h1><p>HTML 预览内容</p></main>");
   const [activeMinimapId, setActiveMinimapId] = useState<string | null>(null);
-  const [brokenRwiIcons, setBrokenRwiIcons] = useState<Record<string, boolean>>({});
+  const [resolvedToolIcons, setResolvedToolIcons] = useState<Record<string, ToolIconRuntimeMeta>>({});
 
   // V3 Mid-Turn Queue, Plan Feedback, Todo Strip & Multimodal Attachments
   const [queueDrawerOpen, setQueueDrawerOpen] = useState(true);
@@ -876,7 +889,6 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   useEffect(() => {
     setPromptXRay(null);
     setPromptXRayOpen(false);
-    setBrokenRwiIcons({});
     void nexusBridge.listModelCapabilities().then(setModelCapabilities).catch(() => setModelCapabilities([]));
     const unsubscribe = nexusBridge.listenSemanticEvents((event) => {
       if (event.session_id !== sessionId) return;
@@ -896,9 +908,89 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   useEffect(() => setRenderedHtmlCards(htmlCardsBySession.get(sessionId) ?? []), [sessionId]);
 
   useEffect(() => {
+    if (toolTraces.length === 0) return;
+    let cancelled = false;
+    const immediateHits: Record<string, ToolIconRuntimeMeta> = {};
+    const pendingJobs: Array<{ callId: string; cacheKey: string; trace: ToolCallTrace }> = [];
+
+    for (const trace of toolTraces) {
+      const cacheKey = buildToolIconCacheKey(trace, projectRootPath);
+      const cached = toolIconMetaCache.get(cacheKey);
+      if (cached) {
+        immediateHits[trace.call_id] = cached;
+      } else {
+        pendingJobs.push({ callId: trace.call_id, cacheKey, trace });
+      }
+    }
+
+    if (Object.keys(immediateHits).length > 0) {
+      setResolvedToolIcons((prev) => {
+        let changed = false;
+        for (const [id, meta] of Object.entries(immediateHits)) {
+          if (prev[id] !== meta) {
+            changed = true;
+            break;
+          }
+        }
+        return changed ? { ...prev, ...immediateHits } : prev;
+      });
+    }
+
+    if (pendingJobs.length === 0) return;
+
+    void Promise.all(
+      pendingJobs.map(async ({ callId, cacheKey, trace }) => {
+        let req = toolIconInFlight.get(cacheKey);
+        if (!req) {
+          req = nexusBridge
+            .resolveToolIcon(trace.tool_name, {
+              argumentsPreview: trace.arguments_preview ?? (trace.summary || null),
+              outputPreview: trace.output_preview ?? null,
+              workspaceRoot: projectRootPath ?? null,
+            })
+            .then((meta) => {
+              toolIconMetaCache.set(cacheKey, meta);
+              return meta;
+            })
+            .finally(() => {
+              toolIconInFlight.delete(cacheKey);
+            });
+          toolIconInFlight.set(cacheKey, req);
+        }
+        try {
+          const meta = await req;
+          return [callId, meta] as const;
+        } catch {
+          return null;
+        }
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      const updates: Record<string, ToolIconRuntimeMeta> = {};
+      for (const item of entries) {
+        if (item) {
+          updates[item[0]] = item[1];
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        setResolvedToolIcons((prev) => ({ ...prev, ...updates }));
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [toolTraces, projectRootPath]);
+
+  useEffect(() => {
     if (!modelPopoverOpen) return;
     const close = (event: KeyboardEvent) => { if (event.key === "Escape") setModelPopoverOpen(false); };
-    const outside = (event: PointerEvent) => { if (event.target instanceof Node && !modelPopoverRef.current?.contains(event.target)) setModelPopoverOpen(false); };
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest(".nx-glass-select-menu")) return;
+      if (event.target instanceof Node && !modelPopoverRef.current?.contains(event.target)) {
+        setModelPopoverOpen(false);
+      }
+    };
     window.addEventListener("keydown", close);
     document.addEventListener("pointerdown", outside);
     return () => { window.removeEventListener("keydown", close); document.removeEventListener("pointerdown", outside); };
@@ -1557,91 +1649,90 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
 
                   <label className="nx-model-option-control">
                     <span>{dict.canvas.modelPopoverModelLabel}</span>
-                    <select
+                    <GlassSelect
                       value={selectedModel}
-                      onChange={(e) => onSelectModel(e.target.value)}
+                      options={MODEL_OPTIONS.map((opt) => ({
+                        value: opt.id,
+                        label: opt.label,
+                      }))}
+                      onChange={(next) => onSelectModel(next)}
                       className="nx-model-select"
+                      size="sm"
                       {...axProps("nx-composer-select-model", dict.canvas.modelSelectAria)}
-                    >
-                      {MODEL_OPTIONS.map((opt) => (
-                        <option key={opt.id} value={opt.id}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </label>
 
                   <label className="nx-model-option-control">
                     <span>{dict.canvas.reasoningEffort}</span>
-                    <select
+                    <GlassSelect
                       aria-label={dict.canvas.reasoningEffort}
+                      size="sm"
                       value={modelOptions.reasoning_effort}
-                      onChange={(event) =>
+                      options={reasoningOptions.map((option) => ({
+                        value: option,
+                        label: option,
+                      }))}
+                      onChange={(next) =>
                         setModelOptions((current) => ({
                           ...current,
-                          reasoning_effort: event.target.value,
+                          reasoning_effort: next,
                         }))
                       }
-                    >
-                      {reasoningOptions.map((option) => (
-                        <option key={option} value={option}>
-                          {option}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </label>
 
                   <label className="nx-model-option-control">
                     <span>{dict.canvas.serviceTier}</span>
-                    <select
+                    <GlassSelect
                       aria-label={dict.canvas.serviceTier}
+                      size="sm"
                       value={
                         serviceTierOptions.includes(modelOptions.service_tier)
                           ? modelOptions.service_tier
                           : "default"
                       }
-                      onChange={(event) =>
+                      options={[...new Set(["default", "priority", ...serviceTierOptions])].map(
+                        (option) => ({
+                          value: option,
+                          label:
+                            option === "default"
+                              ? dict.canvas.serviceTierDefault
+                              : option === "priority"
+                                ? dict.canvas.serviceTierPriority
+                                : option,
+                        })
+                      )}
+                      onChange={(next) =>
                         setModelOptions((current) => ({
                           ...current,
-                          service_tier: event.target.value,
+                          service_tier: next,
                         }))
                       }
-                    >
-                      {[...new Set(["default", "priority", ...serviceTierOptions])].map((option) => (
-                        <option key={option} value={option}>
-                          {option === "default"
-                            ? dict.canvas.serviceTierDefault
-                            : option === "priority"
-                              ? dict.canvas.serviceTierPriority
-                              : option}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </label>
 
                   {verbosityOptions.length > 0 && (
                     <label className="nx-model-option-control">
                       <span>{dict.canvas.verbosity}</span>
-                      <select
+                      <GlassSelect
                         aria-label={dict.canvas.verbosity}
+                        size="sm"
                         value={
                           verbosityOptions.includes(modelOptions.verbosity)
                             ? modelOptions.verbosity
                             : verbosityOptions[0]
                         }
-                        onChange={(event) =>
+                        options={verbosityOptions.map((option) => ({
+                          value: option,
+                          label: option,
+                        }))}
+                        onChange={(next) =>
                           setModelOptions((current) => ({
                             ...current,
-                            verbosity: event.target.value,
+                            verbosity: next,
                           }))
                         }
-                      >
-                        {verbosityOptions.map((option) => (
-                          <option key={option} value={option}>
-                            {option}
-                          </option>
-                        ))}
-                      </select>
+                      />
                     </label>
                   )}
                 </div>
@@ -2031,6 +2122,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
           serviceTier={modelOptions.service_tier}
           projectName={projectName}
           branchLabel={branchLabel}
+          worktreePath={worktreePath ?? projectRootPath}
           turnCount={sessionMetrics.turnCount}
           toolCallCount={toolTraces.length}
           totalToolDurationMs={sessionMetrics.totalToolDurationMs}
@@ -2434,8 +2526,15 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                           const VisualIcon = visual.icon;
                           const fileRef = extractToolFileRef(tr);
                           const urlRef = extractToolUrl(tr);
-                          const showRwiImg =
-                            Boolean(visual.rwiIconUrl) && !brokenRwiIcons[tr.call_id];
+                          const resolvedMeta =
+                            resolvedToolIcons[tr.call_id] ??
+                            toolIconMetaCache.get(buildToolIconCacheKey(tr, projectRootPath));
+                          const effectiveIconUrl = resolvedMeta?.icon_url ?? visual.rwiIconUrl ?? null;
+                          const effectiveTargetLabel =
+                            resolvedMeta?.target_label ?? visual.rwiAppName ?? null;
+                          const isRwiTarget =
+                            resolvedMeta?.source === "rwi_dynamic_app" || Boolean(visual.rwiAppName);
+                          const mono = resolveEntityMonogram(effectiveTargetLabel || tr.tool_name);
 
                           return (
                             <div key={tr.call_id} className="nx-tool-step">
@@ -2455,33 +2554,34 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                                     className={`nx-tool-source-badge is-${visual.tone} is-status-${tr.status}`}
                                     aria-hidden="true"
                                   >
-                                    {showRwiImg ? (
-                                      <img
-                                        src={visual.rwiIconUrl}
-                                        alt=""
-                                        width={14}
-                                        height={14}
-                                        className="nx-rwi-app-img"
-                                        referrerPolicy="no-referrer"
-                                        onError={() =>
-                                          setBrokenRwiIcons((prev) => ({
-                                            ...prev,
-                                            [tr.call_id]: true,
-                                          }))
-                                        }
-                                      />
-                                    ) : tr.status === "running" || tr.status === "pending" ? (
+                                    {tr.status === "running" || tr.status === "pending" ? (
                                       <Loader2 size={12} className="nx-spin" aria-hidden="true" />
+                                    ) : effectiveIconUrl ? (
+                                      <EntityMonogramTile
+                                        code={mono.code}
+                                        tone={mono.tone}
+                                        iconUrl={effectiveIconUrl}
+                                        fallbackIcon={
+                                          <VisualIcon size={12} strokeWidth={1.85} aria-hidden="true" />
+                                        }
+                                        alt={effectiveTargetLabel ?? tr.tool_name}
+                                        size="sm"
+                                        className="nx-tool-icon-tile"
+                                      />
                                     ) : (
                                       <VisualIcon size={12} strokeWidth={1.85} aria-hidden="true" />
                                     )}
                                     <span className={`nx-tool-status-dot is-${tr.status}`} />
                                   </span>
 
-                                  {visual.rwiAppName && (
+                                  {effectiveTargetLabel && (
                                     <span className={`nx-rwi-app-badge is-${visual.tone}`}>
                                       <VisualIcon size={11} strokeWidth={1.9} aria-hidden="true" />
-                                      <span>{dict.canvas.rwiAppBadgeLabel(visual.rwiAppName)}</span>
+                                      <span>
+                                        {isRwiTarget
+                                          ? dict.canvas.rwiAppBadgeLabel(effectiveTargetLabel)
+                                          : effectiveTargetLabel}
+                                      </span>
                                     </span>
                                   )}
 

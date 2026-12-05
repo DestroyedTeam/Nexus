@@ -28,6 +28,7 @@ import {
   type PermissionMode,
   type PlanDraftRecord,
   type PluginStatusSummary,
+  type ProjectInitKind,
   type ProjectRecord,
   type PromptAttachment,
   type ProviderHealthEntry,
@@ -49,8 +50,10 @@ import {
   type ShellBootstrapInfo,
   type SkillSummary,
   type StagedDiffBatchSummary,
+  type SubAgentGovernanceConfig,
   type SubAgentRequest,
   type SubAgentRunSummary,
+  type SubAgentTreeNode,
   type TodoStepItem,
   type TokenDeltaPacket,
   type ToolCallTrace,
@@ -493,6 +496,12 @@ class BrowserPreviewFallbackDaemon {
   ];
   private backgroundTasks: BackgroundTaskSummary[] = [];
   private subAgentRuns: SubAgentRunSummary[] = [];
+  private subAgentGovernance: SubAgentGovernanceConfig = {
+    max_depth: 3,
+    max_concurrent_per_session: 6,
+    max_total_per_session: 24,
+  };
+  private subAgentTreeNodes: SubAgentTreeNode[] = [];
 
   subscribe(cb: (raw: Uint8Array) => void): () => void {
     this.listeners.add(cb);
@@ -530,6 +539,56 @@ class BrowserPreviewFallbackDaemon {
     };
     this.projects = [...this.projects, project];
     return { kind: "project_registered", project };
+  }
+
+  initWorkspaceProject(params: {
+    kind: ProjectInitKind;
+    name: string;
+    localPath: string;
+    remoteUrl?: string | null;
+    defaultBranch?: string | null;
+    worktreeByDefault?: boolean;
+    initScript?: string | null;
+  }): ServerResponse {
+    const trimmedPath = params.localPath.trim();
+    if (!trimmedPath || trimmedPath.includes("..")) {
+      return {
+        kind: "error",
+        code: "ERR_INVALID_PROJECT_PATH",
+        message: "localPath must be non-empty and must not contain '..'",
+      };
+    }
+    if (params.kind === "clone_git") {
+      const url = (params.remoteUrl ?? "").trim();
+      if (
+        !url ||
+        url.startsWith("-") ||
+        (!url.startsWith("https://") && !url.startsWith("ssh://") && !/^[^@\s/]+@[^:\s/]+:.+$/.test(url))
+      ) {
+        return {
+          kind: "error",
+          code: "ERR_INVALID_REMOTE_URL",
+          message: "clone_git requires a valid HTTPS or SSH remoteUrl",
+        };
+      }
+    }
+    const branch = params.defaultBranch?.trim() || "main";
+    const displayName =
+      params.name.trim() || trimmedPath.split("/").filter(Boolean).pop() || "workspace";
+    const project: ProjectRecord = {
+      project_id: `prj_${Math.random().toString(36).slice(2, 10).toUpperCase()}`,
+      name: displayName,
+      root_path: trimmedPath,
+      git_branch: branch,
+      updated_at_ms: Date.now(),
+    };
+    this.projects = [...this.projects.filter((p) => p.root_path !== trimmedPath), project];
+    return {
+      kind: "workspace_project_initialized",
+      project,
+      branch,
+      initialized_git: params.kind !== "attach_local",
+    };
   }
 
   listSections(projectId?: string): ServerResponse {
@@ -2203,10 +2262,184 @@ class BrowserPreviewFallbackDaemon {
   }
 
   killSubAgent(runId: string): ServerResponse {
+    const now = Date.now();
     this.subAgentRuns = this.subAgentRuns.map((r) =>
-      r.run_id === runId ? { ...r, status: "cancelled", finished_at_ms: Date.now() } : r
+      r.run_id === runId ? { ...r, status: "cancelled", finished_at_ms: now } : r
+    );
+    this.subAgentTreeNodes = this.subAgentTreeNodes.map((n) =>
+      n.run_id === runId ? { ...n, status: "cancelled", finished_at_ms: now } : n
     );
     return { kind: "command_applied", command_id: "cmd_sub_kill", new_state_rev: 1 };
+  }
+
+  getSubAgentGovernance(): ServerResponse {
+    return {
+      kind: "sub_agent_governance",
+      config: structuredClone(this.subAgentGovernance),
+    };
+  }
+
+  setSubAgentGovernance(config: SubAgentGovernanceConfig): ServerResponse {
+    if (
+      config.max_depth < 1 ||
+      config.max_concurrent_per_session < 1 ||
+      config.max_total_per_session < 1
+    ) {
+      return {
+        kind: "error",
+        code: "ERR_INVALID_SUBAGENT_GOVERNANCE",
+        message: "governance limits must be >= 1",
+      };
+    }
+    this.subAgentGovernance = structuredClone(config);
+    return {
+      kind: "sub_agent_governance",
+      config: structuredClone(this.subAgentGovernance),
+    };
+  }
+
+  listSubAgentTree(sessionId: string): ServerResponse {
+    const nodes = this.subAgentTreeNodes
+      .filter((n) => n.session_id === sessionId)
+      .sort((a, b) => a.depth - b.depth || a.created_at_ms - b.created_at_ms);
+    const activeCount = nodes.filter((n) => n.finished_at_ms === null).length;
+    return {
+      kind: "sub_agent_tree",
+      nodes: structuredClone(nodes),
+      governance: structuredClone(this.subAgentGovernance),
+      active_count: activeCount,
+      total_count: nodes.length,
+    };
+  }
+
+  dispatchChildSubAgent(request: SubAgentRequest, parentRunId?: string | null): ServerResponse {
+    const cfg = this.subAgentGovernance;
+    let depth = 1;
+    if (parentRunId) {
+      const parent = this.subAgentTreeNodes.find((n) => n.run_id === parentRunId);
+      if (!parent) {
+        return {
+          kind: "error",
+          code: "ERR_SUBAGENT_PARENT_NOT_FOUND",
+          message: `parent SubAgent not found: ${parentRunId}`,
+        };
+      }
+      if (parent.session_id !== request.parent_session_id) {
+        return {
+          kind: "error",
+          code: "ERR_SUBAGENT_SESSION_MISMATCH",
+          message: `parent SubAgent ${parentRunId} belongs to another session`,
+        };
+      }
+      depth = parent.depth + 1;
+    }
+    if (depth > cfg.max_depth) {
+      return {
+        kind: "error",
+        code: "ERR_SUBAGENT_DEPTH_LIMIT",
+        message: `SubAgent depth ${depth} exceeds max_depth ${cfg.max_depth}`,
+      };
+    }
+    const sessionNodes = this.subAgentTreeNodes.filter(
+      (n) => n.session_id === request.parent_session_id
+    );
+    const activeCount = sessionNodes.filter((n) => n.finished_at_ms === null).length;
+    if (activeCount >= cfg.max_concurrent_per_session) {
+      return {
+        kind: "error",
+        code: "ERR_SUBAGENT_CONCURRENCY_LIMIT",
+        message: `active SubAgents ${activeCount} reached max_concurrent_per_session ${cfg.max_concurrent_per_session}`,
+      };
+    }
+    if (sessionNodes.length >= cfg.max_total_per_session) {
+      return {
+        kind: "error",
+        code: "ERR_SUBAGENT_TOTAL_LIMIT",
+        message: `total SubAgents ${sessionNodes.length} reached max_total_per_session ${cfg.max_total_per_session}`,
+      };
+    }
+    const now = Date.now();
+    if (parentRunId) {
+      this.subAgentTreeNodes = this.subAgentTreeNodes.map((n) =>
+        n.run_id === parentRunId ? { ...n, children: [...n.children, request.run_id] } : n
+      );
+    }
+    const node: SubAgentTreeNode = {
+      run_id: request.run_id,
+      parent_run_id: parentRunId ?? null,
+      session_id: request.parent_session_id,
+      depth,
+      role: request.role,
+      status: "running",
+      summary: request.context_slice.objective,
+      token_usage_in: 0,
+      token_usage_out: 0,
+      created_at_ms: now,
+      finished_at_ms: null,
+      children: [],
+    };
+    this.subAgentTreeNodes = [...this.subAgentTreeNodes, node];
+    this.subAgentRuns = [
+      ...this.subAgentRuns,
+      {
+        run_id: request.run_id,
+        parent_session_id: request.parent_session_id,
+        role: request.role,
+        objective: request.context_slice.objective,
+        status: "running",
+        write_paths: [...request.write_paths],
+        started_at_ms: now,
+        finished_at_ms: null,
+        summary: null,
+      },
+    ];
+    return { kind: "sub_agent_dispatched", run_id: request.run_id, status: "running" };
+  }
+
+  killSubAgentTree(sessionId: string, runId: string, cascade: boolean): ServerResponse {
+    const root = this.subAgentTreeNodes.find((n) => n.run_id === runId);
+    if (!root) {
+      return {
+        kind: "error",
+        code: "ERR_SUBAGENT_NOT_FOUND",
+        message: `SubAgent not found: ${runId}`,
+      };
+    }
+    if (root.session_id !== sessionId) {
+      return {
+        kind: "error",
+        code: "ERR_SUBAGENT_SESSION_MISMATCH",
+        message: `SubAgent ${runId} belongs to another session`,
+      };
+    }
+    const targetIds: string[] = [runId];
+    if (cascade) {
+      for (let i = 0; i < targetIds.length; i += 1) {
+        const cur = this.subAgentTreeNodes.find((n) => n.run_id === targetIds[i]);
+        if (cur) {
+          for (const childId of cur.children) {
+            if (!targetIds.includes(childId)) {
+              targetIds.push(childId);
+            }
+          }
+        }
+      }
+    }
+    const targetSet = new Set(targetIds);
+    const killed: string[] = [];
+    const now = Date.now();
+    this.subAgentTreeNodes = this.subAgentTreeNodes.map((n) => {
+      if (targetSet.has(n.run_id) && n.finished_at_ms === null) {
+        killed.push(n.run_id);
+        return { ...n, status: "cancelled", finished_at_ms: now };
+      }
+      return n;
+    });
+    const killedSet = new Set(killed);
+    this.subAgentRuns = this.subAgentRuns.map((r) =>
+      killedSet.has(r.run_id) ? { ...r, status: "cancelled", finished_at_ms: now } : r
+    );
+    return { kind: "sub_agent_tree_killed", killed_run_ids: killed };
   }
 
   searchSessions(query: string, limit = 20): ServerResponse {
@@ -2582,8 +2815,19 @@ export function resolveToolIconFallback(
     };
   }
 
-  if (lower.startsWith("mcp__") || trimmed.includes("__")) {
-    const server = trimmed.replace(/^mcp__/i, "").split("__")[0] || "mcp";
+  if (
+    lower.startsWith("mcp__") ||
+    (lower.startsWith("mcp_") && trimmed.slice(4).includes("_")) ||
+    trimmed.includes("__")
+  ) {
+    let server = "mcp";
+    if (lower.startsWith("mcp__")) {
+      server = trimmed.slice(5).split("__")[0] || "mcp";
+    } else if (lower.startsWith("mcp_") && trimmed.slice(4).includes("_")) {
+      server = trimmed.slice(4).split("_")[0] || "mcp";
+    } else {
+      server = trimmed.split("__")[0] || "mcp";
+    }
     const semantic = server.includes("rag")
       ? "database"
       : server.includes("web")
@@ -2762,6 +3006,29 @@ export const nexusBridge = {
   async registerProject(name: string, rootPath: string): Promise<ServerResponse> {
     if (isTauriRuntime()) return invoke<ServerResponse>("register_project", { name, rootPath });
     return previewFallback.registerProject(name, rootPath);
+  },
+
+  async initWorkspaceProject(params: {
+    kind: ProjectInitKind;
+    name: string;
+    localPath: string;
+    remoteUrl?: string | null;
+    defaultBranch?: string | null;
+    worktreeByDefault?: boolean;
+    initScript?: string | null;
+  }): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_init_workspace_project", {
+        kind: params.kind,
+        name: params.name,
+        localPath: params.localPath,
+        remoteUrl: params.remoteUrl ?? null,
+        defaultBranch: params.defaultBranch ?? null,
+        worktreeByDefault: params.worktreeByDefault ?? false,
+        initScript: params.initScript ?? null,
+      });
+    }
+    return previewFallback.initWorkspaceProject(params);
   },
 
   async listSections(projectId?: string): Promise<ServerResponse> {
@@ -3894,6 +4161,51 @@ export const nexusBridge = {
       return invoke<ServerResponse>("rpc_kill_sub_agent", { runId });
     }
     return previewFallback.killSubAgent(runId);
+  },
+
+  async getSubAgentGovernance(): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_get_sub_agent_governance");
+    }
+    return previewFallback.getSubAgentGovernance();
+  },
+
+  async setSubAgentGovernance(config: SubAgentGovernanceConfig): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_set_sub_agent_governance", { config });
+    }
+    return previewFallback.setSubAgentGovernance(config);
+  },
+
+  async listSubAgentTree(sessionId: string): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_list_sub_agent_tree", { sessionId });
+    }
+    return previewFallback.listSubAgentTree(sessionId);
+  },
+
+  async killSubAgentTree(
+    sessionId: string,
+    runId: string,
+    cascade = true
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_kill_sub_agent_tree", { sessionId, runId, cascade });
+    }
+    return previewFallback.killSubAgentTree(sessionId, runId, cascade);
+  },
+
+  async dispatchChildSubAgent(
+    request: SubAgentRequest,
+    parentRunId?: string | null
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_dispatch_child_sub_agent", {
+        request,
+        parentRunId: parentRunId ?? null,
+      });
+    }
+    return previewFallback.dispatchChildSubAgent(request, parentRunId);
   },
 
   async searchSessions(query: string, limit = 20): Promise<ServerResponse> {

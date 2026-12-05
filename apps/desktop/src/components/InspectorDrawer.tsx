@@ -1,8 +1,10 @@
 import React, { useState } from "react";
 import {
   Activity,
+  ExternalLink,
   FileDiff,
   GitBranch,
+  GitFork,
   Globe,
   Layers,
   MonitorSmartphone,
@@ -32,6 +34,11 @@ import { ArtifactsPanel } from "./ArtifactsPanel";
 import { BuiltinPreviewPanel } from "./BuiltinPreviewPanel";
 import { FilePreviewPane } from "./FilePreviewPane";
 import { GitWorktreePanel } from "./GitWorktreePanel";
+import {
+  type SubAgentGovernanceState,
+  SubAgentTreePanel,
+  type SubAgentTreeNodeView,
+} from "./SubAgentTreePanel";
 import {
   type GraphTransitionRecord,
   type SubAgentRunRecord,
@@ -68,6 +75,10 @@ export interface InspectorDrawerProps {
   graphTransitions: GraphTransitionRecord[];
   subAgentRuns: SubAgentRunRecord[];
   liveSubAgents: SubAgentRunSummary[];
+  subAgentTreeNodes?: SubAgentTreeNodeView[];
+  subAgentGovernance?: SubAgentGovernanceState;
+  subAgentActiveCount?: number;
+  subAgentTotalCount?: number;
   backgroundTasks: BackgroundTaskSummary[];
   annotations: SessionAnnotation[];
   providerHealth: ProviderHealthEntry[];
@@ -121,6 +132,9 @@ export interface InspectorDrawerProps {
   onKillBackgroundTask: (taskId: string) => Promise<void>;
   onMessageSubAgent: (runId: string, message: string) => Promise<void>;
   onKillSubAgent: (runId: string) => Promise<void>;
+  onUpdateSubAgentGovernance?: (next: SubAgentGovernanceState) => Promise<void> | void;
+  onKillSubAgentTree?: (runId: string, cascade: boolean) => Promise<void> | void;
+  onRefreshSubAgentTree?: () => Promise<void> | void;
   onUpsertAnnotation: (
     text: string,
     weight: number,
@@ -129,6 +143,37 @@ export interface InspectorDrawerProps {
   ) => Promise<void>;
   onDeleteAnnotation: (annotationId: string) => Promise<void>;
 }
+
+function extractFirstUnifiedDiffLine(unifiedDiff: string): number | undefined {
+  const lines = unifiedDiff.split("\n");
+  let currentNewLine: number | null = null;
+  let firstHunkLine: number | undefined;
+  for (const line of lines) {
+    const match = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)/);
+    if (match) {
+      const parsed = Number(match[1]);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        currentNewLine = parsed;
+        if (firstHunkLine === undefined) firstHunkLine = parsed;
+      }
+      continue;
+    }
+    if (currentNewLine === null) continue;
+    if (line.startsWith("+") && !line.startsWith("+++")) {
+      return currentNewLine;
+    }
+    if (!line.startsWith("-")) {
+      currentNewLine += 1;
+    }
+  }
+  return firstHunkLine;
+}
+
+const DEFAULT_SUBAGENT_GOVERNANCE: SubAgentGovernanceState = {
+  max_depth: 3,
+  max_concurrent_per_session: 4,
+  max_total_per_session: 16,
+};
 
 export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   open,
@@ -147,6 +192,10 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   graphTransitions,
   subAgentRuns,
   liveSubAgents,
+  subAgentTreeNodes = [],
+  subAgentGovernance = DEFAULT_SUBAGENT_GOVERNANCE,
+  subAgentActiveCount = 0,
+  subAgentTotalCount = 0,
   backgroundTasks,
   annotations,
   providerHealth,
@@ -187,6 +236,9 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   onKillBackgroundTask,
   onMessageSubAgent,
   onKillSubAgent,
+  onUpdateSubAgentGovernance,
+  onKillSubAgentTree,
+  onRefreshSubAgentTree,
   onUpsertAnnotation,
   onDeleteAnnotation,
 }) => {
@@ -225,6 +277,12 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
       label: dict.inspector.tabTerminal,
       shortLabel: dict.topbar.toggleTerminal,
       icon: <TerminalSquare size={12} strokeWidth={1.75} aria-hidden="true" />,
+    },
+    {
+      id: "subagents",
+      label: dict.inspector.tabSubagents,
+      shortLabel: dict.topbar.toggleSubagents,
+      icon: <GitFork size={12} strokeWidth={1.75} aria-hidden="true" />,
     },
     {
       id: "artifacts",
@@ -424,19 +482,46 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                   <div className="nx-batch-file-tree">
                     {activeBatch.files.map((f) => {
                       const active = activeBatchFile?.path === f.path;
+                      const firstLine = extractFirstUnifiedDiffLine(f.unified_diff);
                       return (
-                        <button
+                        <div
                           key={f.path}
-                          type="button"
                           className={`nx-batch-file-row ${active ? "is-selected" : ""}`}
-                          onClick={() => setSelectedFilePath(f.path)}
                         >
-                          <span className="nx-mono-path">{f.path}</span>
-                          <span className="nx-batch-file-stats">
-                            <span className="nx-diff-stat-add">+{f.added_lines}</span>
-                            <span className="nx-diff-stat-del">-{f.removed_lines}</span>
-                          </span>
-                        </button>
+                          <button
+                            type="button"
+                            className="nx-batch-file-select-btn"
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: "8px",
+                              flex: 1,
+                              minWidth: 0,
+                              border: "none",
+                              background: "transparent",
+                              color: "inherit",
+                              padding: 0,
+                              cursor: "pointer",
+                              textAlign: "left",
+                            }}
+                            title={
+                              onOpenFilePreview
+                                ? dict.canvas.openFilePreviewAria(f.path, firstLine)
+                                : f.path
+                            }
+                            onClick={() => {
+                              setSelectedFilePath(f.path);
+                              onOpenFilePreview?.(f.path, firstLine);
+                            }}
+                          >
+                            <span className="nx-mono-path">{f.path}</span>
+                            <span className="nx-batch-file-stats">
+                              <span className="nx-diff-stat-add">+{f.added_lines}</span>
+                              <span className="nx-diff-stat-del">-{f.removed_lines}</span>
+                            </span>
+                          </button>
+                        </div>
                       );
                     })}
                   </div>
@@ -446,7 +531,38 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                 {activeBatchFile && (
                   <div className="nx-batch-diff-viewer">
                     <div className="nx-batch-diff-file-head">
-                      <code className="nx-mono-path">{activeBatchFile.path}</code>
+                      {onOpenFilePreview ? (
+                        <button
+                          type="button"
+                          className="nx-diff-file-path-btn"
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "5px",
+                            border: "none",
+                            background: "transparent",
+                            color: "inherit",
+                            padding: 0,
+                            cursor: "pointer",
+                            minWidth: 0,
+                          }}
+                          title={dict.canvas.openFilePreviewAria(
+                            activeBatchFile.path,
+                            extractFirstUnifiedDiffLine(activeBatchFile.unified_diff)
+                          )}
+                          onClick={() =>
+                            onOpenFilePreview(
+                              activeBatchFile.path,
+                              extractFirstUnifiedDiffLine(activeBatchFile.unified_diff)
+                            )
+                          }
+                        >
+                          <code className="nx-mono-path">{activeBatchFile.path}</code>
+                          <ExternalLink size={11} strokeWidth={1.85} aria-hidden="true" />
+                        </button>
+                      ) : (
+                        <code className="nx-mono-path">{activeBatchFile.path}</code>
+                      )}
                       <span className="nx-rwi-mono">
                         {activeBatchFile.before_sha256
                           ? `${activeBatchFile.before_sha256.slice(0, 8)} → `
@@ -478,6 +594,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                     dict={dict}
                     files={diffs.filter((file) => file.fileKey.startsWith(`${activeBatch.batch_id}:`))}
                     onHunkDecision={onHunkDecision}
+                    onOpenFilePreview={onOpenFilePreview}
                   />
                 )}
               </>
@@ -486,6 +603,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                 dict={dict}
                 files={diffs}
                 onHunkDecision={onHunkDecision}
+                onOpenFilePreview={onOpenFilePreview}
               />
             )}
           </div>
@@ -504,6 +622,28 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
             onClosePty={onClosePty}
             dockPosition="right"
             onToggleDock={onToggleTerminalDock}
+          />
+        )}
+
+        {activeTab === "subagents" && (
+          <SubAgentTreePanel
+            dict={dict}
+            nodes={subAgentTreeNodes}
+            governance={subAgentGovernance}
+            activeCount={subAgentActiveCount}
+            totalCount={subAgentTotalCount}
+            onUpdateGovernance={async (next) => {
+              await onUpdateSubAgentGovernance?.(next);
+            }}
+            onKillNode={async (runId, cascade) => {
+              if (onKillSubAgentTree) {
+                await onKillSubAgentTree(runId, cascade);
+              } else {
+                await onKillSubAgent(runId);
+              }
+            }}
+            onMessageNode={onMessageSubAgent}
+            onRefresh={onRefreshSubAgentTree}
           />
         )}
 

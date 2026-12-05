@@ -2,9 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Blocks,
+  CalendarClock,
   Database,
   FileDiff,
+  FolderPlus,
   GitBranch,
+  GitFork,
   Globe,
   Languages,
   Layers,
@@ -35,6 +38,8 @@ export interface CommandPaletteProps {
   onOpenSettings: () => void;
   onOpenMarketplace: () => void;
   onOpenRag: () => void;
+  onOpenScheduledTasks?: () => void;
+  onOpenProjectWizard?: () => void;
   onOpenInspector: (tab: InspectorTab) => void;
   onToggleLocale: () => void;
   onSelectTheme: (mode: ThemePreference) => void;
@@ -58,6 +63,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenSettings,
   onOpenMarketplace,
   onOpenRag,
+  onOpenScheduledTasks,
+  onOpenProjectWizard,
   onOpenInspector,
   onToggleLocale,
   onSelectTheme,
@@ -103,6 +110,28 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: <Database size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: onOpenRag,
       },
+      ...(onOpenScheduledTasks
+        ? [
+            {
+              id: "open-scheduled-tasks",
+              group: "actions" as const,
+              label: dict.palette.actionOpenScheduledTasks,
+              icon: <CalendarClock size={14} strokeWidth={1.75} aria-hidden="true" />,
+              run: onOpenScheduledTasks,
+            },
+          ]
+        : []),
+      ...(onOpenProjectWizard
+        ? [
+            {
+              id: "open-project-wizard",
+              group: "actions" as const,
+              label: dict.palette.actionOpenProjectWizard,
+              icon: <FolderPlus size={14} strokeWidth={1.75} aria-hidden="true" />,
+              run: onOpenProjectWizard,
+            },
+          ]
+        : []),
       {
         id: "open-git",
         group: "actions",
@@ -137,6 +166,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         label: dict.palette.actionToggleTerminal,
         icon: <TerminalSquare size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: () => onOpenInspector("terminal"),
+      },
+      {
+        id: "open-subagents",
+        group: "actions",
+        label: dict.palette.actionToggleSubagents,
+        icon: <GitFork size={14} strokeWidth={1.75} aria-hidden="true" />,
+        run: () => onOpenInspector("subagents"),
       },
       {
         id: "open-rwi",
@@ -203,6 +239,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenSettings,
     onOpenMarketplace,
     onOpenRag,
+    onOpenScheduledTasks,
+    onOpenProjectWizard,
     onOpenInspector,
     onSelectTheme,
     onToggleLocale,

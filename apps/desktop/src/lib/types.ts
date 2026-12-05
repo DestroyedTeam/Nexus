@@ -10,6 +10,7 @@ export type InspectorTab =
   | "git"
   | "diff"
   | "terminal"
+  | "subagents"
   | "artifacts"
   | "preview"
   | "rwi"

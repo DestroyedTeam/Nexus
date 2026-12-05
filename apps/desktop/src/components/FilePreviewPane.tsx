@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
+  ClipboardCopy,
   Code2,
   Copy,
   ExternalLink,
@@ -11,6 +12,7 @@ import {
   Hash,
   Loader2,
   RefreshCw,
+  WrapText,
   X,
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
@@ -554,7 +556,9 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
     [language, filePath]
   );
   const isMarkdown = resolvedLang === "markdown";
+  const isEn = dict.filePreview.copyPathBtn === "Copy Path";
   const [viewMode, setViewMode] = useState<"source" | "preview">("source");
+  const [softWrap, setSoftWrap] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
   const [copiedContent, setCopiedContent] = useState(false);
   const targetRowRef = useRef<HTMLDivElement | null>(null);
@@ -670,122 +674,218 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
     return out;
   };
 
+  const softWrapTitle = isEn
+    ? softWrap
+      ? "Disable soft wrap"
+      : "Enable soft wrap"
+    : softWrap
+      ? "关闭软换行"
+      : "开启软换行";
+
   return (
     <section
       className="nx-file-preview"
       {...axProps("nx-file-preview-pane", dict.filePreview.regionAria)}
     >
-      <header className="nx-file-preview-header">
-        <div className="nx-file-preview-ident">
-          <span className="nx-file-preview-icon" aria-hidden="true">
-            {isMarkdown ? (
-              <FileText size={14} strokeWidth={1.85} />
-            ) : (
-              <FileCode2 size={14} strokeWidth={1.85} />
-            )}
-          </span>
-          <div className="nx-file-preview-titles">
-            <div className="nx-file-preview-name-row">
-              <span className="nx-file-preview-name" title={filePath ?? undefined}>
-                {fileName || dict.filePreview.regionAria}
+      <header
+        className="nx-file-preview-header is-two-row"
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "stretch",
+          gap: "6px",
+        }}
+      >
+        {/* Row 1: File icon + full filename (never squashed into A..) + language & #L line badges */}
+        <div
+          className="nx-file-preview-row-primary"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "8px",
+            minWidth: 0,
+            width: "100%",
+          }}
+        >
+          <div
+            className="nx-file-preview-ident"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              minWidth: 0,
+              flex: 1,
+            }}
+          >
+            <span className="nx-file-preview-icon" aria-hidden="true">
+              {isMarkdown ? (
+                <FileText size={14} strokeWidth={1.85} />
+              ) : (
+                <FileCode2 size={14} strokeWidth={1.85} />
+              )}
+            </span>
+            <span
+              className="nx-file-preview-name"
+              title={filePath ?? undefined}
+              style={{
+                minWidth: 0,
+                flex: 1,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {fileName || dict.filePreview.regionAria}
+            </span>
+          </div>
+
+          <div
+            className="nx-file-preview-badges"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "5px",
+              flexShrink: 0,
+            }}
+          >
+            {filePath && <span className="nx-file-preview-lang-pill">{langBadgeLabel}</span>}
+            {targetLine ? (
+              <span className="nx-file-preview-line-pill">
+                <Hash size={10} strokeWidth={2.2} aria-hidden="true" />
+                <span>L{targetLine}</span>
               </span>
-              {filePath && <span className="nx-file-preview-lang-pill">{langBadgeLabel}</span>}
-              {targetLine ? (
-                <span className="nx-file-preview-line-pill">
-                  <Hash size={10} strokeWidth={2.2} aria-hidden="true" />
-                  <span>L{targetLine}</span>
-                </span>
-              ) : null}
-            </div>
-            {filePath && (
-              <div className="nx-file-preview-path" title={filePath}>
-                {filePath}
+            ) : null}
+            {filePath && isMarkdown && !loading && !error && (
+              <div className="nx-file-preview-mode-group" role="group">
+                <button
+                  type="button"
+                  className={`nx-mini-btn ${viewMode === "preview" ? "is-active" : ""}`}
+                  aria-pressed={viewMode === "preview"}
+                  title={dict.filePreview.modePreview}
+                  onClick={() => setViewMode("preview")}
+                >
+                  <Eye size={12} strokeWidth={1.85} aria-hidden="true" />
+                  <span>{dict.filePreview.modePreview}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`nx-mini-btn ${viewMode === "source" ? "is-active" : ""}`}
+                  aria-pressed={viewMode === "source"}
+                  title={dict.filePreview.modeSource}
+                  onClick={() => setViewMode("source")}
+                >
+                  <Code2 size={12} strokeWidth={1.85} aria-hidden="true" />
+                  <span>{dict.filePreview.modeSource}</span>
+                </button>
               </div>
             )}
           </div>
         </div>
 
-        <div className="nx-file-preview-actions">
-          {filePath && isMarkdown && !loading && !error && (
-            <div className="nx-file-preview-mode-group" role="group">
+        {/* Row 2: Full relative path + compact icon action group with tooltips */}
+        <div
+          className="nx-file-preview-row-secondary"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "8px",
+            minWidth: 0,
+            width: "100%",
+          }}
+        >
+          <div
+            className="nx-file-preview-path"
+            title={filePath ?? undefined}
+            style={{ minWidth: 0, flex: 1 }}
+          >
+            {filePath ?? ""}
+          </div>
+
+          <div
+            className="nx-file-preview-actions"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "3px",
+              flexShrink: 0,
+              flexWrap: "nowrap",
+            }}
+          >
+            {filePath && viewMode === "source" && !loading && !error && (
               <button
                 type="button"
-                className={`nx-mini-btn ${viewMode === "preview" ? "is-active" : ""}`}
-                aria-pressed={viewMode === "preview"}
-                onClick={() => setViewMode("preview")}
+                className={`nx-ghost-icon-btn ${softWrap ? "is-active" : ""}`}
+                aria-pressed={softWrap}
+                aria-label={softWrapTitle}
+                title={softWrapTitle}
+                onClick={() => setSoftWrap((v) => !v)}
               >
-                <Eye size={12} strokeWidth={1.85} aria-hidden="true" />
-                <span>{dict.filePreview.modePreview}</span>
+                <WrapText size={13} strokeWidth={1.85} aria-hidden="true" />
               </button>
+            )}
+
+            {filePath && (
               <button
                 type="button"
-                className={`nx-mini-btn ${viewMode === "source" ? "is-active" : ""}`}
-                aria-pressed={viewMode === "source"}
-                onClick={() => setViewMode("source")}
+                className={`nx-ghost-icon-btn ${copiedPath ? "is-active" : ""}`}
+                aria-label={dict.filePreview.copyPathBtn}
+                title={copiedPath ? dict.filePreview.copiedPathBtn : dict.filePreview.copyPathBtn}
+                onClick={handleCopyPath}
               >
-                <Code2 size={12} strokeWidth={1.85} aria-hidden="true" />
-                <span>{dict.filePreview.modeSource}</span>
+                {copiedPath ? (
+                  <Check size={13} strokeWidth={2} aria-hidden="true" />
+                ) : (
+                  <Copy size={13} strokeWidth={1.85} aria-hidden="true" />
+                )}
               </button>
-            </div>
-          )}
+            )}
 
-          {filePath && (
-            <button
-              type="button"
-              className="nx-mini-btn"
-              onClick={handleCopyPath}
-              title={dict.filePreview.copyPathBtn}
-            >
-              {copiedPath ? (
-                <Check size={12} strokeWidth={2} aria-hidden="true" />
-              ) : (
-                <Copy size={12} strokeWidth={1.85} aria-hidden="true" />
-              )}
-              <span>{copiedPath ? dict.filePreview.copiedPathBtn : dict.filePreview.copyPathBtn}</span>
-            </button>
-          )}
+            {content && !loading && !error && (
+              <button
+                type="button"
+                className={`nx-ghost-icon-btn ${copiedContent ? "is-active" : ""}`}
+                aria-label={dict.filePreview.copyContentBtn}
+                title={
+                  copiedContent
+                    ? dict.filePreview.copiedContentBtn
+                    : dict.filePreview.copyContentBtn
+                }
+                onClick={handleCopyContent}
+              >
+                {copiedContent ? (
+                  <Check size={13} strokeWidth={2} aria-hidden="true" />
+                ) : (
+                  <ClipboardCopy size={13} strokeWidth={1.85} aria-hidden="true" />
+                )}
+              </button>
+            )}
 
-          {content && !loading && !error && (
-            <button
-              type="button"
-              className="nx-mini-btn"
-              onClick={handleCopyContent}
-              title={dict.filePreview.copyContentBtn}
-            >
-              {copiedContent ? (
-                <Check size={12} strokeWidth={2} aria-hidden="true" />
-              ) : (
-                <Copy size={12} strokeWidth={1.85} aria-hidden="true" />
-              )}
-              <span>
-                {copiedContent ? dict.filePreview.copiedContentBtn : dict.filePreview.copyContentBtn}
-              </span>
-            </button>
-          )}
+            {onReload && filePath && (
+              <button
+                type="button"
+                className="nx-ghost-icon-btn"
+                aria-label={dict.filePreview.reloadAria}
+                title={dict.filePreview.reloadAria}
+                onClick={onReload}
+              >
+                <RefreshCw size={13} strokeWidth={1.85} aria-hidden="true" />
+              </button>
+            )}
 
-          {onReload && filePath && (
-            <button
-              type="button"
-              className="nx-ghost-icon-btn"
-              aria-label={dict.filePreview.reloadAria}
-              title={dict.filePreview.reloadAria}
-              onClick={onReload}
-            >
-              <RefreshCw size={13} strokeWidth={1.85} aria-hidden="true" />
-            </button>
-          )}
-
-          {onClose && (
-            <button
-              type="button"
-              className="nx-ghost-icon-btn"
-              aria-label={dict.filePreview.closeAria}
-              title={dict.filePreview.closeAria}
-              onClick={onClose}
-            >
-              <X size={14} strokeWidth={1.85} aria-hidden="true" />
-            </button>
-          )}
+            {onClose && (
+              <button
+                type="button"
+                className="nx-ghost-icon-btn"
+                aria-label={dict.filePreview.closeAria}
+                title={dict.filePreview.closeAria}
+                onClick={onClose}
+              >
+                <X size={14} strokeWidth={1.85} aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
@@ -895,8 +995,13 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
             })}
           </article>
         ) : (
-          <div className="nx-file-code-scroll">
-            <div className="nx-file-code-table" role="region" aria-label={fileName}>
+          <div className={`nx-file-code-scroll ${softWrap ? "is-soft-wrap" : ""}`}>
+            <div
+              className={`nx-file-code-table ${softWrap ? "is-soft-wrap" : ""}`}
+              role="region"
+              aria-label={fileName}
+              style={softWrap ? { minWidth: 0, width: "100%" } : undefined}
+            >
               {highlightedLines.map((tokens, idx) => {
                 const lineNum = idx + 1;
                 const isTarget = targetLine !== null && targetLine === lineNum;
@@ -910,7 +1015,18 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
                     <span className="nx-file-line-no" aria-hidden="true">
                       {lineNum}
                     </span>
-                    <span className="nx-file-line-code">
+                    <span
+                      className={`nx-file-line-code ${softWrap ? "is-soft-wrap" : ""}`}
+                      style={
+                        softWrap
+                          ? {
+                              whiteSpace: "pre-wrap",
+                              wordBreak: "break-word",
+                              overflowWrap: "anywhere",
+                            }
+                          : undefined
+                      }
+                    >
                       <HighlightedTokenLine tokens={tokens} />
                     </span>
                   </div>

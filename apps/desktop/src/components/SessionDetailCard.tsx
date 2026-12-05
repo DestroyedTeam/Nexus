@@ -4,8 +4,10 @@ import {
   Check,
   ChevronDown,
   Clock,
+  Coins,
   Copy,
   Cpu,
+  FolderGit2,
   GitBranch,
   Layers,
   Terminal,
@@ -28,6 +30,7 @@ export interface SessionDetailCardProps {
   serviceTier?: string;
   projectName: string;
   branchLabel: string;
+  worktreePath?: string | null;
   turnCount: number;
   toolCallCount: number;
   totalToolDurationMs: number;
@@ -57,6 +60,7 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
   serviceTier,
   projectName,
   branchLabel,
+  worktreePath = null,
   turnCount,
   toolCallCount,
   totalToolDurationMs,
@@ -194,18 +198,22 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
   };
 
   const handleCopyId = () => {
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    if (onCopySessionId) {
+      onCopySessionId(sessionId);
+    } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(sessionId).catch(() => {});
     }
-    onCopySessionId?.(sessionId);
     setCopiedId(true);
     window.setTimeout(() => setCopiedId(false), 1500);
   };
 
+  const isEn = dict.sessionDetail.title === "Session Details";
+  const normalizedWorktreePath = worktreePath?.trim() || null;
+
   return (
     <div
       ref={anchorRef}
-      className="nx-session-detail-anchor"
+      className={`nx-session-detail-anchor nx-session-detail-safe-band ${isOpen ? "is-open" : ""}`}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
@@ -283,6 +291,21 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
               </dd>
             </div>
 
+            {normalizedWorktreePath && (
+              <div className="nx-session-detail-row">
+                <dt>
+                  <FolderGit2 size={12} strokeWidth={1.85} aria-hidden="true" />
+                  <span>{isEn ? "Worktree" : "工作树路径"}</span>
+                </dt>
+                <dd
+                  className="nx-mono-path nx-session-detail-worktree"
+                  title={normalizedWorktreePath}
+                >
+                  {normalizedWorktreePath}
+                </dd>
+              </div>
+            )}
+
             <div className="nx-session-detail-row">
               <dt>
                 <Layers size={12} strokeWidth={1.85} aria-hidden="true" />
@@ -329,6 +352,24 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
                 )}
               </dd>
             </div>
+
+            {effectiveCost && (
+              <div className="nx-session-detail-row">
+                <dt>
+                  <Coins size={12} strokeWidth={1.85} aria-hidden="true" />
+                  <span>{isEn ? "Est. Cost" : "预估费用"}</span>
+                </dt>
+                <dd className="nx-session-detail-cost">
+                  <strong className="nx-rwi-mono">
+                    ${effectiveCost.estimated_cost_usd.toFixed(4)}
+                  </strong>
+                  <span className="nx-session-detail-tag">
+                    {effectiveCost.total_input_tokens.toLocaleString()} /{" "}
+                    {effectiveCost.total_output_tokens.toLocaleString()}
+                  </span>
+                </dd>
+              </div>
+            )}
 
             <div className="nx-session-detail-row">
               <dt>

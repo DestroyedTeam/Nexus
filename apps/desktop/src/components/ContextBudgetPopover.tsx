@@ -3,6 +3,7 @@ import { Coins, FileText, Gauge, Minimize2, Sparkles, X } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import { MODEL_OPTIONS, type Dictionary } from "../lib/i18n";
 import type { ContextWindowBreakdown, SessionCostSummary } from "../lib/wireProtocol";
+import { GlassSelect } from "./GlassSelect";
 
 export interface ContextBudgetPopoverProps {
   open: boolean;
@@ -188,18 +189,17 @@ export const ContextBudgetPopover: React.FC<ContextBudgetPopoverProps> = ({
             <Sparkles size={11} strokeWidth={1.8} aria-hidden="true" />
             <span>{dict.v3.contextSwitchModelLabel}</span>
           </label>
-          <select
+          <GlassSelect
             className="nx-model-select"
+            size="sm"
             value={modelId}
-            onChange={(e) => void onSwitchModel(e.target.value)}
+            options={MODEL_OPTIONS.map((opt) => ({
+              value: opt.id,
+              label: opt.label,
+            }))}
+            onChange={(next) => void onSwitchModel(next)}
             {...axProps("nx-context-select-model", dict.v3.contextSwitchModelLabel)}
-          >
-            {MODEL_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+          />
         </div>
 
         <button

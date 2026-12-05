@@ -104,6 +104,7 @@ export interface Dictionary {
     moveToSection: string;
     removeFromSection: string;
     copyCliRelay: string;
+    copySessionId: string;
     archiveThread: string;
     unarchiveThread: string;
     deleteThread: string;
@@ -112,6 +113,10 @@ export interface Dictionary {
     restoreThreadAria: string;
     moreActionsAria: string;
     subagentsBadge: (count: number) => string;
+    scheduledTasksNav: string;
+    scheduledTasksNavAria: string;
+    newProjectWizard: string;
+    newProjectWizardAria: string;
     marketplace: string;
     marketplaceAria: string;
     rag: string;
@@ -142,6 +147,8 @@ export interface Dictionary {
     toggleDiffAria: string;
     toggleTerminal: string;
     toggleTerminalAria: string;
+    toggleSubagents: string;
+    toggleSubagentsAria: string;
     toggleRwi: string;
     toggleRwiAria: string;
     toggleTrace: string;
@@ -241,6 +248,7 @@ export interface Dictionary {
     tabTerminal: string;
     tabRwi: string;
     tabTrace: string;
+    tabSubagents: string;
     artifactsNewBtn: string;
     artifactsEmptyTitle: string;
     artifactsEmptySub: string;
@@ -472,6 +480,9 @@ export interface Dictionary {
     actionTogglePreview: string;
     actionToggleDiff: string;
     actionToggleTerminal: string;
+    actionToggleSubagents: string;
+    actionOpenScheduledTasks: string;
+    actionOpenProjectWizard: string;
     actionToggleRwi: string;
     actionToggleTrace: string;
     actionSwitchLanguage: string;
@@ -511,6 +522,13 @@ export interface Dictionary {
     sessionIdCopied: (id: string) => string;
     urlOpenedInPreview: (url: string) => string;
     urlBlocked: (url: string) => string;
+    subAgentGovernanceUpdated: (maxDepth: number, maxConcurrent: number, maxTotal: number) => string;
+    subAgentTreeKilled: (count: number, cascade: boolean) => string;
+    scheduledTaskSaved: (title: string) => string;
+    scheduledTaskToggled: (title: string, enabled: boolean) => string;
+    scheduledTaskRan: (title: string) => string;
+    scheduledTaskDeleted: (title: string) => string;
+    projectInitialized: (name: string, branch: string | null) => string;
   };
   git: {
     regionAria: string;
@@ -700,6 +718,8 @@ export interface Dictionary {
     copiedSessionId: string;
     openGitPanel: string;
     openBottomTerminal: string;
+    estimatedCost: string;
+    worktree: string;
   };
   filePreview: {
     regionAria: string;
@@ -716,11 +736,186 @@ export interface Dictionary {
     reloadAria: string;
     modePreview: string;
     modeSource: string;
+    softWrap: string;
+    softWrapAria: string;
     linesCount: (count: number) => string;
     targetLineBadge: (line: number) => string;
     truncatedNotice: string;
     backToWebPreview: string;
     tabFilePreview: string;
+  };
+  subagents: {
+    panelAria: string;
+    title: string;
+    subtitle: string;
+    quotaBarLabel: string;
+    quotaSummary: (
+      active: number,
+      maxConcurrent: number,
+      total: number,
+      maxTotal: number,
+      maxDepth: number
+    ) => string;
+    quotaConcurrentLabel: string;
+    quotaTotalLabel: string;
+    quotaDepthLabel: string;
+    quotaEditBtn: string;
+    quotaCloseBtn: string;
+    quotaSaveBtn: string;
+    quotaSavingBtn: string;
+    quotaResetBtn: string;
+    quotaSavedHint: string;
+    refreshBtn: string;
+    refreshAria: string;
+    emptyTitle: string;
+    emptySubtitle: string;
+    depthBadge: (depth: number) => string;
+    statusQueued: string;
+    statusRunning: string;
+    statusSucceeded: string;
+    statusFailed: string;
+    statusCancelled: string;
+    tokensLabel: (inTokens: number, outTokens: number) => string;
+    durationLabel: (ms: number) => string;
+    runningElapsedLabel: (ms: number) => string;
+    killCurrentBtn: string;
+    killCurrentAria: string;
+    killCascadeBtn: (descendants: number) => string;
+    killCascadeAria: (descendants: number) => string;
+    messageToggleBtn: string;
+    messagePlaceholder: string;
+    messageSendBtn: string;
+    childrenCountBadge: (count: number) => string;
+    collapseChildrenAria: string;
+    expandChildrenAria: string;
+    activeNodesBadge: (active: number, total: number) => string;
+    noSummaryFallback: string;
+  };
+  scheduledTasksView: {
+    dialogAria: string;
+    title: string;
+    subtitle: string;
+    backToChatBtn: string;
+    closeAria: string;
+    newTaskBtn: string;
+    createTaskTitle: string;
+    editTaskTitle: string;
+    filterProjectLabel: string;
+    filterAllProjects: string;
+    filterSessionLabel: string;
+    filterAllSessions: string;
+    filterStatusLabel: string;
+    statusAll: string;
+    statusEnabled: string;
+    statusPaused: string;
+    statusFailed: string;
+    searchPlaceholder: string;
+    searchAria: string;
+    emptyTitle: string;
+    emptySubtitle: string;
+    emptyFilteredTitle: string;
+    emptyFilteredSubtitle: string;
+    resetFiltersBtn: string;
+    triggerCron: string;
+    triggerInterval: string;
+    triggerOnce: string;
+    nextRunLabel: string;
+    lastRunLabel: string;
+    neverRun: string;
+    noNextRun: string;
+    runStateIdle: string;
+    runStateRunning: string;
+    runStateSucceeded: string;
+    runStateFailed: string;
+    lastErrorPrefix: string;
+    toggleEnableAria: string;
+    togglePauseAria: string;
+    enabledBadge: string;
+    pausedBadge: string;
+    runNowBtn: string;
+    runningNowBtn: string;
+    viewSessionBtn: string;
+    editBtn: string;
+    deleteBtn: string;
+    confirmDeleteBtn: string;
+    cancelBtn: string;
+    saveBtn: string;
+    savingBtn: string;
+    fieldName: string;
+    fieldNamePlaceholder: string;
+    fieldProject: string;
+    fieldSession: string;
+    fieldSessionNone: string;
+    fieldTriggerKind: string;
+    fieldCronExpr: string;
+    fieldCronPlaceholder: string;
+    fieldCronPresets: string;
+    fieldIntervalSec: string;
+    fieldIntervalHint: string;
+    fieldOnceAt: string;
+    fieldPrompt: string;
+    fieldPromptPlaceholder: string;
+    presetEvery5m: string;
+    presetEvery30m: string;
+    presetHourly: string;
+    presetDaily9: string;
+    presetWeekday9: string;
+    presetMonday10: string;
+    summaryCounts: (total: number, enabled: number, failed: number) => string;
+    unboundSession: string;
+    unknownProject: string;
+    errTitleRequired: string;
+    errPromptRequired: string;
+    errCronRequired: string;
+    errIntervalInvalid: string;
+    errOnceInvalid: string;
+  };
+  projectWizard: {
+    dialogAria: string;
+    title: string;
+    subtitle: string;
+    closeAria: string;
+    sourceSectionTitle: string;
+    sourceGitTitle: string;
+    sourceGitDesc: string;
+    sourceGitBadge: string;
+    sourceLocalTitle: string;
+    sourceLocalDesc: string;
+    sourceLocalBadge: string;
+    sourceBlankTitle: string;
+    sourceBlankDesc: string;
+    sourceBlankBadge: string;
+    gitUrlLabel: string;
+    gitUrlPlaceholder: string;
+    gitPathLabel: string;
+    gitPathPlaceholder: string;
+    gitPathHint: string;
+    localPathLabel: string;
+    localPathPlaceholder: string;
+    localPathHint: string;
+    localNameLabel: string;
+    localNamePlaceholder: string;
+    localDetectNote: string;
+    blankNameLabel: string;
+    blankNamePlaceholder: string;
+    blankPathLabel: string;
+    blankPathPlaceholder: string;
+    blankInitNote: string;
+    configSectionTitle: string;
+    defaultBranchLabel: string;
+    defaultBranchPlaceholder: string;
+    worktreeToggleTitle: string;
+    worktreeToggleDesc: string;
+    initScriptLabel: string;
+    initScriptPlaceholder: string;
+    initScriptHint: string;
+    cancelBtn: string;
+    submitBtn: string;
+    submittingBtn: string;
+    errGitUrlRequired: string;
+    errPathRequired: string;
+    errNameRequired: string;
+    errGeneric: string;
   };
 }
 
@@ -793,6 +988,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       moveToSection: "移动到分组",
       removeFromSection: "移出分组",
       copyCliRelay: "复制 CLI 接力命令",
+      copySessionId: "复制会话 ID",
       archiveThread: "归档会话",
       unarchiveThread: "取消归档",
       deleteThread: "删除会话",
@@ -801,6 +997,10 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       restoreThreadAria: "恢复此会话",
       moreActionsAria: "会话更多操作",
       subagentsBadge: (count) => `${count} 子代理`,
+      scheduledTasksNav: "定时任务",
+      scheduledTasksNavAria: "打开定时任务调度台",
+      newProjectWizard: "新建项目",
+      newProjectWizardAria: "打开新建项目向导",
       marketplace: "扩展市场",
       marketplaceAria: "打开扩展市场（Skills / Plugins / MCP）",
       rag: "知识库 RAG",
@@ -831,6 +1031,8 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       toggleDiffAria: "展开或收起变更与回滚面板",
       toggleTerminal: "终端",
       toggleTerminalAria: "展开或收起共享终端面板",
+      toggleSubagents: "SubAgents 递归树",
+      toggleSubagentsAria: "展开或收起 SubAgents 递归树与治理面板",
       toggleRwi: "操控",
       toggleRwiAria: "展开或收起 RWI 操控面板",
       toggleTrace: "追踪",
@@ -959,6 +1161,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       tabTerminal: "终端",
       tabRwi: "原生操控",
       tabTrace: "图引擎与熔断",
+      tabSubagents: "子代理树",
       artifactsNewBtn: "+ 新建制品",
       artifactsEmptyTitle: "当前会话暂无制品",
       artifactsEmptySub: "点击右上角“+ 新建制品”或将助手回复保存为 Markdown / HTML / Mermaid / 代码制品。",
@@ -1212,6 +1415,9 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       actionTogglePreview: "打开内置预览浏览器",
       actionToggleDiff: "打开变更与 2PC 回滚面板",
       actionToggleTerminal: "打开共享终端",
+      actionToggleSubagents: "打开 SubAgents 递归树",
+      actionOpenScheduledTasks: "打开定时任务调度台",
+      actionOpenProjectWizard: "新建项目向导",
       actionToggleRwi: "打开 RWI 原生操控面板",
       actionToggleTrace: "打开图引擎与熔断追踪",
       actionSwitchLanguage: "切换语言为 English",
@@ -1250,9 +1456,22 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       gitCommitted: (count) =>
         count > 0 ? `已暂存并提交 ${count} 个文件` : "已完成工作区暂存并提交",
       worktreeSessionCreated: (label) => `已在 Worktree「${label}」中新建会话`,
-      sessionIdCopied: (id) => `已复制会话 ID（${id.slice(0, 14)}）`,
+      sessionIdCopied: (id) => `已复制会话 ID: ${id}`,
       urlOpenedInPreview: (url) => `已在右侧预览打开：${url}`,
       urlBlocked: (url) => `已拦截非安全协议链接：${url}`,
+      subAgentGovernanceUpdated: (maxDepth, maxConcurrent, maxTotal) =>
+        `子代理治理配额已更新（深度 L${maxDepth} · 并发 ${maxConcurrent} · 累计 ${maxTotal}）`,
+      subAgentTreeKilled: (count, cascade) =>
+        cascade
+          ? `已级联中止子树（共终止 ${count} 个子代理节点）`
+          : `已中止目标子代理节点（${count} 个）`,
+      scheduledTaskSaved: (title) => `已保存定时任务「${title}」`,
+      scheduledTaskToggled: (title, enabled) =>
+        `定时任务「${title}」已${enabled ? "启用" : "暂停"}`,
+      scheduledTaskRan: (title) => `已触发立即运行定时任务「${title}」`,
+      scheduledTaskDeleted: (title) => `已删除定时任务「${title}」`,
+      projectInitialized: (name, branch) =>
+        branch ? `已创建并切换至项目「${name}」（分支 ${branch}）` : `已创建并切换至项目「${name}」`,
     },
     git: {
       regionAria: "Git 与 Worktree 工作台",
@@ -1453,6 +1672,8 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       copiedSessionId: "已复制 ID",
       openGitPanel: "打开 Git 面板",
       openBottomTerminal: "打开底部终端",
+      estimatedCost: "估算费用",
+      worktree: "Worktree 隔离",
     },
     filePreview: {
       regionAria: "工作区代码与文档预览",
@@ -1469,11 +1690,184 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       reloadAria: "重新加载文件",
       modePreview: "渲染预览",
       modeSource: "源码",
+      softWrap: "自动换行",
+      softWrapAria: "切换代码行自动换行",
       linesCount: (count) => `共 ${count.toLocaleString()} 行`,
       targetLineBadge: (line) => `定位 #L${line}`,
       truncatedNotice: "文件较大，当前展示前部预览内容",
       backToWebPreview: "返回 HTML/网页预览",
       tabFilePreview: "文件源码预览",
+    },
+    subagents: {
+      panelAria: "子代理递归关系树与配额治理面板",
+      title: "子代理递归树",
+      subtitle: "实时观测嵌套子代理血缘、Token 消耗，并按配额实施单点或级联治理。",
+      quotaBarLabel: "治理配额",
+      quotaSummary: (active, maxConcurrent, total, maxTotal, maxDepth) =>
+        `并发 ${active}/${maxConcurrent} · 累计 ${total}/${maxTotal} · 最大递归深度 ${maxDepth}`,
+      quotaConcurrentLabel: "单会话并发上限",
+      quotaTotalLabel: "单会话累计上限",
+      quotaDepthLabel: "最大递归深度",
+      quotaEditBtn: "调整配额",
+      quotaCloseBtn: "收起",
+      quotaSaveBtn: "保存配额",
+      quotaSavingBtn: "保存中…",
+      quotaResetBtn: "重置",
+      quotaSavedHint: "配额已生效",
+      refreshBtn: "刷新",
+      refreshAria: "刷新子代理关系树",
+      emptyTitle: "当前会话暂无子代理运行记录",
+      emptySubtitle:
+        "当主代理派发并行探索、实现或嵌套调研子代理时，这里将实时呈现父子递归层级、耗时与治理操作。",
+      depthBadge: (depth) => `L${depth}`,
+      statusQueued: "排队中",
+      statusRunning: "运行中",
+      statusSucceeded: "已完成",
+      statusFailed: "已失败",
+      statusCancelled: "已中止",
+      tokensLabel: (inTokens, outTokens) =>
+        `输入 ${inTokens.toLocaleString()} · 输出 ${outTokens.toLocaleString()}`,
+      durationLabel: (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`),
+      runningElapsedLabel: (ms) => `已运行 ${ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`}`,
+      killCurrentBtn: "仅中止当前",
+      killCurrentAria: "仅中止当前子代理节点",
+      killCascadeBtn: (descendants) => `级联中止子树 (${descendants + 1})`,
+      killCascadeAria: (descendants) => `级联中止当前节点及下属 ${descendants} 个子代理`,
+      messageToggleBtn: "指令",
+      messagePlaceholder: "向该子代理发送补充指令…",
+      messageSendBtn: "发送",
+      childrenCountBadge: (count) => `${count} 个子节点`,
+      collapseChildrenAria: "折叠下级子代理",
+      expandChildrenAria: "展开下级子代理",
+      activeNodesBadge: (active, total) => `活跃 ${active} / 共 ${total}`,
+      noSummaryFallback: "正在等待子代理汇报阶段摘要…",
+    },
+    scheduledTasksView: {
+      dialogAria: "定时任务调度台",
+      title: "定时任务调度台",
+      subtitle: "按项目与会话编排自动化巡检、定期同步与单次延迟任务，实时追踪执行结果与错误。",
+      backToChatBtn: "返回对话",
+      closeAria: "关闭定时任务调度台",
+      newTaskBtn: "新建任务",
+      createTaskTitle: "新建定时任务",
+      editTaskTitle: "编辑定时任务",
+      filterProjectLabel: "项目筛选",
+      filterAllProjects: "全部项目",
+      filterSessionLabel: "绑定会话",
+      filterAllSessions: "全部会话",
+      filterStatusLabel: "任务状态",
+      statusAll: "全部",
+      statusEnabled: "启用中",
+      statusPaused: "已暂停",
+      statusFailed: "最近失败",
+      searchPlaceholder: "按任务名称或执行提示词检索…",
+      searchAria: "搜索定时任务",
+      emptyTitle: "尚未创建任何定时任务",
+      emptySubtitle: "创建 Cron 周期、固定间隔或单次定时任务，让代理在后台按时巡检代码、汇报进展。",
+      emptyFilteredTitle: "没有符合当前筛选条件的任务",
+      emptyFilteredSubtitle: "尝试切换项目、会话或状态筛选，或重置筛选条件查看全部任务。",
+      resetFiltersBtn: "重置筛选",
+      triggerCron: "Cron",
+      triggerInterval: "间隔",
+      triggerOnce: "单次",
+      nextRunLabel: "下次触发",
+      lastRunLabel: "最近运行",
+      neverRun: "尚未运行",
+      noNextRun: "已暂停 / 无后续触发",
+      runStateIdle: "待触发",
+      runStateRunning: "运行中",
+      runStateSucceeded: "最近成功",
+      runStateFailed: "最近失败",
+      lastErrorPrefix: "最近错误",
+      toggleEnableAria: "启用该定时任务",
+      togglePauseAria: "暂停该定时任务",
+      enabledBadge: "启用中",
+      pausedBadge: "已暂停",
+      runNowBtn: "立即运行",
+      runningNowBtn: "触发中…",
+      viewSessionBtn: "查看最近会话",
+      editBtn: "编辑",
+      deleteBtn: "删除",
+      confirmDeleteBtn: "确认删除",
+      cancelBtn: "取消",
+      saveBtn: "保存任务",
+      savingBtn: "保存中…",
+      fieldName: "任务名称",
+      fieldNamePlaceholder: "例如：每日构建健康巡检",
+      fieldProject: "所属项目",
+      fieldSession: "绑定会话（可选）",
+      fieldSessionNone: "每次执行新建独立会话",
+      fieldTriggerKind: "触发方式",
+      fieldCronExpr: "Cron 表达式（5 段）",
+      fieldCronPlaceholder: "例如：0 9 * * *",
+      fieldCronPresets: "常用预设",
+      fieldIntervalSec: "间隔秒数",
+      fieldIntervalHint: "最短 10 秒，建议 ≥ 60 秒",
+      fieldOnceAt: "执行时间",
+      fieldPrompt: "执行提示词",
+      fieldPromptPlaceholder: "描述定时触发时希望代理自动完成的检查、汇总或构建任务…",
+      presetEvery5m: "每 5 分钟",
+      presetEvery30m: "每 30 分钟",
+      presetHourly: "每小时整点",
+      presetDaily9: "每日 09:00",
+      presetWeekday9: "工作日 09:00",
+      presetMonday10: "每周一 10:00",
+      summaryCounts: (total, enabled, failed) =>
+        `共 ${total} 项 · 启用 ${enabled} · 异常 ${failed}`,
+      unboundSession: "每次新建会话",
+      unknownProject: "未关联项目",
+      errTitleRequired: "请填写任务名称",
+      errPromptRequired: "请填写执行提示词",
+      errCronRequired: "请输入有效的 5 段 Cron 表达式",
+      errIntervalInvalid: "间隔秒数须不小于 10 秒",
+      errOnceInvalid: "请选择有效的单次执行时间",
+    },
+    projectWizard: {
+      dialogAria: "新建项目向导",
+      title: "新建工作区项目",
+      subtitle: "支持从远程 Git 仓库克隆、关联本地已有目录，或一键初始化全新项目。",
+      closeAria: "关闭新建项目向导",
+      sourceSectionTitle: "选择项目来源",
+      sourceGitTitle: "从 GitHub / Git 仓库克隆",
+      sourceGitDesc: "拉取远程仓库至本地目录并自动接入工作区与分支管理。",
+      sourceGitBadge: "Git Clone",
+      sourceLocalTitle: "关联本地已有文件夹",
+      sourceLocalDesc: "接入现有代码仓库，自动探测 Git 分支与 Worktree 结构。",
+      sourceLocalBadge: "本地目录",
+      sourceBlankTitle: "新建空白项目",
+      sourceBlankDesc: "创建新目录，自动执行 git init 并生成初始 README。",
+      sourceBlankBadge: "全新初始化",
+      gitUrlLabel: "仓库地址 (HTTPS / SSH)",
+      gitUrlPlaceholder: "https://github.com/DestroyedTeam/Nexus.git",
+      gitPathLabel: "本地克隆路径",
+      gitPathPlaceholder: "/Users/yourname/workspace/Nexus",
+      gitPathHint: "将在该路径下检出完整仓库，留空时请填写绝对目录路径",
+      localPathLabel: "本地项目目录",
+      localPathPlaceholder: "/Users/yourname/workspace/my-repo",
+      localPathHint: "请输入本地已存在的文件夹绝对路径",
+      localNameLabel: "项目显示名称（可选）",
+      localNamePlaceholder: "留空将自动使用目录名",
+      localDetectNote: "接入后将自动扫描当前 Git 分支、变更状态及关联的 Git Worktree，不会修改任何源码文件。",
+      blankNameLabel: "项目名称",
+      blankNamePlaceholder: "例如：nexus-demo-app",
+      blankPathLabel: "目标文件夹路径",
+      blankPathPlaceholder: "/Users/yourname/workspace/nexus-demo-app",
+      blankInitNote: "系统将自动创建目标目录、初始化 Git 仓库（git init）并写入初始 README.md。",
+      configSectionTitle: "初始化配置",
+      defaultBranchLabel: "默认分支",
+      defaultBranchPlaceholder: "main",
+      worktreeToggleTitle: "新建会话默认启用 Worktree 隔离",
+      worktreeToggleDesc: "为每次会话自动开辟独立 Git Worktree，避免并行修改污染主工作区。",
+      initScriptLabel: "初始化脚本（可选）",
+      initScriptPlaceholder: "例如：npm install 或 cargo fetch",
+      initScriptHint: "项目就绪或创建新 Worktree 后可执行的一次性环境准备命令",
+      cancelBtn: "取消",
+      submitBtn: "创建并接入项目",
+      submittingBtn: "正在初始化项目…",
+      errGitUrlRequired: "请输入有效的 Git 仓库地址",
+      errPathRequired: "请输入本地目标目录路径",
+      errNameRequired: "请输入项目名称",
+      errGeneric: "项目初始化失败，请检查路径与网络权限后重试",
     },
   },
   "en-US": {
@@ -1544,6 +1938,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       moveToSection: "Move to section",
       removeFromSection: "Ungroup",
       copyCliRelay: "Copy CLI relay command",
+      copySessionId: "Copy Session ID",
       archiveThread: "Archive thread",
       unarchiveThread: "Unarchive thread",
       deleteThread: "Delete thread",
@@ -1552,6 +1947,10 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       restoreThreadAria: "Restore thread",
       moreActionsAria: "Thread actions",
       subagentsBadge: (count) => `${count} subagent${count > 1 ? "s" : ""}`,
+      scheduledTasksNav: "Scheduled Tasks",
+      scheduledTasksNavAria: "Open Scheduled Tasks Scheduler",
+      newProjectWizard: "New Project",
+      newProjectWizardAria: "Open New Project Wizard",
       marketplace: "Marketplace",
       marketplaceAria: "Open Extensions Marketplace (Skills / Plugins / MCP)",
       rag: "Knowledge RAG",
@@ -1582,6 +1981,8 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       toggleDiffAria: "Toggle Diff & 2PC Rollback inspector",
       toggleTerminal: "Terminal",
       toggleTerminalAria: "Toggle Shared Terminal inspector",
+      toggleSubagents: "SubAgents Tree",
+      toggleSubagentsAria: "Toggle SubAgents recursive tree and governance inspector",
       toggleRwi: "RWI",
       toggleRwiAria: "Toggle RWI Computer Use inspector",
       toggleTrace: "Trace",
@@ -1710,6 +2111,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       tabTerminal: "Terminal",
       tabRwi: "RWI",
       tabTrace: "Trace",
+      tabSubagents: "SubAgents",
       artifactsNewBtn: "+ New Artifact",
       artifactsEmptyTitle: "No session artifacts yet",
       artifactsEmptySub: "Create a Markdown, HTML, Mermaid, Code, Image, or Diff artifact or save any reply.",
@@ -1963,6 +2365,9 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       actionTogglePreview: "Open Builtin Preview",
       actionToggleDiff: "Open Diff & 2PC Panel",
       actionToggleTerminal: "Open Shared Terminal",
+      actionToggleSubagents: "Open SubAgents Recursive Tree",
+      actionOpenScheduledTasks: "Open Scheduled Tasks Console",
+      actionOpenProjectWizard: "New Project Wizard",
       actionToggleRwi: "Open RWI Inspector",
       actionToggleTrace: "Open Trace & Health Panel",
       actionSwitchLanguage: "Switch language to 简体中文",
@@ -2001,9 +2406,22 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       gitCommitted: (count) =>
         count > 0 ? `Staged & committed ${count} file(s)` : "Staged & committed workspace changes",
       worktreeSessionCreated: (label) => `Started new thread in worktree "${label}"`,
-      sessionIdCopied: (id) => `Copied session ID (${id.slice(0, 14)})`,
+      sessionIdCopied: (id) => `Copied session ID: ${id}`,
       urlOpenedInPreview: (url) => `Opened in preview: ${url}`,
       urlBlocked: (url) => `Blocked unsupported URL protocol: ${url}`,
+      subAgentGovernanceUpdated: (maxDepth, maxConcurrent, maxTotal) =>
+        `SubAgent governance updated (depth L${maxDepth} · concurrent ${maxConcurrent} · total ${maxTotal})`,
+      subAgentTreeKilled: (count, cascade) =>
+        cascade
+          ? `Cascade terminated subtree (${count} subagent node(s))`
+          : `Terminated subagent node (${count})`,
+      scheduledTaskSaved: (title) => `Saved scheduled task "${title}"`,
+      scheduledTaskToggled: (title, enabled) =>
+        `Scheduled task "${title}" ${enabled ? "enabled" : "paused"}`,
+      scheduledTaskRan: (title) => `Triggered immediate run for "${title}"`,
+      scheduledTaskDeleted: (title) => `Deleted scheduled task "${title}"`,
+      projectInitialized: (name, branch) =>
+        branch ? `Initialized & switched to project "${name}" (${branch})` : `Initialized & switched to project "${name}"`,
     },
     git: {
       regionAria: "Git & Worktree Panel",
@@ -2204,6 +2622,8 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       copiedSessionId: "Copied ID",
       openGitPanel: "Open Git Panel",
       openBottomTerminal: "Open Bottom Terminal",
+      estimatedCost: "Estimated Cost",
+      worktree: "Worktree",
     },
     filePreview: {
       regionAria: "Workspace code and document preview",
@@ -2220,11 +2640,184 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       reloadAria: "Reload file",
       modePreview: "Rendered",
       modeSource: "Source",
+      softWrap: "Soft Wrap",
+      softWrapAria: "Toggle soft line wrapping",
       linesCount: (count) => `${count.toLocaleString()} lines`,
       targetLineBadge: (line) => `Line #L${line}`,
       truncatedNotice: "Large file truncated for fast preview",
       backToWebPreview: "Back to HTML / Web Preview",
       tabFilePreview: "Workspace File Preview",
+    },
+    subagents: {
+      panelAria: "Recursive SubAgent Tree and Governance Quotas",
+      title: "SubAgent Tree",
+      subtitle: "Inspect nested agent lineage, token usage, and enforce per-node or cascade termination.",
+      quotaBarLabel: "Governance Quotas",
+      quotaSummary: (active, maxConcurrent, total, maxTotal, maxDepth) =>
+        `Active ${active}/${maxConcurrent} · Total ${total}/${maxTotal} · Max Depth ${maxDepth}`,
+      quotaConcurrentLabel: "Max Concurrent / Session",
+      quotaTotalLabel: "Max Total / Session",
+      quotaDepthLabel: "Max Recursive Depth",
+      quotaEditBtn: "Tune Limits",
+      quotaCloseBtn: "Hide",
+      quotaSaveBtn: "Save Quotas",
+      quotaSavingBtn: "Saving…",
+      quotaResetBtn: "Reset",
+      quotaSavedHint: "Quotas applied",
+      refreshBtn: "Refresh",
+      refreshAria: "Refresh subagent tree",
+      emptyTitle: "No subagents spawned in this session",
+      emptySubtitle:
+        "When the primary agent delegates parallel exploration, implementation, or nested research, the live tree and governance controls appear here.",
+      depthBadge: (depth) => `L${depth}`,
+      statusQueued: "Queued",
+      statusRunning: "Running",
+      statusSucceeded: "Succeeded",
+      statusFailed: "Failed",
+      statusCancelled: "Cancelled",
+      tokensLabel: (inTokens, outTokens) =>
+        `In ${inTokens.toLocaleString()} · Out ${outTokens.toLocaleString()}`,
+      durationLabel: (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`),
+      runningElapsedLabel: (ms) => `Elapsed ${ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`}`,
+      killCurrentBtn: "Stop Current",
+      killCurrentAria: "Terminate only this subagent node",
+      killCascadeBtn: (descendants) => `Cascade Stop (${descendants + 1})`,
+      killCascadeAria: (descendants) => `Terminate this node and ${descendants} descendant subagents`,
+      messageToggleBtn: "Message",
+      messagePlaceholder: "Send follow-up guidance to this subagent…",
+      messageSendBtn: "Send",
+      childrenCountBadge: (count) => `${count} child${count > 1 ? "ren" : ""}`,
+      collapseChildrenAria: "Collapse child subagents",
+      expandChildrenAria: "Expand child subagents",
+      activeNodesBadge: (active, total) => `${active} active / ${total} total`,
+      noSummaryFallback: "Waiting for subagent status summary…",
+    },
+    scheduledTasksView: {
+      dialogAria: "Scheduled Tasks Console",
+      title: "Scheduled Tasks",
+      subtitle: "Orchestrate recurring Cron, fixed-interval, and one-shot agent runs across projects and sessions.",
+      backToChatBtn: "Back to Chat",
+      closeAria: "Close Scheduled Tasks Console",
+      newTaskBtn: "New Task",
+      createTaskTitle: "Create Scheduled Task",
+      editTaskTitle: "Edit Scheduled Task",
+      filterProjectLabel: "Project",
+      filterAllProjects: "All Projects",
+      filterSessionLabel: "Session",
+      filterAllSessions: "All Sessions",
+      filterStatusLabel: "Status",
+      statusAll: "All",
+      statusEnabled: "Enabled",
+      statusPaused: "Paused",
+      statusFailed: "Failed",
+      searchPlaceholder: "Search tasks by name or prompt…",
+      searchAria: "Search scheduled tasks",
+      emptyTitle: "No scheduled tasks yet",
+      emptySubtitle: "Create a Cron, interval, or one-shot task to automate recurring checks and summaries.",
+      emptyFilteredTitle: "No tasks match current filters",
+      emptyFilteredSubtitle: "Adjust project, session, or status filters to view other scheduled tasks.",
+      resetFiltersBtn: "Reset Filters",
+      triggerCron: "Cron",
+      triggerInterval: "Interval",
+      triggerOnce: "Once",
+      nextRunLabel: "Next Run",
+      lastRunLabel: "Last Run",
+      neverRun: "Never run",
+      noNextRun: "Paused / No upcoming run",
+      runStateIdle: "Idle",
+      runStateRunning: "Running",
+      runStateSucceeded: "Succeeded",
+      runStateFailed: "Failed",
+      lastErrorPrefix: "Last Error",
+      toggleEnableAria: "Enable scheduled task",
+      togglePauseAria: "Pause scheduled task",
+      enabledBadge: "Enabled",
+      pausedBadge: "Paused",
+      runNowBtn: "Run Now",
+      runningNowBtn: "Triggering…",
+      viewSessionBtn: "Open Last Session",
+      editBtn: "Edit",
+      deleteBtn: "Delete",
+      confirmDeleteBtn: "Confirm Delete",
+      cancelBtn: "Cancel",
+      saveBtn: "Save Task",
+      savingBtn: "Saving…",
+      fieldName: "Task Name",
+      fieldNamePlaceholder: "e.g. Daily Build Health Sweep",
+      fieldProject: "Project",
+      fieldSession: "Bound Session (Optional)",
+      fieldSessionNone: "Create fresh session per run",
+      fieldTriggerKind: "Trigger Mode",
+      fieldCronExpr: "Cron Expression (5-field)",
+      fieldCronPlaceholder: "e.g. 0 9 * * *",
+      fieldCronPresets: "Quick Presets",
+      fieldIntervalSec: "Interval (seconds)",
+      fieldIntervalHint: "Minimum 10s; 60s+ recommended",
+      fieldOnceAt: "Run At",
+      fieldPrompt: "Execution Prompt",
+      fieldPromptPlaceholder: "Describe what the agent should inspect, synthesize, or verify when triggered…",
+      presetEvery5m: "Every 5m",
+      presetEvery30m: "Every 30m",
+      presetHourly: "Hourly",
+      presetDaily9: "Daily 09:00",
+      presetWeekday9: "Weekdays 09:00",
+      presetMonday10: "Mon 10:00",
+      summaryCounts: (total, enabled, failed) =>
+        `${total} total · ${enabled} active · ${failed} failed`,
+      unboundSession: "Fresh session",
+      unknownProject: "Unassigned Project",
+      errTitleRequired: "Please enter a task name",
+      errPromptRequired: "Please enter an execution prompt",
+      errCronRequired: "Please enter a valid 5-field Cron expression",
+      errIntervalInvalid: "Interval must be at least 10 seconds",
+      errOnceInvalid: "Please select a valid one-shot date and time",
+    },
+    projectWizard: {
+      dialogAria: "New Project Wizard",
+      title: "New Workspace Project",
+      subtitle: "Clone a remote Git repository, attach an existing local folder, or initialize a fresh blank project.",
+      closeAria: "Close New Project Wizard",
+      sourceSectionTitle: "Choose Project Source",
+      sourceGitTitle: "Clone GitHub / Git Repository",
+      sourceGitDesc: "Clone a remote repo locally and connect branches & worktrees automatically.",
+      sourceGitBadge: "Git Clone",
+      sourceLocalTitle: "Link Existing Local Folder",
+      sourceLocalDesc: "Attach an existing workspace directory with auto Git branch & Worktree detection.",
+      sourceLocalBadge: "Local Dir",
+      sourceBlankTitle: "Create Blank Project",
+      sourceBlankDesc: "Create a clean directory with automatic git init and starter README.md.",
+      sourceBlankBadge: "Fresh Init",
+      gitUrlLabel: "Repository URL (HTTPS / SSH)",
+      gitUrlPlaceholder: "https://github.com/DestroyedTeam/Nexus.git",
+      gitPathLabel: "Local Clone Path",
+      gitPathPlaceholder: "/Users/yourname/workspace/Nexus",
+      gitPathHint: "Target absolute directory where the repository will be cloned",
+      localPathLabel: "Local Project Folder",
+      localPathPlaceholder: "/Users/yourname/workspace/my-repo",
+      localPathHint: "Absolute path to an existing folder on this machine",
+      localNameLabel: "Display Name (Optional)",
+      localNamePlaceholder: "Defaults to folder basename",
+      localDetectNote: "Linking scans existing Git branches, working status, and Worktrees without modifying your files.",
+      blankNameLabel: "Project Name",
+      blankNamePlaceholder: "e.g. nexus-demo-app",
+      blankPathLabel: "Target Folder Path",
+      blankPathPlaceholder: "/Users/yourname/workspace/nexus-demo-app",
+      blankInitNote: "Creates the target directory, runs git init on the default branch, and writes an initial README.md.",
+      configSectionTitle: "Initialization Settings",
+      defaultBranchLabel: "Default Branch",
+      defaultBranchPlaceholder: "main",
+      worktreeToggleTitle: "Enable Worktree isolation for new sessions",
+      worktreeToggleDesc: "Automatically isolate each new thread in its own Git Worktree to keep the main checkout clean.",
+      initScriptLabel: "Initialization Script (Optional)",
+      initScriptPlaceholder: "e.g. npm install or cargo fetch",
+      initScriptHint: "Optional setup command run after project creation or worktree provisioning",
+      cancelBtn: "Cancel",
+      submitBtn: "Initialize & Add Project",
+      submittingBtn: "Initializing Project…",
+      errGitUrlRequired: "Please provide a valid Git repository URL",
+      errPathRequired: "Please provide a target local directory path",
+      errNameRequired: "Please enter a project name",
+      errGeneric: "Failed to initialize project. Check paths and permissions, then retry.",
     },
   },
 };

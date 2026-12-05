@@ -12,15 +12,15 @@ use nexus_types::{
     McpPromptDescriptor, McpResourceDescriptor, McpServerStatusSummary, ModelOptionSchema,
     ModelRole, ModelRuntimeOptions, ObserverInterventionEvent, OutputDisclosureLevel,
     PROTOCOL_VERSION, PermissionMode, PermissionRuleId, PlanDraftRecord, PlanId, PlanStatus,
-    PluginStatusSummary, ProjectId, ProjectRecord, PromptAttachment, PromptXRayReport,
-    ProviderHealthEntry, QuestionId, QueuedPromptId, QueuedPromptRecord, RagHitSummary,
-    RagIndexStats, RewindScope, ScheduledTaskRecord, SecretSidecarSummary, SectionId,
-    SectionRecord, SessionAnnotation, SessionBudget, SessionCostSummary, SessionId,
+    PluginStatusSummary, ProjectId, ProjectInitKind, ProjectRecord, PromptAttachment,
+    PromptXRayReport, ProviderHealthEntry, QuestionId, QueuedPromptId, QueuedPromptRecord,
+    RagHitSummary, RagIndexStats, RewindScope, ScheduledTaskRecord, SecretSidecarSummary,
+    SectionId, SectionRecord, SessionAnnotation, SessionBudget, SessionCostSummary, SessionId,
     SessionOrganizationMeta, SessionSearchHit, SessionStatus, SessionSummary, SkillSummary,
-    StagedDiffBatchSummary, SubAgentRequest, SubAgentRunId, SubAgentRunSummary,
-    SupplyChainAuditReport, TodoStepItem, ToolCallTrace, ToolIconRuntimeMeta, ToolIconSource,
-    ToolIconSpec, ToolPermissionRule, TurnUsageSummary, UserQuestionAnswer, UserQuestionRequest,
-    WebSearchResultItem,
+    StagedDiffBatchSummary, SubAgentGovernanceConfig, SubAgentRequest, SubAgentRunId,
+    SubAgentRunSummary, SubAgentTreeNode, SupplyChainAuditReport, TodoStepItem, ToolCallTrace,
+    ToolIconRuntimeMeta, ToolIconSource, ToolIconSpec, ToolPermissionRule, TurnUsageSummary,
+    UserQuestionAnswer, UserQuestionRequest, WebSearchResultItem,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -666,6 +666,46 @@ pub enum ClientRequest {
         #[serde(default)]
         workspace_root: Option<std::path::PathBuf>,
     },
+    /// Read persisted recursive SubAgent governance bounds.
+    GetSubAgentGovernance,
+    /// Persist recursive SubAgent governance bounds (depth / concurrency / per-session total).
+    SetSubAgentGovernance {
+        command_id: CommandId,
+        config: SubAgentGovernanceConfig,
+    },
+    /// List the full SubAgent parent-child execution tree and live governance counts for a session.
+    ListSubAgentTree {
+        session_id: SessionId,
+    },
+    /// Cancel a SubAgent node and optionally cascade-terminate all descendants.
+    KillSubAgentTree {
+        command_id: CommandId,
+        session_id: SessionId,
+        run_id: SubAgentRunId,
+        cascade: bool,
+    },
+    /// Dispatch a SubAgent with optional parent_run_id lineage under governance limits.
+    DispatchChildSubAgent {
+        command_id: CommandId,
+        #[serde(default)]
+        parent_run_id: Option<SubAgentRunId>,
+        request: SubAgentRequest,
+    },
+    /// Three-source workspace project initialization (CloneGit / AttachLocal / InitBlank).
+    InitWorkspaceProject {
+        command_id: CommandId,
+        kind: ProjectInitKind,
+        name: String,
+        local_path: std::path::PathBuf,
+        #[serde(default)]
+        remote_url: Option<String>,
+        #[serde(default)]
+        default_branch: Option<String>,
+        #[serde(default)]
+        worktree_by_default: bool,
+        #[serde(default)]
+        init_script: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -995,6 +1035,24 @@ pub enum ServerResponse {
     ResolvedToolIcon {
         meta: ToolIconRuntimeMeta,
     },
+    SubAgentGovernance {
+        config: SubAgentGovernanceConfig,
+    },
+    SubAgentTree {
+        nodes: Vec<SubAgentTreeNode>,
+        governance: SubAgentGovernanceConfig,
+        active_count: usize,
+        total_count: usize,
+    },
+    SubAgentTreeKilled {
+        killed_run_ids: Vec<SubAgentRunId>,
+    },
+    WorkspaceProjectInitialized {
+        project: ProjectRecord,
+        #[serde(default)]
+        branch: Option<String>,
+        initialized_git: bool,
+    },
     Error {
         code: String,
         message: String,
@@ -1180,6 +1238,8 @@ struct LoopbackState {
     session_meta: BTreeMap<SessionId, SessionOrganizationMeta>,
     permission_rules: BTreeMap<PermissionRuleId, ToolPermissionRule>,
     artifacts: BTreeMap<ArtifactId, ArtifactRecord>,
+    subagent_governance: SubAgentGovernanceConfig,
+    subagent_tree: BTreeMap<SubAgentRunId, SubAgentTreeNode>,
 }
 
 impl Default for LoopbackDaemon {
@@ -2078,6 +2138,222 @@ impl LoopbackDaemon {
                     output_preview.as_deref(),
                 ),
             }),
+            ClientRequest::GetSubAgentGovernance => {
+                let guard = self.state.read().await;
+                Ok(ServerResponse::SubAgentGovernance {
+                    config: guard.subagent_governance.clone(),
+                })
+            }
+            ClientRequest::SetSubAgentGovernance { config, .. } => {
+                if config.max_depth == 0
+                    || config.max_concurrent_per_session == 0
+                    || config.max_total_per_session == 0
+                {
+                    return Ok(ServerResponse::Error {
+                        code: "ERR_INVALID_SUBAGENT_GOVERNANCE".to_string(),
+                        message: "governance limits must be >= 1".to_string(),
+                    });
+                }
+                let mut guard = self.state.write().await;
+                guard.subagent_governance = config.clone();
+                Ok(ServerResponse::SubAgentGovernance { config })
+            }
+            ClientRequest::ListSubAgentTree { session_id } => {
+                let guard = self.state.read().await;
+                let mut nodes: Vec<SubAgentTreeNode> = guard
+                    .subagent_tree
+                    .values()
+                    .filter(|n| n.session_id == session_id)
+                    .cloned()
+                    .collect();
+                nodes.sort_by(|a, b| {
+                    a.depth
+                        .cmp(&b.depth)
+                        .then(a.created_at_ms.cmp(&b.created_at_ms))
+                        .then(a.run_id.as_str().cmp(b.run_id.as_str()))
+                });
+                let active_count = nodes.iter().filter(|n| n.finished_at_ms.is_none()).count();
+                let total_count = nodes.len();
+                Ok(ServerResponse::SubAgentTree {
+                    nodes,
+                    governance: guard.subagent_governance.clone(),
+                    active_count,
+                    total_count,
+                })
+            }
+            ClientRequest::KillSubAgentTree {
+                session_id,
+                run_id,
+                cascade,
+                ..
+            } => {
+                let mut guard = self.state.write().await;
+                let Some(root) = guard.subagent_tree.get(&run_id) else {
+                    return Ok(ServerResponse::Error {
+                        code: "ERR_SUBAGENT_NOT_FOUND".to_string(),
+                        message: format!("SubAgent not found: {run_id}"),
+                    });
+                };
+                if root.session_id != session_id {
+                    return Ok(ServerResponse::Error {
+                        code: "ERR_SUBAGENT_SESSION_MISMATCH".to_string(),
+                        message: format!("SubAgent {run_id} belongs to another session"),
+                    });
+                }
+                let mut targets = vec![run_id];
+                if cascade {
+                    let mut idx = 0;
+                    while idx < targets.len() {
+                        let cur = targets[idx].clone();
+                        idx += 1;
+                        if let Some(node) = guard.subagent_tree.get(&cur) {
+                            for child in &node.children {
+                                if !targets.contains(child) {
+                                    targets.push(child.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut killed = Vec::new();
+                for id in targets {
+                    if let Some(node) = guard.subagent_tree.get_mut(&id)
+                        && node.finished_at_ms.is_none()
+                    {
+                        node.status = "cancelled".to_string();
+                        node.finished_at_ms = Some(1);
+                        killed.push(id);
+                    }
+                }
+                Ok(ServerResponse::SubAgentTreeKilled {
+                    killed_run_ids: killed,
+                })
+            }
+            ClientRequest::DispatchChildSubAgent {
+                parent_run_id,
+                request,
+                ..
+            } => {
+                let mut guard = self.state.write().await;
+                let cfg = guard.subagent_governance.clone();
+                let depth = match &parent_run_id {
+                    None => 1u8,
+                    Some(pid) => match guard.subagent_tree.get(pid) {
+                        Some(p) if p.session_id == request.parent_session_id => {
+                            p.depth.saturating_add(1)
+                        }
+                        Some(_) => {
+                            return Ok(ServerResponse::Error {
+                                code: "ERR_SUBAGENT_SESSION_MISMATCH".to_string(),
+                                message: format!("parent SubAgent {pid} belongs to another session"),
+                            });
+                        }
+                        None => {
+                            return Ok(ServerResponse::Error {
+                                code: "ERR_SUBAGENT_PARENT_NOT_FOUND".to_string(),
+                                message: format!("parent SubAgent not found: {pid}"),
+                            });
+                        }
+                    },
+                };
+                if depth > cfg.max_depth {
+                    return Ok(ServerResponse::Error {
+                        code: "ERR_SUBAGENT_DEPTH_LIMIT".to_string(),
+                        message: format!("depth {depth} exceeds max_depth {}", cfg.max_depth),
+                    });
+                }
+                let active_count = guard
+                    .subagent_tree
+                    .values()
+                    .filter(|n| {
+                        n.session_id == request.parent_session_id && n.finished_at_ms.is_none()
+                    })
+                    .count();
+                if active_count >= cfg.max_concurrent_per_session as usize {
+                    return Ok(ServerResponse::Error {
+                        code: "ERR_SUBAGENT_CONCURRENCY_LIMIT".to_string(),
+                        message: format!(
+                            "active SubAgents {active_count} reached max_concurrent_per_session {}",
+                            cfg.max_concurrent_per_session
+                        ),
+                    });
+                }
+                let total_count = guard
+                    .subagent_tree
+                    .values()
+                    .filter(|n| n.session_id == request.parent_session_id)
+                    .count();
+                if total_count >= cfg.max_total_per_session as usize {
+                    return Ok(ServerResponse::Error {
+                        code: "ERR_SUBAGENT_TOTAL_LIMIT".to_string(),
+                        message: format!(
+                            "total SubAgents {total_count} reached max_total_per_session {}",
+                            cfg.max_total_per_session
+                        ),
+                    });
+                }
+                let run_id = request.run_id.clone();
+                if let Some(pid) = &parent_run_id
+                    && let Some(parent) = guard.subagent_tree.get_mut(pid)
+                {
+                    parent.children.push(run_id.clone());
+                }
+                guard.subagent_tree.insert(
+                    run_id.clone(),
+                    SubAgentTreeNode {
+                        run_id: run_id.clone(),
+                        parent_run_id,
+                        session_id: request.parent_session_id,
+                        depth,
+                        role: request.role,
+                        status: "running".to_string(),
+                        summary: Some(request.context_slice.objective),
+                        token_usage_in: 0,
+                        token_usage_out: 0,
+                        created_at_ms: 0,
+                        finished_at_ms: None,
+                        children: Vec::new(),
+                    },
+                );
+                Ok(ServerResponse::SubAgentDispatched {
+                    run_id,
+                    status: "loopback_queued".into(),
+                })
+            }
+            ClientRequest::InitWorkspaceProject {
+                kind,
+                name,
+                local_path,
+                default_branch,
+                ..
+            } => {
+                let mut guard = self.state.write().await;
+                let branch = default_branch
+                    .filter(|b| !b.trim().is_empty())
+                    .or_else(|| Some("main".to_string()));
+                let project = ProjectRecord {
+                    project_id: ProjectId::new(),
+                    name: if name.trim().is_empty() {
+                        local_path
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "project".to_string())
+                    } else {
+                        name.trim().to_string()
+                    },
+                    root_path: local_path.to_string_lossy().into_owned(),
+                    git_branch: branch.clone(),
+                    updated_at_ms: 0,
+                };
+                guard
+                    .projects
+                    .insert(project.project_id.clone(), project.clone());
+                Ok(ServerResponse::WorkspaceProjectInitialized {
+                    project,
+                    branch,
+                    initialized_git: !matches!(kind, ProjectInitKind::AttachLocal),
+                })
+            }
             ClientRequest::SteerTurn { .. }
             | ClientRequest::SetSessionModelOptions { .. }
             | ClientRequest::ListModelCapabilities
@@ -2408,14 +2684,33 @@ fn loopback_resolve_tool_icon(
             accent_color: Some("#a78bfa".into()),
         };
     }
-    if lower.starts_with("mcp__") || tool_name.contains("__") {
-        let server = tool_name
-            .strip_prefix("mcp__")
-            .unwrap_or(tool_name)
-            .split("__")
-            .next()
-            .unwrap_or("mcp")
-            .to_string();
+    if let Some(rest) = tool_name.strip_prefix("mcp__") {
+        let server = rest.split("__").next().unwrap_or("mcp").to_string();
+        return ToolIconRuntimeMeta {
+            tool_name: tool_name.to_string(),
+            source: ToolIconSource::McpService,
+            icon_url: None,
+            semantic_icon: "plug".into(),
+            target_label: Some(server),
+            accent_color: Some("#2dd4bf".into()),
+        };
+    }
+    if let Some(rest) = tool_name.strip_prefix("mcp_")
+        && let Some((server, tool)) = rest.split_once('_')
+        && !server.is_empty()
+        && !tool.is_empty()
+    {
+        return ToolIconRuntimeMeta {
+            tool_name: tool_name.to_string(),
+            source: ToolIconSource::McpService,
+            icon_url: None,
+            semantic_icon: "plug".into(),
+            target_label: Some(server.to_string()),
+            accent_color: Some("#2dd4bf".into()),
+        };
+    }
+    if tool_name.contains("__") {
+        let server = tool_name.split("__").next().unwrap_or("mcp").to_string();
         return ToolIconRuntimeMeta {
             tool_name: tool_name.to_string(),
             source: ToolIconSource::McpService,
@@ -2624,6 +2919,25 @@ mod tests {
             ServerResponse::ResolvedToolIcon { ref meta }
                 if meta.source == ToolIconSource::RwiDynamicApp
                     && meta.target_label.as_deref() == Some("Safari")
+        ));
+
+        let mcp_single = daemon
+            .handle(
+                "Nexus.app",
+                ClientRequest::ResolveToolIcon {
+                    tool_name: "mcp_codegraph_explore".into(),
+                    arguments_preview: None,
+                    output_preview: None,
+                    workspace_root: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            mcp_single,
+            ServerResponse::ResolvedToolIcon { ref meta }
+                if meta.source == ToolIconSource::McpService
+                    && meta.target_label.as_deref() == Some("codegraph")
         ));
     }
 }

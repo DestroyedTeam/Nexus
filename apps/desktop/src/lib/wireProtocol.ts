@@ -544,6 +544,29 @@ export interface SubAgentRunSummary {
   summary?: string | null;
 }
 
+export interface SubAgentGovernanceConfig {
+  max_depth: number;
+  max_concurrent_per_session: number;
+  max_total_per_session: number;
+}
+
+export interface SubAgentTreeNode {
+  run_id: string;
+  parent_run_id: string | null;
+  session_id: string;
+  depth: number;
+  role: ModelRole;
+  status: string;
+  summary: string | null;
+  token_usage_in: number;
+  token_usage_out: number;
+  created_at_ms: number;
+  finished_at_ms: number | null;
+  children: string[];
+}
+
+export type ProjectInitKind = "clone_git" | "attach_local" | "init_blank";
+
 export interface SessionSearchHit {
   session_id: string;
   title: string;
@@ -979,6 +1002,21 @@ export type ServerResponse =
       truncated: boolean;
     }
   | { kind: "resolved_tool_icon"; meta: ToolIconRuntimeMeta }
+  | { kind: "sub_agent_governance"; config: SubAgentGovernanceConfig }
+  | {
+      kind: "sub_agent_tree";
+      nodes: SubAgentTreeNode[];
+      governance: SubAgentGovernanceConfig;
+      active_count: number;
+      total_count: number;
+    }
+  | { kind: "sub_agent_tree_killed"; killed_run_ids: string[] }
+  | {
+      kind: "workspace_project_initialized";
+      project: ProjectRecord;
+      branch: string | null;
+      initialized_git: boolean;
+    }
   | { kind: "error"; code: string; message: string };
 
 export interface BiometricCapabilityInfo {

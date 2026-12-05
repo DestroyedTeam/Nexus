@@ -14,6 +14,7 @@ import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
 import { useWkWebViewImeGuard } from "../lib/imeGuard";
 import type { GitChangedFile, GitWorkspaceStatus } from "../lib/wireProtocol";
+import { GlassSelect } from "./GlassSelect";
 
 export interface GitWorktreePanelProps {
   dict: Dictionary;
@@ -270,29 +271,26 @@ export const GitWorktreePanel: React.FC<GitWorktreePanelProps> = ({
         </div>
 
         <div className="nx-git-branch-card">
-          <select
+          <GlassSelect
             className="nx-git-select"
+            size="sm"
             value={status.branch ?? ""}
             disabled={busy || status.branches.length === 0}
-            onChange={(e) => {
-              const target = e.target.value;
+            options={status.branches.map((b) => {
+              const syncSuffix =
+                b.ahead > 0 || b.behind > 0 ? ` (↑${b.ahead} ↓${b.behind})` : "";
+              return {
+                value: b.name,
+                label: `${b.name}${syncSuffix}`,
+              };
+            })}
+            onChange={(target) => {
               if (target && target !== status.branch) {
                 void onCheckoutBranch(target, false);
               }
             }}
             {...axProps("nx-git-select-branch", dict.git.branchSelectAria)}
-          >
-            {status.branches.map((b) => {
-              const syncSuffix =
-                b.ahead > 0 || b.behind > 0 ? ` (↑${b.ahead} ↓${b.behind})` : "";
-              return (
-                <option key={b.name} value={b.name}>
-                  {b.name}
-                  {syncSuffix}
-                </option>
-              );
-            })}
-          </select>
+          />
 
           {newBranchOpen && (
             <form className="nx-git-inline-form" onSubmit={(e) => void handleSubmitNewBranch(e)}>

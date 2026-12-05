@@ -50,6 +50,7 @@ import type {
   TouchIdUnlockReceipt,
 } from "../lib/wireProtocol";
 import { EntityMonogramTile, resolveEntityMonogram } from "./EntityMonogramTile";
+import { GlassSelect } from "./GlassSelect";
 
 export type SettingsTab = "appearance" | "models" | "permissions" | "history";
 
@@ -355,66 +356,72 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <span className="nx-field-label">
                           {locale === "en-US" ? "Surface Material" : "界面材质"}
                         </span>
-                        <select
+                        <GlassSelect
                           className="nx-uios-select"
+                          aria-label={locale === "en-US" ? "Surface Material" : "界面材质"}
                           value={appearance.uiMaterial}
-                          onChange={(event) =>
-                            appearance.setUiMaterial(
-                              event.target.value as typeof appearance.uiMaterial
-                            )
+                          options={[
+                            {
+                              value: "liquid-glass",
+                              label: locale === "en-US" ? "Liquid Glass" : "液态玻璃",
+                            },
+                            {
+                              value: "neural-console",
+                              label: locale === "en-US" ? "Neural Console" : "神经控制台",
+                            },
+                          ]}
+                          onChange={(next) =>
+                            appearance.setUiMaterial(next as typeof appearance.uiMaterial)
                           }
-                        >
-                          <option value="liquid-glass">
-                            {locale === "en-US" ? "Liquid Glass" : "液态玻璃"}
-                          </option>
-                          <option value="neural-console">
-                            {locale === "en-US" ? "Neural Console" : "神经控制台"}
-                          </option>
-                        </select>
+                        />
                       </label>
                       <label className="nx-field-stack">
                         <span className="nx-field-label">
                           {locale === "en-US" ? "Focus Ring" : "聚焦样式"}
                         </span>
-                        <select
+                        <GlassSelect
                           className="nx-uios-select"
+                          aria-label={locale === "en-US" ? "Focus Ring" : "聚焦样式"}
                           value={appearance.focusStyle}
-                          onChange={(event) =>
-                            appearance.setFocusStyle(
-                              event.target.value as typeof appearance.focusStyle
-                            )
+                          options={[
+                            { value: "soft", label: locale === "en-US" ? "Soft" : "柔和" },
+                            { value: "minimal", label: locale === "en-US" ? "Minimal" : "极简" },
+                            {
+                              value: "a11y",
+                              label: locale === "en-US" ? "High Contrast A11y" : "高对比无障碍",
+                            },
+                          ]}
+                          onChange={(next) =>
+                            appearance.setFocusStyle(next as typeof appearance.focusStyle)
                           }
-                        >
-                          <option value="soft">{locale === "en-US" ? "Soft" : "柔和"}</option>
-                          <option value="minimal">{locale === "en-US" ? "Minimal" : "极简"}</option>
-                          <option value="a11y">
-                            {locale === "en-US" ? "High Contrast A11y" : "高对比无障碍"}
-                          </option>
-                        </select>
+                        />
                       </label>
                       <label className="nx-field-stack">
                         <span className="nx-field-label">
                           {locale === "en-US" ? "Composer Density" : "输入框密度"}
                         </span>
-                        <select
+                        <GlassSelect
                           className="nx-uios-select"
+                          aria-label={locale === "en-US" ? "Composer Density" : "输入框密度"}
                           value={appearance.composerDensity}
-                          onChange={(event) =>
-                            appearance.setComposerDensity(
-                              event.target.value as typeof appearance.composerDensity
-                            )
+                          options={[
+                            {
+                              value: "compact",
+                              label: locale === "en-US" ? "Compact · 2 rows" : "紧凑 · 2 行",
+                            },
+                            {
+                              value: "comfortable",
+                              label: locale === "en-US" ? "Comfortable · 3 rows" : "舒适 · 3 行",
+                            },
+                            {
+                              value: "spacious",
+                              label: locale === "en-US" ? "Spacious · 4 rows" : "宽松 · 4 行",
+                            },
+                          ]}
+                          onChange={(next) =>
+                            appearance.setComposerDensity(next as typeof appearance.composerDensity)
                           }
-                        >
-                          <option value="compact">
-                            {locale === "en-US" ? "Compact · 2 rows" : "紧凑 · 2 行"}
-                          </option>
-                          <option value="comfortable">
-                            {locale === "en-US" ? "Comfortable · 3 rows" : "舒适 · 3 行"}
-                          </option>
-                          <option value="spacious">
-                            {locale === "en-US" ? "Spacious · 4 rows" : "宽松 · 4 行"}
-                          </option>
-                        </select>
+                        />
                       </label>
                     </div>
                     <label className="nx-ui-reduce-motion">
@@ -685,18 +692,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <span>{locale === "en-US" ? slot.labelEn : slot.labelZh}</span>
                           <code className="nx-vault-card-key">{slot.configKey}</code>
                         </label>
-                        <select
+                        <GlassSelect
                           id={`nx-role-${slot.role}`}
+                          aria-label={locale === "en-US" ? slot.labelEn : slot.labelZh}
                           value={modelRoles[slot.role]}
-                          onChange={(e) => onSelectRoleModel(slot.role, e.target.value)}
+                          options={MODEL_OPTIONS.map((opt) => ({
+                            value: opt.id,
+                            label: opt.label,
+                          }))}
+                          onChange={(next) => onSelectRoleModel(slot.role, next)}
                           className="nx-compact-select nx-uios-select"
-                        >
-                          {MODEL_OPTIONS.map((opt) => (
-                            <option key={opt.id} value={opt.id}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
+                          size="sm"
+                        />
                       </div>
                     ))}
                   </div>
@@ -915,18 +922,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onChange={(e) => setNewRuleArg(e.target.value)}
                       {...axProps("nx-perm-input-arg", dict.settings.permissionsArgPlaceholder)}
                     />
-                    <select
+                    <GlassSelect
                       value={newRuleDecision}
-                      onChange={(e) => setNewRuleDecision(e.target.value as PermissionDecision)}
+                      options={DECISIONS.map((d) => ({
+                        value: d,
+                        label: dict.permissionDecisions[d],
+                      }))}
+                      onChange={(next) => setNewRuleDecision(next as PermissionDecision)}
                       className="nx-compact-select nx-uios-select"
+                      size="sm"
                       {...axProps("nx-perm-select-decision", dict.settings.permissionsRulesHeading)}
-                    >
-                      {DECISIONS.map((d) => (
-                        <option key={d} value={d}>
-                          {dict.permissionDecisions[d]}
-                        </option>
-                      ))}
-                    </select>
+                    />
                     <button
                       type="submit"
                       className="nx-primary-btn"

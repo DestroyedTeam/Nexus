@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { Check, FileDiff, X } from "lucide-react";
+import { Check, ExternalLink, FileCode2, FileDiff, X } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
 import type { StagedFileDiff } from "../lib/wireProtocol";
@@ -12,12 +12,35 @@ export interface VirtualizedDiffPanelProps {
     hunkId: string,
     disposition: "accepted" | "rejected"
   ) => void;
+  onOpenFilePreview?: (filePath: string, line?: number) => void;
+}
+
+function extractFirstTargetLine(file: StagedFileDiff): number | undefined {
+  for (const hunk of file.hunks) {
+    for (const line of hunk.lines) {
+      if (line.kind === "add" && typeof line.newLine === "number" && line.newLine > 0) {
+        return line.newLine;
+      }
+    }
+    const match = hunk.header.match(/@@ -\d+(?:,\d+)? \+(\d+)/);
+    if (match) {
+      const parsed = Number(match[1]);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    for (const line of hunk.lines) {
+      if (typeof line.newLine === "number" && line.newLine > 0) {
+        return line.newLine;
+      }
+    }
+  }
+  return undefined;
 }
 
 export const VirtualizedDiffPanel: React.FC<VirtualizedDiffPanelProps> = ({
   dict,
   files,
   onHunkDecision,
+  onOpenFilePreview,
 }) => {
   const [selectedFileKey, setSelectedFileKey] = useState(files[0]?.fileKey ?? "");
 
@@ -36,6 +59,9 @@ export const VirtualizedDiffPanel: React.FC<VirtualizedDiffPanelProps> = ({
     );
   }
 
+  const isEn = dict.inspector.diffAccept === "Accept";
+  const previewBtnLabel = isEn ? "Open Source" : "预览源码";
+
   return (
     <div className="nx-diff-pane">
       <div
@@ -52,7 +78,13 @@ export const VirtualizedDiffPanel: React.FC<VirtualizedDiffPanelProps> = ({
               role="tab"
               aria-selected={selected}
               className={`nx-diff-file-tab ${selected ? "is-selected" : ""}`}
+              title={
+                onOpenFilePreview
+                  ? `${file.path} · ${dict.canvas.openFilePreviewAria(file.path)}`
+                  : file.path
+              }
               onClick={() => setSelectedFileKey(file.fileKey)}
+              onDoubleClick={() => onOpenFilePreview?.(file.path, extractFirstTargetLine(file))}
               {...axProps(`nx-diff-tab-file-${file.fileKey}`, file.path)}
             >
               <span>{file.path.split("/").pop()}</span>
@@ -61,6 +93,91 @@ export const VirtualizedDiffPanel: React.FC<VirtualizedDiffPanelProps> = ({
             </button>
           );
         })}
+      </div>
+
+      <div
+        className="nx-diff-active-file-bar"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "8px",
+          padding: "6px 10px",
+          borderBottom: "1px solid var(--nx-border)",
+          background: "color-mix(in srgb, var(--nx-surface-subtle) 65%, transparent)",
+          minWidth: 0,
+        }}
+      >
+        {onOpenFilePreview ? (
+          <button
+            type="button"
+            className="nx-diff-file-path-btn"
+            title={dict.canvas.openFilePreviewAria(activeFile.path, extractFirstTargetLine(activeFile))}
+            aria-label={dict.canvas.openFilePreviewAria(activeFile.path, extractFirstTargetLine(activeFile))}
+            onClick={() => onOpenFilePreview(activeFile.path, extractFirstTargetLine(activeFile))}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+              minWidth: 0,
+              flex: 1,
+              padding: 0,
+              border: "none",
+              background: "transparent",
+              color: "var(--nx-fg-secondary)",
+              fontFamily: "var(--nx-font-mono)",
+              fontSize: "11px",
+              textAlign: "left",
+              cursor: "pointer",
+            }}
+          >
+            <FileCode2 size={12} strokeWidth={1.85} aria-hidden="true" style={{ flexShrink: 0 }} />
+            <span
+              className="nx-mono-path"
+              style={{
+                minWidth: 0,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {activeFile.path}
+            </span>
+          </button>
+        ) : (
+          <span
+            className="nx-mono-path"
+            title={activeFile.path}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+              minWidth: 0,
+              flex: 1,
+              fontSize: "11px",
+              color: "var(--nx-fg-muted)",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          >
+            <FileCode2 size={12} strokeWidth={1.85} aria-hidden="true" style={{ flexShrink: 0 }} />
+            <span>{activeFile.path}</span>
+          </span>
+        )}
+
+        {onOpenFilePreview && (
+          <button
+            type="button"
+            className="nx-mini-btn"
+            title={dict.canvas.openFilePreviewAria(activeFile.path, extractFirstTargetLine(activeFile))}
+            onClick={() => onOpenFilePreview(activeFile.path, extractFirstTargetLine(activeFile))}
+            {...axProps("nx-diff-btn-preview-source", dict.canvas.openFilePreviewAria(activeFile.path, extractFirstTargetLine(activeFile)))}
+          >
+            <ExternalLink size={11} strokeWidth={1.85} aria-hidden="true" />
+            <span>{previewBtnLabel}</span>
+          </button>
+        )}
       </div>
 
       <div className="nx-diff-body">

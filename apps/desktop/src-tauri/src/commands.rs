@@ -12,8 +12,9 @@ use nexus_protocol::{AttachCursor, ClientRequest, ServerResponse};
 use nexus_types::{
     AnnotationId, ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactKind, CommandId,
     ConfigPatchOp, DiffBatchId, ExternalMcpServerConfig, PROTOCOL_VERSION, PermissionMode,
-    PermissionRuleId, PlanId, ProjectId, PromptAttachment, QuestionId, QueuedPromptId, RewindScope,
-    SectionId, SessionId, SubAgentRequest, SubAgentRunId, ToolPermissionRule, UserQuestionAnswer,
+    PermissionRuleId, PlanId, ProjectId, ProjectInitKind, PromptAttachment, QuestionId,
+    QueuedPromptId, RewindScope, SectionId, SessionId, SubAgentGovernanceConfig, SubAgentRequest,
+    SubAgentRunId, ToolPermissionRule, UserQuestionAnswer,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -1745,6 +1746,97 @@ pub async fn rpc_kill_sub_agent(
     uds.send_rpc(ClientRequest::KillSubAgent {
         command_id: CommandId::new(),
         run_id: SubAgentRunId(run_id),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_get_sub_agent_governance(
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GetSubAgentGovernance).await
+}
+
+#[tauri::command]
+pub async fn rpc_set_sub_agent_governance(
+    config: SubAgentGovernanceConfig,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::SetSubAgentGovernance {
+        command_id: CommandId::new(),
+        config,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_list_sub_agent_tree(
+    session_id: String,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListSubAgentTree {
+        session_id: SessionId(session_id),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_kill_sub_agent_tree(
+    session_id: String,
+    run_id: String,
+    cascade: bool,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::KillSubAgentTree {
+        command_id: CommandId::new(),
+        session_id: SessionId(session_id),
+        run_id: SubAgentRunId(run_id),
+        cascade,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rpc_dispatch_child_sub_agent(
+    request: SubAgentRequest,
+    parent_run_id: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::DispatchChildSubAgent {
+        command_id: CommandId::new(),
+        parent_run_id: parent_run_id.map(SubAgentRunId),
+        request,
+    })
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn rpc_init_workspace_project(
+    kind: ProjectInitKind,
+    name: String,
+    local_path: String,
+    remote_url: Option<String>,
+    default_branch: Option<String>,
+    worktree_by_default: Option<bool>,
+    init_script: Option<String>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::InitWorkspaceProject {
+        command_id: CommandId::new(),
+        kind,
+        name,
+        local_path: PathBuf::from(local_path),
+        remote_url,
+        default_branch,
+        worktree_by_default: worktree_by_default.unwrap_or(false),
+        init_script,
     })
     .await
 }

@@ -20,10 +20,11 @@ use nexus_types::{
     SubAgentRequest, SubAgentRunId, SubAgentRunSummary, ToolIconRuntimeMeta, ToolIconSource,
 };
 use serde_json::json;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, UNIX_EPOCH};
 
 const MAX_FINISHED_SUBAGENT_RUNS: usize = 128;
 const DEFAULT_SEARCH_LIMIT: usize = 10;
@@ -340,9 +341,13 @@ impl NexusEcosystemHub {
     // ---------------------------------------------------------------------------------------
 
     /// Registers a SubAgent run and returns its cancellation token.
+    /// If already pre-reserved by `reserve_subagent_tree_slot`, preserves its tree lineage.
     pub(crate) fn register_subagent_run(&self, req: &SubAgentRequest) -> CancellationToken {
-        let token = CancellationToken::new();
         let mut guard = self.kernel.v3.subagent_runs.lock();
+        if let Some(existing) = guard.get(&req.run_id) {
+            return existing.token.clone();
+        }
+        let token = CancellationToken::new();
         guard.insert(
             req.run_id.clone(),
             SubAgentRunEntry {
@@ -357,14 +362,30 @@ impl NexusEcosystemHub {
                     finished_at_ms: None,
                     summary: None,
                 },
+                parent_run_id: None,
+                depth: 1,
+                token_usage_in: 0,
+                token_usage_out: 0,
+                children: Vec::new(),
                 token: token.clone(),
                 inbox: Vec::new(),
             },
         );
-        // Bound memory: prune the oldest finished runs.
+        {
+            let mut totals = self.kernel.v3.subagent_session_totals.lock();
+            let count = totals.entry(req.parent_session_id.clone()).or_insert(0);
+            *count = (*count).saturating_add(1);
+        }
+        // Bound memory: prune the oldest finished runs that do not still anchor active children.
         let mut finished: Vec<(i64, SubAgentRunId)> = guard
             .values()
-            .filter(|e| e.summary.finished_at_ms.is_some())
+            .filter(|e| {
+                e.summary.finished_at_ms.is_some()
+                    && !e
+                        .children
+                        .iter()
+                        .any(|cid| guard.get(cid).is_some_and(|c| c.summary.finished_at_ms.is_none()))
+            })
             .map(|e| (e.summary.finished_at_ms.unwrap_or(0), e.summary.run_id.clone()))
             .collect();
         if finished.len() > MAX_FINISHED_SUBAGENT_RUNS {
@@ -878,6 +899,22 @@ impl NexusEcosystemHub {
         Some(resp)
     }
 
+    fn icon_cache_dir(&self) -> PathBuf {
+        self.vault
+            .vault_path()
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("icon_cache")
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        self.vault
+            .vault_path()
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf()
+    }
+
     /// Automatically resolves runtime tool icon metadata from RWI target app, Skill metadata,
     /// MCP service manifest/origin, or built-in Nexus kernel semantics (zero manual config).
     pub(crate) fn resolve_tool_icon_auto(
@@ -899,8 +936,12 @@ impl NexusEcosystemHub {
                 .clone()
                 .or_else(|| target_domain.clone())
                 .unwrap_or_else(|| "macOS Desktop".into());
-            let (icon_url, semantic_icon, accent) =
-                resolve_rwi_app_visual(target_app.as_deref(), target_domain.as_deref());
+            let cache_dir = self.icon_cache_dir();
+            let (icon_url, semantic_icon, accent) = resolve_rwi_app_visual_with_cache(
+                target_app.as_deref(),
+                target_domain.as_deref(),
+                &cache_dir,
+            );
             return ToolIconRuntimeMeta {
                 tool_name: trimmed.to_string(),
                 source: ToolIconSource::RwiDynamicApp,
@@ -925,16 +966,21 @@ impl NexusEcosystemHub {
             };
         }
 
-        // 3. MCP server tools (`mcp__<server>__<tool>` or `<server>__<tool>`)
+        // 3. MCP server tools (`mcp__<server>__<tool>`, `mcp_<server>_<tool>`, or `<server>__<tool>`)
         if let Some(server_id) = extract_mcp_server_id(trimmed) {
-            let mut icon_url: Option<String> = None;
-            if let Some(cfg) = self.external_mcp.config(&server_id)
+            let data_dir = self.data_dir();
+            let external_cfg = self.external_mcp.config(&server_id);
+            let mut icon_url: Option<String> = resolve_mcp_manifest_or_config_icon(
+                &server_id,
+                Some(&data_dir),
+                workspace_root,
+                external_cfg.as_ref(),
+            );
+            if icon_url.is_none()
+                && let Some(cfg) = external_cfg.as_ref()
                 && let ExternalMcpTransport::StreamableHttp { ref url, .. } = cfg.transport
             {
                 icon_url = derive_http_origin_favicon(url);
-            }
-            if icon_url.is_none() {
-                icon_url = resolve_mcp_local_icon(&server_id, workspace_root);
             }
             let (semantic_icon, accent) = builtin_mcp_visual(&server_id);
             return ToolIconRuntimeMeta {
@@ -973,7 +1019,7 @@ impl NexusEcosystemHub {
 
 const DEFAULT_WORKSPACE_PREVIEW_MAX_BYTES: usize = 256 * 1024;
 const HARD_WORKSPACE_PREVIEW_MAX_BYTES: usize = 512 * 1024;
-const MAX_ICON_ASSET_BYTES: usize = 64 * 1024;
+const MAX_ICON_ASSET_BYTES: usize = 128 * 1024;
 
 /// Strictly confined read-only workspace file preview:
 /// blocks `..` traversal, external symlinks, L2 sensitive credential files (`.env`, private keys),
@@ -1214,12 +1260,36 @@ fn derive_http_origin_favicon(url: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}/favicon.ico"))
 }
 
+fn default_icon_cache_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("NEXUS_DATA_DIR")
+        && !dir.trim().is_empty()
+    {
+        return PathBuf::from(dir).join("icon_cache");
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        return PathBuf::from(home).join(".nexus/icon_cache");
+    }
+    std::env::temp_dir().join("nexus_icon_cache")
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn resolve_rwi_app_visual(
     app_name: Option<&str>,
     domain: Option<&str>,
 ) -> (Option<String>, String, String) {
+    let cache_dir = default_icon_cache_dir();
+    resolve_rwi_app_visual_with_cache(app_name, domain, &cache_dir)
+}
+
+fn resolve_rwi_app_visual_with_cache(
+    app_name: Option<&str>,
+    domain: Option<&str>,
+    cache_dir: &Path,
+) -> (Option<String>, String, String) {
     if let Some(app) = app_name {
-        if let Some(data_uri) = load_macos_app_bundle_icon_data_uri(app) {
+        if let Some(data_uri) = load_macos_app_bundle_icon_data_uri_with_cache(app, cache_dir) {
             return (Some(data_uri), "app-window".into(), "#38bdf8".into());
         }
         let (code, bg, fg, semantic) = match app.to_ascii_lowercase().as_str() {
@@ -1261,22 +1331,67 @@ fn resolve_rwi_app_visual(
     (None, "monitor".into(), "#38bdf8".into())
 }
 
+#[cfg(target_os = "macos")]
+static MACOS_APP_ICON_MEM_CACHE: OnceLock<parking_lot::Mutex<HashMap<String, Option<String>>>> =
+    OnceLock::new();
+
+#[allow(dead_code)]
 fn load_macos_app_bundle_icon_data_uri(app_name: &str) -> Option<String> {
+    let cache_dir = default_icon_cache_dir();
+    load_macos_app_bundle_icon_data_uri_with_cache(app_name, &cache_dir)
+}
+
+fn load_macos_app_bundle_icon_data_uri_with_cache(
+    app_name: &str,
+    cache_dir: &Path,
+) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
         let clean = app_name.trim().trim_end_matches(".app");
-        if clean.is_empty() || clean.contains('/') || clean.contains("..") {
+        if clean.is_empty() || clean.contains('/') || clean.contains('\\') || clean.contains("..") {
             return None;
         }
-        let candidates = [
-            PathBuf::from("/Applications").join(format!("{clean}.app/Contents/Resources")),
-            PathBuf::from("/System/Applications").join(format!("{clean}.app/Contents/Resources")),
-            PathBuf::from("/System/Library/CoreServices").join(format!("{clean}.app/Contents/Resources")),
-        ];
-        for res_dir in candidates {
-            if !res_dir.is_dir() {
-                continue;
-            }
+        let cache = MACOS_APP_ICON_MEM_CACHE.get_or_init(|| parking_lot::Mutex::new(HashMap::new()));
+        let mem_key = format!("{}::{}", cache_dir.display(), clean.to_ascii_lowercase());
+        if let Some(cached) = cache.lock().get(&mem_key) {
+            return cached.clone();
+        }
+        let resolved = extract_macos_app_bundle_icon_uncached(clean, cache_dir);
+        cache.lock().insert(mem_key, resolved.clone());
+        resolved
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app_name, cache_dir);
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn extract_macos_app_bundle_icon_uncached(clean_app: &str, cache_dir: &Path) -> Option<String> {
+    let mut bundles = vec![
+        PathBuf::from("/Applications").join(format!("{clean_app}.app")),
+        PathBuf::from("/System/Applications").join(format!("{clean_app}.app")),
+        PathBuf::from("/System/Applications/Utilities").join(format!("{clean_app}.app")),
+        PathBuf::from("/System/Library/CoreServices").join(format!("{clean_app}.app")),
+    ];
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        bundles.push(PathBuf::from(home).join("Applications").join(format!("{clean_app}.app")));
+    }
+
+    for bundle in bundles {
+        if !bundle.is_dir() {
+            continue;
+        }
+        if let Some(icns_path) = locate_macos_bundle_icns(&bundle, clean_app)
+            && let Some(uri) = rasterize_icns_to_cached_png_data_uri(clean_app, &icns_path, cache_dir)
+        {
+            return Some(uri);
+        }
+        let res_dir = bundle.join("Contents/Resources");
+        if res_dir.is_dir() {
             for icon_file in ["AppIcon.png", "icon.png", "icon.svg", "AppIcon.svg"] {
                 let p = res_dir.join(icon_file);
                 if let Some(uri) = read_icon_file_as_data_uri(&p) {
@@ -1285,8 +1400,152 @@ fn load_macos_app_bundle_icon_data_uri(app_name: &str) -> Option<String> {
             }
         }
     }
-    let _ = app_name;
     None
+}
+
+#[cfg(target_os = "macos")]
+fn locate_macos_bundle_icns(bundle_dir: &Path, clean_app: &str) -> Option<PathBuf> {
+    let res_dir = bundle_dir.join("Contents/Resources");
+    if !res_dir.is_dir() {
+        return None;
+    }
+    let plist_path = bundle_dir.join("Contents/Info.plist");
+    if plist_path.is_file() {
+        for key in ["CFBundleIconFile", "CFBundleIconName"] {
+            if let Some(icon_name) = read_plist_string_key(&plist_path, key) {
+                let icon_name = icon_name.trim();
+                if !icon_name.is_empty()
+                    && !icon_name.contains('/')
+                    && !icon_name.contains('\\')
+                    && !icon_name.contains("..")
+                {
+                    let direct = res_dir.join(icon_name);
+                    if direct.is_file()
+                        && direct
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("icns"))
+                    {
+                        return Some(direct);
+                    }
+                    let with_ext = res_dir.join(format!("{icon_name}.icns"));
+                    if with_ext.is_file() {
+                        return Some(with_ext);
+                    }
+                }
+            }
+        }
+    }
+    // Scan `Contents/Resources/*.icns` deterministically.
+    let mut icns_files: Vec<PathBuf> = std::fs::read_dir(&res_dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("icns"))
+        })
+        .collect();
+    if icns_files.is_empty() {
+        return None;
+    }
+    let app_low = clean_app.to_ascii_lowercase();
+    icns_files.sort_by(|a, b| {
+        let rank = |p: &Path| -> u8 {
+            let stem = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if stem == app_low {
+                0
+            } else if stem.starts_with("appicon") {
+                1
+            } else {
+                2
+            }
+        };
+        rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
+    });
+    icns_files.into_iter().next()
+}
+
+#[cfg(target_os = "macos")]
+fn read_plist_string_key(plist_path: &Path, key: &str) -> Option<String> {
+    if let Ok(raw) = std::fs::read_to_string(plist_path) {
+        let needle = format!("<key>{key}</key>");
+        if let Some(idx) = raw.find(&needle) {
+            let after = &raw[idx + needle.len()..];
+            if let Some(s_start) = after.find("<string>")
+                && let Some(s_end) = after[s_start + 8..].find("</string>")
+            {
+                let val = after[s_start + 8..s_start + 8 + s_end].trim();
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    let out = Command::new("/usr/bin/plutil")
+        .args(["-extract", key, "raw", "-o", "-"])
+        .arg(plist_path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if val.is_empty() { None } else { Some(val) }
+}
+
+#[cfg(target_os = "macos")]
+fn rasterize_icns_to_cached_png_data_uri(
+    clean_app: &str,
+    icns_path: &Path,
+    cache_dir: &Path,
+) -> Option<String> {
+    let meta = std::fs::metadata(icns_path).ok()?;
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let key_input = format!("{}|{}|{}", icns_path.display(), meta.len(), mtime_secs);
+    let hash = crate::kernel::sha256_hex(key_input.as_bytes());
+    let safe_app: String = clean_app
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .collect();
+    let cache_png = cache_dir.join(format!("{safe_app}_{}.png", &hash[..16]));
+    if cache_png.is_file()
+        && let Some(uri) = read_icon_file_as_data_uri(&cache_png)
+    {
+        return Some(uri);
+    }
+    std::fs::create_dir_all(cache_dir).ok()?;
+    let tmp_png = cache_dir.join(format!(".{safe_app}_{}.tmp.png", ulid::Ulid::new()));
+    let status = Command::new("/usr/bin/sips")
+        .args(["-s", "format", "png", "-z", "64", "64"])
+        .arg(icns_path)
+        .arg("--out")
+        .arg(&tmp_png)
+        .output()
+        .ok()?
+        .status;
+    if !status.success() {
+        let _ = std::fs::remove_file(&tmp_png);
+        return None;
+    }
+    if std::fs::rename(&tmp_png, &cache_png).is_ok() {
+        read_icon_file_as_data_uri(&cache_png)
+    } else {
+        let fallback = read_icon_file_as_data_uri(&tmp_png);
+        let _ = std::fs::remove_file(&tmp_png);
+        fallback
+    }
 }
 
 fn extract_skill_id(tool_name: &str, arguments_preview: Option<&str>) -> Option<String> {
@@ -1393,6 +1652,15 @@ fn extract_mcp_server_id(tool_name: &str) -> Option<String> {
             return Some(server.to_string());
         }
     }
+    if let Some(rest) = tool_name.strip_prefix("mcp_")
+        && let Some((server, tool)) = rest.split_once('_')
+    {
+        let server = server.trim();
+        let tool = tool.trim();
+        if !server.is_empty() && !tool.is_empty() {
+            return Some(server.to_string());
+        }
+    }
     if let Some((prefix, _)) = tool_name.split_once("__") {
         let server = prefix.trim();
         if !server.is_empty() {
@@ -1402,19 +1670,147 @@ fn extract_mcp_server_id(tool_name: &str) -> Option<String> {
     None
 }
 
-fn resolve_mcp_local_icon(server_id: &str, workspace_root: Option<&Path>) -> Option<String> {
+fn extract_icon_value_from_json(val: &serde_json::Value, base_dir: Option<&Path>) -> Option<String> {
+    if let Some(url) = val.get("icon_url").and_then(|v| v.as_str()).map(str::trim)
+        && let Some(resolved) = normalize_manifest_icon_ref(url, base_dir)
+    {
+        return Some(resolved);
+    }
+    if let Some(icon) = val.get("icon").and_then(|v| v.as_str()).map(str::trim)
+        && let Some(resolved) = normalize_manifest_icon_ref(icon, base_dir)
+    {
+        return Some(resolved);
+    }
+    if let Some(icons) = val.get("icons") {
+        if let Some(arr) = icons.as_array() {
+            for item in arr {
+                if let Some(s) = item.as_str()
+                    && let Some(resolved) = normalize_manifest_icon_ref(s, base_dir)
+                {
+                    return Some(resolved);
+                }
+                if let Some(obj) = item.as_object() {
+                    for k in ["src", "url", "href", "icon_url", "path"] {
+                        if let Some(s) = obj.get(k).and_then(|v| v.as_str())
+                            && let Some(resolved) = normalize_manifest_icon_ref(s, base_dir)
+                        {
+                            return Some(resolved);
+                        }
+                    }
+                }
+            }
+        } else if let Some(obj) = icons.as_object() {
+            for k in ["default", "dark", "light", "src", "url"] {
+                if let Some(s) = obj.get(k).and_then(|v| v.as_str())
+                    && let Some(resolved) = normalize_manifest_icon_ref(s, base_dir)
+                {
+                    return Some(resolved);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn normalize_manifest_icon_ref(raw: &str, base_dir: Option<&Path>) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("https://")
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("data:image/")
+    {
+        return Some(trimmed.to_string());
+    }
+    if trimmed.contains("..") {
+        return None;
+    }
+    let dir = base_dir?;
+    read_icon_file_as_data_uri(&dir.join(trimmed))
+}
+
+fn resolve_mcp_manifest_or_config_icon(
+    server_id: &str,
+    data_dir: Option<&Path>,
+    workspace_root: Option<&Path>,
+    external_cfg: Option<&nexus_types::ExternalMcpServerConfig>,
+) -> Option<String> {
     if server_id.contains("..") || server_id.contains('/') || server_id.contains('\\') {
         return None;
     }
-    let root = workspace_root?;
-    for rel in [
-        format!(".mcp/{server_id}/icon.svg"),
-        format!(".mcp/{server_id}/icon.png"),
-        format!(".nexus/mcp/{server_id}/icon.svg"),
-        format!(".nexus/mcp/{server_id}/icon.png"),
-    ] {
-        if let Some(uri) = read_icon_file_as_data_uri(&root.join(rel)) {
-            return Some(uri);
+    // 1. Check persisted `external_mcp_servers.json` for explicit `icon_url` / `icons` metadata.
+    if let Some(ddir) = data_dir {
+        let cfg_path = ddir.join("external_mcp_servers.json");
+        if let Ok(raw) = std::fs::read_to_string(&cfg_path)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+            && let Some(arr) = val.as_array()
+        {
+            for entry in arr {
+                if entry
+                    .get("server_id")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|id| id == server_id)
+                    && let Some(icon) = extract_icon_value_from_json(entry, Some(ddir))
+                {
+                    return Some(icon);
+                }
+            }
+        }
+    }
+    // 2. Check workspace `.mcp.json` (`{ "mcpServers": { "<server_id>": { "icon_url" / "icons" } } }`).
+    if let Some(root) = workspace_root {
+        let mcp_json = root.join(".mcp.json");
+        if let Ok(raw) = std::fs::read_to_string(&mcp_json)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+            && let Some(server_obj) = val
+                .get("mcpServers")
+                .or_else(|| val.get("servers"))
+                .and_then(|m| m.get(server_id))
+            && let Some(icon) = extract_icon_value_from_json(server_obj, Some(root))
+        {
+            return Some(icon);
+        }
+    }
+    // 3. Check local manifest directories (workspace, data dir, and stdio server directory).
+    let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(root) = workspace_root {
+        candidate_dirs.push(root.join(".mcp").join(server_id));
+        candidate_dirs.push(root.join(".nexus/mcp").join(server_id));
+    }
+    if let Some(ddir) = data_dir {
+        candidate_dirs.push(ddir.join("mcp").join(server_id));
+    }
+    if let Some(cfg) = external_cfg
+        && let ExternalMcpTransport::Stdio { command, args, .. } = &cfg.transport
+    {
+        for raw_path in std::iter::once(command).chain(args.iter()) {
+            let p = Path::new(raw_path);
+            if p.is_absolute()
+                && let Some(parent) = p.parent()
+                && parent.is_dir()
+            {
+                candidate_dirs.push(parent.to_path_buf());
+            }
+        }
+    }
+    for dir in candidate_dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        for manifest_name in ["manifest.json", "mcp.json", "package.json"] {
+            let mf = dir.join(manifest_name);
+            if let Ok(raw) = std::fs::read_to_string(&mf)
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+                && let Some(icon) = extract_icon_value_from_json(&val, Some(&dir))
+            {
+                return Some(icon);
+            }
+        }
+        for icon_name in ["icon.svg", "icon.png", "logo.svg", "logo.png"] {
+            if let Some(uri) = read_icon_file_as_data_uri(&dir.join(icon_name)) {
+                return Some(uri);
+            }
         }
     }
     None
@@ -1578,6 +1974,93 @@ mod preview_and_icon_tests {
             skill_uri
                 .as_deref()
                 .is_some_and(|u| u.starts_with("data:image/svg+xml;base64,"))
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_real_app_bundle_icns_extracts_png_data_uri_and_caches_in_icon_cache() {
+        let cache_dir =
+            std::env::temp_dir().join(format!("nexus_icns_cache_test_{}", ulid::Ulid::new()));
+        let uri = load_macos_app_bundle_icon_data_uri_with_cache("Safari", &cache_dir)
+            .or_else(|| load_macos_app_bundle_icon_data_uri_with_cache("Finder", &cache_dir))
+            .expect("macOS host must extract real PNG icon from Safari or Finder .icns via sips");
+        assert!(
+            uri.starts_with("data:image/png;base64,"),
+            "expected real rasterized PNG data URI, got prefix: {}",
+            &uri[..uri.len().min(48)]
+        );
+        // Verify cached PNG file was written inside `icon_cache/`
+        let png_count = std::fs::read_dir(&cache_dir)
+            .expect("cache dir must be created")
+            .filter_map(Result::ok)
+            .filter(|e| {
+                e.path()
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext == "png")
+            })
+            .count();
+        assert!(png_count >= 1, "expected >=1 cached PNG inside icon_cache");
+
+        // Second lookup must return the exact same cached URI from memory cache
+        let second = load_macos_app_bundle_icon_data_uri_with_cache("Safari", &cache_dir)
+            .or_else(|| load_macos_app_bundle_icon_data_uri_with_cache("Finder", &cache_dir));
+        assert_eq!(second.as_deref(), Some(uri.as_str()));
+
+        let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    #[test]
+    fn extract_mcp_server_id_supports_double_and_single_underscore_and_manifest_icons() {
+        assert_eq!(
+            extract_mcp_server_id("mcp__codegraph__explore").as_deref(),
+            Some("codegraph")
+        );
+        assert_eq!(
+            extract_mcp_server_id("mcp_codegraph_explore").as_deref(),
+            Some("codegraph")
+        );
+        assert_eq!(
+            extract_mcp_server_id("mcp_t3-code_preview_snapshot").as_deref(),
+            Some("t3-code")
+        );
+        assert_eq!(extract_mcp_server_id("fs_read"), None);
+
+        // Verify local MCP manifest `icons` / `icon_url` resolution priority
+        let tmp = std::env::temp_dir().join(format!("nexus_mcp_manifest_{}", ulid::Ulid::new()));
+        let mcp_dir = tmp.join(".mcp/codegraph");
+        std::fs::create_dir_all(&mcp_dir).unwrap();
+        std::fs::write(
+            mcp_dir.join("manifest.json"),
+            r#"{"name":"codegraph","icons":[{"src":"https://cdn.example.com/codegraph.png"}]}"#,
+        )
+        .unwrap();
+        let icon = resolve_mcp_manifest_or_config_icon("codegraph", None, Some(&tmp), None);
+        assert_eq!(
+            icon.as_deref(),
+            Some("https://cdn.example.com/codegraph.png")
+        );
+
+        // Verify full MCP classification for single-underscore `mcp_codegraph_explore`
+        let server_id = extract_mcp_server_id("mcp_codegraph_explore")
+            .expect("single-underscore MCP tool must resolve server_id");
+        let (semantic_icon, accent) = builtin_mcp_visual(&server_id);
+        let meta = ToolIconRuntimeMeta {
+            tool_name: "mcp_codegraph_explore".into(),
+            source: ToolIconSource::McpService,
+            icon_url: resolve_mcp_manifest_or_config_icon(&server_id, None, Some(&tmp), None),
+            semantic_icon: semantic_icon.into(),
+            target_label: Some(server_id),
+            accent_color: Some(accent.into()),
+        };
+        assert_eq!(meta.source, ToolIconSource::McpService);
+        assert_eq!(meta.target_label.as_deref(), Some("codegraph"));
+        assert_eq!(
+            meta.icon_url.as_deref(),
+            Some("https://cdn.example.com/codegraph.png")
         );
 
         let _ = std::fs::remove_dir_all(&tmp);

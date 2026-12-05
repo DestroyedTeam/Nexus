@@ -22,6 +22,7 @@ import type {
   SkillSummary,
 } from "../lib/wireProtocol";
 import { EntityMonogramTile, resolveEntityMonogram } from "./EntityMonogramTile";
+import { GlassSelect } from "./GlassSelect";
 
 export interface MarketplaceViewProps {
   open: boolean;
@@ -373,17 +374,19 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                     onChange={(e) => setServerId(e.target.value)}
                     {...axProps("nx-marketplace-input-mcp-id", dict.v3.mcpServerIdPlaceholder)}
                   />
-                  <select
+                  <GlassSelect
                     value={transportType}
                     aria-label={dict.v3.mcpTransportLabel}
                     className="nx-model-select"
-                    onChange={(e) =>
-                      setTransportType(e.target.value as "stdio" | "streamable_http")
+                    size="sm"
+                    options={[
+                      { value: "stdio", label: dict.v3.mcpTransportStdio },
+                      { value: "streamable_http", label: dict.v3.mcpTransportHttp },
+                    ]}
+                    onChange={(next) =>
+                      setTransportType(next as "stdio" | "streamable_http")
                     }
-                  >
-                    <option value="stdio">{dict.v3.mcpTransportStdio}</option>
-                    <option value="streamable_http">{dict.v3.mcpTransportHttp}</option>
-                  </select>
+                  />
                 </div>
 
                 {transportType === "stdio" ? (

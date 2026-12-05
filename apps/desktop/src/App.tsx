@@ -32,12 +32,14 @@ import {
   type PermissionMode,
   type PlanDraftRecord,
   type PluginStatusSummary,
+  type ProjectInitKind,
   type ProjectRecord,
   type PromptAttachment,
   type ProviderHealthEntry,
   type QueuedPromptRecord,
   type RagHitSummary,
   type RagIndexStats,
+  type ScheduledTaskRecord,
   type SecretSidecarSummary,
   type SectionRecord,
   type SemanticEvent,
@@ -49,7 +51,9 @@ import {
   type SkillSummary,
   type StagedDiffBatchSummary,
   type StagedFileDiff,
+  type SubAgentGovernanceConfig,
   type SubAgentRunSummary,
+  type SubAgentTreeNode,
   type TodoStepItem,
   type ToolCallTrace,
   type ToolPermissionRule,
@@ -78,6 +82,18 @@ import { RagView } from "./components/RagView";
 import { L1ApprovalModal } from "./components/L1ApprovalModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { type XtermHandle, XtermTerminalPanel } from "./components/XtermTerminalPanel";
+import type { SubAgentTreeNodeView } from "./components/SubAgentTreePanel";
+import {
+  type ScheduledTaskDraftPayload,
+  type ScheduledTaskRunStatus,
+  ScheduledTasksView,
+  type ScheduledTaskViewItem,
+  type ScheduledTriggerSpec,
+} from "./components/ScheduledTasksView";
+import {
+  ProjectWizardModal,
+  type ProjectWizardSubmitPayload,
+} from "./components/ProjectWizardModal";
 
 const DEFAULT_PROJECT_ID = "prj_01JNXS0000COREHARNESS00001";
 const MIN_SIDEBAR_W = 210;
@@ -88,6 +104,114 @@ const TERMINAL_DOCK_STORAGE_KEY = "nexus.terminal.dock";
 const MIN_BOTTOM_TERMINAL_H = 160;
 const MAX_BOTTOM_TERMINAL_H = 520;
 const DEFAULT_BOTTOM_TERMINAL_H = 260;
+const SCHEDULED_TASK_META_STORAGE_KEY = "nexus.scheduled_tasks.meta.v1";
+
+interface ScheduledTaskUiMeta {
+  prompt: string;
+  project_id: string | null;
+  session_id: string | null;
+  next_run_at_ms?: number | null;
+  last_run_at_ms?: number | null;
+  last_run_status?: ScheduledTaskRunStatus | null;
+  last_error?: string | null;
+  last_session_id?: string | null;
+}
+
+function readInitialScheduledTaskMeta(): Record<string, ScheduledTaskUiMeta> {
+  try {
+    if (typeof window !== "undefined" && typeof window.localStorage?.getItem === "function") {
+      const raw = window.localStorage.getItem(SCHEDULED_TASK_META_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return parsed as Record<string, ScheduledTaskUiMeta>;
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {};
+}
+
+function toScheduledTriggerSpec(trigger: ScheduledTaskRecord["trigger"]): ScheduledTriggerSpec {
+  if (trigger.kind === "cron" || trigger.kind === "interval" || trigger.kind === "once") {
+    return trigger;
+  }
+  return { kind: "cron", expr: `file:${trigger.glob}` };
+}
+
+function estimateNextRunAtMs(trigger: ScheduledTriggerSpec, enabled: boolean): number | null {
+  if (!enabled) return null;
+  const now = Date.now();
+  if (trigger.kind === "interval") {
+    return now + Math.max(10_000, trigger.every_ms);
+  }
+  if (trigger.kind === "once") {
+    return trigger.run_at_ms;
+  }
+  return now + 60 * 60 * 1000;
+}
+
+function buildSubAgentTreeViews(flatNodes: SubAgentTreeNode[]): SubAgentTreeNodeView[] {
+  if (flatNodes.length === 0) return [];
+  const byId = new Map<string, SubAgentTreeNode>();
+  for (const node of flatNodes) {
+    byId.set(node.run_id, node);
+  }
+  const childIdsByParent = new Map<string, string[]>();
+  for (const node of flatNodes) {
+    const ordered = new Set<string>(node.children.filter((cid) => byId.has(cid)));
+    childIdsByParent.set(node.run_id, Array.from(ordered));
+  }
+  for (const node of flatNodes) {
+    if (node.parent_run_id && byId.has(node.parent_run_id)) {
+      const list = childIdsByParent.get(node.parent_run_id) ?? [];
+      if (!list.includes(node.run_id)) {
+        list.push(node.run_id);
+        childIdsByParent.set(node.parent_run_id, list);
+      }
+    }
+  }
+
+  const buildBranch = (runId: string, ancestors: Set<string>): SubAgentTreeNodeView | null => {
+    const raw = byId.get(runId);
+    if (!raw || ancestors.has(runId)) return null;
+    const nextAncestors = new Set(ancestors);
+    nextAncestors.add(runId);
+    const childIds = childIdsByParent.get(runId) ?? [];
+    const children: SubAgentTreeNodeView[] = [];
+    for (const cid of childIds) {
+      const childBranch = buildBranch(cid, nextAncestors);
+      if (childBranch) children.push(childBranch);
+    }
+    children.sort((a, b) => a.created_at_ms - b.created_at_ms);
+    return {
+      run_id: raw.run_id,
+      parent_run_id: raw.parent_run_id,
+      depth: raw.depth,
+      role: raw.role,
+      status: raw.status,
+      summary: raw.summary,
+      token_usage_in: raw.token_usage_in,
+      token_usage_out: raw.token_usage_out,
+      created_at_ms: raw.created_at_ms,
+      finished_at_ms: raw.finished_at_ms,
+      children,
+    };
+  };
+
+  const roots = flatNodes
+    .filter((n) => !n.parent_run_id || !byId.has(n.parent_run_id))
+    .sort((a, b) => a.created_at_ms - b.created_at_ms);
+  const visited = new Set<string>();
+  const out: SubAgentTreeNodeView[] = [];
+  for (const root of roots) {
+    const branch = buildBranch(root.run_id, visited);
+    if (branch) out.push(branch);
+  }
+  return out;
+}
 
 function readInitialTerminalDock(): "bottom" | "right" {
   try {
@@ -245,6 +369,8 @@ export const App: React.FC = () => {
   const [marketplaceOpen, setMarketplaceOpen] = useState(false);
   const [ragOpen, setRagOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [scheduledTasksViewOpen, setScheduledTasksViewOpen] = useState(false);
+  const [projectWizardOpen, setProjectWizardOpen] = useState(false);
 
   // V2 Hierarchical Organization State
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
@@ -355,6 +481,21 @@ export const App: React.FC = () => {
   const [goalBySession, setGoalBySession] = useState<Record<string, GoalSpec | null>>({});
   const [backgroundTasks, setBackgroundTasks] = useState<BackgroundTaskSummary[]>([]);
   const [liveSubAgents, setLiveSubAgents] = useState<SubAgentRunSummary[]>([]);
+  const [subAgentTreeNodesBySession, setSubAgentTreeNodesBySession] = useState<
+    Record<string, SubAgentTreeNode[]>
+  >({});
+  const [subAgentTreeStatsBySession, setSubAgentTreeStatsBySession] = useState<
+    Record<string, { activeCount: number; totalCount: number }>
+  >({});
+  const [subAgentGovernance, setSubAgentGovernance] = useState<SubAgentGovernanceConfig>({
+    max_depth: 3,
+    max_concurrent_per_session: 4,
+    max_total_per_session: 16,
+  });
+  const [scheduledTasks, setScheduledTasks] = useState<ScheduledTaskRecord[]>([]);
+  const [scheduledTaskMetaById, setScheduledTaskMetaById] = useState<
+    Record<string, ScheduledTaskUiMeta>
+  >(readInitialScheduledTaskMeta);
 
   const [unlockReceipt, setUnlockReceipt] = useState<TouchIdUnlockReceipt | null>(null);
   const [policyState, setPolicyState] = useState<L2SecurityPolicyState>({
@@ -532,6 +673,53 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  useEffect(() => {
+    try {
+      if (typeof window !== "undefined" && typeof window.localStorage?.setItem === "function") {
+        window.localStorage.setItem(
+          SCHEDULED_TASK_META_STORAGE_KEY,
+          JSON.stringify(scheduledTaskMetaById)
+        );
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [scheduledTaskMetaById]);
+
+  const refreshSubAgentTree = useCallback(async (sessionIdOverride?: string) => {
+    const targetSid = sessionIdOverride ?? activeSessionRef.current.id;
+    const [govResp, treeResp] = await Promise.all([
+      nexusBridge.getSubAgentGovernance().catch(() => null),
+      targetSid ? nexusBridge.listSubAgentTree(targetSid).catch(() => null) : Promise.resolve(null),
+    ]);
+    if (govResp?.kind === "sub_agent_governance") {
+      setSubAgentGovernance(govResp.config);
+    }
+    if (targetSid && treeResp?.kind === "sub_agent_tree") {
+      setSubAgentTreeNodesBySession((prev) => ({
+        ...prev,
+        [targetSid]: treeResp.nodes,
+      }));
+      setSubAgentTreeStatsBySession((prev) => ({
+        ...prev,
+        [targetSid]: {
+          activeCount: treeResp.active_count,
+          totalCount: treeResp.total_count,
+        },
+      }));
+      setSubAgentGovernance(treeResp.governance);
+    }
+  }, []);
+
+  const refreshScheduledTasks = useCallback(async () => {
+    try {
+      const items = await nexusBridge.listScheduledTasks();
+      setScheduledTasks(items);
+    } catch {
+      // Retain last known scheduled tasks snapshot on transient read failure
+    }
+  }, []);
+
   const refreshTasksAndSubAgents = useCallback(() => {
     void Promise.all([
       nexusBridge.listBackgroundTasks().catch(() => null),
@@ -544,7 +732,8 @@ export const App: React.FC = () => {
         setLiveSubAgents(subsResp.runs);
       }
     });
-  }, []);
+    void refreshSubAgentTree();
+  }, [refreshSubAgentTree]);
 
   const refreshContextAndCost = useCallback((sessionId: string) => {
     const sidTarget = sessionId || "default";
@@ -840,6 +1029,7 @@ export const App: React.FC = () => {
               : [...cur.active_subagents, run_id];
             return { ...prev, [ev.session_id]: { ...cur, active_subagents: subs } };
           });
+          void refreshSubAgentTree(ev.session_id);
           break;
         }
         case "sub_agent_completed": {
@@ -866,6 +1056,7 @@ export const App: React.FC = () => {
               },
             };
           });
+          void refreshSubAgentTree(ev.session_id);
           break;
         }
         case "staged_diff_batch": {
@@ -1032,7 +1223,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [showToast, refreshVaultAndEcosystem, refreshGitStatus]
+    [showToast, refreshVaultAndEcosystem, refreshGitStatus, refreshSubAgentTree]
   );
 
   const handleIncomingWireFrame = useCallback(
@@ -1229,6 +1420,7 @@ export const App: React.FC = () => {
       }
 
       await refreshVaultAndEcosystem();
+      await Promise.all([refreshScheduledTasks(), refreshSubAgentTree()]);
 
       unsubShortcuts = await nexusBridge.listenGlobalShortcuts((action) => {
         if (action === "focus_composer") {
@@ -1236,6 +1428,8 @@ export const App: React.FC = () => {
           setMarketplaceOpen(false);
           setRagOpen(false);
           setPaletteOpen(false);
+          setScheduledTasksViewOpen(false);
+          setProjectWizardOpen(false);
           composerInputRef.current?.focus();
         } else if (action === "jump_approval") {
           setPendingApprovals((curr) => {
@@ -1253,7 +1447,19 @@ export const App: React.FC = () => {
       unsubSemanticBus();
       unsubShortcuts();
     };
-  }, [applySemanticEvent, handleIncomingWireFrame, refreshVaultAndEcosystem]);
+  }, [
+    applySemanticEvent,
+    handleIncomingWireFrame,
+    refreshVaultAndEcosystem,
+    refreshScheduledTasks,
+    refreshSubAgentTree,
+  ]);
+
+  useEffect(() => {
+    if (scheduledTasksViewOpen) {
+      void refreshScheduledTasks();
+    }
+  }, [scheduledTasksViewOpen, refreshScheduledTasks]);
 
   useEffect(() => {
     if (settingsOpen || marketplaceOpen || ragOpen) {
@@ -1265,6 +1471,7 @@ export const App: React.FC = () => {
     const sidTarget = activeSessionId || "default";
     refreshContextAndCost(sidTarget);
     if (!activeSessionId) return;
+    void refreshSubAgentTree(activeSessionId);
     void Promise.all([
       nexusBridge.listQueuedPrompts(activeSessionId).catch(() => null),
       nexusBridge.listAnnotations(activeSessionId).catch(() => null),
@@ -1281,7 +1488,7 @@ export const App: React.FC = () => {
         setTodosBySession((prev) => ({ ...prev, [activeSessionId]: pResp.steps }));
       }
     });
-  }, [activeSessionId, refreshContextAndCost]);
+  }, [activeSessionId, refreshContextAndCost, refreshSubAgentTree]);
 
   // Global keyboard shortcuts with full CJK IME guard
   useEffect(() => {
@@ -1356,6 +1563,12 @@ export const App: React.FC = () => {
         } else if (ragOpen) {
           e.preventDefault();
           setRagOpen(false);
+        } else if (projectWizardOpen) {
+          e.preventDefault();
+          setProjectWizardOpen(false);
+        } else if (scheduledTasksViewOpen) {
+          e.preventDefault();
+          setScheduledTasksViewOpen(false);
         } else if (contextPopoverOpen) {
           e.preventDefault();
           setContextPopoverOpen(false);
@@ -1387,6 +1600,8 @@ export const App: React.FC = () => {
     settingsOpen,
     marketplaceOpen,
     ragOpen,
+    projectWizardOpen,
+    scheduledTasksViewOpen,
     contextPopoverOpen,
     btwOpen,
     terminalDock,
@@ -1448,7 +1663,13 @@ export const App: React.FC = () => {
   );
 
   const isAnyModalOpen = Boolean(
-    activeModalRequest || paletteOpen || settingsOpen || marketplaceOpen || ragOpen
+    activeModalRequest ||
+      paletteOpen ||
+      settingsOpen ||
+      marketplaceOpen ||
+      ragOpen ||
+      scheduledTasksViewOpen ||
+      projectWizardOpen
   );
   useEffect(() => {
     const el = shellRootRef.current;
@@ -1870,6 +2091,254 @@ export const App: React.FC = () => {
       showToast(`${dictRef.current.toasts.cliRelayCopied} (${cmd})`);
     },
     [showToast]
+  );
+
+  const handleCopySessionId = useCallback(
+    (sessionId: string) => {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(sessionId).catch(() => {});
+      }
+      showToast(dictRef.current.toasts.sessionIdCopied(sessionId));
+    },
+    [showToast]
+  );
+
+  const handleUpdateSubAgentGovernance = useCallback(
+    async (next: SubAgentGovernanceConfig) => {
+      const resp = await nexusBridge.setSubAgentGovernance(next);
+      if (resp.kind === "sub_agent_governance") {
+        setSubAgentGovernance(resp.config);
+        showToast(
+          dictRef.current.toasts.subAgentGovernanceUpdated(
+            resp.config.max_depth,
+            resp.config.max_concurrent_per_session,
+            resp.config.max_total_per_session
+          )
+        );
+      } else if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+      }
+    },
+    [showToast]
+  );
+
+  const handleKillSubAgentTree = useCallback(
+    async (runId: string, cascade: boolean) => {
+      const targetSid = activeSessionRef.current.id;
+      if (!targetSid) return;
+      const resp = await nexusBridge.killSubAgentTree(targetSid, runId, cascade);
+      if (resp.kind === "sub_agent_tree_killed") {
+        showToast(
+          dictRef.current.toasts.subAgentTreeKilled(resp.killed_run_ids.length, cascade)
+        );
+        await refreshSubAgentTree(targetSid);
+        refreshTasksAndSubAgents();
+      } else if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+      }
+    },
+    [refreshSubAgentTree, refreshTasksAndSubAgents, showToast]
+  );
+
+  const handleSaveScheduledTask = useCallback(
+    async (payload: ScheduledTaskDraftPayload) => {
+      const taskId =
+        payload.task_id ??
+        `task_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const record: ScheduledTaskRecord = {
+        task_id: taskId,
+        title: payload.title,
+        trigger: payload.trigger,
+        enabled: payload.enabled,
+      };
+      const resp = await nexusBridge.upsertScheduledTask(record);
+      if (resp.kind === "error") {
+        throw new Error(`${resp.code}: ${resp.message}`);
+      }
+      setScheduledTaskMetaById((prev) => ({
+        ...prev,
+        [taskId]: {
+          ...(prev[taskId] ?? {}),
+          prompt: payload.prompt,
+          project_id: payload.project_id,
+          session_id: payload.session_id,
+          next_run_at_ms: estimateNextRunAtMs(payload.trigger, payload.enabled),
+        },
+      }));
+      if (resp.kind === "scheduled_tasks") {
+        setScheduledTasks(resp.tasks);
+      } else {
+        await refreshScheduledTasks();
+      }
+      showToast(dictRef.current.toasts.scheduledTaskSaved(payload.title));
+    },
+    [refreshScheduledTasks, showToast]
+  );
+
+  const handleToggleScheduledTask = useCallback(
+    async (taskId: string, enabled: boolean) => {
+      const existing = scheduledTasks.find((t) => t.task_id === taskId);
+      if (!existing) return;
+      const nextRec: ScheduledTaskRecord = { ...existing, enabled };
+      const resp = await nexusBridge.upsertScheduledTask(nextRec);
+      if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+        return;
+      }
+      setScheduledTaskMetaById((prev) => {
+        const cur = prev[taskId];
+        return {
+          ...prev,
+          [taskId]: {
+            ...cur,
+            prompt: cur?.prompt ?? existing.title,
+            project_id: cur?.project_id ?? null,
+            session_id: cur?.session_id ?? null,
+            next_run_at_ms: estimateNextRunAtMs(toScheduledTriggerSpec(existing.trigger), enabled),
+          },
+        };
+      });
+      if (resp.kind === "scheduled_tasks") {
+        setScheduledTasks(resp.tasks);
+      } else {
+        await refreshScheduledTasks();
+      }
+      showToast(dictRef.current.toasts.scheduledTaskToggled(existing.title, enabled));
+    },
+    [scheduledTasks, refreshScheduledTasks, showToast]
+  );
+
+  const handleRunScheduledTaskNow = useCallback(
+    async (taskId: string) => {
+      const existing = scheduledTasks.find((t) => t.task_id === taskId);
+      const resp = await nexusBridge.runScheduledTaskNow(taskId);
+      const now = Date.now();
+      const failed = resp.kind === "error";
+      setScheduledTaskMetaById((prev) => {
+        const cur = prev[taskId];
+        return {
+          ...prev,
+          [taskId]: {
+            ...cur,
+            prompt: cur?.prompt ?? existing?.title ?? "",
+            project_id: cur?.project_id ?? null,
+            session_id: cur?.session_id ?? null,
+            last_run_at_ms: now,
+            last_run_status: failed ? "failed" : "succeeded",
+            last_error: failed ? `${resp.code}: ${resp.message}` : null,
+            last_session_id: cur?.session_id ?? activeSessionRef.current.id ?? null,
+          },
+        };
+      });
+      if (failed) {
+        showToast(`${resp.code}: ${resp.message}`);
+      } else {
+        showToast(dictRef.current.toasts.scheduledTaskRan(existing?.title ?? taskId));
+      }
+    },
+    [scheduledTasks, showToast]
+  );
+
+  const handleDeleteScheduledTask = useCallback(
+    async (taskId: string) => {
+      const existing = scheduledTasks.find((t) => t.task_id === taskId);
+      const resp = await nexusBridge.deleteScheduledTask(taskId);
+      if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+        return;
+      }
+      setScheduledTasks((prev) => prev.filter((t) => t.task_id !== taskId));
+      setScheduledTaskMetaById((prev) => {
+        const next = { ...prev };
+        delete next[taskId];
+        return next;
+      });
+      showToast(dictRef.current.toasts.scheduledTaskDeleted(existing?.title ?? taskId));
+    },
+    [scheduledTasks, showToast]
+  );
+
+  const handleOpenScheduledTaskSession = useCallback((targetSessionId: string) => {
+    setActiveSessionId(targetSessionId);
+    setScheduledTasksViewOpen(false);
+  }, []);
+
+  const handleInitWorkspaceProject = useCallback(
+    async (payload: ProjectWizardSubmitPayload) => {
+      const kindMap: Record<ProjectWizardSubmitPayload["source"], ProjectInitKind> = {
+        git_clone: "clone_git",
+        local_folder: "attach_local",
+        blank_project: "init_blank",
+      };
+      const resp = await nexusBridge.initWorkspaceProject({
+        kind: kindMap[payload.source],
+        name: payload.name,
+        localPath: payload.root_path,
+        remoteUrl: payload.git_url ?? null,
+        defaultBranch: payload.default_branch,
+        worktreeByDefault: payload.enable_worktree_by_default,
+        initScript: payload.init_script ?? null,
+      });
+      if (resp.kind === "error") {
+        throw new Error(`${resp.code}: ${resp.message}`);
+      }
+      if (resp.kind !== "workspace_project_initialized") {
+        throw new Error("Unexpected response from initWorkspaceProject");
+      }
+      const createdProject = resp.project;
+      setProjects((prev) => [
+        createdProject,
+        ...prev.filter(
+          (p) =>
+            p.project_id !== createdProject.project_id && p.root_path !== createdProject.root_path
+        ),
+      ]);
+      const initSessionTitle = `${createdProject.name} · ${dictRef.current.app.newThreadTitlePrefix}`;
+      const sessionResp = await nexusBridge
+        .createSession(
+          createdProject.project_id,
+          initSessionTitle,
+          createdProject.root_path,
+          resp.branch ?? createdProject.git_branch
+        )
+        .catch(() => null);
+      if (sessionResp?.kind === "session_created") {
+        const summary: SessionSummary = {
+          ...sessionResp.summary,
+          project_id: createdProject.project_id,
+          worktree_path: sessionResp.summary.worktree_path || createdProject.root_path,
+          branch: sessionResp.summary.branch || resp.branch || createdProject.git_branch,
+        };
+        setSessions((prev) => [summary, ...prev]);
+        setActiveSessionId(summary.session_id);
+        activeSessionRef.current = {
+          id: summary.session_id,
+          stateRev: summary.state_rev,
+        };
+        setSessionMetaById((prev) => ({
+          ...prev,
+          [summary.session_id]: {
+            session_id: summary.session_id,
+            section_id: null,
+            parent_session_id: null,
+            forked_from_ledger_seq: null,
+            permission_mode: defaultPermissionMode,
+            pinned: false,
+            archived: false,
+            active_subagents: [],
+          },
+        }));
+        void nexusBridge.attachSession(summary.session_id, 0, 0).catch(() => {});
+      }
+      void refreshGitStatus(createdProject.root_path);
+      showToast(
+        dictRef.current.toasts.projectInitialized(
+          createdProject.name,
+          resp.branch ?? createdProject.git_branch
+        )
+      );
+    },
+    [defaultPermissionMode, refreshGitStatus, showToast]
   );
 
   const handleGitCheckoutBranch = useCallback(
@@ -2683,6 +3152,9 @@ export const App: React.FC = () => {
         setInspectorOpen(true);
         if (tab === "git") void refreshGitStatus();
         if (tab === "rwi") refreshRwiStatus();
+        if (tab === "subagents") {
+          void refreshSubAgentTree();
+        }
         if (tab === "trace") {
           refreshHealthStatus();
           refreshTasksAndSubAgents();
@@ -2695,6 +3167,7 @@ export const App: React.FC = () => {
       inspectorTab,
       refreshGitStatus,
       refreshRwiStatus,
+      refreshSubAgentTree,
       refreshHealthStatus,
       refreshTasksAndSubAgents,
     ]
@@ -2710,12 +3183,22 @@ export const App: React.FC = () => {
       setInspectorOpen(true);
       if (tab === "git") void refreshGitStatus();
       if (tab === "rwi") refreshRwiStatus();
+      if (tab === "subagents") {
+        void refreshSubAgentTree();
+      }
       if (tab === "trace") {
         refreshHealthStatus();
         refreshTasksAndSubAgents();
       }
     },
-    [terminalDock, refreshGitStatus, refreshRwiStatus, refreshHealthStatus, refreshTasksAndSubAgents]
+    [
+      terminalDock,
+      refreshGitStatus,
+      refreshRwiStatus,
+      refreshSubAgentTree,
+      refreshHealthStatus,
+      refreshTasksAndSubAgents,
+    ]
   );
 
   const handleEmergencyStopRwi = useCallback(() => {
@@ -2950,6 +3433,42 @@ export const App: React.FC = () => {
   const activeArtifacts = sid ? (artifactsBySession[sid] ?? []) : [];
   const activeGraphTransitions = sid ? (graphTransitionsBySession[sid] ?? []) : [];
   const activeSubAgentRuns = sid ? (subAgentRunsBySession[sid] ?? []) : [];
+  const activeSubAgentTreeFlat = useMemo(
+    () => (sid ? (subAgentTreeNodesBySession[sid] ?? []) : []),
+    [sid, subAgentTreeNodesBySession]
+  );
+  const activeSubAgentTreeViews = useMemo(
+    () => buildSubAgentTreeViews(activeSubAgentTreeFlat),
+    [activeSubAgentTreeFlat]
+  );
+  const activeSubAgentTreeStats = sid
+    ? (subAgentTreeStatsBySession[sid] ?? {
+        activeCount: activeSubAgentTreeFlat.filter((n) => n.finished_at_ms === null).length,
+        totalCount: activeSubAgentTreeFlat.length,
+      })
+    : { activeCount: 0, totalCount: 0 };
+  const scheduledTaskViewItems = useMemo<ScheduledTaskViewItem[]>(
+    () =>
+      scheduledTasks.map((rec) => {
+        const meta = scheduledTaskMetaById[rec.task_id];
+        const trigger = toScheduledTriggerSpec(rec.trigger);
+        return {
+          task_id: rec.task_id,
+          title: rec.title,
+          prompt: meta?.prompt ?? rec.title,
+          project_id: meta?.project_id ?? projects[0]?.project_id ?? null,
+          session_id: meta?.session_id ?? null,
+          trigger,
+          enabled: rec.enabled,
+          next_run_at_ms: meta?.next_run_at_ms ?? estimateNextRunAtMs(trigger, rec.enabled),
+          last_run_at_ms: meta?.last_run_at_ms ?? null,
+          last_run_status: meta?.last_run_status ?? "idle",
+          last_error: meta?.last_error ?? null,
+          last_session_id: meta?.last_session_id ?? null,
+        };
+      }),
+    [scheduledTasks, scheduledTaskMetaById, projects]
+  );
   const activeQueuedPrompts = sid ? (queuedBySession[sid] ?? []) : [];
   const activeAnnotations = sid ? (annotationsBySession[sid] ?? []) : [];
   const activeContextBreakdown = contextBudgetBySession[sid || "default"] ?? null;
@@ -3016,6 +3535,9 @@ export const App: React.FC = () => {
           onArchiveSession={handleArchiveSession}
           onMoveSessionToProject={handleMoveSessionToProject}
           onCopyCliRelay={handleCopyCliRelay}
+          onCopySessionId={handleCopySessionId}
+          onOpenScheduledTasksView={() => setScheduledTasksViewOpen(true)}
+          onOpenProjectWizard={() => setProjectWizardOpen(true)}
           onTogglePinSession={handleTogglePinSession}
           onMoveSessionToSection={handleMoveSessionToSection}
           onCreateSection={handleCreateSection}
@@ -3051,6 +3573,7 @@ export const App: React.FC = () => {
             terminalActive={isTerminalVisible}
             diffCount={activeStagedBatches.length + stagedDiffs.length}
             artifactCount={activeArtifacts.length}
+            subagentCount={activeSubAgentTreeStats.activeCount}
             contextPopoverOpen={contextPopoverOpen}
             contextBreakdown={activeContextBreakdown}
             sessionCost={activeSessionCost}
@@ -3083,6 +3606,7 @@ export const App: React.FC = () => {
             onCompactSession={() => handleCompactSession(null)}
             onSwitchSessionModel={handleSwitchSessionModel}
             onToggleBtw={() => setBtwOpen((v) => !v)}
+            onOpenScheduledTasks={() => setScheduledTasksViewOpen(true)}
           />
 
           <div className="nx-workspace-body">
@@ -3093,6 +3617,7 @@ export const App: React.FC = () => {
                 sessionStatus={activeSession?.status ?? "idle"}
                 projectName={activeProject?.name ?? "nexus"}
                 projectRootPath={activeProject?.root_path ?? null}
+                worktreePath={activeSession?.worktree_path || activeProject?.root_path || null}
                 branchLabel={branchLabel}
                 messages={activeMessages}
                 toolTraces={activeToolTraces}
@@ -3156,9 +3681,7 @@ export const App: React.FC = () => {
                     setInspectorOpen(true);
                   }
                 }}
-                onCopySessionId={(copiedSid) => {
-                  showToast(dictRef.current.toasts.sessionIdCopied(copiedSid));
-                }}
+                onCopySessionId={handleCopySessionId}
                 contextBudget={activeContextBreakdown}
                 sessionCost={activeSessionCost}
               />
@@ -3232,6 +3755,10 @@ export const App: React.FC = () => {
               graphTransitions={activeGraphTransitions}
               subAgentRuns={activeSubAgentRuns}
               liveSubAgents={liveSubAgents}
+              subAgentTreeNodes={activeSubAgentTreeViews}
+              subAgentGovernance={subAgentGovernance}
+              subAgentActiveCount={activeSubAgentTreeStats.activeCount}
+              subAgentTotalCount={activeSubAgentTreeStats.totalCount}
               backgroundTasks={backgroundTasks}
               annotations={activeAnnotations}
               providerHealth={providerHealth}
@@ -3256,6 +3783,9 @@ export const App: React.FC = () => {
                 setInspectorTab(tab);
                 if (tab === "git") void refreshGitStatus();
                 if (tab === "rwi") refreshRwiStatus();
+                if (tab === "subagents") {
+                  void refreshSubAgentTree(sid);
+                }
                 if (tab === "trace") {
                   refreshHealthStatus();
                   refreshTasksAndSubAgents();
@@ -3290,6 +3820,9 @@ export const App: React.FC = () => {
               onKillBackgroundTask={handleKillBackgroundTask}
               onMessageSubAgent={handleMessageSubAgent}
               onKillSubAgent={handleKillSubAgent}
+              onUpdateSubAgentGovernance={handleUpdateSubAgentGovernance}
+              onKillSubAgentTree={handleKillSubAgentTree}
+              onRefreshSubAgentTree={() => refreshSubAgentTree(sid)}
               onUpsertAnnotation={handleUpsertAnnotation}
               onDeleteAnnotation={handleDeleteAnnotation}
             />
@@ -3367,6 +3900,36 @@ export const App: React.FC = () => {
         onQueryRag={handleQueryRag}
       />
 
+      <ScheduledTasksView
+        open={scheduledTasksViewOpen}
+        dict={dict}
+        tasks={scheduledTaskViewItems}
+        projects={projects.map((p) => ({
+          project_id: p.project_id,
+          name: p.name,
+          root_path: p.root_path,
+        }))}
+        sessions={sessions.map((s) => ({
+          session_id: s.session_id,
+          project_id: s.project_id,
+          title: s.title,
+        }))}
+        initialProjectId={activeProject?.project_id ?? null}
+        onClose={() => setScheduledTasksViewOpen(false)}
+        onSaveTask={handleSaveScheduledTask}
+        onToggleTask={handleToggleScheduledTask}
+        onRunTaskNow={handleRunScheduledTaskNow}
+        onDeleteTask={handleDeleteScheduledTask}
+        onOpenSession={handleOpenScheduledTaskSession}
+      />
+
+      <ProjectWizardModal
+        open={projectWizardOpen}
+        dict={dict}
+        onClose={() => setProjectWizardOpen(false)}
+        onSubmitInit={handleInitWorkspaceProject}
+      />
+
       <L1ApprovalModal
         dict={dict}
         request={activeModalRequest}
@@ -3384,6 +3947,8 @@ export const App: React.FC = () => {
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenMarketplace={() => setMarketplaceOpen(true)}
         onOpenRag={() => setRagOpen(true)}
+        onOpenScheduledTasks={() => setScheduledTasksViewOpen(true)}
+        onOpenProjectWizard={() => setProjectWizardOpen(true)}
         onOpenInspector={handleOpenInspectorTab}
         onToggleLocale={toggleLocale}
         onSelectTheme={setThemePreference}

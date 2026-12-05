@@ -5,9 +5,11 @@ import {
   ArchiveRestore,
   Blocks,
   Bot,
+  CalendarClock,
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Database,
   FolderGit2,
   FolderInput,
@@ -81,13 +83,16 @@ export interface SidebarNavProps {
     sectionId: string | null
   ) => Promise<void> | void;
   onCopyCliRelay?: (sessionId: string) => void;
+  onCopySessionId?: (sessionId: string) => void;
+  onOpenScheduledTasksView?: () => void;
+  onOpenProjectWizard?: () => void;
   onArchiveSession?: (sessionId: string, archived: boolean) => Promise<void> | void;
   onDeleteSession?: (sessionId: string) => Promise<void> | void;
 }
 
 const THEME_MODES: ReadonlyArray<ThemePreference> = ["auto", "dark", "light"];
 const CONTEXT_MENU_WIDTH = 256;
-const CONTEXT_MENU_ESTIMATED_HEIGHT = 360;
+const CONTEXT_MENU_ESTIMATED_HEIGHT = 400;
 
 export const SidebarNav: React.FC<SidebarNavProps> = ({
   collapsed,
@@ -120,10 +125,14 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   onForkSessionToTarget,
   onMoveSessionToProject,
   onCopyCliRelay,
+  onCopySessionId,
+  onOpenScheduledTasksView,
+  onOpenProjectWizard,
   onArchiveSession,
   onDeleteSession,
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
+  const [copiedSessionIdToast, setCopiedSessionIdToast] = useState<string | null>(null);
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
   const [addingSectionForProject, setAddingSectionForProject] = useState<string | null>(null);
   const [newSectionName, setNewSectionName] = useState("");
@@ -309,6 +318,21 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       onCopyCliRelay(sessionId);
     } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(`nexus attach ${sessionId}`).catch(() => {});
+    }
+    closeMenu();
+  };
+
+  const handleCopySessionId = (sessionId: string) => {
+    if (onCopySessionId) {
+      onCopySessionId(sessionId);
+    } else {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(sessionId).catch(() => {});
+      }
+      setCopiedSessionIdToast(sessionId);
+      window.setTimeout(() => {
+        setCopiedSessionIdToast((curr) => (curr === sessionId ? null : curr));
+      }, 1500);
     }
     closeMenu();
   };
@@ -569,6 +593,18 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           >
             <SquarePen size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
           </button>
+
+          {onOpenProjectWizard && (
+            <button
+              type="button"
+              className="nx-ghost-icon-btn"
+              title={dict.sidebar.addProjectBtn}
+              onClick={onOpenProjectWizard}
+              {...axProps("nx-sidebar-btn-new-project", dict.sidebar.addProjectBtn)}
+            >
+              <FolderPlus size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+            </button>
+          )}
 
           <button
             type="button"
@@ -1087,7 +1123,18 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
 
           <div className="nx-context-menu-divider" role="separator" />
 
-          {/* 5. Copy CLI Relay Command */}
+          {/* 5. Copy Raw Session ID (right-click / ... copy without opening session) */}
+          <button
+            type="button"
+            role="menuitem"
+            className="nx-context-menu-item"
+            onClick={() => handleCopySessionId(menuSession.session_id)}
+          >
+            <Copy size={13} strokeWidth={1.8} aria-hidden="true" />
+            <span>{dict.sessionDetail.copySessionId}</span>
+          </button>
+
+          {/* 5b. Copy CLI Relay Command */}
           <button
             type="button"
             role="menuitem"
@@ -1156,6 +1203,11 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
 
       {/* Single Ultra-Clean Sidebar Bottom Rail (ZERO stacked cards!) */}
       <footer className="nx-sidebar-rail">
+        {copiedSessionIdToast && (
+          <div className="nx-inline-notice" role="status" style={{ marginBottom: "6px", fontSize: "11px" }}>
+            {dict.toasts.sessionIdCopied(copiedSessionIdToast)}
+          </div>
+        )}
         <div className="nx-sidebar-rail-nav">
           <button
             type="button"
@@ -1176,6 +1228,21 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             <Database size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
             <span>{dict.sidebar.rag}</span>
           </button>
+
+          {onOpenScheduledTasksView && (
+            <button
+              type="button"
+              className="nx-rail-btn"
+              onClick={onOpenScheduledTasksView}
+              {...axProps(
+                "nx-sidebar-btn-scheduled-tasks",
+                locale === "en-US" ? "Open Scheduled Tasks" : "打开定时任务"
+              )}
+            >
+              <CalendarClock size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+              <span>{locale === "en-US" ? "Scheduled Tasks" : "定时任务"}</span>
+            </button>
+          )}
 
           <button
             type="button"

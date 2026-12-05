@@ -17,6 +17,7 @@ import {
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
 import type { ArtifactKind, ArtifactRecord } from "../lib/wireProtocol";
+import { GlassSelect } from "./GlassSelect";
 
 export interface ArtifactsPanelProps {
   dict: Dictionary;
@@ -308,18 +309,17 @@ export const ArtifactsPanel: React.FC<ArtifactsPanelProps> = ({
               onChange={(e) => setDraftTitle(e.target.value)}
               {...axProps("nx-artifacts-input-title", dict.inspector.artifactsTitlePlaceholder)}
             />
-            <select
+            <GlassSelect
               value={draftKind}
-              onChange={(e) => setDraftKind(e.target.value as ArtifactKind)}
+              options={ARTIFACT_KINDS.map((k) => ({
+                value: k,
+                label: dict.inspector.artifactKinds[k],
+              }))}
+              onChange={(next) => setDraftKind(next as ArtifactKind)}
               className="nx-compact-select"
+              size="sm"
               {...axProps("nx-artifacts-select-kind", dict.inspector.tabArtifacts)}
-            >
-              {ARTIFACT_KINDS.map((k) => (
-                <option key={k} value={k}>
-                  {dict.inspector.artifactKinds[k]}
-                </option>
-              ))}
-            </select>
+            />
           </div>
           {draftKind === "code" && (
             <input

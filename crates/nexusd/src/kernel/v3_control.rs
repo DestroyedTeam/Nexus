@@ -12,13 +12,15 @@ use nexus_protocol::{ClientRequest, SemanticEventPayload, ServerResponse};
 use nexus_session::{SessionActorHandle, SessionManager};
 use nexus_storage::SessionDocKind;
 use nexus_types::{
-    CallerOrigin, CommandId, ContextWindowBreakdown, PromptAttachment, QueuedPromptId,
-    QueuedPromptRecord, PermissionMode, SessionBudget, SessionCostSummary, SessionId, SessionStatus,
-    SseStallPolicy, SubAgentRunId, SubAgentRunSummary,
+    CallerOrigin, CommandId, ContextWindowBreakdown, PermissionMode, PromptAttachment,
+    QueuedPromptId, QueuedPromptRecord, SessionBudget, SessionCostSummary, SessionId,
+    SessionStatus, SseStallPolicy, SubAgentGovernanceConfig, SubAgentRequest, SubAgentRunId,
+    SubAgentRunSummary, SubAgentTreeNode,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -50,9 +52,14 @@ pub(crate) struct TurnOptions {
     pub output_schema: Option<Value>,
 }
 
-/// Tracked SubAgent run (`ListSubAgents` / `MessageSubAgent` / `KillSubAgent`).
+/// Tracked SubAgent run (`ListSubAgents` / `MessageSubAgent` / `KillSubAgent` / `ListSubAgentTree`).
 pub(crate) struct SubAgentRunEntry {
     pub summary: SubAgentRunSummary,
+    pub parent_run_id: Option<SubAgentRunId>,
+    pub depth: u8,
+    pub token_usage_in: u64,
+    pub token_usage_out: u64,
+    pub children: Vec<SubAgentRunId>,
     pub token: CancellationToken,
     pub inbox: Vec<String>,
 }
@@ -81,6 +88,10 @@ pub(crate) struct V3Runtime {
     pub budgets: Mutex<HashMap<SessionId, SessionBudget>>,
     pub permission_modes: Mutex<HashMap<SessionId, PermissionMode>>,
     pub subagent_runs: Mutex<HashMap<SubAgentRunId, SubAgentRunEntry>>,
+    /// Cached recursive SubAgent governance bounds (persisted to `v4-subagent-governance.json`).
+    pub subagent_governance: Mutex<Option<SubAgentGovernanceConfig>>,
+    /// Monotonic per-session count of dispatched SubAgents (survives finished-run pruning).
+    pub subagent_session_totals: Mutex<HashMap<SessionId, usize>>,
 }
 
 impl V3Runtime {
@@ -466,6 +477,211 @@ impl NexusEcosystemHub {
     }
 
     // ---------------------------------------------------------------------------------------
+    // SubAgent recursive tree & governance (`max_depth` / concurrency / total / cascade kill)
+    // ---------------------------------------------------------------------------------------
+
+    fn subagent_governance_path(&self) -> PathBuf {
+        self.vault
+            .vault_path()
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("v4-subagent-governance.json")
+    }
+
+    pub(crate) fn load_subagent_governance(&self) -> SubAgentGovernanceConfig {
+        let mut cache = self.kernel.v3.subagent_governance.lock();
+        if let Some(cfg) = cache.as_ref() {
+            return cfg.clone();
+        }
+        let path = self.subagent_governance_path();
+        let loaded = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<SubAgentGovernanceConfig>(&bytes).ok())
+            .filter(|c| validate_subagent_governance(c).is_ok())
+            .unwrap_or_default();
+        *cache = Some(loaded.clone());
+        loaded
+    }
+
+    pub(crate) fn save_subagent_governance(
+        &self,
+        config: SubAgentGovernanceConfig,
+    ) -> Result<SubAgentGovernanceConfig, Box<ServerResponse>> {
+        if let Err(msg) = validate_subagent_governance(&config) {
+            return Err(Box::new(err("ERR_INVALID_SUBAGENT_GOVERNANCE", msg)));
+        }
+        let path = self.subagent_governance_path();
+        let bytes = serde_json::to_vec_pretty(&config)
+            .map_err(|e| Box::new(err("ERR_SUBAGENT_GOVERNANCE_STORAGE", e.to_string())))?;
+        super::v4_control_plane::durable_write(&path, &bytes)
+            .map_err(|e| Box::new(err("ERR_SUBAGENT_GOVERNANCE_STORAGE", e)))?;
+        *self.kernel.v3.subagent_governance.lock() = Some(config.clone());
+        Ok(config)
+    }
+
+    /// Validates depth, active concurrency, and per-session total limits without mutating state.
+    pub(crate) fn check_subagent_governance(
+        &self,
+        session_id: &SessionId,
+        parent_run_id: Option<&SubAgentRunId>,
+    ) -> Result<u8, Box<ServerResponse>> {
+        let cfg = self.load_subagent_governance();
+        let runs = self.kernel.v3.subagent_runs.lock();
+        let totals = self.kernel.v3.subagent_session_totals.lock();
+        evaluate_subagent_admission(&cfg, &runs, &totals, session_id, parent_run_id)
+    }
+
+    /// Atomically enforces SubAgent governance (`max_depth`, `max_concurrent_per_session`,
+    /// `max_total_per_session`), registers the run with parent-child tree linkage, and returns
+    /// its cooperative `CancellationToken`.
+    pub(crate) fn reserve_subagent_tree_slot(
+        &self,
+        req: &SubAgentRequest,
+        parent_run_id: Option<SubAgentRunId>,
+    ) -> Result<(u8, CancellationToken), Box<ServerResponse>> {
+        let cfg = self.load_subagent_governance();
+        let mut runs = self.kernel.v3.subagent_runs.lock();
+        let mut totals = self.kernel.v3.subagent_session_totals.lock();
+        let depth = evaluate_subagent_admission(
+            &cfg,
+            &runs,
+            &totals,
+            &req.parent_session_id,
+            parent_run_id.as_ref(),
+        )?;
+
+        let token = CancellationToken::new();
+        if let Some(pid) = &parent_run_id
+            && let Some(parent) = runs.get_mut(pid)
+            && !parent.children.contains(&req.run_id)
+        {
+            parent.children.push(req.run_id.clone());
+        }
+        runs.insert(
+            req.run_id.clone(),
+            SubAgentRunEntry {
+                summary: SubAgentRunSummary {
+                    run_id: req.run_id.clone(),
+                    parent_session_id: req.parent_session_id.clone(),
+                    role: req.role,
+                    objective: crate::kernel::bounded_preview(&req.context_slice.objective, 400),
+                    status: "running".into(),
+                    write_paths: req.write_paths.clone(),
+                    started_at_ms: now_epoch_ms(),
+                    finished_at_ms: None,
+                    summary: None,
+                },
+                parent_run_id,
+                depth,
+                token_usage_in: 0,
+                token_usage_out: 0,
+                children: Vec::new(),
+                token: token.clone(),
+                inbox: Vec::new(),
+            },
+        );
+        let counter = totals.entry(req.parent_session_id.clone()).or_insert(0);
+        *counter = (*counter).saturating_add(1);
+        Ok((depth, token))
+    }
+
+    /// Builds a sorted snapshot of the session's SubAgent tree and governance telemetry.
+    pub(crate) fn list_subagent_tree_snapshot(&self, session_id: &SessionId) -> ServerResponse {
+        let governance = self.load_subagent_governance();
+        let runs = self.kernel.v3.subagent_runs.lock();
+        let totals = self.kernel.v3.subagent_session_totals.lock();
+        let mut nodes: Vec<SubAgentTreeNode> = runs
+            .values()
+            .filter(|e| &e.summary.parent_session_id == session_id)
+            .map(|e| SubAgentTreeNode {
+                run_id: e.summary.run_id.clone(),
+                parent_run_id: e.parent_run_id.clone(),
+                session_id: e.summary.parent_session_id.clone(),
+                depth: e.depth,
+                role: e.summary.role,
+                status: e.summary.status.clone(),
+                summary: e.summary.summary.clone().or_else(|| Some(e.summary.objective.clone())),
+                token_usage_in: e.token_usage_in,
+                token_usage_out: e.token_usage_out,
+                created_at_ms: e.summary.started_at_ms,
+                finished_at_ms: e.summary.finished_at_ms,
+                children: e.children.clone(),
+            })
+            .collect();
+        nodes.sort_by(|a, b| {
+            a.depth
+                .cmp(&b.depth)
+                .then(a.created_at_ms.cmp(&b.created_at_ms))
+                .then(a.run_id.as_str().cmp(b.run_id.as_str()))
+        });
+        let active_count = nodes.iter().filter(|n| n.finished_at_ms.is_none()).count();
+        let total_count = totals
+            .get(session_id)
+            .copied()
+            .unwrap_or(0)
+            .max(nodes.len());
+        ServerResponse::SubAgentTree {
+            nodes,
+            governance,
+            active_count,
+            total_count,
+        }
+    }
+
+    /// Cancels `run_id` and (when `cascade == true`) recursively terminates every descendant node.
+    pub(crate) fn kill_subagent_tree_runs(
+        &self,
+        session_id: &SessionId,
+        run_id: &SubAgentRunId,
+        cascade: bool,
+    ) -> Result<Vec<SubAgentRunId>, Box<ServerResponse>> {
+        let now = now_epoch_ms();
+        let killed = {
+            let mut runs = self.kernel.v3.subagent_runs.lock();
+            let Some(root) = runs.get(run_id) else {
+                return Err(Box::new(err(
+                    "ERR_SUBAGENT_NOT_FOUND",
+                    format!("SubAgent not found: {run_id}"),
+                )));
+            };
+            if &root.summary.parent_session_id != session_id {
+                return Err(Box::new(err(
+                    "ERR_SUBAGENT_SESSION_MISMATCH",
+                    format!("SubAgent {run_id} belongs to a different session"),
+                )));
+            }
+            let targets = collect_subtree_ids(&runs, run_id, cascade);
+            let mut killed = Vec::new();
+            for target_id in targets {
+                if let Some(entry) = runs.get_mut(&target_id)
+                    && entry.summary.finished_at_ms.is_none()
+                {
+                    entry.token.cancel();
+                    entry.summary.status = "cancelled".into();
+                    entry.summary.finished_at_ms = Some(now);
+                    entry.summary.summary = Some(if target_id == *run_id {
+                        "killed by KillSubAgentTree".into()
+                    } else {
+                        format!("cascade killed from ancestor {run_id}")
+                    });
+                    killed.push(target_id);
+                }
+            }
+            killed
+        };
+        if !killed.is_empty() {
+            let mut active = self.kernel.active_subagents.lock();
+            if let Some(list) = active.get_mut(session_id) {
+                list.retain(|id| !killed.contains(id));
+                if list.is_empty() {
+                    active.remove(session_id);
+                }
+            }
+        }
+        Ok(killed)
+    }
+
+    // ---------------------------------------------------------------------------------------
     // RPC handlers
     // ---------------------------------------------------------------------------------------
 
@@ -771,6 +987,41 @@ impl NexusEcosystemHub {
                     Err(e) => e.to_server_error_response(),
                 }
             }
+            ClientRequest::GetSubAgentGovernance => ServerResponse::SubAgentGovernance {
+                config: self.load_subagent_governance(),
+            },
+            ClientRequest::SetSubAgentGovernance { config, .. } => {
+                if !crate::kernel::is_human_origin(caller_origin) {
+                    return Some(err(
+                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "set_subagent_governance requires a verified human surface",
+                    ));
+                }
+                match self.save_subagent_governance(config.clone()) {
+                    Ok(saved) => ServerResponse::SubAgentGovernance { config: saved },
+                    Err(e) => *e,
+                }
+            }
+            ClientRequest::ListSubAgentTree { session_id } => {
+                self.list_subagent_tree_snapshot(session_id)
+            }
+            ClientRequest::KillSubAgentTree {
+                session_id,
+                run_id,
+                cascade,
+                ..
+            } => {
+                if !crate::kernel::is_human_origin(caller_origin) {
+                    return Some(err(
+                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "kill_subagent_tree requires a verified human surface",
+                    ));
+                }
+                match self.kill_subagent_tree_runs(session_id, run_id, *cascade) {
+                    Ok(killed_run_ids) => ServerResponse::SubAgentTreeKilled { killed_run_ids },
+                    Err(e) => *e,
+                }
+            }
             _ => return None,
         };
         Some(resp)
@@ -804,6 +1055,125 @@ impl NexusEcosystemHub {
             new_state_rev: rev,
         })
     }
+}
+
+fn validate_subagent_governance(config: &SubAgentGovernanceConfig) -> Result<(), String> {
+    if config.max_depth == 0 || config.max_depth > 16 {
+        return Err(format!(
+            "max_depth must be between 1 and 16, got {}",
+            config.max_depth
+        ));
+    }
+    if config.max_concurrent_per_session == 0 || config.max_concurrent_per_session > 256 {
+        return Err(format!(
+            "max_concurrent_per_session must be between 1 and 256, got {}",
+            config.max_concurrent_per_session
+        ));
+    }
+    if config.max_total_per_session == 0 || config.max_total_per_session > 1024 {
+        return Err(format!(
+            "max_total_per_session must be between 1 and 1024, got {}",
+            config.max_total_per_session
+        ));
+    }
+    Ok(())
+}
+
+fn evaluate_subagent_admission(
+    cfg: &SubAgentGovernanceConfig,
+    runs: &HashMap<SubAgentRunId, SubAgentRunEntry>,
+    totals: &HashMap<SessionId, usize>,
+    session_id: &SessionId,
+    parent_run_id: Option<&SubAgentRunId>,
+) -> Result<u8, Box<ServerResponse>> {
+    let depth = match parent_run_id {
+        None => 1u8,
+        Some(pid) => match runs.get(pid) {
+            Some(parent) if &parent.summary.parent_session_id == session_id => {
+                parent.depth.saturating_add(1)
+            }
+            Some(_) => {
+                return Err(Box::new(err(
+                    "ERR_SUBAGENT_SESSION_MISMATCH",
+                    format!("parent SubAgent {pid} belongs to a different session"),
+                )));
+            }
+            None => {
+                return Err(Box::new(err(
+                    "ERR_SUBAGENT_PARENT_NOT_FOUND",
+                    format!("parent SubAgent not found: {pid}"),
+                )));
+            }
+        },
+    };
+    if depth > cfg.max_depth {
+        return Err(Box::new(err(
+            "ERR_SUBAGENT_DEPTH_LIMIT",
+            format!(
+                "SubAgent depth {depth} exceeds configured max_depth {}",
+                cfg.max_depth
+            ),
+        )));
+    }
+    let active_count = runs
+        .values()
+        .filter(|e| {
+            &e.summary.parent_session_id == session_id && e.summary.finished_at_ms.is_none()
+        })
+        .count();
+    if active_count >= cfg.max_concurrent_per_session as usize {
+        return Err(Box::new(err(
+            "ERR_SUBAGENT_CONCURRENCY_LIMIT",
+            format!(
+                "session {session_id} already has {active_count} active SubAgents (max_concurrent_per_session={})",
+                cfg.max_concurrent_per_session
+            ),
+        )));
+    }
+    let observed_for_session = runs
+        .values()
+        .filter(|e| &e.summary.parent_session_id == session_id)
+        .count();
+    let total_count = totals
+        .get(session_id)
+        .copied()
+        .unwrap_or(0)
+        .max(observed_for_session);
+    if total_count >= cfg.max_total_per_session as usize {
+        return Err(Box::new(err(
+            "ERR_SUBAGENT_TOTAL_LIMIT",
+            format!(
+                "session {session_id} reached total SubAgent cap {total_count} (max_total_per_session={})",
+                cfg.max_total_per_session
+            ),
+        )));
+    }
+    Ok(depth)
+}
+
+fn collect_subtree_ids(
+    runs: &HashMap<SubAgentRunId, SubAgentRunEntry>,
+    root_id: &SubAgentRunId,
+    cascade: bool,
+) -> Vec<SubAgentRunId> {
+    let mut visited = HashSet::new();
+    let mut ordered = Vec::new();
+    let mut queue = VecDeque::new();
+    visited.insert(root_id.clone());
+    queue.push_back(root_id.clone());
+    while let Some(cur) = queue.pop_front() {
+        ordered.push(cur.clone());
+        if cascade
+            && let Some(entry) = runs.get(&cur)
+        {
+            for child in &entry.children {
+                if visited.insert(child.clone()) {
+                    queue.push_back(child.clone());
+                }
+            }
+        }
+    }
+    ordered
 }
 
 fn queue_item_missing(queue_id: &QueuedPromptId) -> ServerResponse {
@@ -877,5 +1247,138 @@ mod tests {
         assert!(reorder_queue(&mut q, &QueuedPromptId::new(), None).is_err());
         assert!(reorder_queue(&mut q, &a, Some(&QueuedPromptId::new())).is_err());
         assert_eq!(q.len(), 3);
+    }
+
+    fn make_entry(
+        run_id: &SubAgentRunId,
+        session_id: &SessionId,
+        parent_run_id: Option<SubAgentRunId>,
+        depth: u8,
+        finished: bool,
+    ) -> SubAgentRunEntry {
+        SubAgentRunEntry {
+            summary: SubAgentRunSummary {
+                run_id: run_id.clone(),
+                parent_session_id: session_id.clone(),
+                role: nexus_types::ModelRole::SubagentExplore,
+                objective: "unit test".into(),
+                status: if finished { "completed" } else { "running" }.into(),
+                write_paths: Vec::new(),
+                started_at_ms: 100,
+                finished_at_ms: if finished { Some(200) } else { None },
+                summary: None,
+            },
+            parent_run_id,
+            depth,
+            token_usage_in: 0,
+            token_usage_out: 0,
+            children: Vec::new(),
+            token: CancellationToken::new(),
+            inbox: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn subagent_governance_enforces_depth_concurrency_and_total_limits() {
+        let sid = SessionId::new();
+        let mut runs: HashMap<SubAgentRunId, SubAgentRunEntry> = HashMap::new();
+        let mut totals: HashMap<SessionId, usize> = HashMap::new();
+        let cfg = SubAgentGovernanceConfig {
+            max_depth: 2,
+            max_concurrent_per_session: 2,
+            max_total_per_session: 3,
+        };
+
+        // Depth 1 root allowed
+        let root_id = SubAgentRunId::new();
+        let d1 = evaluate_subagent_admission(&cfg, &runs, &totals, &sid, None).unwrap();
+        assert_eq!(d1, 1);
+        runs.insert(root_id.clone(), make_entry(&root_id, &sid, None, d1, false));
+        totals.insert(sid.clone(), 1);
+
+        // Depth 2 child allowed
+        let child_id = SubAgentRunId::new();
+        let d2 =
+            evaluate_subagent_admission(&cfg, &runs, &totals, &sid, Some(&root_id)).unwrap();
+        assert_eq!(d2, 2);
+        runs.get_mut(&root_id).unwrap().children.push(child_id.clone());
+        runs.insert(
+            child_id.clone(),
+            make_entry(&child_id, &sid, Some(root_id.clone()), d2, false),
+        );
+        totals.insert(sid.clone(), 2);
+
+        // Depth 3 grandchild rejected with ERR_SUBAGENT_DEPTH_LIMIT
+        let depth_err =
+            *evaluate_subagent_admission(&cfg, &runs, &totals, &sid, Some(&child_id)).unwrap_err();
+        assert!(matches!(
+            depth_err,
+            ServerResponse::Error { ref code, .. } if code == "ERR_SUBAGENT_DEPTH_LIMIT"
+        ));
+
+        // 3rd concurrent run at depth 1 rejected with ERR_SUBAGENT_CONCURRENCY_LIMIT
+        let conc_err = *evaluate_subagent_admission(&cfg, &runs, &totals, &sid, None).unwrap_err();
+        assert!(matches!(
+            conc_err,
+            ServerResponse::Error { ref code, .. } if code == "ERR_SUBAGENT_CONCURRENCY_LIMIT"
+        ));
+
+        // Complete one run so concurrency drops to 1; 3rd total run allowed
+        runs.get_mut(&child_id).unwrap().summary.finished_at_ms = Some(300);
+        let third_id = SubAgentRunId::new();
+        assert_eq!(
+            evaluate_subagent_admission(&cfg, &runs, &totals, &sid, None).unwrap(),
+            1
+        );
+        runs.insert(third_id.clone(), make_entry(&third_id, &sid, None, 1, true));
+        totals.insert(sid.clone(), 3);
+
+        // 4th total run rejected with ERR_SUBAGENT_TOTAL_LIMIT even though active < 2
+        let total_err =
+            *evaluate_subagent_admission(&cfg, &runs, &totals, &sid, None).unwrap_err();
+        assert!(matches!(
+            total_err,
+            ServerResponse::Error { ref code, .. } if code == "ERR_SUBAGENT_TOTAL_LIMIT"
+        ));
+    }
+
+    #[test]
+    fn subagent_tree_cascade_kill_collects_and_cancels_all_descendants() {
+        let sid = SessionId::new();
+        let root_id = SubAgentRunId::new();
+        let child_a = SubAgentRunId::new();
+        let child_b = SubAgentRunId::new();
+        let grandchild = SubAgentRunId::new();
+
+        let mut runs: HashMap<SubAgentRunId, SubAgentRunEntry> = HashMap::new();
+        let mut root_entry = make_entry(&root_id, &sid, None, 1, false);
+        root_entry.children = vec![child_a.clone(), child_b.clone()];
+        let mut child_a_entry = make_entry(&child_a, &sid, Some(root_id.clone()), 2, false);
+        child_a_entry.children = vec![grandchild.clone()];
+        let child_b_entry = make_entry(&child_b, &sid, Some(root_id.clone()), 2, false);
+        let grandchild_entry = make_entry(&grandchild, &sid, Some(child_a.clone()), 3, false);
+
+        runs.insert(root_id.clone(), root_entry);
+        runs.insert(child_a.clone(), child_a_entry);
+        runs.insert(child_b.clone(), child_b_entry);
+        runs.insert(grandchild.clone(), grandchild_entry);
+
+        // Non-cascade targets only root
+        let single = collect_subtree_ids(&runs, &root_id, false);
+        assert_eq!(single, vec![root_id.clone()]);
+
+        // Cascade targets root + both children + grandchild
+        let cascade = collect_subtree_ids(&runs, &root_id, true);
+        assert_eq!(cascade.len(), 4);
+        assert_eq!(cascade[0], root_id);
+        assert!(cascade.contains(&child_a));
+        assert!(cascade.contains(&child_b));
+        assert!(cascade.contains(&grandchild));
+
+        for id in &cascade {
+            let entry = runs.get_mut(id).unwrap();
+            entry.token.cancel();
+            assert!(entry.token.is_cancelled());
+        }
     }
 }

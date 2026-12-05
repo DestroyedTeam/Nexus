@@ -139,6 +139,7 @@ export const TraceHealthPanel: React.FC<TraceHealthPanelProps> = ({
               </span>
               <input
                 type="range"
+                className="nx-uios-range"
                 min={0.5}
                 max={5.0}
                 step={0.5}

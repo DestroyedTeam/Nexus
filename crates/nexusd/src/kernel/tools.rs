@@ -145,6 +145,7 @@ pub(crate) fn tier0_kernel_tool_specs() -> Vec<CanonicalToolSpec> {
                     },
                     "write_paths": { "type": "array", "items": { "type": "string" } },
                     "allowed_tools": { "type": "array", "items": { "type": "string" } },
+                    "parent_run_id": { "type": "string" },
                     "timeout_ms": { "type": "integer" },
                     "output_schema": { "type": "object" }
                 },
@@ -859,6 +860,26 @@ impl NexusEcosystemHub {
                 return ok_or_failed(self.execute_ask_user_question(ctx, args).await);
             }
             TOOL_DISPATCH_SUBAGENT => {
+                let parent_run_id = args
+                    .get("parent_run_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| nexus_types::SubAgentRunId(s.to_string()));
+                if let Err(err_resp) =
+                    self.check_subagent_governance(&ctx.summary.session_id, parent_run_id.as_ref())
+                    && let nexus_protocol::ServerResponse::Error { code, message } = *err_resp
+                {
+                    return (
+                        json!({
+                            "ok": false,
+                            "code": code,
+                            "error": message,
+                        })
+                        .to_string(),
+                        ToolCallStatus::Denied,
+                    );
+                }
                 return ok_or_failed(
                     self.execute_dispatch_subagent_tool(ctx, call_id, args)
                         .await,
