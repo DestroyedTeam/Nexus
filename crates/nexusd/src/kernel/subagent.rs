@@ -295,6 +295,9 @@ impl NexusEcosystemHub {
                 max_output_tokens: Some(req.token_budget.max(256)),
                 temperature: None,
                 reasoning_effort: None,
+                service_tier: None,
+                verbosity: None,
+                thinking_budget_tokens: None,
                 offline_local_only: false,
                 primary_model_family: None,
             };

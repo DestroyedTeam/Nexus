@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Normalized conversational role across OpenAI, Anthropic, Gemini, DeepSeek, and local engines.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum CanonicalRole {
     System,
@@ -244,8 +246,12 @@ impl TokenUsage {
     pub fn add_assign_turn(&mut self, other: &Self) {
         self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
-        self.cache_read_tokens = self.cache_read_tokens.saturating_add(other.cache_read_tokens);
-        self.cache_write_tokens = self.cache_write_tokens.saturating_add(other.cache_write_tokens);
+        self.cache_read_tokens = self
+            .cache_read_tokens
+            .saturating_add(other.cache_read_tokens);
+        self.cache_write_tokens = self
+            .cache_write_tokens
+            .saturating_add(other.cache_write_tokens);
         self.reasoning_tokens = self.reasoning_tokens.saturating_add(other.reasoning_tokens);
     }
 }
@@ -341,6 +347,12 @@ pub struct CanonicalRequest {
     pub max_output_tokens: Option<u32>,
     pub temperature: Option<f32>,
     pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub service_tier: Option<String>,
+    #[serde(default)]
+    pub verbosity: Option<String>,
+    #[serde(default)]
+    pub thinking_budget_tokens: Option<u32>,
     pub offline_local_only: bool,
     pub primary_model_family: Option<String>,
 }
@@ -356,6 +368,9 @@ impl CanonicalRequest {
             max_output_tokens: None,
             temperature: None,
             reasoning_effort: None,
+            service_tier: None,
+            verbosity: None,
+            thinking_budget_tokens: None,
             offline_local_only: false,
             primary_model_family: None,
         }
@@ -408,7 +423,8 @@ impl StreamAccumulator {
                     }
                     _ => {
                         // Separate index fallback if upstream reuses index across distinct block types
-                        let fallback_idx = self.blocks.keys().next_back().map_or(index + 1, |k| k + 1);
+                        let fallback_idx =
+                            self.blocks.keys().next_back().map_or(index + 1, |k| k + 1);
                         self.blocks.insert(fallback_idx, PartialBlock::Text(text));
                     }
                 }

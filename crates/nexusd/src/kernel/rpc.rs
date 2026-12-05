@@ -76,6 +76,9 @@ impl NexusEcosystemHub {
         if caller_origin == CallerOrigin::Untrusted {
             return None;
         }
+        if let Some(resp) = super::v4_control_plane::handle(self, sessions, caller_origin, req).await { return Some(resp); }
+        if let Some(resp) = super::v4_marketplace::handle(self, caller_origin, req).await { return Some(resp); }
+        if let Some(resp) = super::v4_scheduler::handle(self, sessions, caller_origin, req).await { return Some(resp); }
         if let Some(resp) = self
             .handle_v2_kernel_request(sessions, caller_origin, client_label, req)
             .await

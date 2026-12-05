@@ -885,6 +885,9 @@ impl NexusEcosystemHub {
             max_output_tokens: None,
             temperature: None,
             reasoning_effort,
+            service_tier: None,
+            verbosity: None,
+            thinking_budget_tokens: None,
             offline_local_only: offline,
             primary_model_family: None,
         };

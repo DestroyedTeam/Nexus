@@ -128,6 +128,11 @@ pub enum Commands {
         #[arg(long, default_value_t = true)]
         stdio: bool,
     },
+    /// Start the MCP 2025-03-26 control-plane server over stdio.
+    McpServer {
+        #[arg(long, default_value_t = true)]
+        stdio: bool,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand)]

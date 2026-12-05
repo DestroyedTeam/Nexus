@@ -6,7 +6,7 @@ use nexus_types::{CommandId, PROTOCOL_VERSION, ProjectId, SessionId};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-use crate::transport::{NexusClient, TransportError};
+use crate::transport::{ClientStreamItem, NexusClient, TransportError};
 
 pub const MAX_ACP_LINE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -96,7 +96,7 @@ pub async fn execute_acp_stdio(client: &NexusClient) -> Result<(), TransportErro
             continue;
         };
 
-        let response = handle_acp_method(client, id, &req.method, &req.params).await;
+        let response = handle_acp_method(client, id, &req.method, &req.params, &mut stdout).await;
         write_rpc(&mut stdout, &response).await?;
         if should_exit {
             break;
@@ -110,6 +110,7 @@ async fn handle_acp_method(
     id: serde_json::Value,
     method: &str,
     params: &serde_json::Value,
+    stdout: &mut tokio::io::Stdout,
 ) -> JsonRpcResponse {
     match method {
         "initialize" => JsonRpcResponse {
@@ -125,7 +126,7 @@ async fn handle_acp_method(
                 },
                 "capabilities": {
                     "sessions": true,
-                    "streaming": false,
+                    "streaming": true,
                 }
             })),
             error: None,
@@ -168,18 +169,88 @@ async fn handle_acp_method(
                 },
             }
         }
+        "session/list" => match client.request(ClientRequest::ListSessions).await {
+            Ok(ServerResponse::SessionList { sessions }) => JsonRpcResponse {
+                jsonrpc: "2.0",
+                id,
+                result: Some(serde_json::json!({"sessions":sessions})),
+                error: None,
+            },
+            Ok(other) => JsonRpcResponse {
+                jsonrpc: "2.0",
+                id,
+                result: None,
+                error: Some(serde_json::json!({"code":-32000,"message":format!("{other:?}")})),
+            },
+            Err(err) => JsonRpcResponse {
+                jsonrpc: "2.0",
+                id,
+                result: None,
+                error: Some(serde_json::json!({"code":-32603,"message":err.to_string()})),
+            },
+        },
+        "session/load" => {
+            let Some(sid) = session_id_param(params).filter(|s| !s.trim().is_empty()) else {
+                return JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id,
+                    result: None,
+                    error: Some(
+                        serde_json::json!({"code":-32602,"message":"session_id is required"}),
+                    ),
+                };
+            };
+            match client
+                .request(ClientRequest::AttachSession {
+                    session_id: SessionId(sid.to_string()),
+                    cursor: AttachCursor::default(),
+                })
+                .await
+            {
+                Ok(ServerResponse::Attached {
+                    summary,
+                    missed_events,
+                }) => JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id,
+                    result: Some(
+                        serde_json::json!({"session":summary,"missed_events":missed_events}),
+                    ),
+                    error: None,
+                },
+                Ok(other) => JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id,
+                    result: None,
+                    error: Some(serde_json::json!({"code":-32000,"message":format!("{other:?}")})),
+                },
+                Err(err) => JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id,
+                    result: None,
+                    error: Some(serde_json::json!({"code":-32603,"message":err.to_string()})),
+                },
+            }
+        }
         "session/prompt" => {
-            let sid = params
-                .get("session_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            let Some(sid) = session_id_param(params).filter(|s| !s.trim().is_empty()) else {
+                return JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id,
+                    result: None,
+                    error: Some(
+                        serde_json::json!({"code":-32602,"message":"session_id is required"}),
+                    ),
+                };
+            };
+            let sid = sid.to_string();
             let prompt = params
                 .get("prompt")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
             let session_id = SessionId(sid);
+            let mut stream = client.subscribe();
             let state_rev = match client
                 .request(ClientRequest::AttachSession {
                     session_id: session_id.clone(),
@@ -224,7 +295,7 @@ async fn handle_acp_method(
             match client
                 .request(ClientRequest::SubmitPrompt {
                     command_id: CommandId::new(),
-                    session_id,
+                    session_id: session_id.clone(),
                     expected_state_rev: state_rev,
                     prompt,
                 })
@@ -233,15 +304,62 @@ async fn handle_acp_method(
                 Ok(ServerResponse::CommandApplied {
                     command_id,
                     new_state_rev,
-                }) => JsonRpcResponse {
-                    jsonrpc: "2.0",
-                    id,
-                    result: Some(serde_json::json!({
-                        "command_id": command_id,
-                        "new_state_rev": new_state_rev,
-                    })),
-                    error: None,
-                },
+                }) => {
+                    let idle_ms = std::env::var("NEXUS_ACP_IDLE_TIMEOUT_MS")
+                        .ok()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(15_000)
+                        .clamp(100, 120_000);
+                    let mut streamed = String::new();
+                    loop {
+                        match tokio::time::timeout(
+                            std::time::Duration::from_millis(idle_ms),
+                            stream.recv(),
+                        )
+                        .await
+                        {
+                            Ok(Ok(ClientStreamItem::TokenDelta(ev)))
+                                if ev.session_id.as_ref().is_none_or(|s| s == &session_id) =>
+                            {
+                                streamed.push_str(&ev.delta);
+                                let _ = write_update(stdout, &session_id, &ev.delta).await;
+                            }
+                            Ok(Ok(ClientStreamItem::Semantic(ev)))
+                                if ev.session_id == session_id =>
+                            {
+                                match ev.payload {
+                                    nexus_protocol::SemanticEventPayload::TurnCompleted {
+                                        summary,
+                                        ..
+                                    } => {
+                                        let tail = summary.strip_prefix(&streamed).unwrap_or("");
+                                        if !tail.is_empty() {
+                                            let _ = write_update(stdout, &session_id, tail).await;
+                                        }
+                                        break;
+                                    }
+                                    nexus_protocol::SemanticEventPayload::TurnCancelled {
+                                        ..
+                                    } => break,
+                                    _ => {}
+                                }
+                            }
+                            Ok(Ok(_))
+                            | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
+                            _ => break,
+                        }
+                    }
+                    JsonRpcResponse {
+                        jsonrpc: "2.0",
+                        id,
+                        result: Some(serde_json::json!({
+                            "command_id": command_id,
+                            "new_state_rev": new_state_rev,
+                            "session_id": session_id,
+                        })),
+                        error: None,
+                    }
+                }
                 Ok(other) => JsonRpcResponse {
                     jsonrpc: "2.0",
                     id,
@@ -276,11 +394,30 @@ async fn handle_acp_method(
     }
 }
 
+fn session_id_param(params: &serde_json::Value) -> Option<&str> {
+    params
+        .get("session_id")
+        .or_else(|| params.get("sessionId"))
+        .and_then(serde_json::Value::as_str)
+}
+
 async fn write_rpc(
     stdout: &mut tokio::io::Stdout,
     resp: &JsonRpcResponse,
 ) -> Result<(), TransportError> {
     let mut line = serde_json::to_vec(resp).map_err(nexus_protocol::ProtocolError::Serde)?;
+    line.push(b'\n');
+    stdout.write_all(&line).await?;
+    stdout.flush().await?;
+    Ok(())
+}
+
+async fn write_update(
+    stdout: &mut tokio::io::Stdout,
+    session_id: &SessionId,
+    delta: &str,
+) -> Result<(), TransportError> {
+    let mut line=serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","method":"session/update","params":{"session_id":session_id,"delta":delta}})).map_err(nexus_protocol::ProtocolError::Serde)?;
     line.push(b'\n');
     stdout.write_all(&line).await?;
     stdout.flush().await?;

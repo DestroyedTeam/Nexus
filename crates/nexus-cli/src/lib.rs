@@ -67,6 +67,18 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
         return Ok(());
     }
 
+    if matches!(cli.command, Some(Commands::McpServer { .. })) {
+        let connected = NexusClient::connect(ConnectConfig {
+            loopback: cli.loopback,
+            socket_path: socket_path.clone(),
+            client_kind: ClientKind::CliHeadless,
+            auto_spawn,
+        })
+        .await
+        .ok();
+        return commands::mcp_server::execute_mcp_server_stdio(connected.as_ref()).await;
+    }
+
     let is_tui_entry = match &cli.command {
         None => true,
         Some(Commands::Attach { headless, .. }) => !*headless,
@@ -172,6 +184,9 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
         }
         Some(Commands::Status) => commands::status::execute_status(&client, cli.json).await,
         Some(Commands::Acp { .. }) => commands::acp::execute_acp_stdio(&client).await,
+        Some(Commands::McpServer { .. }) => {
+            commands::mcp_server::execute_mcp_server_stdio(Some(&client)).await
+        }
         Some(Commands::Doctor) => unreachable!(),
     };
 
