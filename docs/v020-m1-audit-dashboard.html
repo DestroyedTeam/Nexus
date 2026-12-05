@@ -1,0 +1,1015 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="color-scheme" content="dark light" />
+<title>Nexus v0.2.0-M1 独立冷峻终审看板</title>
+<style>
+  :root {
+    --bg: #0b0e15;
+    --bg-grad: radial-gradient(900px 420px at 8% -10%, rgba(56, 189, 248, 0.14), transparent 62%),
+               radial-gradient(760px 380px at 94% -8%, rgba(52, 211, 153, 0.11), transparent 58%);
+    --surface: rgba(18, 23, 35, 0.90);
+    --surface-solid: #121723;
+    --surface-2: rgba(28, 36, 54, 0.78);
+    --fg: #f1f5f9;
+    --fg-2: #cbd5e1;
+    --muted: #94a3b8;
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --accent: #38bdf8;
+    --accent-soft: rgba(56, 189, 248, 0.14);
+    --accent-border: rgba(56, 189, 248, 0.34);
+    --green: #34d399;
+    --green-soft: rgba(52, 211, 153, 0.14);
+    --amber: #fbbf24;
+    --amber-soft: rgba(251, 191, 36, 0.14);
+    --red: #f87171;
+    --red-soft: rgba(248, 113, 113, 0.14);
+    --purple: #a78bfa;
+    --purple-soft: rgba(167, 139, 250, 0.14);
+    --bar-v4: rgba(148, 163, 184, 0.30);
+    --bar-v41: rgba(56, 189, 248, 0.55);
+    --shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --bg: #f4f7fb;
+      --bg-grad: radial-gradient(880px 380px at 8% -10%, rgba(2, 132, 199, 0.10), transparent 62%),
+                 radial-gradient(720px 360px at 94% -8%, rgba(5, 150, 105, 0.08), transparent 58%);
+      --surface: rgba(255, 255, 255, 0.94);
+      --surface-solid: #ffffff;
+      --surface-2: #eef2f7;
+      --fg: #0f172a;
+      --fg-2: #334155;
+      --muted: #64748b;
+      --border: rgba(15, 23, 42, 0.09);
+      --border-strong: rgba(15, 23, 42, 0.16);
+      --accent: #0284c7;
+      --accent-soft: rgba(2, 132, 199, 0.10);
+      --accent-border: rgba(2, 132, 199, 0.28);
+      --green: #059669;
+      --green-soft: rgba(5, 150, 105, 0.11);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --red: #dc2626;
+      --red-soft: rgba(220, 38, 38, 0.11);
+      --purple: #7c3aed;
+      --purple-soft: rgba(124, 58, 237, 0.10);
+      --bar-v4: rgba(100, 116, 139, 0.24);
+      --bar-v41: rgba(2, 132, 199, 0.45);
+      --shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+    }
+  }
+  :root[data-theme="light"] {
+    --bg: #f4f7fb;
+    --bg-grad: radial-gradient(880px 380px at 8% -10%, rgba(2, 132, 199, 0.10), transparent 62%),
+               radial-gradient(720px 360px at 94% -8%, rgba(5, 150, 105, 0.08), transparent 58%);
+    --surface: rgba(255, 255, 255, 0.94);
+    --surface-solid: #ffffff;
+    --surface-2: #eef2f7;
+    --fg: #0f172a;
+    --fg-2: #334155;
+    --muted: #64748b;
+    --border: rgba(15, 23, 42, 0.09);
+    --border-strong: rgba(15, 23, 42, 0.16);
+    --accent: #0284c7;
+    --accent-soft: rgba(2, 132, 199, 0.10);
+    --accent-border: rgba(2, 132, 199, 0.28);
+    --green: #059669;
+    --green-soft: rgba(5, 150, 105, 0.11);
+    --amber: #d97706;
+    --amber-soft: rgba(217, 119, 6, 0.12);
+    --red: #dc2626;
+    --red-soft: rgba(220, 38, 38, 0.11);
+    --purple: #7c3aed;
+    --purple-soft: rgba(124, 58, 237, 0.10);
+    --bar-v4: rgba(100, 116, 139, 0.24);
+    --bar-v41: rgba(2, 132, 199, 0.45);
+    --shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+  }
+
+  * { box-sizing: border-box; min-width: 0; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; overflow-x: hidden;
+    background: transparent; color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+    font-size: 12px; line-height: 1.5; -webkit-font-smoothing: antialiased;
+  }
+
+  .shell {
+    width: 100%; max-width: 100%;
+    background: var(--bg); background-image: var(--bg-grad);
+    border: 1px solid var(--border); border-radius: 16px;
+    padding: 14px; display: flex; flex-direction: column; gap: 12px;
+    box-shadow: var(--shadow);
+  }
+
+  /* Header */
+  .hero {
+    display: flex; align-items: flex-start; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap;
+  }
+  .hero-left { flex: 1 1 420px; }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 10px; font-weight: 700; letter-spacing: 0.04em;
+    color: var(--accent); background: var(--accent-soft);
+    border: 1px solid var(--accent-border); border-radius: 999px;
+    padding: 2px 8px; margin-bottom: 5px;
+  }
+  .hero h1 {
+    margin: 0; font-size: 16px; font-weight: 800; letter-spacing: -0.015em;
+    line-height: 1.28;
+  }
+  .hero .sub {
+    margin-top: 3px; font-size: 11px; color: var(--muted);
+  }
+  .hero-right {
+    display: flex; align-items: center; gap: 8px; flex-shrink: 0;
+  }
+  .theme-btn {
+    border: 1px solid var(--border-strong); background: var(--surface);
+    color: var(--fg-2); font-size: 11px; font-weight: 600;
+    padding: 6px 9px; border-radius: 10px; cursor: pointer;
+    transition: border-color 160ms var(--ease), background 160ms var(--ease);
+  }
+  .theme-btn:hover { border-color: var(--accent-border); color: var(--fg); }
+
+  .score-box {
+    display: flex; align-items: center; gap: 8px;
+    padding: 7px 12px; border-radius: 12px;
+    background: var(--surface); border: 1px solid var(--accent-border);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.08);
+  }
+  .score-main { display: flex; align-items: baseline; gap: 3px; }
+  .score-num { font-size: 24px; font-weight: 850; color: var(--accent); line-height: 1; font-variant-numeric: tabular-nums; }
+  .score-den { font-size: 11px; color: var(--muted); font-weight: 600; }
+  .score-deltas { display: flex; flex-direction: column; gap: 2px; }
+  .pill {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 1px 6px; border-radius: 999px; font-size: 9.5px; font-weight: 700;
+    white-space: nowrap;
+  }
+  .pill.ok { background: var(--green-soft); color: var(--green); }
+  .pill.warn { background: var(--amber-soft); color: var(--amber); }
+  .pill.fail { background: var(--red-soft); color: var(--red); }
+  .pill.info { background: var(--accent-soft); color: var(--accent); }
+  .pill.muted { background: var(--surface-2); color: var(--muted); }
+  .pill.purple { background: var(--purple-soft); color: var(--purple); }
+
+  /* KPI Grid */
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  @media (max-width: 600px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
+  .kpi {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 11px; padding: 9px 10px;
+  }
+  .kpi .k-l { font-size: 10px; color: var(--muted); font-weight: 600; }
+  .kpi .k-v { font-size: 15px; font-weight: 800; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .kpi .k-s { font-size: 9.8px; color: var(--muted); margin-top: 2px; line-height: 1.35; }
+
+  /* Tabs */
+  .tabs {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+    background: var(--surface); padding: 4px; border-radius: 11px;
+    border: 1px solid var(--border);
+  }
+  @media (max-width: 540px) { .tabs { grid-template-columns: repeat(2, 1fr); } }
+  .tabs button {
+    border: none; background: transparent; color: var(--muted);
+    font-size: 11px; font-weight: 650; padding: 6px 6px; border-radius: 8px;
+    cursor: pointer; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+    transition: background 150ms var(--ease), color 150ms var(--ease);
+  }
+  .tabs button.active {
+    background: var(--accent-soft); color: var(--fg);
+    box-shadow: inset 0 0 0 1px var(--accent-border);
+  }
+
+  .panel { display: none; flex-direction: column; gap: 10px; }
+  .panel.active { display: flex; }
+
+  /* Cards */
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 12px;
+  }
+  .card-head {
+    display: flex; justify-content: space-between; align-items: center;
+    gap: 8px; margin-bottom: 9px; flex-wrap: wrap;
+  }
+  .card-head h2 { margin: 0; font-size: 12.5px; font-weight: 750; }
+  .card-head .hint { font-size: 10px; color: var(--muted); }
+
+  /* Trend + Six Dim layout */
+  .trend-wrap {
+    display: grid; grid-template-columns: 225px 1fr; gap: 12px; align-items: center;
+  }
+  @media (max-width: 620px) { .trend-wrap { grid-template-columns: 1fr; } }
+  .trend-svg-box {
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 10px; padding: 8px;
+  }
+  .legend {
+    display: flex; gap: 10px; flex-wrap: wrap; font-size: 10px; color: var(--muted);
+  }
+  .legend i {
+    display: inline-block; width: 9px; height: 9px; border-radius: 3px;
+    vertical-align: -1px; margin-right: 4px;
+  }
+
+  .dim-list { display: flex; flex-direction: column; gap: 8px; }
+  .dim-row { display: grid; grid-template-columns: 136px 1fr 86px; align-items: center; gap: 8px; }
+  @media (max-width: 520px) { .dim-row { grid-template-columns: 1fr; gap: 3px; } }
+  .dim-name { font-size: 11px; font-weight: 650; color: var(--fg-2); }
+  .bar-track {
+    height: 11px; border-radius: 999px; background: var(--surface-2);
+    position: relative; overflow: hidden;
+  }
+  .bar-v4 { position: absolute; left: 0; top: 0; bottom: 0; background: var(--bar-v4); border-radius: 999px; }
+  .bar-v41 { position: absolute; left: 0; top: 0; bottom: 0; background: var(--bar-v41); border-radius: 999px; }
+  .bar-m1 {
+    position: absolute; left: 0; top: 2px; bottom: 2px;
+    background: linear-gradient(90deg, var(--accent), var(--green));
+    border-radius: 999px;
+  }
+  .dim-score { font-size: 11px; font-weight: 750; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .up { color: var(--green); }
+  .flat { color: var(--muted); }
+
+  /* Two col */
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 580px) { .two-col { grid-template-columns: 1fr; } }
+  .bullets {
+    margin: 0; padding-left: 15px; display: flex; flex-direction: column; gap: 5px;
+    font-size: 11px; color: var(--fg-2);
+  }
+  .bullets strong { color: var(--fg); }
+  code {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10.2px;
+    background: var(--surface-2); padding: 1px 4px; border-radius: 4px;
+    word-break: break-all;
+  }
+
+  /* Screenshot Gallery */
+  .gallery-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 580px) { .gallery-grid { grid-template-columns: 1fr; } }
+  .shot-card {
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 11px; overflow: hidden; display: flex; flex-direction: column;
+    cursor: pointer; transition: border-color 160ms var(--ease), transform 160ms var(--ease);
+  }
+  .shot-card:hover { border-color: var(--accent-border); transform: translateY(-1px); }
+  .shot-card.wide { grid-column: 1 / -1; }
+  .shot-thumb-wrap {
+    position: relative; width: 100%; aspect-ratio: 16 / 10; background: #070a10;
+    overflow: hidden; border-bottom: 1px solid var(--border);
+  }
+  .shot-thumb-wrap img {
+    width: 100%; height: 100%; object-fit: cover; object-position: top center; display: block;
+  }
+  .shot-badge {
+    position: absolute; top: 6px; left: 6px;
+    background: rgba(11, 14, 21, 0.84); color: #f8fafc;
+    border: 1px solid rgba(255,255,255,0.16); border-radius: 7px;
+    padding: 2px 6px; font-size: 9.5px; font-weight: 700;
+  }
+  .shot-status {
+    position: absolute; top: 6px; right: 6px;
+  }
+  .shot-body { padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+  .shot-title { font-size: 11.5px; font-weight: 750; color: var(--fg); }
+  .shot-desc { font-size: 10.5px; color: var(--fg-2); line-height: 1.42; }
+  .shot-meta { font-size: 9.5px; color: var(--muted); display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+
+  /* Filter chips & Ledger */
+  .filters { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 8px; }
+  .fbtn {
+    border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+    font-size: 10.5px; font-weight: 650; padding: 3px 9px; border-radius: 999px; cursor: pointer;
+  }
+  .fbtn.active {
+    background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border);
+  }
+  .ledger { display: flex; flex-direction: column; gap: 7px; }
+  .finding {
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-left: 3px solid var(--accent); border-radius: 9px; padding: 8px 10px;
+  }
+  .finding.sev-high { border-left-color: var(--red); }
+  .finding.sev-med { border-left-color: var(--amber); }
+  .finding.sev-ok { border-left-color: var(--green); }
+  .finding.sev-debt { border-left-color: var(--purple); }
+  .finding-top {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 6px; flex-wrap: wrap; margin-bottom: 3px;
+  }
+  .finding-title { font-size: 11.5px; font-weight: 750; color: var(--fg); }
+  .finding-body { font-size: 10.8px; color: var(--fg-2); line-height: 1.45; }
+
+  /* Tables */
+  table { width: 100%; border-collapse: collapse; font-size: 11px; table-layout: fixed; }
+  th, td {
+    padding: 6px 6px; text-align: left; border-bottom: 1px solid var(--border);
+    vertical-align: top; word-wrap: break-word; overflow-wrap: anywhere;
+  }
+  th { font-size: 10px; color: var(--muted); font-weight: 700; }
+  tr:last-child td { border-bottom: none; }
+
+  /* Roadmap cards */
+  .phase-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  @media (max-width: 600px) { .phase-grid { grid-template-columns: 1fr; } }
+  .phase-box {
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 10px; padding: 9px 10px; display: flex; flex-direction: column; gap: 5px;
+  }
+  .phase-box h3 { margin: 0; font-size: 11.5px; font-weight: 750; display: flex; justify-content: space-between; align-items: center; }
+  .phase-box p { margin: 0; font-size: 10.5px; color: var(--fg-2); line-height: 1.42; }
+
+  /* Footer */
+  .foot {
+    font-size: 10px; color: var(--muted);
+    display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    padding-top: 4px; border-top: 1px solid var(--border);
+  }
+
+  /* Lightbox */
+  .lb {
+    display: none; position: fixed; inset: 0; z-index: 999;
+    background: rgba(5, 8, 14, 0.88); backdrop-filter: blur(8px);
+    padding: 16px; align-items: center; justify-content: center;
+  }
+  .lb.open { display: flex; }
+  .lb-inner {
+    width: 100%; max-width: 696px; max-height: 620px; overflow-y: auto;
+    background: var(--surface-solid); border: 1px solid var(--border-strong);
+    border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .strip-grid {
+    display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px;
+  }
+  @media (max-width: 560px) { .strip-grid { grid-template-columns: repeat(2, 1fr); } }
+  .strip-item {
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 8px; overflow: hidden; cursor: pointer;
+    transition: border-color 150ms var(--ease), transform 150ms var(--ease);
+  }
+  .strip-item:hover { border-color: var(--accent-border); transform: translateY(-1px); }
+  .strip-item img {
+    width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: top center; display: block;
+  }
+  .strip-cap {
+    padding: 4px 5px; font-size: 9.2px; font-weight: 650; color: var(--fg-2);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center;
+  }
+  .lb-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .lb-top h3 { margin: 0; font-size: 12.5px; font-weight: 750; }
+  .lb-close {
+    border: 1px solid var(--border-strong); background: var(--surface-2);
+    color: var(--fg); border-radius: 8px; padding: 4px 9px; font-size: 11px; cursor: pointer;
+  }
+  .lb-inner img { width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--border); }
+  .lb-note { font-size: 11px; color: var(--fg-2); line-height: 1.48; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- Header -->
+  <header class="hero">
+    <div class="hero-left">
+      <div class="eyebrow">独立冷峻终审官 · 只读实证审计 · 零粉饰</div>
+      <h1>Nexus v0.1.0 发版 &amp; v0.2.0-M1（Phase 1）终审看板</h1>
+      <div class="sub">审稿基线：<code>v0.1.0 (64d3e27)</code> → <code>main @ 6d080d5</code> · 冻结基线 <code>935f49b</code> 0 B 差异 · 实跑 43 项测试全绿 · 15 张 Retina 截图 PIL 校验</div>
+    </div>
+    <div class="hero-right">
+      <button class="theme-btn" id="themeToggle" type="button" title="切换深浅主题">深 / 浅</button>
+      <div class="score-box" aria-label="综合终审评分">
+        <div class="score-main">
+          <span class="score-num">83</span><span class="score-den">/ 100</span>
+        </div>
+        <div class="score-deltas">
+          <span class="pill ok">+2 vs V4.1 (81)</span>
+          <span class="pill info">+11 vs V4 (72)</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- KPI Row -->
+  <section class="kpis">
+    <div class="kpi">
+      <div class="k-l">六维等权精确均值</div>
+      <div class="k-v" style="color:var(--accent)">83.33</div>
+      <div class="k-s">V4 72.17 → V4.1 81.00 → M1 83.33</div>
+    </div>
+    <div class="kpi">
+      <div class="k-l">D01 共享 PTY 回显</div>
+      <div class="k-v" style="color:var(--green)">实机关闭</div>
+      <div class="k-s">右侧停靠 + 底部抽屉双重真敲键回显</div>
+    </div>
+    <div class="kpi">
+      <div class="k-l">源码深挖关键落差</div>
+      <div class="k-v" style="color:var(--amber)">2 处硬伤 + 3 微瑕</div>
+      <div class="k-s">图标 RPC 未接前端 · 13 处原生 select</div>
+    </div>
+    <div class="kpi">
+      <div class="k-l">Top-21 严格证据排位</div>
+      <div class="k-v" style="color:var(--purple)">1–21（未识别）</div>
+      <div class="k-s">Arena 仍停 V4.1 68 场 · Phase 2–4 空白</div>
+    </div>
+  </section>
+
+  <!-- Tabs -->
+  <nav class="tabs" id="tabs" role="tablist">
+    <button class="active" data-t="overview" role="tab" aria-selected="true">六维演进与评分</button>
+    <button data-t="gallery" role="tab" aria-selected="false">Retina 实机图集 (7)</button>
+    <button data-t="findings" role="tab" aria-selected="false">源码深挖与硬伤台账</button>
+    <button data-t="gates" role="tab" aria-selected="false">门禁实跑 &amp; Phase 2–4</button>
+  </nav>
+
+  <!-- Panel 1: Overview -->
+  <section class="panel active" id="p-overview">
+    <div class="card">
+      <div class="card-head">
+        <h2>三代六维评分趋势（V4 72 → V4.1 81 → v0.2.0-M1 83）</h2>
+        <div class="legend">
+          <span><i style="background:var(--bar-v4)"></i>V4 基线</span>
+          <span><i style="background:var(--bar-v41)"></i>V4.1 终审</span>
+          <span><i style="background:linear-gradient(90deg,var(--accent),var(--green))"></i>v0.2.0-M1 终审</span>
+        </div>
+      </div>
+      <div class="trend-wrap">
+        <div class="trend-svg-box">
+          <svg viewBox="0 0 210 148" width="100%" height="148" role="img" aria-label="总分三代演进折线图">
+            <defs>
+              <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.34" />
+                <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.02" />
+              </linearGradient>
+              <linearGradient id="lineGrad" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stop-color="#94a3b8" />
+                <stop offset="50%" stop-color="#38bdf8" />
+                <stop offset="100%" stop-color="#34d399" />
+              </linearGradient>
+            </defs>
+            <!-- Grid lines -->
+            <line x1="28" y1="22" x2="196" y2="22" stroke="currentColor" stroke-opacity="0.10" stroke-dasharray="2 3" />
+            <line x1="28" y1="54" x2="196" y2="54" stroke="currentColor" stroke-opacity="0.10" stroke-dasharray="2 3" />
+            <line x1="28" y1="86" x2="196" y2="86" stroke="currentColor" stroke-opacity="0.10" stroke-dasharray="2 3" />
+            <line x1="28" y1="118" x2="196" y2="118" stroke="currentColor" stroke-opacity="0.15" />
+            <!-- Y axis labels -->
+            <text x="23" y="25" font-size="8.5" fill="#94a3b8" text-anchor="end">100</text>
+            <text x="23" y="57" font-size="8.5" fill="#94a3b8" text-anchor="end">85</text>
+            <text x="23" y="89" font-size="8.5" fill="#94a3b8" text-anchor="end">70</text>
+            <text x="23" y="121" font-size="8.5" fill="#94a3b8" text-anchor="end">55</text>
+            <!-- Area & Path: y = 118 - (score - 55) * (96/45) -->
+            <!-- V4=72 -> y=81.7, V4.1=81 -> y=62.5, M1=83.33 -> y=57.6 -->
+            <path d="M 46 81.7 L 114 62.5 L 182 57.6 L 182 118 L 46 118 Z" fill="url(#areaGrad)" />
+            <path d="M 46 81.7 L 114 62.5 L 182 57.6" fill="none" stroke="url(#lineGrad)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+            <!-- Points -->
+            <circle cx="46" cy="81.7" r="4" fill="#94a3b8" stroke="#0b0e15" stroke-width="1.5" />
+            <circle cx="114" cy="62.5" r="4.3" fill="#38bdf8" stroke="#0b0e15" stroke-width="1.5" />
+            <circle cx="182" cy="57.6" r="5" fill="#34d399" stroke="#0b0e15" stroke-width="1.8" />
+            <!-- Point Labels -->
+            <text x="46" y="73" font-size="9.5" font-weight="700" fill="#94a3b8" text-anchor="middle">72</text>
+            <text x="114" y="53" font-size="10" font-weight="750" fill="#38bdf8" text-anchor="middle">81</text>
+            <text x="182" y="47" font-size="11" font-weight="800" fill="#34d399" text-anchor="middle">83.3</text>
+            <!-- X axis labels -->
+            <text x="46" y="133" font-size="8.5" fill="#94a3b8" text-anchor="middle">V4</text>
+            <text x="114" y="133" font-size="8.5" fill="#94a3b8" text-anchor="middle">V4.1</text>
+            <text x="182" y="133" font-size="8.5" font-weight="700" fill="#34d399" text-anchor="middle">v0.2-M1</text>
+          </svg>
+        </div>
+
+        <div class="dim-list">
+          <div class="dim-row">
+            <div class="dim-name">内核与上下文</div>
+            <div class="bar-track">
+              <div class="bar-v4" style="width:84%"></div>
+              <div class="bar-v41" style="width:85%"></div>
+              <div class="bar-m1" style="width:86%"></div>
+            </div>
+            <div class="dim-score">86 <span class="up">(+1)</span></div>
+          </div>
+          <div class="dim-row">
+            <div class="dim-name">LSP / 沙箱 / 防 OOM</div>
+            <div class="bar-track">
+              <div class="bar-v4" style="width:61%"></div>
+              <div class="bar-v41" style="width:82%"></div>
+              <div class="bar-m1" style="width:83%"></div>
+            </div>
+            <div class="dim-score">83 <span class="up">(+1)</span></div>
+          </div>
+          <div class="dim-row">
+            <div class="dim-name">控制面 MCP / 市场 / 调度</div>
+            <div class="bar-track">
+              <div class="bar-v4" style="width:47%"></div>
+              <div class="bar-v41" style="width:81%"></div>
+              <div class="bar-m1" style="width:81%"></div>
+            </div>
+            <div class="dim-score">81 <span class="flat">(±0)</span></div>
+          </div>
+          <div class="dim-row">
+            <div class="dim-name">多模态 / RWI / 富预览</div>
+            <div class="bar-track">
+              <div class="bar-v4" style="width:84%"></div>
+              <div class="bar-v41" style="width:83%"></div>
+              <div class="bar-m1" style="width:86%"></div>
+            </div>
+            <div class="dim-score">86 <span class="up">(+3)</span></div>
+          </div>
+          <div class="dim-row">
+            <div class="dim-name">UIOS 视觉与微件 UX</div>
+            <div class="bar-track">
+              <div class="bar-v4" style="width:66%"></div>
+              <div class="bar-v41" style="width:76%"></div>
+              <div class="bar-m1" style="width:84%"></div>
+            </div>
+            <div class="dim-score">84 <span class="up">(+8)</span></div>
+          </div>
+          <div class="dim-row">
+            <div class="dim-name">性能 / 实战对照 / 复现</div>
+            <div class="bar-track">
+              <div class="bar-v4" style="width:91%"></div>
+              <div class="bar-v41" style="width:79%"></div>
+              <div class="bar-m1" style="width:80%"></div>
+            </div>
+            <div class="dim-score">80 <span class="up">(+1)</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="card">
+        <div class="card-head">
+          <h2>本轮铁证加分项</h2>
+          <span class="pill ok">全部实机 / 源码实核</span>
+        </div>
+        <ul class="bullets">
+          <li><strong>D01 共享 PTY 回显彻底关闭</strong>：WKWebView textarea 加固 + 增量重放，右侧（<code>09</code>）与底部抽屉（<code>02</code>）均实机真敲键回显。</li>
+          <li><strong>17 表面液态玻璃 + F2/F4 闭环</strong>：Portal 右键跨越侧栏零裁切，Git 面板 45 改动定高滚动 + 底部吸底提交框。</li>
+          <li><strong>文件点击高亮预览真落地</strong>：<code>FilePreviewPane</code> 939 行 + 8 语言高亮 + 防逃逸/防 <code>.env</code> 后端接口，点击 <code>App.tsx:10</code> 实机直达定位。</li>
+          <li><strong>发版工程卫生优异</strong>：<code>v0.1.0</code> 推送 GitHub，28 旧 Worktree + 30 旧分支清零，冻结基线 <code>935f49b</code> 保持 0 字节差异。</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>独立审计硬核扣分项</h2>
+          <span class="pill warn">绝不粉饰 · 逐项挂账</span>
+        </div>
+        <ul class="bullets">
+          <li><strong>自动图标前后端半断链</strong>：后端 <code>resolve_tool_icon_auto</code> 与 <code>tauriBridge.resolveToolIcon</code> 从未被 UI 组件调用；RWI 未接 <code>NSWorkspace</code>/<code>.icns</code>，图 <code>03</code> RWI/MCP 轨迹属 SQLite 种子。</li>
+          <li><strong>13 处原生 <code>&lt;select&gt;</code> 未替换</strong>：仅套 CSS 皮肤，导致图 <code>01</code> 下拉指示箭头几乎隐形。</li>
+          <li><strong>3 处实机微瑕 + 2 项缺复拍</strong>：窄栏文件名截成 <code>A..</code>、胶囊叠压代码块、<code>SessionDetailCard</code> 漏显 USD 费用；F1/F3 缺 M1 复拍图。</li>
+          <li><strong>V4.1 硬账未清</strong>：CLI 隔离 Vault 补 Key 实机回放、Arena M02/R03 修正与 20 题×3 次扩跑、调度器吞错语义均未动。</li>
+        </ul>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h2>v0.2.0-M1 五张 2880×1800 Retina 实机复拍速览</h2>
+        <span class="hint">点击缩略图放大检视 · 切至「Retina 实机图集」看完整 7 图对比</span>
+      </div>
+      <div class="strip-grid">
+        <div class="strip-item" data-shot-ref="m1-01">
+          <img alt="M1 图 01" />
+          <div class="strip-cap">01 设置·免手填图标</div>
+        </div>
+        <div class="strip-item" data-shot-ref="m1-02">
+          <img alt="M1 图 02" />
+          <div class="strip-cap">02 底部终端·实时回显</div>
+        </div>
+        <div class="strip-item" data-shot-ref="m1-03">
+          <img alt="M1 图 03" />
+          <div class="strip-cap">03 小地图·详情·高亮</div>
+        </div>
+        <div class="strip-item" data-shot-ref="m1-04">
+          <img alt="M1 图 04" />
+          <div class="strip-cap">04 点击预览 #L10</div>
+        </div>
+        <div class="strip-item" data-shot-ref="m1-05">
+          <img alt="M1 图 05" />
+          <div class="strip-cap">05 Portal·Git 吸底</div>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section class="panel" id="p-gallery">
+    <div class="card">
+      <div class="card-head">
+        <h2>v0.2.0-M1（2880×1800）与 V4.2 关键复拍实机图集</h2>
+        <span class="hint">点击任意卡片放大检视原图与审稿官批注 · 全部经 PIL verify()+load() 通过</span>
+      </div>
+      <div class="gallery-grid">
+        <article class="shot-card" data-shot-id="m1-01" data-lb-title="M1-01 · 设置弹窗：移除手动图标表单 + UIOS 控件" data-lb-note="【实机通过 + 微瑕 M1-W2】手动工具图标配置表单已彻底移除，改为只读自动溯源状态卡；复选框质感统一。但 3 个下拉控件仍为原生 <select> 套皮，深色玻璃下右侧指示箭头几乎不可见，需替换为自定义 Dropdown。">
+          <div class="shot-thumb-wrap">
+            <img src="/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v020_m1_verify/screenshots/01_settings_auto_icons_uios_controls.png" alt="设置弹窗自动工具图标与控件" />
+            <span class="shot-badge">M1 · 图 01</span>
+            <span class="pill warn shot-status">通过 · 1 微瑕</span>
+          </div>
+          <div class="shot-body">
+            <div class="shot-title">移除手填图标表单 + UIOS 设置微件</div>
+            <div class="shot-desc">手填表单归零，说明卡清晰；但 3 处下拉框箭头在深色下低对比近乎隐形（实为原生 <code>&lt;select&gt;</code>）。</div>
+            <div class="shot-meta"><span>2880×1800 · 825 KB</span><span>sha256:633e62bc</span></div>
+          </div>
+        </article>
+
+        <article class="shot-card" data-shot-id="m1-02" data-lb-title="M1-02 · 底部抽屉式终端 + 实时 PTY 回显（D01 关闭）" data-lb-note="【实机完全通过】顶部拖拽把手、停靠右侧切换、向下收起箭头、多标签栏齐全；真实键入 echo NEXUS_M1_BOTTOM_PTY_OK 后 xterm 清晰实时回显并回到活跃 zsh 提示符。">
+          <div class="shot-thumb-wrap">
+            <img src="/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v020_m1_verify/screenshots/02_bottom_drawer_terminal_live_echo.png" alt="底部抽屉式终端实时回显" />
+            <span class="shot-badge">M1 · 图 02</span>
+            <span class="pill ok shot-status">完全通过</span>
+          </div>
+          <div class="shot-body">
+            <div class="shot-title">底部抽屉终端 + 实时 <code>NEXUS_M1_BOTTOM_PTY_OK</code></div>
+            <div class="shot-desc">可拖拽高度、一键停靠右侧/向下收起，真敲键回显清晰，与 V4.2 图 09 共同闭环 D01。</div>
+            <div class="shot-meta"><span>2880×1800 · 691 KB</span><span>sha256:bb84045a</span></div>
+          </div>
+        </article>
+
+        <article class="shot-card" data-shot-id="m1-03" data-lb-title="M1-03 · SessionMinimap + SessionDetailCard + 代码高亮 + 工具流" data-lb-note="【实机通过 · 需披露种子与图标边界】左侧 Minimap、右上角 SessionDetailCard、Rust/TSX 语法高亮与路径芯片效果扎实；但须如实披露：① RWI Safari/Xcode 与 MCP 轨迹为 SQLite 种子事件（仅 fs_read 经本地 SSE 真执行）；② Safari/Xcode 显示为 Lucide 矢量图标而非真实 NSWorkspace App 图标；③ DetailCard 未渲染估算 USD 费用。">
+          <div class="shot-thumb-wrap">
+            <img src="/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v020_m1_verify/screenshots/03_populated_minimap_detail_highlight.png" alt="会话小地图、详情浮窗与高亮代码块" />
+            <span class="shot-badge">M1 · 图 03</span>
+            <span class="pill info shot-status">通过 · 含种子披露</span>
+          </div>
+          <div class="shot-body">
+            <div class="shot-title">Minimap + SessionDetailCard + 语法高亮</div>
+            <div class="shot-desc">左轨刻度、右上详卡与 Rust/TSX 高亮俱佳；需披露 RWI/MCP 为 SQLite 种子且未调后端图标 RPC。</div>
+            <div class="shot-meta"><span>2880×1800 · 846 KB</span><span>sha256:55194fd5</span></div>
+          </div>
+        </article>
+
+        <article class="shot-card" data-shot-id="m1-04" data-lb-title="M1-04 · 点击路径芯片打开右侧 FilePreviewPane（#L10 高亮）" data-lb-note="【实机通过 + 微瑕 M1-W1 & M1-W3】真点击 apps/desktop/src/App.tsx:10 后右侧准确加载 3,399 行真实源码并高亮定位 #L10。两处可见瑕疵：① 438px 窄栏单行头把 App.tsx 挤成 A..；② 窄画布下右上角 SessionDetailCard 胶囊叠压顶部 Rust 代码块第 2 行。">
+          <div class="shot-thumb-wrap">
+            <img src="/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v020_m1_verify/screenshots/04_click_file_preview_right_pane.png" alt="点击文件路径右侧高亮预览" />
+            <span class="shot-badge">M1 · 图 04</span>
+            <span class="pill warn shot-status">通过 · 2 微瑕</span>
+          </div>
+          <div class="shot-body">
+            <div class="shot-title">点击 <code>App.tsx:10</code> 右侧 <code>FilePreviewPane</code> 定位</div>
+            <div class="shot-desc">真实文件与 <code>#L10</code> 高亮闭环；诚实记录窄栏文件名截成 <code>A..</code> 及胶囊叠压代码块。</div>
+            <div class="shot-meta"><span>2880×1800 · 1,099 KB</span><span>sha256:42447749</span></div>
+          </div>
+        </article>
+
+        <article class="shot-card wide" data-shot-id="m1-05" data-lb-title="M1-05 · Portal 右键菜单零裁切（F2 闭环）+ Git 定高滚动与吸底提交（F4 闭环）" data-lb-note="【实机双闭环 PASS】左侧右键菜单经 createPortal 挂载至 document.body，完整跨越 252px 侧栏边界零裁切（关闭 F2）；右侧 Git 面板展示主工作区收敛为 1 个、45 项未跟踪文件定高滚动列表（自定义复选框）与底部吸底提交区（关闭 F4）。">
+          <div class="shot-thumb-wrap" style="aspect-ratio: 16 / 9;">
+            <img src="/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v020_m1_verify/screenshots/05_right_click_portal_and_git_sticky.png" alt="Portal 右键菜单与 Git 吸底提交区" />
+            <span class="shot-badge">M1 · 图 05（F2 + F4 双重核销）</span>
+            <span class="pill ok shot-status">F2 &amp; F4 实机关闭</span>
+          </div>
+          <div class="shot-body">
+            <div class="shot-title">Portal 右键菜单跨边零裁切 + Git 定高滚动 &amp; 吸底提交区</div>
+            <div class="shot-desc">彻底消除 V4.2 侧栏右键切边与大仓提交框掉出首屏问题；同时印证 Worktree 从 29 收敛回 1。</div>
+            <div class="shot-meta"><span>2880×1800 · 1,043 KB</span><span>sha256:027491fe</span></div>
+          </div>
+        </article>
+
+        <article class="shot-card" data-shot-id="v42-09" data-lb-title="V4.2-09 · 右侧共享终端实时 PTY 回显（D01 首次关闭）" data-lb-note="【V4.2 D01 闭环佐证】右侧停靠共享终端实机键入 echo NEXUS_V42_PTY_LIVE_OK && uname -m，清晰输出 NEXUS_V42_PTY_LIVE_OK 与 arm64。">
+          <div class="shot-thumb-wrap">
+            <img src="/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v42_uios_verify/screenshots/09_terminal_live_pty_echo.png" alt="V4.2 右侧终端实时 PTY 回显" />
+            <span class="shot-badge">V4.2 · 图 09</span>
+            <span class="pill ok shot-status">D01 佐证</span>
+          </div>
+          <div class="shot-body">
+            <div class="shot-title">右侧共享终端实时回显 <code>arm64</code></div>
+            <div class="shot-desc">验证 <code>9a0ad0b</code> 修复 WKWebView 终端输入焦点与 chunk 重放。</div>
+            <div class="shot-meta"><span>2800×1760 · 576 KB</span><span>sha256:386e7920</span></div>
+          </div>
+        </article>
+
+        <article class="shot-card" data-shot-id="v42-06" data-lb-title="V4.2-06 · 修复前对照组（侧栏右键右缘裁切 F2）" data-lb-note="【修复前对照】V4.2 期间右键菜单被侧栏容器垂直裁切（右边框丢失）；对比 M1 图 05 可直观确认 Portal 改造彻底根治。">
+          <div class="shot-thumb-wrap">
+            <img src="/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v42_uios_verify/screenshots/06_session_right_click_menu.png" alt="V4.2 修复前右键裁切对照" />
+            <span class="shot-badge">V4.2 · 图 06（修复前对照）</span>
+            <span class="pill muted shot-status">已被 M1-05 修复</span>
+          </div>
+          <div class="shot-body">
+            <div class="shot-title">F2 修复前实机对照：侧栏右缘裁切</div>
+            <div class="shot-desc">与上方 M1 图 05 直接对比，验证 <code>createPortal</code> 实机闭环真实有效。</div>
+            <div class="shot-meta"><span>2800×1760 · 590 KB</span><span>sha256:5cc59fe2</span></div>
+          </div>
+        </article>
+      </div>
+      <div class="hint" style="margin-top:8px;font-size:10px;color:var(--muted);">
+        动效视频边界：<code>benchmarks/v020_m1_verify/v020_m1_motion.mp4</code>（1600×1086 @ 12fps，18.92s，1.21 MB）经核源码为关键帧淡入淡出合成，仅作流程展示辅证，不计作 60fps 真实帧率证据。
+      </div>
+    </div>
+  </section>
+
+  <!-- Panel 3: Findings Ledger -->
+  <section class="panel" id="p-findings">
+    <div class="card">
+      <div class="card-head">
+        <h2>源码深挖、实机微瑕与历史欠账台账</h2>
+        <span class="hint">点击标签按类别筛选</span>
+      </div>
+      <div class="filters" id="findingFilters">
+        <button class="fbtn active" data-f="all" type="button">全部 (11)</button>
+        <button class="fbtn" data-f="gap" type="button">源码落差 (3)</button>
+        <button class="fbtn" data-f="ui" type="button">M1 实机微瑕 (3)</button>
+        <button class="fbtn" data-f="unverified" type="button">缺复拍核销 (2)</button>
+        <button class="fbtn" data-f="debt" type="button">V4.1 历史旧债 (3)</button>
+      </div>
+      <div class="ledger" id="findingList">
+        <div class="finding sev-high" data-cat="gap">
+          <div class="finding-top">
+            <span class="finding-title">G1 · 自动图标解析前后端“半断链” + 未接入 macOS NSWorkspace</span>
+            <span class="pill fail">P0 源码落差</span>
+          </div>
+          <div class="finding-body">
+            <code>v3_session.rs:883-1435</code> 与 <code>tauriBridge.ts:3035</code> 已实现 <code>resolveToolIcon</code> RPC，但 <code>apps/desktop/src/components/</code> 与 <code>App.tsx</code> <strong>零处调用</strong>；前端仍走 <code>ConversationCanvas.tsx:299-390</code> 的纯正则 Lucide 映射。同时后端 <code>load_macos_app_bundle_icon_data_uri</code> 只查 PNG/SVG 未解 <code>.icns</code>，MCP 未读 manifest <code>icons</code>。
+          </div>
+        </div>
+
+        <div class="finding sev-high" data-cat="gap">
+          <div class="finding-top">
+            <span class="finding-title">G2 · 全应用仍残留 13 处原生 <code>&lt;select&gt;</code>（仅 CSS 换肤）</span>
+            <span class="pill fail">P1 规划偏差</span>
+          </div>
+          <div class="finding-body">
+            规划 1.2 要求替换为液态玻璃自定义 Dropdown，实查仍分布于 <code>SettingsModal.tsx</code>(5)、<code>ConversationCanvas.tsx</code>(4)、<code>ContextBudgetPopover.tsx</code>(1)、<code>MarketplaceView.tsx</code>(1)、<code>ArtifactsPanel.tsx</code>(1)、<code>GitWorktreePanel.tsx</code>(1)。
+          </div>
+        </div>
+
+        <div class="finding sev-med" data-cat="gap">
+          <div class="finding-top">
+            <span class="finding-title">G3 · <code>SessionDetailCard</code> 漏显 USD 费用 / Worktree；检查器 Diff 未接点击预览</span>
+            <span class="pill warn">P1 功能缺口</span>
+          </div>
+          <div class="finding-body">
+            <code>SessionDetailCard.tsx:102-111</code> 异步拉取了 <code>getSessionCost</code> 却未在模板渲染估算费用 USD，也未显示 Worktree；右侧检查器 Diff 标签页（<code>VirtualizedDiffPanel</code>）文件名未接入 <code>onOpenFilePreview</code>（仅对话内 2PC Diff 摘要芯片已接）；<code>SessionMinimap</code> 尚不支持拖拽定位且长列表滚动时 tooltip 存在横向裁切风险。
+          </div>
+        </div>
+
+        <div class="finding sev-med" data-cat="ui">
+          <div class="finding-top">
+            <span class="finding-title">M1-W1 · <code>FilePreviewPane</code> 窄栏头部把 <code>App.tsx</code> 挤截为 <code>A..</code></span>
+            <span class="pill warn">图 04 实机微瑕</span>
+          </div>
+          <div class="finding-body">
+            右侧检查器 438px 宽时，单行头同时放置文件名、语言徽章、<code># L10</code>、复制路径/内容、刷新与关闭按钮，文件名严重截断；建议操作区收窄为图标或双行头布局。
+          </div>
+        </div>
+
+        <div class="finding sev-med" data-cat="ui">
+          <div class="finding-top">
+            <span class="finding-title">M1-W2 · 设置弹窗三个下拉框指示箭头在深色液态玻璃下近乎隐形</span>
+            <span class="pill warn">图 01 实机微瑕</span>
+          </div>
+          <div class="finding-body">
+            图 01 中「界面材质 / 聚焦样式 / 输入框密度」右侧几乎看不到下拉指示符，削弱交互暗示；替换自定义液态玻璃 Dropdown 可一并根治。
+          </div>
+        </div>
+
+        <div class="finding sev-med" data-cat="ui">
+          <div class="finding-top">
+            <span class="finding-title">M1-W3 · 窄画布下右上角 <code>SessionDetailCard</code> 胶囊叠压顶部代码块</span>
+            <span class="pill warn">图 04 实机微瑕</span>
+          </div>
+          <div class="finding-body">
+            右侧预览打开压缩画布后，悬浮胶囊直接覆盖顶部 Rust 代码块第 2 行右半段；需为消息流顶部留出安全避让区。
+          </div>
+        </div>
+
+        <div class="finding sev-med" data-cat="unverified">
+          <div class="finding-top">
+            <span class="finding-title">F1 &amp; F3 · 源码 <code>8f4448b</code> 已改，但 M1 缺对应场景实机复拍</span>
+            <span class="pill info">待实机核销</span>
+          </div>
+          <div class="finding-body">
+            已确认 <code>workbench.css</code> 提高了 <code>.nx-topbar</code> <code>z-index: 48</code>（F1）及 <code>--nx-glass-tint-3</code> 不透明度至 <code>0.91/0.93</code>（F3），但 M1 五张图未覆盖“Inspector 展开态点击 ⋯”与“欢迎页展开模型气泡”，按审计铁律暂不计入实机关闭。
+          </div>
+        </div>
+
+        <div class="finding sev-med" data-cat="unverified">
+          <div class="finding-top">
+            <span class="finding-title">RWI / HtmlCard 端到端真实事件画面缺失</span>
+            <span class="pill info">待实机核销</span>
+          </div>
+          <div class="finding-body">
+            图 03 中 Safari/Xcode 与 MCP 工具卡片为 <code>verify_m1_capture.py:375-525</code> SQLite 注入种子；真实 RWI 操控与真实 <code>HtmlCard</code> 渲染重放仍待独立实拍核销。
+          </div>
+        </div>
+
+        <div class="finding sev-debt" data-cat="debt">
+          <div class="finding-top">
+            <span class="finding-title">V4.1-P0 · 隔离 Vault 补 Key 后的 Release CLI Ctrl+O / 审批 / Diff 实机回放</span>
+            <span class="pill purple">V4.1 遗留旧债</span>
+          </div>
+          <div class="finding-body">
+            CLI 冻结单测 8/8 现场实跑通过，但最终 Release 二进制下带有效模型 Key 的三档披露正文差异、L1 审批弹窗自动出现与 Diff 分块仍缺实机核销。
+          </div>
+        </div>
+
+        <div class="finding sev-debt" data-cat="debt">
+          <div class="finding-top">
+            <span class="finding-title">V4.1-P0 · 8-Harness Arena 口径修正（M02 / R03 / 缓存分母）与 20 题×3 次扩跑</span>
+            <span class="pill purple">V4.1 遗留旧债</span>
+          </div>
+          <div class="finding-body">
+            Arena 仍停留在 V4.1 68 场数据，竞品仅 6 题单次，M02 <code>.git</code> 误判、R03 篡改矛盾与 <code>cache_hit_pct</code> 分母未归一化均未修；Top-21 严格证据排位仍为 1–21（不可识别）。
+          </div>
+        </div>
+
+        <div class="finding sev-debt" data-cat="debt">
+          <div class="finding-top">
+            <span class="finding-title">V4.1-P1 · 调度器吞错 / <code>FileEvent</code> 空能力 / 市场供应链 / LSP 500ms 预算</span>
+            <span class="pill purple">V4.1 遗留旧债</span>
+          </div>
+          <div class="finding-body">
+            自 <code>f02f2e0</code> 起 <code>v4_scheduler.rs</code>、<code>v4_marketplace.rs</code>、<code>v4_lsp.rs</code> 均零修改；其中调度器语义修复已排入 Phase 2，其余需持续追踪至清零。
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Panel 4: Gates & Roadmap -->
+  <section class="panel" id="p-gates">
+    <div class="card">
+      <div class="card-head">
+        <h2>审稿官现场实跑测试门禁 &amp; 发版核查（43 / 43 PASS）</h2>
+        <span class="pill ok">冻结基线 935f49b · 0 B 差异</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th style="width:27%">检查项</th>
+            <th style="width:33%">实跑命令 / 核验目标</th>
+            <th style="width:16%">结果</th>
+            <th style="width:24%">审稿官备注</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Desktop 全量 Vitest</strong></td>
+            <td><code>npx vitest run</code>（5 文件）</td>
+            <td><span class="pill ok">28 / 28 PASS</span></td>
+            <td>含 M1 4 项、V4.2 4 项、冻结 t25 6 项</td>
+          </tr>
+          <tr>
+            <td><strong>Wire 协议编解码</strong></td>
+            <td><code>cargo test -p nexus-protocol</code></td>
+            <td><span class="pill ok">4 / 4 PASS</span></td>
+            <td>新预览/图标协议帧无回归</td>
+          </tr>
+          <tr>
+            <td><strong>M1 后端预览与图标</strong></td>
+            <td><code>cargo test -p nexusd --lib v3_session</code></td>
+            <td><span class="pill ok">2 / 2 PASS</span></td>
+            <td>防路径逃逸、防 <code>.env</code>/<code>.key</code>、截断实测</td>
+          </tr>
+          <tr>
+            <td><strong>共享 PTY 集成</strong></td>
+            <td><code>cargo test -p nexusd --test v4c_session_pty</code></td>
+            <td><span class="pill ok">1 / 1 PASS</span></td>
+            <td>配合实机回显双重关闭 D01</td>
+          </tr>
+          <tr>
+            <td><strong>CLI 冻结与遥测</strong></td>
+            <td><code>v4_p0_cli_red</code> / <code>approval_race_tui</code> / <code>v41_cli_telemetry</code></td>
+            <td><span class="pill ok">8 / 8 PASS</span></td>
+            <td>单测全绿，但不替代带 Key 实机回放</td>
+          </tr>
+          <tr>
+            <td><strong>v0.1.0 发版与清理</strong></td>
+            <td>Git 远端标签 + Worktree/分支数</td>
+            <td><span class="pill ok">1 仓 / 1 分支</span></td>
+            <td>28 旧 Worktree + 30 旧分支清零；远端有 <code>v0.1.0</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>v0.2.0 Master Plan 尚未开展阶段（Phase 2–4 空白盘点）</h2>
+        <span class="pill muted">待后续里程碑逐一送审</span>
+      </div>
+      <div class="phase-grid">
+        <div class="phase-box">
+          <h3>Phase 2 · v0.2.0-M2 <span class="pill muted">0%</span></h3>
+          <p>• SubAgent 递归深度/并发/总配额与树状图谱 UI<br>• 独立一级「定时任务调度台」+ 修复 <code>v4_scheduler.rs</code> 吞错与 <code>FileEvent</code><br>• Project 三来源新建向导</p>
+        </div>
+        <div class="phase-box">
+          <h3>Phase 3 · v0.2.0-M3 <span class="pill muted">0%</span></h3>
+          <p>• Git/Worktree 合并回主分支与一键清理旧分支<br>• PR 控制台（CI / Review / Worktree 拉取）<br>• Issue 控制台一键开会话<br>• 项目消耗排行 + 修正缓存命中分母</p>
+        </div>
+        <div class="phase-box">
+          <h3>Phase 4 · v0.2.0-M4 <span class="pill muted">0%</span></h3>
+          <p>• 游戏画质预设式分层设置（省电/均衡/全开）<br>• 三场景动态壁纸引擎（视频/交互 Canvas）<br>• MCP 全控制面与热重载/冷启动标注</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <span>完整中文终审报告：<code>docs/11-V020-M1-INDEPENDENT-AUDIT.md</code></span>
+    <span>审计时间：2026-12-06 · 下次送审节点：v0.2.0-M2</span>
+  </footer>
+</div>
+
+<!-- Lightbox -->
+<div class="lb" id="lb" role="dialog" aria-modal="true" aria-label="截图原图放大查看">
+  <div class="lb-inner">
+    <div class="lb-top">
+      <h3 id="lbTitle"></h3>
+      <button class="lb-close" id="lbClose" type="button">关闭 (Esc)</button>
+    </div>
+    <img id="lbImg" src="" alt="" />
+    <div class="lb-note" id="lbNote"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  // Tabs
+  const tabs = document.querySelectorAll("#tabs button");
+  const panels = {
+    overview: document.getElementById("p-overview"),
+    gallery: document.getElementById("p-gallery"),
+    findings: document.getElementById("p-findings"),
+    gates: document.getElementById("p-gates")
+  };
+  tabs.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.t;
+      tabs.forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      Object.entries(panels).forEach(([k, el]) => {
+        if (el) el.classList.toggle("active", k === key);
+      });
+    });
+  });
+
+  // Theme toggle (cycles dark / light)
+  const root = document.documentElement;
+  const themeBtn = document.getElementById("themeToggle");
+  function currentMode() {
+    const attr = root.getAttribute("data-theme");
+    if (attr === "light" || attr === "dark") return attr;
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+  themeBtn.addEventListener("click", () => {
+    const next = currentMode() === "dark" ? "light" : "dark";
+    root.setAttribute("data-theme", next);
+    themeBtn.textContent = next === "dark" ? "浅色" : "深色";
+  });
+
+  // Findings filter
+  const fBtns = document.querySelectorAll("#findingFilters .fbtn");
+  const fItems = document.querySelectorAll("#findingList .finding");
+  fBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cat = btn.dataset.f;
+      fBtns.forEach((b) => b.classList.toggle("active", b === btn));
+      fItems.forEach((item) => {
+        item.style.display = cat === "all" || item.dataset.cat === cat ? "" : "none";
+      });
+    });
+  });
+
+  // Lightbox + zero-duplication thumbnail mirror
+  const lb = document.getElementById("lb");
+  const lbTitle = document.getElementById("lbTitle");
+  const lbImg = document.getElementById("lbImg");
+  const lbNote = document.getElementById("lbNote");
+  const lbClose = document.getElementById("lbClose");
+  function closeLb() { lb.classList.remove("open"); }
+  function openCard(card) {
+    const imgEl = card.querySelector("img");
+    lbTitle.textContent = card.dataset.lbTitle || "";
+    lbImg.src = imgEl ? imgEl.src : "";
+    lbImg.alt = card.dataset.lbTitle || "";
+    lbNote.textContent = card.dataset.lbNote || "";
+    lb.classList.add("open");
+  }
+  const shotMap = {};
+  document.querySelectorAll(".shot-card[data-shot-id]").forEach((card) => {
+    shotMap[card.dataset.shotId] = card;
+    card.addEventListener("click", () => openCard(card));
+  });
+  document.querySelectorAll(".strip-item[data-shot-ref]").forEach((tile) => {
+    const srcCard = shotMap[tile.dataset.shotRef];
+    if (!srcCard) return;
+    const srcImg = srcCard.querySelector("img");
+    const dstImg = tile.querySelector("img");
+    if (srcImg && dstImg) dstImg.src = srcImg.src;
+    tile.addEventListener("click", () => openCard(srcCard));
+  });
+  lbClose.addEventListener("click", closeLb);
+  lb.addEventListener("click", (e) => { if (e.target === lb) closeLb(); });
+  window.addEventListener("keydown", (e) => { if (e.key === "Escape") closeLb(); });
+})();
+</script>
+</body>
+</html>

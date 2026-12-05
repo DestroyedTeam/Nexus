@@ -33,3 +33,7 @@ benchmarks/v42_uios_verify/scripts/
 benchmarks/v41_ui_ux/after/runtime/
 benchmarks/v4_post/h1_logs/
 benchmarks/v4_post/p1_p4_probe/Cargo.lock
+benchmarks/v020_m1_verify/screenshots/
+benchmarks/v020_m1_verify/*.mp4
+benchmarks/v020_m1_verify/*.json
+benchmarks/v020_m1_verify/*.py
