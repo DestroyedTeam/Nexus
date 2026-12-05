@@ -199,6 +199,8 @@ export const App: React.FC = () => {
   >({});
 
   const [stagedDiffs, setStagedDiffs] = useState<StagedFileDiff[]>([]);
+  const [ptyIdsBySession, setPtyIdsBySession] = useState<Record<string, number>>({});
+  const ptySpawnPromisesRef = useRef<Record<string, Promise<number>>>({});
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
   const [openApprovalId, setOpenApprovalId] = useState<string | null>(null);
 
@@ -579,8 +581,36 @@ export const App: React.FC = () => {
               [ev.session_id]: list.map((m) => (m.streaming ? { ...m, streaming: false } : m)),
             };
           });
+          if (ev.payload.usage) {
+            const usage = ev.payload.usage;
+            setSessionCostBySession((prev) => {
+              const current = prev[ev.session_id] ?? {
+                session_id: ev.session_id,
+                total_input_tokens: 0,
+                total_output_tokens: 0,
+                total_cache_read_tokens: 0,
+                total_cache_creation_tokens: 0,
+                estimated_cost_usd: 0,
+                by_model_tokens: {},
+              };
+              return { ...prev, [ev.session_id]: {
+                ...current,
+                total_input_tokens: current.total_input_tokens + usage.input_tokens,
+                total_output_tokens: current.total_output_tokens + usage.output_tokens,
+                total_cache_read_tokens: current.total_cache_read_tokens + usage.cache_read_tokens,
+                total_cache_creation_tokens: current.total_cache_creation_tokens + usage.cache_creation_tokens,
+                estimated_cost_usd: current.estimated_cost_usd + usage.estimated_cost_usd,
+              } };
+            });
+          }
           break;
         }
+        case "observer_intervention":
+          showToast(`Observer: ${ev.payload.intervention.action} · ${ev.payload.intervention.detail}`);
+          break;
+        case "stream_stalled":
+          showToast(`Stream stalled · ${ev.payload.idle_ms}ms idle`);
+          break;
         case "tool_call_observed": {
           const trace = ev.payload.trace;
           setToolTracesBySession((prev) => {
@@ -1621,6 +1651,12 @@ export const App: React.FC = () => {
       annotationId
     );
     if (resp.kind === "annotation_upserted") {
+      if (typeof resp.new_state_rev === "number") {
+        activeSessionRef.current = { id: target.session_id, stateRev: resp.new_state_rev };
+        setSessions((current) => current.map((session) => session.session_id === target.session_id
+          ? { ...session, state_rev: Math.max(session.state_rev, resp.new_state_rev!) }
+          : session));
+      }
       const listResp = await nexusBridge.listAnnotations(target.session_id);
       if (listResp.kind === "annotation_list") {
         setAnnotationsBySession((prev) => ({ ...prev, [target.session_id]: listResp.annotations }));
@@ -1963,16 +1999,40 @@ export const App: React.FC = () => {
     hunkId: string,
     disposition: "accepted" | "rejected"
   ) => {
-    setStagedDiffs((prev) =>
-      prev.map((f) =>
-        f.fileKey !== fileKey
-          ? f
-          : {
-              ...f,
-              hunks: f.hunks.map((h) => (h.hunkId === hunkId ? { ...h, disposition } : h)),
-            }
-      )
-    );
+    const file = stagedDiffs.find((item) => item.fileKey === fileKey);
+    const hunkIndex = file?.hunks.findIndex((hunk) => hunk.hunkId === hunkId) ?? -1;
+    if (!file || hunkIndex < 0 || !activeSessionId) return;
+    void nexusBridge.applyDiffHunkDecision({
+      session_id: activeSessionId,
+      batch_id: fileKey,
+      file_path: file.path,
+      hunk_index: hunkIndex,
+      decision: disposition === "accepted" ? "accept" : "reject",
+      persist_to_disk: true,
+    }).then((response) => {
+      if (response.kind === "diff_hunk_decision_applied") {
+        setStagedDiffs((prev) => prev.map((item) => item.fileKey !== fileKey ? item : {
+          ...item,
+          hunks: item.hunks.map((hunk) => hunk.hunkId === hunkId ? { ...hunk, disposition } : hunk),
+        }));
+      }
+    }).catch((error) => showToast(String(error)));
+  };
+
+  const handleTerminalStdin = async (data: string) => {
+    if (!activeSessionId) return;
+    let ptyId = ptyIdsBySession[activeSessionId] ?? null;
+    if (ptyId === null) {
+      if (!ptySpawnPromisesRef.current[activeSessionId]) {
+        ptySpawnPromisesRef.current[activeSessionId] = nexusBridge.spawnSessionPty(activeSessionId).then((response) => {
+          if (response.kind !== "session_pty_spawned") throw new Error("PTY spawn returned an unexpected response");
+          setPtyIdsBySession((current) => ({ ...current, [activeSessionId]: response.pty_id }));
+          return response.pty_id;
+        }).finally(() => { delete ptySpawnPromisesRef.current[activeSessionId]; });
+      }
+      ptyId = await ptySpawnPromisesRef.current[activeSessionId];
+    }
+    await nexusBridge.writeSessionPtyStdin(activeSessionId, ptyId, data);
   };
 
   const handleRollbackConfig = async (targetRev: number) => {
@@ -2259,7 +2319,7 @@ export const App: React.FC = () => {
               onClearPreviewArtifact={() => setPreviewArtifact(null)}
               onRollbackDiffBatch={handleRollbackDiffBatch}
               onHunkDecision={handleHunkDecision}
-              onPtyStdin={(data) => void nexusBridge.writePtyStdin(1, data)}
+              onPtyStdin={(data) => void handleTerminalStdin(data)}
               onRefreshRwi={refreshRwiStatus}
               onEmergencyStopRwi={handleEmergencyStopRwi}
               onRefreshHealth={refreshHealthStatus}

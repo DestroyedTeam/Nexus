@@ -133,6 +133,10 @@ const PERMISSION_MODES: ReadonlyArray<PermissionMode> = [
   "full_access",
 ];
 
+const TOOL_ICON_COMPONENTS: Record<string, React.ComponentType<{ size?: number; strokeWidth?: number; "aria-hidden"?: boolean }>> = {
+  Wrench, Terminal, FileCode2, Compass, Zap, "Search": Compass, Edit3, GitBranch, ClipboardList,
+};
+
 const BUILTIN_SLASH_COMMANDS: ReadonlyArray<{ id: string; descZh: string; descEn: string }> = [
   { id: "/plan", descZh: "只读调研与架构方案规划", descEn: "Read-only research & architecture plan" },
   { id: "/btw", descZh: "边路提问（不污染主会话账本）", descEn: "Ephemeral side question (0 ledger writes)" },
@@ -410,7 +414,18 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const [expandedToolChain, setExpandedToolChain] = useState<boolean>(true);
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [pinnedMessageIds, setPinnedMessageIds] = useState<Record<string, boolean>>({});
   const [permMenuOpen, setPermMenuOpen] = useState(false);
+  const [modelCapabilities, setModelCapabilities] = useState<import("../lib/wireProtocol").ModelOptionSchema[]>([]);
+  const [modelOptions, setModelOptions] = useState({ reasoning_effort: "medium", service_tier: "default", verbosity: "medium" });
+  const [disclosure, setDisclosure] = useState<"compact" | "balanced" | "verbose">("balanced");
+  const [disclosureOpen, setDisclosureOpen] = useState(false);
+  const [scheduledTasksOpen, setScheduledTasksOpen] = useState(false);
+  const [scheduledTasks, setScheduledTasks] = useState<import("../lib/wireProtocol").ScheduledTaskRecord[]>([]);
+  const [promptXRayOpen, setPromptXRayOpen] = useState(false);
+  const [promptXRay, setPromptXRay] = useState<import("../lib/wireProtocol").PromptXRayReport | null>(null);
+  const [renderedHtmlCards, setRenderedHtmlCards] = useState<{ title: string; html: string }[]>([]);
+  const [toolIcons, setToolIcons] = useState<Record<string, import("../lib/wireProtocol").ToolIconSpec>>({});
 
   // V3 Mid-Turn Queue, Plan Feedback, Todo Strip & Multimodal Attachments
   const [queueDrawerOpen, setQueueDrawerOpen] = useState(true);
@@ -431,6 +446,50 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   const isRunning = sessionStatus === "running";
+
+  const activeModelCapabilities = modelCapabilities.find((capability) => capability.model_id === selectedModel);
+  const reasoningOptions = activeModelCapabilities?.reasoning_efforts.length
+    ? activeModelCapabilities.reasoning_efforts
+    : ["low", "medium", "high"];
+  const serviceTierOptions = activeModelCapabilities?.service_tiers.length
+    ? activeModelCapabilities.service_tiers
+    : ["default", "priority"];
+  const verbosityOptions = activeModelCapabilities?.verbosities ?? [];
+
+  useEffect(() => {
+    void nexusBridge.listModelCapabilities().then(setModelCapabilities).catch(() => setModelCapabilities([]));
+    void nexusBridge.listToolIcons().then((items) => setToolIcons(Object.fromEntries(items))).catch(() => {});
+    const unsubscribe = nexusBridge.listenSemanticEvents((event) => {
+      if (event.session_id !== sessionId) return;
+      if (event.payload.event === "html_card_rendered") {
+        const card = { title: event.payload.title, html: event.payload.html };
+        setRenderedHtmlCards((cards) => [...cards, card]);
+      }
+    });
+    return () => { void unsubscribe.then((unlisten) => unlisten()); };
+  }, [sessionId]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey && event.key.toLowerCase() === "o" && !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)) {
+        event.preventDefault();
+        const levels: Array<typeof disclosure> = ["compact", "balanced", "verbose"];
+        const next = levels[(levels.indexOf(disclosure) + 1) % levels.length];
+        setDisclosure(next);
+        void nexusBridge.setOutputDisclosure(next);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [disclosure]);
+
+  useEffect(() => {
+    if (scheduledTasksOpen) void nexusBridge.listScheduledTasks().then(setScheduledTasks).catch(() => setScheduledTasks([]));
+  }, [scheduledTasksOpen]);
+
+  useEffect(() => {
+    void nexusBridge.setSessionModelOptions(sessionId, modelOptions).catch(() => {});
+  }, [sessionId, modelOptions]);
 
   const hasConversationActivity =
     messages.length > 0 ||
@@ -968,6 +1027,34 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
               />
             </div>
 
+            <label className="nx-model-option-control">
+              <span>{dict.canvas.reasoningEffort}</span>
+              <select aria-label={dict.canvas.reasoningEffort} value={modelOptions.reasoning_effort} onChange={(event) => setModelOptions((current) => ({ ...current, reasoning_effort: event.target.value }))}>
+                {reasoningOptions.map((option) => <option key={option} value={option}>{option}</option>)}
+              </select>
+            </label>
+            <label className="nx-model-option-control">
+              <span>{dict.canvas.serviceTier}</span>
+              <select aria-label={dict.canvas.serviceTier} value={serviceTierOptions.includes(modelOptions.service_tier) ? modelOptions.service_tier : serviceTierOptions[0]} onChange={(event) => setModelOptions((current) => ({ ...current, service_tier: event.target.value }))}>
+                {serviceTierOptions.map((option) => <option key={option} value={option}>{option}</option>)}
+              </select>
+            </label>
+            {verbosityOptions.length > 0 && <label className="nx-model-option-control">
+              <span>{dict.canvas.verbosity}</span>
+              <select aria-label={dict.canvas.verbosity} value={verbosityOptions.includes(modelOptions.verbosity) ? modelOptions.verbosity : verbosityOptions[0]} onChange={(event) => setModelOptions((current) => ({ ...current, verbosity: event.target.value }))}>
+                {verbosityOptions.map((option) => <option key={option} value={option}>{option}</option>)}
+              </select>
+            </label>}
+
+            <div className="nx-disclosure-wrap">
+              <button type="button" aria-label={dict.canvas.outputDisclosure} aria-expanded={disclosureOpen} onClick={() => setDisclosureOpen((open) => !open)}>{dict.canvas.outputDisclosure}</button>
+              {disclosureOpen && <div role="group" aria-label={dict.canvas.outputDisclosure}>
+                {(["compact", "balanced", "verbose"] as const).map((level) => <button key={level} type="button" aria-pressed={disclosure === level} onClick={() => { setDisclosure(level); setDisclosureOpen(false); void nexusBridge.setOutputDisclosure(level); }}>{dict.canvas.disclosureLevels[level]}</button>)}
+              </div>}
+            </div>
+            <button type="button" onClick={() => setScheduledTasksOpen(true)} aria-label={dict.canvas.scheduledTasks}>{dict.canvas.scheduledTasks}</button>
+            <button type="button" onClick={() => { void nexusBridge.getPromptXRay(sessionId).then((response) => { if (response.kind === "prompt_x_ray") setPromptXRay(response.report); setPromptXRayOpen(true); }); }} aria-label={dict.canvas.promptXRay}>{dict.canvas.promptXRay}</button>
+
             {/* 4-Mode Permission Pill */}
             <div className="nx-perm-menu-wrap">
               <button
@@ -1076,6 +1163,26 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
       </div>
     </div>
   );
+
+  const toolGroups: Array<{ type: "single"; trace: ToolCallTrace } | { type: "reads"; traces: ToolCallTrace[]; names: string[] }> = [];
+  for (let index = 0; index < toolTraces.length;) {
+    const isReadOnly = (trace: ToolCallTrace) => ["fs_read", "glob", "grep"].includes(trace.tool_name);
+    if (disclosure === "compact" && isReadOnly(toolTraces[index])) {
+      const traces: ToolCallTrace[] = [];
+      while (index < toolTraces.length && isReadOnly(toolTraces[index])) traces.push(toolTraces[index++]);
+      if (traces.length > 1) {
+        const names = traces.map((trace) => {
+          const path = trace.arguments_preview?.match(/(?:"path"\s*:\s*"([^"]+)"|(?:path|file)\s*[=:]\s*([^\s,}]+))/i);
+          const summaryPath = trace.summary.match(/(?:Read|Glob|Grep)\s+(.+)$/i)?.[1];
+          const target = path?.[1] ?? path?.[2] ?? summaryPath ?? trace.summary;
+          return target.split(/[\\/]/).filter(Boolean).at(-1) ?? target;
+        });
+        toolGroups.push({ type: "reads", traces, names });
+      } else if (traces[0]) toolGroups.push({ type: "single", trace: traces[0] });
+      continue;
+    }
+    toolGroups.push({ type: "single", trace: toolTraces[index++] });
+  }
 
   return (
     <main
@@ -1220,8 +1327,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                       </div>
 
                       {/* Subtle Floating Message Hover Action Bar */}
-                      {!msg.streaming && (
-                        <div className="nx-msg-actions" role="toolbar">
+      <div className="nx-msg-actions" role="toolbar">
                           <button
                             type="button"
                             className="nx-msg-action-btn"
@@ -1263,15 +1369,17 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                           <button
                             type="button"
                             className="nx-msg-action-btn"
-                            onClick={() =>
-                              void onPinAnnotation(
-                                sanitizeAssistantText(msg.content).slice(0, 220)
-                              )
-                            }
+                            aria-pressed={Boolean(pinnedMessageIds[msg.id])}
+                            onClick={() => {
+                              setPinnedMessageIds((current) => ({ ...current, [msg.id]: true }));
+                              void onPinAnnotation(sanitizeAssistantText(msg.content).slice(0, 220)).catch(() => {
+                                setPinnedMessageIds((current) => ({ ...current, [msg.id]: false }));
+                              });
+                            }}
                             {...axProps(`nx-msg-pin-${slug}`, dict.v3.actionPinAnnotation)}
                           >
                             <Pin size={12} strokeWidth={1.8} aria-hidden="true" />
-                            <span>{dict.v3.actionPinAnnotation}</span>
+                            <span>{pinnedMessageIds[msg.id] ? dict.canvas.actionPinned : dict.v3.actionPinAnnotation}</span>
                           </button>
 
                           {sessionId && (
@@ -1297,8 +1405,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                               <span>{dict.canvas.actionCliRelay}</span>
                             </button>
                           )}
-                        </div>
-                      )}
+      </div>
                     </article>
                   );
                 })}
@@ -1399,7 +1506,14 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
 
                     {expandedToolChain && (
                       <div className="nx-tool-chain-list">
-                        {toolTraces.map((tr) => {
+                        {toolGroups.map((group, groupIndex) => {
+                          if (group.type === "reads") {
+                            return <details key={`reads-${groupIndex}`} className="nx-tool-step nx-read-capsule">
+                              <summary>{dict.canvas.readOnlySummary(group.traces.length)} {group.names.map((name) => <code key={`${groupIndex}-${name}`} className="nx-inline-file-chip">{name}</code>)}</summary>
+                              <div className="nx-tool-step-body">{group.traces.map((trace) => <div key={trace.call_id}><strong>{trace.tool_name}</strong><span>{trace.summary}</span></div>)}</div>
+                            </details>;
+                          }
+                          const tr = group.trace;
                           const open = Boolean(expandedToolIds[tr.call_id]);
                           return (
                             <div key={tr.call_id} className="nx-tool-step">
@@ -1415,7 +1529,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                                 }
                               >
                                 <span className={`nx-tool-status-icon is-${tr.status}`}>
-                                  {tr.status === "running" || tr.status === "pending" ? (
+                                  {toolIcons[tr.tool_name]?.kind === "emoji" ? toolIcons[tr.tool_name].value : toolIcons[tr.tool_name]?.kind === "asset_path" ? <img src={toolIcons[tr.tool_name].value} alt="" width={14} height={14} referrerPolicy="no-referrer" /> : toolIcons[tr.tool_name]?.kind === "lucide" && TOOL_ICON_COMPONENTS[toolIcons[tr.tool_name].value] ? React.createElement(TOOL_ICON_COMPONENTS[toolIcons[tr.tool_name].value], { size: 12, strokeWidth: 1.8, "aria-hidden": true }) : tr.status === "running" || tr.status === "pending" ? (
                                     <Loader2 size={12} className="nx-spin" aria-hidden="true" />
                                   ) : tr.status === "succeeded" ? (
                                     <CheckCircle2 size={12} aria-hidden="true" />
@@ -1515,6 +1629,31 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                     onSubmitAnswers={onAnswerUserQuestion}
                   />
                 ))}
+
+                {renderedHtmlCards.map((card, index) => <section key={`${card.title}-${index}`} className="nx-html-card">
+                  <h3>{card.title}</h3>
+                  <iframe title={card.title} sandbox="" srcDoc={card.html} referrerPolicy="no-referrer" />
+                </section>)}
+
+                {scheduledTasksOpen && <section className="nx-scheduled-tasks-drawer" role="dialog" aria-label={dict.canvas.scheduledTasks}>
+                  <header><h2>{dict.canvas.scheduledTasks}</h2><button type="button" onClick={() => setScheduledTasksOpen(false)}>{dict.canvas.close}</button></header>
+                  <button type="button" onClick={() => {
+                    const task: import("../lib/wireProtocol").ScheduledTaskRecord = { task_id: `task_${Date.now()}`, title: dict.canvas.newScheduledTask, trigger: { kind: "interval", every_ms: 3600000 }, enabled: true };
+                    void nexusBridge.upsertScheduledTask(task).then(() => nexusBridge.listScheduledTasks()).then(setScheduledTasks);
+                  }}>{dict.canvas.addScheduledTask}</button>
+                  {scheduledTasks.map((task) => <div key={task.task_id} className="nx-scheduled-task-row">
+                    <span>{task.title}</span>
+                    <button type="button" aria-pressed={task.enabled} onClick={() => void nexusBridge.upsertScheduledTask({ ...task, enabled: !task.enabled }).then(() => nexusBridge.listScheduledTasks()).then(setScheduledTasks)}>{task.enabled ? dict.canvas.enabled : dict.canvas.disabled}</button>
+                    <button type="button" onClick={() => void nexusBridge.runScheduledTaskNow(task.task_id)}>{dict.canvas.runNow}</button>
+                    <button type="button" onClick={() => void nexusBridge.deleteScheduledTask(task.task_id).then(() => nexusBridge.listScheduledTasks()).then(setScheduledTasks)}>{dict.canvas.delete}</button>
+                  </div>)}
+                </section>}
+
+                {promptXRayOpen && <section className="nx-prompt-xray-drawer" role="dialog" aria-label={dict.canvas.promptXRay}>
+                  <header><h2>{dict.canvas.promptXRay}</h2><button type="button" onClick={() => setPromptXRayOpen(false)}>{dict.canvas.close}</button></header>
+                  {promptXRay?.segments.map((segment, index) => <article key={`${segment.layer}-${index}`}><strong>{segment.layer} · {segment.token_count}</strong><pre>{segment.text}</pre></article>)}
+                  {promptXRay?.truncation_warnings.map((warning) => <p key={warning}>{warning}</p>)}
+                </section>}
 
                 <div ref={scrollEndRef} />
               </div>

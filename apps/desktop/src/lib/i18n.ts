@@ -147,6 +147,7 @@ export interface Dictionary {
     actionCopied: string;
     actionForkHere: string;
     actionSaveArtifact: string;
+    actionPinned: string;
     actionCliRelay: string;
     toolChainLabel: (count: number) => string;
     toolStatusLabels: Record<"pending" | "running" | "succeeded" | "failed" | "denied", string>;
@@ -173,6 +174,21 @@ export interface Dictionary {
     rwiToggleAria: string;
     rwiReadyTooltip: string;
     rwiStandbyTooltip: string;
+    reasoningEffort: string;
+    serviceTier: string;
+    verbosity: string;
+    outputDisclosure: string;
+    disclosureLevels: Record<"compact" | "balanced" | "verbose", string>;
+    scheduledTasks: string;
+    promptXRay: string;
+    close: string;
+    addScheduledTask: string;
+    newScheduledTask: string;
+    enabled: string;
+    disabled: string;
+    runNow: string;
+    delete: string;
+    readOnlySummary: (count: number) => string;
     sendAria: string;
   };
   inspector: {
@@ -677,6 +693,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       actionCopied: "已复制",
       actionForkHere: "从此处分叉",
       actionSaveArtifact: "保存为制品",
+      actionPinned: "已置顶",
       actionCliRelay: "CLI 接力命令",
       toolChainLabel: (count) => `工具执行链（${count} 步）`,
       toolStatusLabels: {
@@ -709,6 +726,21 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       rwiToggleAria: "切换 RWI 原生电脑操控模式",
       rwiReadyTooltip: "RWI 原生底座已就绪，将优先使用 RWI 操控桌面与窗口",
       rwiStandbyTooltip: "启用后将在本轮对话中优先路由至 RWI 原生桌面操控底座",
+      reasoningEffort: "推理强度",
+      serviceTier: "输出速度",
+      verbosity: "详细程度",
+      outputDisclosure: "输出披露",
+      disclosureLevels: { compact: "精简", balanced: "标准", verbose: "全量" },
+      scheduledTasks: "调度台",
+      promptXRay: "提示词 X-Ray",
+      close: "关闭",
+      addScheduledTask: "新增任务",
+      newScheduledTask: "每小时任务",
+      enabled: "已启用",
+      disabled: "已停用",
+      runNow: "立即运行",
+      delete: "删除",
+      readOnlySummary: (count) => `${count} 个文件读取`,
       sendAria: "发送消息",
     },
     inspector: {
@@ -1240,6 +1272,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       actionCopied: "Copied",
       actionForkHere: "Fork from here",
       actionSaveArtifact: "Save as Artifact",
+      actionPinned: "Pinned",
       actionCliRelay: "CLI Relay",
       toolChainLabel: (count) => `Tool steps (${count})`,
       toolStatusLabels: {
@@ -1272,6 +1305,21 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       rwiToggleAria: "Toggle RWI Native Computer Use mode",
       rwiReadyTooltip: "RWI native substrate ready and prioritized for desktop control",
       rwiStandbyTooltip: "Enable to route desktop actions through native RWI substrate",
+      reasoningEffort: "Reasoning effort",
+      serviceTier: "Service tier",
+      verbosity: "Verbosity",
+      outputDisclosure: "Output disclosure",
+      disclosureLevels: { compact: "Compact", balanced: "Balanced", verbose: "Verbose" },
+      scheduledTasks: "Scheduled tasks",
+      promptXRay: "Prompt X-Ray",
+      close: "Close",
+      addScheduledTask: "Add task",
+      newScheduledTask: "Hourly task",
+      enabled: "Enabled",
+      disabled: "Disabled",
+      runNow: "Run now",
+      delete: "Delete",
+      readOnlySummary: (count) => `${count} file reads`,
       sendAria: "Send message",
     },
     inspector: {
