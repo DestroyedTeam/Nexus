@@ -85,6 +85,11 @@ impl SessionManager {
         self.global_events_tx.subscribe()
     }
 
+    /// Publish a transient UI semantic event without advancing the durable session ledger.
+    pub fn publish_event(&self, event: SemanticEvent) {
+        let _ = self.global_events_tx.send(event);
+    }
+
     pub fn get_actor(&self, session_id: &SessionId) -> Result<SessionActorHandle, SessionError> {
         self.actors.read().get(session_id).cloned().ok_or_else(|| {
             SessionError::Protocol(ProtocolError::SessionNotFound(session_id.clone()))
@@ -154,7 +159,8 @@ impl SessionManager {
         title: String,
         pinned_constraints: Vec<String>,
     ) -> Result<SessionSummary, SessionError> {
-        self.create_session_with_workspace(command_id, project_id, title, pinned_constraints, None).await
+        self.create_session_with_workspace(command_id, project_id, title, pinned_constraints, None)
+            .await
     }
 
     pub async fn create_session_with_workspace(
@@ -369,11 +375,21 @@ impl SessionManager {
                 workspace_root,
                 permission_mode: _,
             } => {
-                let workspace_root = workspace_root.map(|p| {
-                    std::fs::canonicalize(&p).map_err(|e| SessionError::InvalidWorkspaceRoot(format!("{}: {e}", p.display())))
-                }).transpose()?;
+                let workspace_root = workspace_root
+                    .map(|p| {
+                        std::fs::canonicalize(&p).map_err(|e| {
+                            SessionError::InvalidWorkspaceRoot(format!("{}: {e}", p.display()))
+                        })
+                    })
+                    .transpose()?;
                 let summary = self
-                    .create_session_with_workspace(command_id, project_id, title, Vec::new(), workspace_root)
+                    .create_session_with_workspace(
+                        command_id,
+                        project_id,
+                        title,
+                        Vec::new(),
+                        workspace_root,
+                    )
                     .await?;
                 Ok(ServerResponse::SessionCreated { summary })
             }

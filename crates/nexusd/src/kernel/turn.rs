@@ -825,6 +825,7 @@ impl NexusEcosystemHub {
                 return Ok(ReasonStepDecision::Complete { response: text });
             }
         }
+        let runtime_options = super::v4_control_plane::options_for(self, session_id);
         let req = CanonicalRequest {
             session_id: Some(session_id.clone()),
             project_id: Some(project_id.clone()),
@@ -832,10 +833,13 @@ impl NexusEcosystemHub {
             messages,
             tools,
             max_output_tokens: None,
-            temperature: None,
-            reasoning_effort: model_override
+            temperature: runtime_options.as_ref().and_then(|o| o.temperature),
+            reasoning_effort: runtime_options.as_ref().and_then(|o| o.reasoning_effort.clone()).or_else(|| model_override
                 .as_ref()
-                .and_then(|o| o.reasoning_effort.clone()),
+                .and_then(|o| o.reasoning_effort.clone())),
+            service_tier: runtime_options.as_ref().and_then(|o| o.service_tier.clone()),
+            verbosity: runtime_options.as_ref().and_then(|o| o.verbosity.clone()),
+            thinking_budget_tokens: runtime_options.as_ref().and_then(|o| o.thinking_budget_tokens),
             offline_local_only,
             primary_model_family: model_override.as_ref().map(|o| o.provider_family.clone()),
         };

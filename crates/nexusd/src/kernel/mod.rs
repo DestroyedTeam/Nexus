@@ -22,6 +22,9 @@ pub(crate) mod v3_context;
 pub(crate) mod v3_control;
 pub(crate) mod v3_plan;
 pub(crate) mod v3_session;
+pub(crate) mod v4_control_plane;
+pub(crate) mod v4_marketplace;
+pub(crate) mod v4_scheduler;
 
 use nexus_graph::CleanRoomSubAgentScheduler;
 use nexus_policy::SessionApprovalCache;

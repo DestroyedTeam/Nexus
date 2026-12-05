@@ -156,7 +156,10 @@ trait SseFrameMapper: Send + 'static {
         out: &mut VecDeque<CanonicalStreamChunk>,
     ) -> Result<bool, ProviderError>;
 
-    fn finish_eof(&mut self, _out: &mut VecDeque<CanonicalStreamChunk>) -> Result<(), ProviderError> {
+    fn finish_eof(
+        &mut self,
+        _out: &mut VecDeque<CanonicalStreamChunk>,
+    ) -> Result<(), ProviderError> {
         Ok(())
     }
 }
@@ -198,17 +201,19 @@ where
 
             match Pin::new(&mut this.sse).poll_next(cx) {
                 Poll::Pending => return Poll::Pending,
-                Poll::Ready(Some(Ok(frame))) => match this.mapper.map_frame(frame, &mut this.pending) {
-                    Ok(done) => {
-                        if done {
+                Poll::Ready(Some(Ok(frame))) => {
+                    match this.mapper.map_frame(frame, &mut this.pending) {
+                        Ok(done) => {
+                            if done {
+                                this.terminated = true;
+                            }
+                        }
+                        Err(err) => {
                             this.terminated = true;
+                            return Poll::Ready(Some(Err(err)));
                         }
                     }
-                    Err(err) => {
-                        this.terminated = true;
-                        return Poll::Ready(Some(Err(err)));
-                    }
-                },
+                }
                 Poll::Ready(Some(Err(err))) => {
                     this.terminated = true;
                     return Poll::Ready(Some(Err(err)));
@@ -436,6 +441,9 @@ fn build_openai_responses_payload(model_id: &str, req: &CanonicalRequest) -> Val
         "stream": true,
         "input": input_items,
     });
+    if let Some(session_id) = &req.session_id {
+        payload["prompt_cache_key"] = json!(session_id.to_string());
+    }
 
     if !instructions.is_empty() {
         payload["instructions"] = json!(instructions.join("\n\n"));
@@ -463,6 +471,12 @@ fn build_openai_responses_payload(model_id: &str, req: &CanonicalRequest) -> Val
     }
     if let Some(ref effort) = req.reasoning_effort {
         payload["reasoning"] = json!({ "effort": effort });
+    }
+    if let Some(tier) = &req.service_tier {
+        payload["service_tier"] = json!(tier);
+    }
+    if let Some(verbosity) = &req.verbosity {
+        payload["text"] = json!({"verbosity":verbosity});
     }
     payload
 }
@@ -624,6 +638,9 @@ fn build_openai_chat_payload(
     if let Some(ref effort) = req.reasoning_effort {
         payload["reasoning_effort"] = json!(effort);
     }
+    if let Some(tier) = &req.service_tier {
+        payload["service_tier"] = json!(tier);
+    }
     payload
 }
 
@@ -679,10 +696,8 @@ impl SseFrameMapper for OpenAiResponsesMapper {
                 });
             }
             "response.output_item.added" => {
-                let output_index = val
-                    .get("output_index")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as u32;
+                let output_index =
+                    val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as u32;
                 if let Some(item) = val.get("item") {
                     match item.get("type").and_then(Value::as_str).unwrap_or("") {
                         "function_call" => {
@@ -726,10 +741,7 @@ impl SseFrameMapper for OpenAiResponsesMapper {
                 }
             }
             "response.output_text.delta" => {
-                let index = val
-                    .get("output_index")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(1) as u32;
+                let index = val.get("output_index").and_then(Value::as_u64).unwrap_or(1) as u32;
                 if let Some(delta) = val.get("delta").and_then(Value::as_str) {
                     out.push_back(CanonicalStreamChunk::TextDelta {
                         index,
@@ -738,10 +750,7 @@ impl SseFrameMapper for OpenAiResponsesMapper {
                 }
             }
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
-                let index = val
-                    .get("output_index")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as u32;
+                let index = val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as u32;
                 if let Some(delta) = val.get("delta").and_then(Value::as_str) {
                     out.push_back(CanonicalStreamChunk::ReasoningDelta {
                         index,
@@ -753,10 +762,7 @@ impl SseFrameMapper for OpenAiResponsesMapper {
                 }
             }
             "response.function_call_arguments.delta" => {
-                let index = val
-                    .get("output_index")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as u32;
+                let index = val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as u32;
                 let call_id = val
                     .get("call_id")
                     .and_then(Value::as_str)
@@ -1028,7 +1034,10 @@ impl ModelProvider for OpenAiCompatibleProvider {
         &self.cfg.base_url
     }
 
-    async fn stream_completion(&self, req: CanonicalRequest) -> Result<ProviderStream, ProviderError> {
+    async fn stream_completion(
+        &self,
+        req: CanonicalRequest,
+    ) -> Result<ProviderStream, ProviderError> {
         if req.offline_local_only {
             return Err(ProviderError::OfflinePrivacyLockViolation {
                 provider_id: self.id().to_string(),
@@ -1042,8 +1051,10 @@ impl ModelProvider for OpenAiCompatibleProvider {
         let mut request_builder = self.client.post(&url).json(&body);
         if let (Some(cred_id), Some(resolver)) = (&self.cfg.cred_id, &self.cfg.secret_resolver) {
             let secret = resolver.resolve_secret(cred_id).await?;
-            request_builder =
-                request_builder.header(reqwest::header::AUTHORIZATION, format!("Bearer {}", &*secret));
+            request_builder = request_builder.header(
+                reqwest::header::AUTHORIZATION,
+                format!("Bearer {}", &*secret),
+            );
         }
 
         let resp = request_builder
@@ -1079,7 +1090,10 @@ impl ModelProvider for OpenAiCompatibleProvider {
         let mut rb = self.client.get(&url);
         if let (Some(cred_id), Some(resolver)) = (&self.cfg.cred_id, &self.cfg.secret_resolver) {
             let secret = resolver.resolve_secret(cred_id).await?;
-            rb = rb.header(reqwest::header::AUTHORIZATION, format!("Bearer {}", &*secret));
+            rb = rb.header(
+                reqwest::header::AUTHORIZATION,
+                format!("Bearer {}", &*secret),
+            );
         }
         let resp = rb
             .send()
@@ -1270,9 +1284,17 @@ impl AnthropicMessagesProvider {
             }
         }
 
+        let thinking_budget = req
+            .thinking_budget_tokens
+            .or(self.cfg.thinking_budget_tokens);
+        let max_tokens = req.max_output_tokens.unwrap_or(8192).max(
+            thinking_budget
+                .map(|budget| budget.saturating_add(1024))
+                .unwrap_or(0),
+        );
         let mut payload = json!({
             "model": self.cfg.model_id,
-            "max_tokens": req.max_output_tokens.unwrap_or(8192),
+            "max_tokens": max_tokens,
             "stream": true,
             "messages": wire_messages,
         });
@@ -1298,13 +1320,15 @@ impl AnthropicMessagesProvider {
                 .collect();
             payload["tools"] = json!(tools);
         }
-        if let Some(budget) = self.cfg.thinking_budget_tokens {
+        if let Some(budget) = thinking_budget {
             payload["thinking"] = json!({
                 "type": "enabled",
                 "budget_tokens": budget,
             });
         }
-        if let Some(temp) = req.temperature {
+        if thinking_budget.is_none()
+            && let Some(temp) = req.temperature
+        {
             payload["temperature"] = json!(temp);
         }
 
@@ -1550,7 +1574,10 @@ impl ModelProvider for AnthropicMessagesProvider {
         &self.cfg.base_url
     }
 
-    async fn stream_completion(&self, req: CanonicalRequest) -> Result<ProviderStream, ProviderError> {
+    async fn stream_completion(
+        &self,
+        req: CanonicalRequest,
+    ) -> Result<ProviderStream, ProviderError> {
         if req.offline_local_only {
             return Err(ProviderError::OfflinePrivacyLockViolation {
                 provider_id: self.id().to_string(),
@@ -1997,7 +2024,10 @@ impl ModelProvider for GeminiProvider {
         &self.cfg.base_url
     }
 
-    async fn stream_completion(&self, req: CanonicalRequest) -> Result<ProviderStream, ProviderError> {
+    async fn stream_completion(
+        &self,
+        req: CanonicalRequest,
+    ) -> Result<ProviderStream, ProviderError> {
         if req.offline_local_only {
             return Err(ProviderError::OfflinePrivacyLockViolation {
                 provider_id: self.id().to_string(),
@@ -2145,7 +2175,10 @@ impl ModelProvider for LocalInferenceProvider {
         &self.base_url
     }
 
-    async fn stream_completion(&self, req: CanonicalRequest) -> Result<ProviderStream, ProviderError> {
+    async fn stream_completion(
+        &self,
+        req: CanonicalRequest,
+    ) -> Result<ProviderStream, ProviderError> {
         // Request-time loopback defense-in-depth validation.
         validate_loopback_endpoint(&self.base_url)?;
 
