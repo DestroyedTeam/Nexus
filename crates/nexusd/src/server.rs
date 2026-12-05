@@ -337,6 +337,9 @@ impl NexusDaemon {
         let registry = self.policy.process_registry().clone();
         let e2e_token = self.config.e2e_session_token.clone();
 
+        // Resident unattended scheduler ticker — aborted automatically when `run` returns.
+        let _scheduler = ecosystem.spawn_scheduler_loop(sessions.clone(), memory.clone());
+
         loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => {

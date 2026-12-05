@@ -13,6 +13,8 @@ pub use ecosystem::NexusEcosystemHub;
 pub use lock::enable_macos_pt_deny_attach;
 pub use lock::SingleInstanceLock;
 pub use server::{DaemonConfig, InheritedListeners, NexusDaemon};
+#[doc(hidden)]
+pub use kernel::v4_scheduler::SchedulerLoopGuard;
 
 use nexus_memory::MemoryError;
 use nexus_policy::PolicyError;

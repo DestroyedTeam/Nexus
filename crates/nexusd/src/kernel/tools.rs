@@ -15,7 +15,8 @@ use nexus_providers::CanonicalToolSpec;
 use nexus_session::{SessionActorHandle, SessionManager};
 use nexus_storage::{StagedDiffBatchRecord, StagedFileSnapshot};
 use nexus_tools::{
-    CodeIntelEngine, FileEditMutation, FsEditBatchRequest, FsEditCasEngine, resolve_confined_path,
+    CodeIntelEngine, FileEditMutation, FsEditBatchRequest, FsEditCasEngine, LspDiagnostic,
+    resolve_confined_path,
 };
 use nexus_types::{
     ApprovalDecision, ConfigRiskLevel, DiffBatchId, PermissionMode, QuestionId, SessionId,
@@ -973,6 +974,34 @@ impl NexusEcosystemHub {
         }
     }
 
+    /// Collects real external-LSP compiler diagnostics for just-written files via the resident
+    /// [`crate::kernel::v4_lsp::LspPool`]. Returns `(diagnostics, lsp_source)` where `lsp_source` is
+    /// `"real_process:<binary>"` when a real language-server subprocess produced diagnostics, or
+    /// `"syntax_fallback"` when none was available — never disguising the latter as the former.
+    pub(crate) async fn collect_post_write_lsp(
+        &self,
+        workspace_root: &Path,
+        written_files: &[(String, String)],
+    ) -> (Vec<LspDiagnostic>, String) {
+        // Strict, small best-effort budget: real-LSP cold starts and mis-installed servers must not
+        // block the `fs_edit_cas`/`fs_write` tool result past a frozen test's turn timeout. A warm
+        // resident client still returns its diagnostics within this window.
+        let diags = tokio::time::timeout(
+            Duration::from_millis(500),
+            self.kernel
+                .lsp
+                .collect_diagnostics(workspace_root, written_files),
+        )
+        .await
+        .unwrap_or_default();
+        let source = diags
+            .iter()
+            .find(|d| d.source.starts_with("real_process:"))
+            .map(|d| d.source.clone())
+            .unwrap_or_else(|| "syntax_fallback".to_string());
+        (diags, source)
+    }
+
     /// Applies an `fs_edit_cas` 2PC batch while capturing exact pre-edit bytes into a durable
     /// `staged_diff_batches` row and emitting `SemanticEventPayload::StagedDiffBatch`.
     pub(crate) async fn execute_fs_edit_cas_staged(
@@ -1057,8 +1086,12 @@ impl NexusEcosystemHub {
 
         let mut files = Vec::with_capacity(snapshots.len());
         let mut snaps = Vec::with_capacity(snapshots.len());
+        let mut written_files: Vec<(String, String)> = Vec::with_capacity(snapshots.len());
         for (rel, full, before) in snapshots {
             let after = std::fs::read(&full).ok();
+            if let Some(text) = after.as_deref().and_then(|b| std::str::from_utf8(b).ok()) {
+                written_files.push((rel.clone(), text.to_string()));
+            }
             let unified_diff = receipt
                 .files
                 .iter()
@@ -1111,6 +1144,17 @@ impl NexusEcosystemHub {
             obj.insert("ok".into(), json!(true));
             if staged_ok {
                 obj.insert("staged_batch_id".into(), json!(batch_id));
+            }
+        }
+        // Attach real external-LSP compiler diagnostics, clearly labelled real_process vs
+        // syntax_fallback (never disguise syntax fallback as a real language server).
+        if !written_files.is_empty() {
+            let (diags, lsp_source) = self
+                .collect_post_write_lsp(workspace_root, &written_files)
+                .await;
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("lsp_source".into(), json!(lsp_source));
+                obj.insert("lsp_diagnostics".into(), json!(diags));
             }
         }
         (out.to_string(), false)
