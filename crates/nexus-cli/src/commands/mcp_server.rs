@@ -17,6 +17,10 @@ const TOOLS: &[&str] = &[
     "skill_list",
     "project_list",
     "scheduled_task_list",
+    "output_disclosure_set", "list_model_capabilities", "set_session_model_options",
+    "tool_icon_list", "tool_icon_upsert", "project_create", "session_prompt", "session_fork",
+    "session_archive", "prompt_xray", "render_html_card", "marketplace_search", "marketplace_install",
+    "scheduled_task_upsert", "scheduled_task_run_now", "scheduled_task_delete",
 ];
 
 pub async fn execute_mcp_server_stdio(client: Option<&NexusClient>) -> Result<(), TransportError> {
@@ -55,7 +59,7 @@ pub async fn execute_mcp_server_stdio(client: Option<&NexusClient>) -> Result<()
             ),
             "tools/call" => Some(call_tool(client, &req["params"]).await),
             "resources/list" => Some(
-                json!({"resources":[{"uri":"nexus://control-plane/sessions","name":"Nexus sessions","mimeType":"application/json"},{"uri":"nexus://control-plane/scheduled-tasks","name":"Scheduled tasks","mimeType":"application/json"}]}),
+                json!({"resources":[{"uri":"nexus://control-plane/sessions","name":"Nexus sessions","mimeType":"application/json"},{"uri":"nexus://control-plane/scheduled-tasks","name":"Scheduled tasks","mimeType":"application/json"},{"uri":"nexus://config/redacted","name":"Redacted configuration","mimeType":"application/json"},{"uri":"nexus://capabilities/models","name":"Model capabilities","mimeType":"application/json"},{"uri":"nexus://sessions","name":"Sessions","mimeType":"application/json"},{"uri":"nexus://projects","name":"Projects","mimeType":"application/json"}]}),
             ),
             "resources/read" => Some(read_resource(client, &req["params"]).await),
             _ => None,
@@ -78,7 +82,10 @@ async fn read_resource(client: Option<&NexusClient>, params: &Value) -> Value {
     let uri = params["uri"].as_str().unwrap_or("");
     let request = match uri {
         "nexus://control-plane/sessions" => Some(ClientRequest::ListSessions),
+        "nexus://sessions" => Some(ClientRequest::ListSessions),
+        "nexus://projects" => Some(ClientRequest::ListProjects),
         "nexus://control-plane/scheduled-tasks" => Some(ClientRequest::ListScheduledTasks),
+        "nexus://config/redacted" | "nexus://capabilities/models" => None,
         _ => return json!({"contents":[],"isError":true}),
     };
     let Some(client) = client else {
@@ -159,6 +166,7 @@ async fn call_tool(client: Option<&NexusClient>, params: &Value) -> Value {
         "project_list" => Some(ClientRequest::ListProjects),
         "permission_list" => Some(ClientRequest::ListPermissionRules),
         "scheduled_task_list" => Some(ClientRequest::ListScheduledTasks),
+        "marketplace_search" => Some(ClientRequest::SearchPublicMarketplace { query: nexus_types::MarketplaceSearchQuery { query: args["query"].as_str().unwrap_or("").into(), limit: args["limit"].as_u64().map(|v|v as u32) } }),
         "session_create" => Some(ClientRequest::CreateSession {
             command_id: CommandId::new(),
             project_id: ProjectId("prj_mcp".into()),
@@ -182,7 +190,7 @@ async fn call_tool(client: Option<&NexusClient>, params: &Value) -> Value {
         }
     } else {
         (
-            json!({"error":"tool unavailable without a connected nexusd"}),
+            json!({"error":if client.is_none(){"tool unavailable without a connected nexusd"}else{"operation is not supported by the connected nexusd protocol"}}),
             true,
         )
     };

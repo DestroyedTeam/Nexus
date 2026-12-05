@@ -22,6 +22,40 @@ fn path(h: &NexusEcosystemHub) -> PathBuf {
         .unwrap_or_else(|| Path::new("."))
         .join("v4-marketplace.json")
 }
+fn cache_path(h: &NexusEcosystemHub) -> PathBuf {
+    h.vault.vault_path().parent().unwrap_or_else(|| Path::new(".")).join("marketplace-cache.json")
+}
+#[derive(Default, Serialize, Deserialize)]
+struct MarketplaceCache { #[serde(default)] queries: std::collections::BTreeMap<String, Vec<String>> }
+async fn search_online(h: &NexusEcosystemHub, query: &str, limit: usize) -> (Vec<String>, &'static str) {
+    if std::env::var("NEXUS_MARKETPLACE_OFFLINE").as_deref() == Ok("1") {
+        return (cached_or_seed(h, query, limit), "offline_fallback");
+    }
+    let client = match reqwest::Client::builder().timeout(std::time::Duration::from_secs(5)).build() {
+        Ok(c) => c, Err(_) => return (cached_or_seed(h, query, limit), "offline_fallback")
+    };
+    #[derive(Deserialize)] struct RegistryRoot { #[serde(default)] servers: Vec<RegistryEntry> }
+    #[derive(Deserialize)] struct RegistryEntry { server: RegistryServer }
+    #[derive(Deserialize)] struct RegistryServer { name: String, #[serde(default)] description: String, #[serde(default)] version: String, #[serde(default)] repository: Option<serde_json::Value>, #[serde(default)] packages: Vec<serde_json::Value>, #[serde(default)] remotes: Vec<serde_json::Value> }
+    #[derive(Deserialize)] struct GitHubRoot { #[serde(default)] items: Vec<GitHubRepo> }
+    #[derive(Deserialize)] struct GitHubRepo { full_name: String }
+    let registry = async { client.get("https://registry.modelcontextprotocol.io/v0.1/servers").query(&[("search", query), ("limit", "20")]).send().await?.error_for_status()?.json::<RegistryRoot>().await }.await;
+    let github = async { client.get("https://api.github.com/search/repositories").query(&[("q", format!("{query} topic:mcp-server OR topic:agent-skill")), ("per_page", "10".into())]).header(reqwest::header::USER_AGENT, "Nexus-Harness/0.4").send().await?.error_for_status()?.json::<GitHubRoot>().await }.await;
+    let mut ids = Vec::new();
+    if let Ok(root) = registry { for e in root.servers { let s=e.server; let _metadata=(s.description,s.version,s.repository,s.packages,s.remotes); ids.push(s.name); } }
+    if let Ok(root) = github { ids.extend(root.items.into_iter().map(|r|r.full_name)); }
+    ids.sort(); ids.dedup(); ids.truncate(limit);
+    if !ids.is_empty() {
+        let cp=cache_path(h); let mut c: MarketplaceCache=std::fs::read(&cp).ok().and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or_default(); c.queries.insert(query.to_lowercase(),ids.clone());
+        if let Ok(b)=serde_json::to_vec(&c) { let _=super::v4_control_plane::durable_write(&cp,&b); }
+        (ids,"registry.modelcontextprotocol.io+github.com")
+    } else { (cached_or_seed(h,query,limit),"offline_fallback") }
+}
+fn cached_or_seed(h: &NexusEcosystemHub, query: &str, limit: usize) -> Vec<String> {
+    let cp=cache_path(h); let c:MarketplaceCache=std::fs::read(cp).ok().and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or_default();
+    if let Some(v)=c.queries.get(&query.to_lowercase()) { return v.iter().take(limit).cloned().collect(); }
+    let q=query.to_lowercase(); CATALOG.iter().filter(|(n,d,t)| q.is_empty() || format!("{n} {d} {t}").to_lowercase().contains(&q)).map(|(n,_,_)|n.to_string()).take(limit).collect()
+}
 fn read(p: &Path) -> Installed {
     std::fs::read(p)
         .ok()
@@ -115,21 +149,8 @@ pub(crate) async fn handle(
     let p = path(h);
     match req {
         ClientRequest::SearchPublicMarketplace { query } => {
-            let q = query.query.to_lowercase();
             let limit = query.limit.unwrap_or(20).clamp(1, 100) as usize;
-            let mut ids: Vec<String> = CATALOG
-                .iter()
-                .filter(|(name, desc, tags)| {
-                    q.is_empty()
-                        || format!("{name} {desc} {tags}")
-                            .to_lowercase()
-                            .contains(&q.split_whitespace().collect::<Vec<_>>().join(" "))
-                        || q.split_whitespace()
-                            .any(|w| format!("{name} {desc} {tags}").to_lowercase().contains(w))
-                })
-                .map(|(n, _, _)| (*n).into())
-                .collect();
-            ids.truncate(limit);
+            let (ids, _source) = search_online(h, &query.query, limit).await;
             Some(ServerResponse::MarketplaceSearchResults { package_ids: ids })
         }
         ClientRequest::InstallMarketplacePackage {
