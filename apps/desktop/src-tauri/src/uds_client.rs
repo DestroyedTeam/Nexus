@@ -86,8 +86,9 @@ pub fn discover_nexusd_binary() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("nexusd"));
-            // macOS .app bundle: Contents/MacOS/nexus-desktop -> Contents/Resources/nexusd
+            // macOS .app bundle: Contents/MacOS/nexus-desktop -> Contents/Resources/bin/nexusd or Contents/Resources/nexusd
             if let Some(contents) = dir.parent() {
+                candidates.push(contents.join("Resources").join("bin").join("nexusd"));
                 candidates.push(contents.join("Resources").join("nexusd"));
             }
         }
@@ -119,7 +120,7 @@ pub fn discover_nexusd_binary() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
-/// Spawns `nexusd --serve` detached and polls up to `3000ms` until `nexusd-ui.sock` accepts connections.
+/// Spawns `nexusd --serve` detached and polls up to `5000ms` until `nexusd-ui.sock` accepts connections.
 async fn try_auto_spawn_nexusd(socket_path: &Path) -> Result<(), String> {
     let bin = discover_nexusd_binary().ok_or_else(|| {
         "nexusd binary not found in NEXUSD_BIN, sibling executable, workspace target/, or PATH"
@@ -142,7 +143,7 @@ async fn try_auto_spawn_nexusd(socket_path: &Path) -> Result<(), String> {
     cmd.spawn()
         .map_err(|e| format!("failed spawning {} --serve: {e}", bin.display()))?;
 
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(3000);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(5000);
     while tokio::time::Instant::now() < deadline {
         if socket_path.exists() && UnixStream::connect(socket_path).await.is_ok() {
             return Ok(());
@@ -151,7 +152,7 @@ async fn try_auto_spawn_nexusd(socket_path: &Path) -> Result<(), String> {
     }
 
     Err(format!(
-        "timed out after 3000ms waiting for {} after spawning {}",
+        "timed out after 5000ms waiting for {} after spawning {}",
         socket_path.display(),
         bin.display()
     ))
@@ -198,7 +199,27 @@ impl UdsMultiplexClient {
     ) -> Result<Arc<Self>, String> {
         let socket_path = default_ui_socket_path();
         let require_live = std::env::var("NEXUS_REQUIRE_LIVE_UDS").as_deref() == Ok("1");
+        Self::connect_or_loopback_with_spawner(
+            force_loopback,
+            socket_path,
+            require_live,
+            shared_raw_tx,
+            |path| async move { try_auto_spawn_nexusd(&path).await },
+        )
+        .await
+    }
 
+    async fn connect_or_loopback_with_spawner<F, Fut>(
+        force_loopback: bool,
+        socket_path: PathBuf,
+        require_live: bool,
+        shared_raw_tx: broadcast::Sender<Bytes>,
+        auto_spawn: F,
+    ) -> Result<Arc<Self>, String>
+    where
+        F: FnOnce(PathBuf) -> Fut,
+        Fut: std::future::Future<Output = Result<(), String>>,
+    {
         if !force_loopback {
             if socket_path.exists() {
                 match Self::from_live_socket(&socket_path, shared_raw_tx.clone()).await {
@@ -213,7 +234,7 @@ impl UdsMultiplexClient {
             }
 
             // Auto-discover and spawn `nexusd --serve` when running standalone without a live daemon
-            match try_auto_spawn_nexusd(&socket_path).await {
+            match auto_spawn(socket_path.clone()).await {
                 Ok(()) => match Self::from_live_socket(&socket_path, shared_raw_tx.clone()).await {
                     Ok(client) => {
                         tracing::info!(
@@ -225,7 +246,7 @@ impl UdsMultiplexClient {
                     Err(err) if require_live => return Err(err),
                     Err(err) => {
                         tracing::warn!(
-                            "Auto-spawned nexusd socket handshake failed ({err}); falling back to LoopbackDaemon"
+                            "Auto-spawned nexusd socket handshake failed ({err}); falling back to clean LoopbackDaemon"
                         );
                     }
                 },
@@ -237,13 +258,14 @@ impl UdsMultiplexClient {
                         ));
                     }
                     tracing::warn!(
-                        "Could not auto-spawn live nexusd ({spawn_err}); falling back to LoopbackDaemon wire pair"
+                        "Could not auto-spawn live nexusd ({spawn_err}); falling back to clean LoopbackDaemon wire pair"
                     );
                 }
             }
         }
 
-        Self::from_embedded_loopback(socket_path, shared_raw_tx).await
+        // Only seed demo sessions/approvals when explicitly forced into loopback dev mode.
+        Self::from_embedded_loopback_with_seed(socket_path, shared_raw_tx, force_loopback).await
     }
 
     pub async fn from_live_socket(
@@ -268,9 +290,17 @@ impl UdsMultiplexClient {
         socket_path: PathBuf,
         shared_raw_tx: broadcast::Sender<Bytes>,
     ) -> Result<Arc<Self>, String> {
+        Self::from_embedded_loopback_with_seed(socket_path, shared_raw_tx, true).await
+    }
+
+    pub async fn from_embedded_loopback_with_seed(
+        socket_path: PathBuf,
+        shared_raw_tx: broadcast::Sender<Bytes>,
+        seed_demo_data: bool,
+    ) -> Result<Arc<Self>, String> {
         let (client_stream, server_stream) =
             UnixStream::pair().map_err(|e| format!("UnixStream::pair failed: {e}"))?;
-        let loopback = spawn_embedded_loopback_wire_server(server_stream).await?;
+        let loopback = spawn_embedded_loopback_wire_server(server_stream, seed_demo_data).await?;
         let client = Self::attach_unix_stream(
             client_stream,
             TransportMode::LoopbackWire,
@@ -551,9 +581,12 @@ impl UdsMultiplexClient {
 
 async fn spawn_embedded_loopback_wire_server(
     stream: UnixStream,
+    seed_demo_data: bool,
 ) -> Result<EmbeddedLoopbackHandle, String> {
     let daemon = LoopbackDaemon::new();
-    seed_loopback_sessions(&daemon).await?;
+    if seed_demo_data {
+        seed_loopback_sessions(&daemon).await?;
+    }
 
     let (mut rd, mut wr) = stream.into_split();
     let (wire_push_tx, mut wire_push_rx) = mpsc::unbounded_channel::<WireFrame>();
@@ -1444,5 +1477,95 @@ mod tests {
             }
         }
         assert_eq!(count, 15, "all 15 V3 semantic event variants must roundtrip cleanly");
+    }
+
+    #[tokio::test]
+    async fn non_forced_loopback_fallback_injects_zero_demo_sessions_and_approvals() {
+        let (shared_tx, _) = broadcast::channel::<Bytes>(256);
+        let fallback_client = UdsMultiplexClient::connect_or_loopback_with_spawner(
+            false,
+            PathBuf::from("/tmp/nexus-nonexistent-fallback-v022.sock"),
+            false,
+            shared_tx.clone(),
+            |_path| async { Err("simulated nexusd auto-spawn failure".to_string()) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(fallback_client.mode(), TransportMode::LoopbackWire);
+
+        let sessions = match fallback_client
+            .send_rpc(ClientRequest::ListSessions)
+            .await
+            .unwrap()
+        {
+            ServerResponse::SessionList { sessions } => sessions,
+            other => panic!("expected SessionList, got {other:?}"),
+        };
+        assert!(
+            sessions.is_empty(),
+            "non-forced fallback MUST stay clean with 0 sessions, got {}",
+            sessions.len()
+        );
+
+        let clean_client = UdsMultiplexClient::from_embedded_loopback_with_seed(
+            PathBuf::from("/tmp/nexus-clean-loopback-v022.sock"),
+            shared_tx.clone(),
+            false,
+        )
+        .await
+        .unwrap();
+        let clean_sessions = match clean_client
+            .send_rpc(ClientRequest::ListSessions)
+            .await
+            .unwrap()
+        {
+            ServerResponse::SessionList { sessions } => sessions,
+            other => panic!("expected SessionList, got {other:?}"),
+        };
+        assert!(clean_sessions.is_empty());
+
+        // Contrast: explicit force_loopback=true still seeds demo sessions including the Postgres MCP approval
+        let forced_client = UdsMultiplexClient::connect_or_loopback_with_spawner(
+            true,
+            PathBuf::from("/tmp/nexus-forced-loopback-v022.sock"),
+            false,
+            shared_tx,
+            |_path| async { panic!("auto_spawn should not run when force_loopback=true") },
+        )
+        .await
+        .unwrap();
+        let forced_sessions = match forced_client
+            .send_rpc(ClientRequest::ListSessions)
+            .await
+            .unwrap()
+        {
+            ServerResponse::SessionList { sessions } => sessions,
+            other => panic!("expected SessionList, got {other:?}"),
+        };
+        assert_eq!(forced_sessions.len(), 3);
+        let mut saw_demo_postgres_approval = false;
+        for s in &forced_sessions {
+            if let ServerResponse::Attached { missed_events, .. } = forced_client
+                .send_rpc(ClientRequest::AttachSession {
+                    session_id: s.session_id.clone(),
+                    cursor: nexus_protocol::AttachCursor {
+                        last_ledger_seq: 0,
+                        last_stream_seq: 0,
+                    },
+                })
+                .await
+                .unwrap()
+                && missed_events.iter().any(|ev| {
+                    matches!(
+                        &ev.payload,
+                        SemanticEventPayload::ApprovalPending { request }
+                            if request.title.contains("Mount External Postgres Analytics MCP")
+                    )
+                })
+            {
+                saw_demo_postgres_approval = true;
+            }
+        }
+        assert!(saw_demo_postgres_approval);
     }
 }

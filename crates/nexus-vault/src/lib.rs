@@ -21,7 +21,7 @@ pub use keys::MacOsDataProtectionKeychainProvider;
 pub use keys::{
     FileAnchorKeyProvider, InMemoryKeyProvider, KEYCHAIN_ACCOUNT_DEFAULT,
     KEYCHAIN_SERVICE_GENERATION, KEYCHAIN_SERVICE_L2_SEAL, KEYCHAIN_SERVICE_STANDARD,
-    KeyHierarchy, TouchIdProof, VaultKeyProvider,
+    KeyHierarchy, TouchIdProof, VaultKeyProvider, is_missing_entitlement_error,
 };
 pub use schema::{
     REDACTED_SECRET_SENTINEL, apply_mode_for_path, builtin_config_catalog, category_for_path,

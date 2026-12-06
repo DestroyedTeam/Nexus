@@ -10,11 +10,14 @@ import {
   type SubmitFeedbackResult,
 } from "../components/FeedbackModal";
 import { NexusLogo } from "../components/NexusLogo";
+import { L1ApprovalModal } from "../components/L1ApprovalModal";
+import { DICTIONARIES } from "../lib/i18n";
 import {
   clearDiagnosticErrors,
   clearUnackedCrash,
   getUnackedCrash,
   recordDiagnosticError,
+  redactDiagnosticsText,
 } from "../lib/feedbackDiagnostics";
 import { __resetPreviewFallbackForTests, nexusBridge } from "../lib/tauriBridge";
 
@@ -110,7 +113,7 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
     expect(new Set(defIds).size).toBe(defIds.length);
   });
 
-  it("2. <AboutModal /> displays v0.2.1, 65 MCP tools, DestroyedTeam/Nexus repo, and triggers onOpenFeedback", () => {
+  it("2. <AboutModal /> displays v0.2.2, friendly transport mode, 65 MCP tools, DestroyedTeam/Nexus repo, and triggers onOpenFeedback", () => {
     const onClose = vi.fn();
     const onOpenFeedback = vi.fn();
     const onCopyDiagnostics = vi.fn();
@@ -120,8 +123,8 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
         open
         onClose={onClose}
         locale="zh-CN"
-        appVersion="0.2.1"
-        daemonVersion="0.2.1"
+        appVersion="0.2.2"
+        daemonVersion="0.2.2"
         transportMode="live_uds"
         daemonBootId="boot_01JNXS_PHASE5"
         onOpenFeedback={onOpenFeedback}
@@ -130,10 +133,12 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
     );
 
     const dialog = byAx("nx-about-modal-dialog");
-    expect(within(dialog).getAllByText("v0.2.1").length).toBeGreaterThanOrEqual(1);
+    expect(within(dialog).getAllByText("v0.2.2").length).toBeGreaterThanOrEqual(1);
     expect(within(dialog).getByText(/65 工具/)).toBeTruthy();
     expect(within(dialog).getByText("DestroyedTeam/Nexus")).toBeTruthy();
-    expect(within(dialog).getByText(/nexusd v0\.2\.1/)).toBeTruthy();
+    expect(within(dialog).getByText("nexusd v0.2.2 · 实时 UDS")).toBeTruthy();
+    expect(within(dialog).getByTitle("nexusd v0.2.2 · live_uds")).toBeTruthy();
+    expect(within(dialog).getByTitle("boot_01JNXS_PHASE5")).toBeTruthy();
 
     fireEvent.click(byAx("nx-about-btn-feedback"));
     expect(onOpenFeedback).toHaveBeenCalledTimes(1);
@@ -291,7 +296,7 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
     ]);
     expect(diagResp.kind).toBe("diagnostic_bundle_result");
     if (diagResp.kind === "diagnostic_bundle_result") {
-      expect(diagResp.bundle.app_version).toBe("0.2.1");
+      expect(diagResp.bundle.app_version).toBe("0.2.2");
       expect(diagResp.bundle.github_repo).toBe("DestroyedTeam/Nexus");
       expect(diagResp.bundle.markdown_summary).not.toContain("/Users/alice");
       expect(diagResp.bundle.markdown_summary).not.toContain("eyJhbGciOiJIUzI1NiJ9");
@@ -336,7 +341,7 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
     await waitFor(() => {
       expect(byAx("nx-about-modal-dialog")).toBeTruthy();
     });
-    expect(byAx("nx-about-modal-dialog").textContent).toContain("v0.2.1");
+    expect(byAx("nx-about-modal-dialog").textContent).toContain("v0.2.2");
     expect(byAx("nx-about-modal-dialog").textContent).toContain("65");
 
     // Close About modal
@@ -431,5 +436,137 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
       expect(queryByAx("nx-crash-auto-prompt-banner")).toBeNull();
     });
     expect(getUnackedCrash()).toBeNull();
+  });
+
+  it("8. <AboutModal /> localizes transport modes (live_uds / loopback_wire) in zh-CN and en-US with default v0.2.2", () => {
+    const { rerender } = render(
+      <AboutModal
+        open
+        onClose={vi.fn()}
+        locale="zh-CN"
+        daemonVersion="0.2.2"
+        transportMode="loopback_wire"
+      />
+    );
+
+    const zhDialog = byAx("nx-about-modal-dialog");
+    expect(within(zhDialog).getAllByText("v0.2.2").length).toBeGreaterThanOrEqual(1);
+    expect(within(zhDialog).getByText("nexusd v0.2.2 · 本地演示")).toBeTruthy();
+    expect(within(zhDialog).getByTitle("nexusd v0.2.2 · loopback_wire")).toBeTruthy();
+
+    rerender(
+      <AboutModal
+        open
+        onClose={vi.fn()}
+        locale="en-US"
+        daemonVersion="0.2.2"
+        transportMode="live_uds"
+      />
+    );
+
+    const enDialog = byAx("nx-about-modal-dialog");
+    expect(within(enDialog).getByText("nexusd v0.2.2 · Live UDS")).toBeTruthy();
+    expect(within(enDialog).getByTitle("nexusd v0.2.2 · live_uds")).toBeTruthy();
+  });
+
+  it("9. redactDiagnosticsText strips Slack xox*, Google AIza keys, password/client_secret/secret_key pairs, and Windows user paths", () => {
+    const raw = [
+      "slack_bot=xoxb-1234567890-abcdef123456",
+      "slack_user=xoxp-9988776655-fedcba654321",
+      "slack_app=xoxa-2-1122334455-zzzzzzzz",
+      "slack_refresh=xoxr-5544332211-yyyyyyyy",
+      "google=AIzaSyD-1234567890_abcdefGHIJKLMN",
+      "PASSWORD=SuperSecretPass99&client_secret=cs_live_xyz987;SECRET_KEY=sk_val_4433",
+      '{"password": "json_secret_value"}',
+      "winPath=C:\\Users\\alice\\Documents\\nexus\\config.toml",
+    ].join("\n");
+
+    const redacted = redactDiagnosticsText(raw);
+
+    expect(redacted).not.toContain("xoxb-1234567890-abcdef123456");
+    expect(redacted).not.toContain("xoxp-9988776655-fedcba654321");
+    expect(redacted).not.toContain("xoxa-2-1122334455-zzzzzzzz");
+    expect(redacted).not.toContain("xoxr-5544332211-yyyyyyyy");
+    expect(redacted).not.toContain("AIzaSyD-1234567890_abcdefGHIJKLMN");
+    expect(redacted).not.toContain("SuperSecretPass99");
+    expect(redacted).not.toContain("cs_live_xyz987");
+    expect(redacted).not.toContain("sk_val_4433");
+    expect(redacted).not.toContain("json_secret_value");
+    expect(redacted).not.toContain("C:\\Users\\alice");
+
+    expect(redacted).toContain("[REDACTED_SLACK_TOKEN]");
+    expect(redacted).toContain("[REDACTED_GOOGLE_KEY]");
+    expect(redacted).toContain("PASSWORD=[REDACTED]");
+    expect(redacted).toContain("client_secret=[REDACTED]");
+    expect(redacted).toContain("SECRET_KEY=[REDACTED]");
+    expect(redacted).toContain('"password": "[REDACTED]"');
+    expect(redacted).toContain("~\\Documents\\nexus\\config.toml");
+  });
+
+  it("10. <L1ApprovalModal /> renders complete semantic dialog structure, before/after diff columns, and decision controls", async () => {
+    const onResolve = vi.fn(async () => {});
+    const onDismissModal = vi.fn();
+    const dict = DICTIONARIES["zh-CN"];
+
+    const { container } = render(
+      <L1ApprovalModal
+        dict={dict}
+        request={{
+          approval_id: "appr_v022_01",
+          session_id: "sess_v022",
+          expected_state_rev: 1,
+          risk_level: "l1_sensitive",
+          title: "Approve shell command",
+          summary: "Execute database schema migration script",
+          diff_preview: "--- a/run.sh\n+++ b/run.sh\n-echo dry-run\n+cargo run --bin migrate",
+          created_at_ms: Date.now(),
+          expires_at_ms: null,
+        }}
+        onResolve={onResolve}
+        onDismissModal={onDismissModal}
+      />
+    );
+
+    const dialog = byAx("nx-approval-dialog-card");
+    expect(dialog.tagName).toBe("DIALOG");
+    expect(dialog.className).toContain("nx-approval-dialog");
+    expect(dialog.getAttribute("style")).toBeNull();
+
+    expect(container.querySelector(".nx-dialog-header")).toBeTruthy();
+    expect(container.querySelector(".nx-dialog-badge-row")).toBeTruthy();
+    expect(container.querySelector(".nx-l1-chip")?.textContent).toContain(dict.approval.badgeGate);
+    expect(container.querySelector(".nx-origin-chip")?.textContent).toContain(
+      dict.approval.badgeOrigin
+    );
+    expect(container.querySelector(".nx-dialog-title")?.textContent).toBe(
+      dict.approval.titleShellCommand
+    );
+    expect(container.querySelector(".nx-dialog-summary")?.textContent).toBe(
+      "Execute database schema migration script"
+    );
+
+    expect(container.querySelector(".nx-before-after-grid")).toBeTruthy();
+    expect(container.querySelector(".nx-ba-col.is-before .nx-ba-val")?.textContent).toBe(
+      "echo dry-run"
+    );
+    expect(container.querySelector(".nx-ba-col.is-after .nx-ba-val")?.textContent).toBe(
+      "cargo run --bin migrate"
+    );
+    expect(container.querySelector(".nx-approval-diff-pre")?.textContent).toContain(
+      "+cargo run --bin migrate"
+    );
+    expect(container.querySelector(".nx-dialog-footer .nx-dialog-decision-btns")).toBeTruthy();
+
+    fireEvent.click(byAx("nx-approval-btn-approve-once"));
+    expect(onResolve).toHaveBeenCalledWith("appr_v022_01", "approve_once");
+
+    fireEvent.click(byAx("nx-approval-btn-deny"));
+    expect(onResolve).toHaveBeenCalledWith("appr_v022_01", "deny");
+
+    fireEvent.click(byAx("nx-approval-btn-approve-session"));
+    expect(onResolve).toHaveBeenCalledWith("appr_v022_01", "approve_for_session");
+
+    fireEvent.click(byAx("nx-approval-btn-close"));
+    expect(onDismissModal).toHaveBeenCalledTimes(1);
   });
 });

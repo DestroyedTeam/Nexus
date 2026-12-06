@@ -3015,6 +3015,7 @@ select:focus-visible {
 
 .nx-settings-modal {
   position: relative;
+  inset: auto;
   margin: 0;
   padding: 0;
   width: min(880px, 100%);
@@ -3465,6 +3466,7 @@ select:focus-visible {
 /* Sheet Modals (Marketplace & RAG) */
 .nx-sheet-modal {
   position: relative;
+  inset: auto;
   margin: 0;
   padding: 0;
   width: min(760px, 100%);
@@ -3599,6 +3601,8 @@ select:focus-visible {
 
 /* Command Palette & L1 Approval Modal */
 .nx-palette-dialog {
+  position: relative;
+  inset: auto;
   width: min(560px, 100%);
   margin: 0;
   padding: 0;
@@ -3657,30 +3661,256 @@ select:focus-visible {
   color: var(--nx-fg-muted);
 }
 
-/* L1 Approval Modal (keep existing classes clean & consistent) */
+/* L1 Approval Modal — UIOS Liquid Glass / Neural Console Dual-Theme */
 .nx-approval-dialog {
-  width: min(600px, 100%);
+  position: relative;
+  inset: auto;
   margin: 0;
-  padding: 18px;
+  width: min(640px, calc(100vw - 40px));
+  max-height: min(84vh, 720px);
+  padding: 20px 22px 18px;
   border: 1px solid var(--nx-border-strong);
-  border-radius: 14px;
+  border-radius: 18px;
   background: var(--nx-modal-bg);
   box-shadow: var(--nx-shadow-modal);
   color: var(--nx-fg-primary);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
+  overflow-y: auto;
+  font-family: var(--nx-font-sans);
+  box-sizing: border-box;
 }
 
+.nx-dialog-header,
 .nx-approval-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
 }
 
+.nx-dialog-header .nx-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--nx-ease-out),
+    border-color 140ms var(--nx-ease-out),
+    color 140ms var(--nx-ease-out);
+}
+
+.nx-dialog-header .nx-icon-btn:hover {
+  border-color: var(--nx-border);
+  color: var(--nx-fg-primary);
+}
+
+.nx-dialog-header .nx-icon-btn:focus-visible {
+  outline: 2px solid var(--nx-accent);
+  outline-offset: 2px;
+}
+
+.nx-dialog-badge-row,
 .nx-approval-badges {
   display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.nx-l1-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  background: var(--nx-warn-soft);
+  color: var(--nx-warn);
+  border: 1px solid color-mix(in srgb, var(--nx-warn) 34%, transparent);
+}
+
+.nx-origin-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  background: var(--nx-ok-soft);
+  color: var(--nx-ok);
+  border: 1px solid color-mix(in srgb, var(--nx-ok) 32%, transparent);
+}
+
+.nx-l1-chip svg,
+.nx-origin-chip svg {
+  flex-shrink: 0;
+}
+
+.nx-dialog-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  color: var(--nx-fg-primary);
+}
+
+.nx-dialog-summary {
+  margin: -4px 0 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--nx-fg-secondary);
+  word-break: break-word;
+}
+
+.nx-before-after-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+}
+
+.nx-ba-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-elevated);
+  min-width: 0;
+}
+
+.nx-ba-col.is-before {
+  border-color: color-mix(in srgb, var(--nx-diff-del-fg) 22%, var(--nx-border));
+  background: color-mix(in srgb, var(--nx-diff-del-bg) 42%, var(--nx-surface-elevated));
+}
+
+.nx-ba-col.is-after {
+  border-color: color-mix(in srgb, var(--nx-ok) 30%, var(--nx-border));
+  background: color-mix(in srgb, var(--nx-diff-add-bg) 48%, var(--nx-surface-elevated));
+}
+
+:root[data-material="liquid-glass"] .nx-ba-col {
+  box-shadow: inset 0 1px 0 var(--nx-glass-specular-soft, rgba(255, 255, 255, 0.08));
+}
+
+:root[data-material="neural-console"] .nx-ba-col {
+  border-radius: 9px;
+}
+
+.nx-ba-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--nx-fg-muted);
+}
+
+.nx-ba-col.is-before .nx-ba-label {
+  color: var(--nx-diff-del-fg);
+}
+
+.nx-ba-col.is-after .nx-ba-label {
+  color: var(--nx-diff-add-fg);
+}
+
+.nx-ba-val {
+  display: block;
+  font-family: var(--nx-font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--nx-fg-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.nx-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: 12px;
+  margin-top: 2px;
+  border-top: 1px solid var(--nx-border);
+}
+
+.nx-dialog-decision-btns {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.nx-dialog-decision-btns .nx-danger-btn,
+.nx-dialog-decision-btns .nx-secondary-btn,
+.nx-dialog-decision-btns .nx-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 35px;
+  height: auto;
+  padding: 7px 15px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--nx-ease-out),
+    border-color 140ms var(--nx-ease-out),
+    opacity 140ms var(--nx-ease-out),
+    transform 120ms var(--nx-ease-out);
+}
+
+.nx-dialog-decision-btns button svg {
+  flex-shrink: 0;
+}
+
+.nx-dialog-decision-btns .nx-danger-btn:hover {
+  background: color-mix(in srgb, var(--nx-danger) 22%, transparent);
+  border-color: color-mix(in srgb, var(--nx-danger) 55%, transparent);
+}
+
+.nx-dialog-decision-btns .nx-secondary-btn:hover {
+  background: var(--nx-surface-hover);
+  border-color: color-mix(in srgb, var(--nx-accent) 36%, var(--nx-border-strong));
+}
+
+.nx-dialog-decision-btns .nx-primary-btn:hover {
+  opacity: 0.92;
+}
+
+.nx-dialog-decision-btns button:active {
+  transform: scale(0.985);
+}
+
+.nx-dialog-decision-btns button:focus-visible {
+  outline: 2px solid var(--nx-accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 580px) {
+  .nx-before-after-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .nx-dialog-decision-btns {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
 }
 .nx-thread-context-menu { position: fixed; z-index: 120; min-width: 210px; max-height: min(70vh, 420px); overflow: auto; margin: 0; border: 1px solid var(--nx-border-strong); background: var(--nx-modal-bg); backdrop-filter: blur(20px); }
 .nx-context-rename-form,.nx-tool-icon-form { display: flex; align-items: center; gap: 6px; padding: 5px; }
@@ -3747,9 +3977,19 @@ select:focus-visible {
 
 .nx-approval-diff-pre {
   margin: 0;
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-code-bg);
+  color: var(--nx-fg-secondary);
   font-family: var(--nx-font-mono);
-  font-size: 11px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  max-height: 220px;
+  overflow: auto;
   white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .nx-approval-actions {
@@ -3759,14 +3999,20 @@ select:focus-visible {
 }
 
 .nx-danger-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   height: 30px;
   padding: 0 12px;
-  border: 1px solid rgba(248, 113, 113, 0.4);
+  border: 1px solid color-mix(in srgb, var(--nx-danger) 42%, transparent);
   border-radius: 7px;
   background: var(--nx-danger-soft);
   color: var(--nx-danger);
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
 /* Entity Monogram Tile */
@@ -4667,7 +4913,7 @@ select:focus-visible {
 
 :root[data-material="liquid-glass"] .nx-approval-dialog {
   border-radius: 20px;
-  margin: auto;
+  margin: 0;
 }
 
 :root[data-material="liquid-glass"] .nx-settings-rail {
@@ -4844,6 +5090,10 @@ select:focus-visible {
   -webkit-backdrop-filter: none;
   border: 1px solid var(--nx-border-strong);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+
+:root[data-material="neural-console"] .nx-approval-dialog {
+  border-radius: 14px;
 }
 
 :root[data-material="neural-console"] .nx-settings-rail {
@@ -9433,7 +9683,8 @@ select:disabled {
 /* --- 13.6 ProjectWizardModal (3-Source Centered Liquid Glass Wizard) --- */
 .nx-project-wizard {
   position: relative;
-  margin: auto;
+  inset: auto;
+  margin: 0;
   padding: 0;
   width: min(720px, 94vw);
   max-height: 88vh;

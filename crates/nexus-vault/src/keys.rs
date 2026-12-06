@@ -373,6 +373,24 @@ impl VaultKeyProvider for FileAnchorKeyProvider {
     }
 }
 
+/// Returns `true` when `err` represents macOS `errSecMissingEntitlement` (`-34018`),
+/// which occurs when an ad-hoc or locally signed binary attempts to access the
+/// Data Protection Keychain (`kSecUseDataProtectionKeychain`) without an Apple
+/// Developer provisioning profile carrying `keychain-access-groups`.
+pub fn is_missing_entitlement_error(err: &VaultError) -> bool {
+    match err {
+        VaultError::KeychainError(msg) => {
+            if msg.contains("-34018") {
+                return true;
+            }
+            let lower = msg.to_ascii_lowercase();
+            lower.contains("a required entitlement is not present")
+                || lower.contains("errsecmissingentitlement")
+        }
+        _ => false,
+    }
+}
+
 /// Production macOS Data Protection Keychain provider (`kSecUseDataProtectionKeychain`).
 /// Requires signed entitlement (`keychain-access-groups`) in production `.app` / `nexusd` bundle;
 /// binds `VMK_L2_Seal` with `kSecAccessControlUserPresence` (Touch ID / device passcode).
@@ -389,6 +407,12 @@ impl MacOsDataProtectionKeychainProvider {
             account: account.into(),
             access_group,
         }
+    }
+
+    /// Probes whether this binary can access the macOS Data Protection Keychain by
+    /// attempting to load or initialize `VMK_Standard`.
+    pub fn probe_access(&self) -> Result<(), VaultError> {
+        self.load_or_create_vmk_standard().map(|_| ())
     }
 
     fn base_options(
@@ -455,8 +479,12 @@ impl MacOsDataProtectionKeychainProvider {
                 let mut generated = Zeroizing::new([0u8; 32]);
                 rand::rng().fill_bytes(&mut generated[..]);
                 let opts = self.base_options(service, require_user_presence)?;
-                set_generic_password_options(&generated[..], opts)
-                    .map_err(|e| VaultError::KeychainError(format!("SecItemAdd({service}): {e}")))?;
+                set_generic_password_options(&generated[..], opts).map_err(|e| {
+                    VaultError::KeychainError(format!(
+                        "SecItemAdd({service}): {e} (code {})",
+                        e.code()
+                    ))
+                })?;
                 Ok(generated)
             }
             Err(err) => Err(VaultError::KeychainError(format!(
@@ -520,7 +548,50 @@ impl VaultKeyProvider for MacOsDataProtectionKeychainProvider {
         }
         let opts = self.base_options(KEYCHAIN_SERVICE_GENERATION, false)?;
         set_generic_password_options(&generation.to_be_bytes(), opts).map_err(|e| {
-            VaultError::KeychainError(format!("Keychain write generation anchor failed: {e}"))
+            VaultError::KeychainError(format!(
+                "Keychain write generation anchor failed: {e} (code {})",
+                e.code()
+            ))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_missing_entitlement_error_matches_entitlement_variants_and_rejects_others() {
+        let adhoc_sec_item_add = VaultError::KeychainError(
+            "SecItemAdd(dev.nexus.harness.vmk.standard): A required entitlement is not present."
+                .to_string(),
+        );
+        assert!(is_missing_entitlement_error(&adhoc_sec_item_add));
+
+        let osstatus_code = VaultError::KeychainError(
+            "SecItemCopyMatching(dev.nexus.harness.vmk.standard): OSStatus -34018".to_string(),
+        );
+        assert!(is_missing_entitlement_error(&osstatus_code));
+
+        let symbolic_name = VaultError::KeychainError(
+            "SecItemAdd(dev.nexus.harness.vmk.standard): errSecMissingEntitlement".to_string(),
+        );
+        assert!(is_missing_entitlement_error(&symbolic_name));
+
+        let case_insensitive = VaultError::KeychainError(
+            "SecItemAdd: a REQUIRED entitlement IS NOT PRESENT".to_string(),
+        );
+        assert!(is_missing_entitlement_error(&case_insensitive));
+
+        let unrelated_keychain = VaultError::KeychainError(
+            "SecItemCopyMatching: User interaction is not allowed. (code -25308)".to_string(),
+        );
+        assert!(!is_missing_entitlement_error(&unrelated_keychain));
+
+        let non_keychain = VaultError::CryptoError(
+            "A required entitlement is not present (-34018)".to_string(),
+        );
+        assert!(!is_missing_entitlement_error(&non_keychain));
+        assert!(!is_missing_entitlement_error(&VaultError::VaultLockedDown));
     }
 }

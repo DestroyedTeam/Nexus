@@ -63,13 +63,12 @@ export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
   if (!request) return null;
 
   return (
-    <div className="nx-modal-scrim" style={{ display: "grid", placeItems: "center", padding: 24 }}>
+    <div className="nx-modal-scrim">
       <dialog
         open
         role="dialog"
         aria-modal="true"
         className="nx-approval-dialog"
-        style={{ margin: 0, maxWidth: "min(680px, calc(100vw - 48px))", width: "100%" }}
         {...axProps("nx-approval-dialog-card", dict.approval.dialogAria(localizedTitle))}
       >
         <header className="nx-dialog-header">

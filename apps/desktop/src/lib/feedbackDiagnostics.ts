@@ -94,26 +94,35 @@ export function sanitizeDiagnosticText(text: string): string {
     "[REDACTED_GH_TOKEN]"
   );
 
+  // 2b. Slack tokens (`xoxb-*`, `xoxp-*`, `xoxa-*`, `xoxr-*`, `xoxs-*`)
+  out = out.replace(/\bxox[bpars]-[0-9A-Za-z_-]{8,}/g, "[REDACTED_SLACK_TOKEN]");
+
+  // 2c. Google API keys (`AIza...`)
+  out = out.replace(/\bAIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_GOOGLE_KEY]");
+
   // 3. Bearer authorization headers & tokens
   out = out.replace(
     /\b(Bearer)\s+[A-Za-z0-9._~+/=-]{6,}/gi,
     "$1 [REDACTED_TOKEN]"
   );
 
-  // 4. Query / env / JSON secret assignments (`api_key=...`, `"api_key": "..."`, etc.)
+  // 4. Query / env / JSON secret assignments (`api_key=...`, `"password": "..."`, `client_secret=...`, `secret_key=...`, etc.)
   out = out.replace(
-    /(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd)\b\s*[:=]\s*["']?)([^"'\s&;,}\]]+)/gi,
+    /(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd)\b["']?\s*[:=]\s*["']?)([^"'\s&;,}\]]+)/gi,
     "$1[REDACTED]"
   );
 
   // 5. macOS / Linux / Windows home directory usernames
   out = out.replace(/\/Users\/[^/\s:'")\]}]+/g, "~");
   out = out.replace(/\/home\/[^/\s:'")\]}]+/g, "~");
-  out = out.replace(/[A-Za-z]:\\Users\\[^\\\s:'")\]}]+/g, "~");
-  out = out.replace(/[A-Za-z]:\/Users\/[^/\s:'")\]}]+/g, "~");
+  out = out.replace(/[A-Za-z]:\\Users\\[^\\\s:'")\]}]+/gi, "~");
+  out = out.replace(/[A-Za-z]:\/Users\/[^/\s:'")\]}]+/gi, "~");
 
   return out;
 }
+
+/** Alias for `sanitizeDiagnosticText` used across diagnostic collectors and tests. */
+export const redactDiagnosticsText = sanitizeDiagnosticText;
 
 function sanitizeOptionalText(value: string | undefined, maxLen = 4000): string | undefined {
   if (!value) return undefined;
@@ -391,7 +400,7 @@ export function buildClientFallbackDiagnosticsMarkdown(
   options: ClientFallbackDiagnosticsOptions = {}
 ): string {
   const repoSlug = normalizeRepoSlug(options.repoSlug);
-  const appVersion = options.appVersion ? `v${options.appVersion.replace(/^v/i, "")}` : "v0.2.1";
+  const appVersion = options.appVersion ? `v${options.appVersion.replace(/^v/i, "")}` : "v0.2.2";
   const daemonInfo = options.daemonVersion
     ? `${options.daemonVersion}${options.transportMode ? ` (${options.transportMode})` : ""}`
     : options.transportMode || "nexusd · UDS v1";
@@ -428,7 +437,7 @@ export function buildClientFallbackDiagnosticsMarkdown(
     `- **Platform / Locale**: \`${platform}\` / \`${language}\``,
     `- **Viewport**: \`${viewport}\``,
     `- **Captured At**: \`${new Date().toISOString()}\``,
-    "- **Redaction**: API keys (`sk-*`, `gho_*`, `ghp_*`), `Bearer` tokens, and home paths (`~`) automatically stripped."
+    "- **Redaction**: API keys (`sk-*`, `gho_*`, `ghp_*`, `xox*-*`, `AIza*`), `Bearer` tokens, secret params, and home paths (`~`) automatically stripped."
   );
 
   if (formattedErrors.length > 0) {

@@ -141,7 +141,7 @@ python3 benchmarks/v41_arena/run_v021_top21_arena.py --smoke-probe --model group
 
 # 3. 全量 20 题 × 3 轮并发断点续跑
 python3 benchmarks/v41_arena/run_v021_top21_arena.py \
-  --model group/hy4-flash-free --thinking on --rounds 3 --workers 8 --timeout 240 --resume
+  --model group/hy4-flash-free --thinking on --rounds 3 --workers 8 --timeout 300 --resume
 
 # 4. 重新生成统计 JSON 与本报告
 python3 benchmarks/v41_arena/run_v021_top21_arena.py --summarize

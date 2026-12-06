@@ -96,7 +96,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   open,
   onClose,
   locale = "zh-CN",
-  appVersion = "0.2.1",
+  appVersion = "0.2.2",
   defaultRepoSlug = DEFAULT_GITHUB_REPO_SLUG,
   initialCategory = "bug",
   initialTitle = "",
@@ -483,7 +483,9 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                   )}
                 >
                   <GitBranch size={13} strokeWidth={1.9} aria-hidden="true" focusable="false" />
-                  <span className="nx-feedback-repo-slug">{resolvedRepoSlug}</span>
+                  <span className="nx-feedback-repo-slug" title={resolvedRepoSlug}>
+                    {resolvedRepoSlug}
+                  </span>
                   <ExternalLink size={12} strokeWidth={1.8} aria-hidden="true" focusable="false" />
                 </button>
               </div>

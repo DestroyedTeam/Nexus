@@ -325,17 +325,26 @@
   align-items: center;
   justify-content: center;
   gap: 7px;
-  height: 38px;
-  padding: 0 14px;
+  min-height: 38px;
+  height: auto;
+  padding: 0 16px;
   border-radius: 11px;
   font-size: 12.5px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     transform 120ms var(--nx-ease-out),
     background-color 140ms var(--nx-ease-out),
     border-color 140ms var(--nx-ease-out),
     opacity 140ms var(--nx-ease-out);
+}
+
+.nx-eb-btn-primary svg,
+.nx-eb-btn-secondary svg,
+.nx-eb-copy-mini svg,
+.nx-eb-disclosure-btn svg {
+  flex-shrink: 0;
 }
 
 .nx-eb-btn-primary {
@@ -372,6 +381,7 @@
 
 .nx-feedback-modal {
   position: relative;
+  inset: auto;
   margin: 0;
   padding: 0;
   width: min(640px, calc(100vw - 32px));
@@ -505,6 +515,10 @@
 .nx-feedback-repo-pill:hover {
   background: var(--nx-surface-hover);
   border-color: color-mix(in srgb, var(--nx-accent) 45%, var(--nx-border-strong));
+}
+
+.nx-feedback-repo-pill svg {
+  flex-shrink: 0;
 }
 
 .nx-feedback-repo-slug {
@@ -778,12 +792,21 @@
   color: var(--nx-fg-secondary);
 }
 
+.nx-feedback-result-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
 .nx-feedback-inline-cta {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
-  padding: 0 11px;
+  min-height: 32px;
+  height: auto;
+  padding: 0 13px;
   border-radius: 8px;
   border: 1px solid var(--nx-border-strong);
   background: var(--nx-surface-elevated);
@@ -792,6 +815,10 @@
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
+}
+
+.nx-feedback-inline-cta svg {
+  flex-shrink: 0;
 }
 
 .nx-feedback-inline-cta:hover {
@@ -813,11 +840,27 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nx-feedback-footer .nx-secondary-btn,
+.nx-feedback-footer .nx-primary-btn {
+  min-height: 34px;
+  height: auto;
+  padding: 0 14px;
+  gap: 6px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.nx-feedback-footer .nx-secondary-btn svg,
+.nx-feedback-footer .nx-primary-btn svg {
+  flex-shrink: 0;
 }
 
 .nx-feedback-submit-btn {
-  height: 32px;
-  padding: 0 14px;
+  min-height: 34px;
+  padding: 0 15px;
   border-radius: 9px;
   cursor: pointer;
 }
@@ -828,7 +871,7 @@
 }
 
 .nx-feedback-copy-btn {
-  height: 32px;
+  min-height: 34px;
   border-radius: 9px;
   cursor: pointer;
 }
@@ -839,9 +882,10 @@
 
 .nx-about-modal {
   position: relative;
+  inset: auto;
   margin: 0;
-  padding: 28px 24px 20px;
-  width: min(472px, calc(100vw - 32px));
+  padding: 28px 26px 22px;
+  width: min(568px, calc(100vw - 32px));
   border-radius: 24px;
   border: 1px solid var(--nx-border-strong);
   background: var(--nx-modal-bg);
@@ -852,6 +896,7 @@
   gap: 20px;
   font-family: var(--nx-font-sans);
   overflow: hidden;
+  box-sizing: border-box;
 }
 
 :root[data-material="liquid-glass"] .nx-about-modal {
@@ -1039,23 +1084,27 @@
 }
 
 .nx-about-actions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .nx-about-action-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 10px;
+  flex: 1 1 auto;
+  gap: 7px;
+  min-height: 36px;
+  height: auto;
+  padding: 0 15px;
   border-radius: 10px;
   border: 1px solid var(--nx-border-strong);
   background: var(--nx-surface-elevated);
   color: var(--nx-fg-primary);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -1063,6 +1112,10 @@
     background-color 140ms var(--nx-ease-out),
     border-color 140ms var(--nx-ease-out),
     transform 120ms var(--nx-ease-out);
+}
+
+.nx-about-action-btn svg {
+  flex-shrink: 0;
 }
 
 .nx-about-action-btn:hover {
@@ -1104,9 +1157,13 @@
 @media (max-width: 560px) {
   .nx-feedback-top-grid,
   .nx-about-grid,
-  .nx-about-actions,
   .nx-eb-actions {
     grid-template-columns: 1fr;
+  }
+
+  .nx-about-actions {
+    flex-direction: column;
+    align-items: stretch;
   }
 
   .nx-feedback-footer {

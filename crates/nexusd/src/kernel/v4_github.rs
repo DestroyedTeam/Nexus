@@ -1537,6 +1537,29 @@ pub fn redact_diagnostics_text(input: &str) -> String {
             }
         }
 
+        // 3b. Slack tokens (`xoxb-`, `xoxp-`, `xoxa-`, `xoxr-`)
+        if is_word_boundary_before(i) {
+            let slack_prefix = [
+                b"xoxb-".as_slice(),
+                b"xoxp-".as_slice(),
+                b"xoxa-".as_slice(),
+                b"xoxr-".as_slice(),
+            ]
+            .into_iter()
+            .find(|p| rest.starts_with(p));
+            if let Some(pref) = slack_prefix {
+                let mut j = i + pref.len();
+                while j < len && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-') {
+                    j += 1;
+                }
+                if j > i + pref.len() {
+                    out.push_str("[REDACTED:SLACK_TOKEN]");
+                    i = j;
+                    continue;
+                }
+            }
+        }
+
         // 4. `Bearer [A-Za-z0-9._+/=-]+` (case-insensitive `Bearer`)
         if is_word_boundary_before(i)
             && rest.len() >= 7
@@ -1561,9 +1584,16 @@ pub fn redact_diagnostics_text(input: &str) -> String {
             }
         }
 
-        // 5. `api_key=...`, `api-key=...`, `token=...` (case-insensitive)
+        // 5. `client_secret=...`, `access_token=...`, `secret_key=...`, `password=...`, `api_key=...`, `api-key=...`, `token=...` (case-insensitive)
         if is_kv_boundary_before(i) {
             let kv_prefix = [
+                b"client_secret=".as_slice(),
+                b"client-secret=".as_slice(),
+                b"access_token=".as_slice(),
+                b"access-token=".as_slice(),
+                b"secret_key=".as_slice(),
+                b"secret-key=".as_slice(),
+                b"password=".as_slice(),
                 b"api_key=".as_slice(),
                 b"api-key=".as_slice(),
                 b"token=".as_slice(),
@@ -1591,6 +1621,11 @@ pub fn redact_diagnostics_text(input: &str) -> String {
                             j += 1;
                         }
                         i = j;
+                        continue;
+                    } else if input[val_start..].starts_with("[REDACTED]") {
+                        let end = val_start + "[REDACTED]".len();
+                        out.push_str(&input[i..end]);
+                        i = end;
                         continue;
                     } else {
                         let mut j = val_start;
@@ -1639,6 +1674,53 @@ pub fn redact_diagnostics_text(input: &str) -> String {
                 }
                 if user_end > user_start {
                     out.push('~');
+                    i = user_end;
+                    continue;
+                }
+            }
+        }
+
+        // 7. Windows user directory paths (`C:\Users\<username>\` / `C:\\Users\\<username>\\`) -> `C:\Users\<redacted>\`
+        if is_word_boundary_before(i) && rest.len() >= 9 && rest[0].is_ascii_alphabetic() && rest[1] == b':' {
+            let win_prefix_len = if rest[2] == b'\\'
+                && rest[3..8].eq_ignore_ascii_case(b"users")
+                && rest[8] == b'\\'
+            {
+                Some(9usize)
+            } else if rest.len() >= 11
+                && rest[2] == b'\\'
+                && rest[3] == b'\\'
+                && rest[4..9].eq_ignore_ascii_case(b"users")
+                && rest[9] == b'\\'
+                && rest[10] == b'\\'
+            {
+                Some(11usize)
+            } else {
+                None
+            };
+            if let Some(plen) = win_prefix_len {
+                let user_start = i + plen;
+                if input[user_start..].starts_with("<redacted>") {
+                    let end = user_start + "<redacted>".len();
+                    out.push_str(&input[i..end]);
+                    i = end;
+                    continue;
+                }
+                let mut user_end = user_start;
+                for ch in input[user_start..].chars() {
+                    if ch.is_whitespace()
+                        || matches!(
+                            ch,
+                            '/' | '\\' | '"' | '\'' | ':' | ',' | ';' | ')' | ']' | '}' | '>' | '`' | '?' | '#' | '\0'
+                        )
+                    {
+                        break;
+                    }
+                    user_end += ch.len_utf8();
+                }
+                if user_end > user_start {
+                    out.push_str(&input[i..user_start]);
+                    out.push_str("<redacted>");
                     i = user_end;
                     continue;
                 }
@@ -2021,6 +2103,53 @@ mod tests {
         assert!(!out.contains("my_secret_key"));
         assert!(!out.contains("tok_9988"));
         assert!(out.contains("benign=task-1234567890"), "false positive: {out}");
+    }
+
+    #[test]
+    fn redact_diagnostics_text_scrubs_slack_tokens_kv_secrets_and_windows_paths() {
+        let raw = r#"Slack tokens: xoxb-1234-5678-AbCdEf xoxp-999-aaa xoxa-2-bbCC xoxr-77-zz99
+Secrets: password=Hunter2! CLIENT_SECRET="my-oauth-secret" Secret_Key='sk_val_42' API_KEY=k_9911 Access_Token=at_7788
+Windows paths: C:\Users\alice\AppData\Local\Nexus\logs.txt and D:\Users\Bob\repo and json="C:\\Users\\charlie\\vault.nxcfg"
+Benign: status=ok version=0.2.2"#;
+        let out = redact_diagnostics_text(raw);
+
+        for leaked in [
+            "xoxb-1234-5678-AbCdEf",
+            "xoxp-999-aaa",
+            "xoxa-2-bbCC",
+            "xoxr-77-zz99",
+            "Hunter2!",
+            "my-oauth-secret",
+            "sk_val_42",
+            "k_9911",
+            "at_7788",
+            "alice",
+            "Bob",
+            "charlie",
+        ] {
+            assert!(!out.contains(leaked), "leaked `{leaked}` in: {out}");
+        }
+
+        assert_eq!(out.matches("[REDACTED:SLACK_TOKEN]").count(), 4, "out={out}");
+        assert!(out.contains("password=[REDACTED]"), "out={out}");
+        assert!(out.contains("CLIENT_SECRET=\"[REDACTED]\""), "out={out}");
+        assert!(out.contains("Secret_Key='[REDACTED]'"), "out={out}");
+        assert!(out.contains("API_KEY=[REDACTED]"), "out={out}");
+        assert!(out.contains("Access_Token=[REDACTED]"), "out={out}");
+        assert!(
+            out.contains(r"C:\Users\<redacted>\AppData\Local\Nexus\logs.txt"),
+            "out={out}"
+        );
+        assert!(out.contains(r"D:\Users\<redacted>\repo"), "out={out}");
+        assert!(
+            out.contains(r#"json="C:\\Users\\<redacted>\\vault.nxcfg""#),
+            "out={out}"
+        );
+        assert!(out.contains("status=ok version=0.2.2"), "out={out}");
+
+        // Must be strictly idempotent across repeated redaction passes
+        let second_pass = redact_diagnostics_text(&out);
+        assert_eq!(second_pass, out, "redaction must be idempotent");
     }
 
     #[test]

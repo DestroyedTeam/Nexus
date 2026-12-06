@@ -110,10 +110,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         #[cfg(target_os = "macos")]
         {
-            Arc::new(MacOsDataProtectionKeychainProvider::new(
+            let keychain = MacOsDataProtectionKeychainProvider::new(
                 KEYCHAIN_ACCOUNT_DEFAULT,
                 None,
-            ))
+            );
+            match keychain.probe_access() {
+                Ok(()) => Arc::new(keychain),
+                Err(err) if nexus_vault::is_missing_entitlement_error(&err) => {
+                    let anchor_dir = resolved_data.join("key_anchor");
+                    eprintln!(
+                        "nexusd: macOS Data Protection Keychain entitlement unavailable ({err}); \
+                         falling back to 0700/0600 FileAnchorKeyProvider at {}",
+                        anchor_dir.display()
+                    );
+                    tracing::warn!(
+                        error = %err,
+                        anchor_dir = %anchor_dir.display(),
+                        "macOS Data Protection Keychain entitlement missing; falling back to FileAnchorKeyProvider"
+                    );
+                    Arc::new(FileAnchorKeyProvider::new(anchor_dir)?)
+                }
+                Err(err) => return Err(err.into()),
+            }
         }
         #[cfg(not(target_os = "macos"))]
         {

@@ -39,7 +39,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
   open,
   onClose,
   locale = "zh-CN",
-  appVersion = "0.2.1",
+  appVersion = "0.2.2",
   daemonVersion,
   transportMode,
   daemonBootId,
@@ -74,7 +74,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
   }, []);
 
   const versionCapsule = useMemo(() => {
-    const clean = (appVersion || "0.2.1").trim().replace(/^v/i, "");
+    const clean = (appVersion || "0.2.2").trim().replace(/^v/i, "");
     return `v${clean}`;
   }, [appVersion]);
 
@@ -85,18 +85,35 @@ export const AboutModal: React.FC<AboutModalProps> = ({
 
   const repoSlug = useMemo(() => normalizeRepoSlug(cleanRepoUrl), [cleanRepoUrl]);
 
+  const rawTransport = useMemo(() => transportMode?.trim() || "UDS v1", [transportMode]);
+
+  const friendlyTransport = useMemo(() => {
+    const raw = transportMode?.trim();
+    if (!raw) return "UDS v1";
+    const normalized = raw.toLowerCase();
+    if (normalized === "live_uds") return isEn ? "Live UDS" : "实时 UDS";
+    if (normalized === "loopback_wire") return isEn ? "Loopback" : "本地演示";
+    return raw;
+  }, [transportMode, isEn]);
+
   const daemonLine = useMemo(() => {
-    const transport = transportMode?.trim() || "UDS v1";
     const daemonLabel = daemonVersion?.trim()
       ? `nexusd v${daemonVersion.trim().replace(/^v/i, "")}`
       : "nexusd";
-    return `${daemonLabel} · ${transport}`;
-  }, [daemonVersion, transportMode]);
+    return `${daemonLabel} · ${friendlyTransport}`;
+  }, [daemonVersion, friendlyTransport]);
+
+  const daemonLineTitle = useMemo(() => {
+    const daemonLabel = daemonVersion?.trim()
+      ? `nexusd v${daemonVersion.trim().replace(/^v/i, "")}`
+      : "nexusd";
+    return `${daemonLabel} · ${rawTransport}`;
+  }, [daemonVersion, rawTransport]);
 
   const shortBootId = useMemo(() => {
     const trimmed = daemonBootId?.trim();
     if (!trimmed) return null;
-    return trimmed.length > 12 ? `${trimmed.slice(0, 12)}…` : trimmed;
+    return trimmed.length > 14 ? `${trimmed.slice(0, 14)}…` : trimmed;
   }, [daemonBootId]);
 
   const handleCopyDiagnostics = async () => {
@@ -197,8 +214,10 @@ export const AboutModal: React.FC<AboutModalProps> = ({
               <Cpu size={13} strokeWidth={1.9} aria-hidden="true" focusable="false" />
               <span>{isEn ? "Daemon & Protocol" : "守护进程与协议"}</span>
             </div>
-            <div className="nx-about-cell-value">{daemonLine}</div>
-            <div className="nx-about-cell-meta">
+            <div className="nx-about-cell-value" title={daemonLineTitle}>
+              {daemonLine}
+            </div>
+            <div className="nx-about-cell-meta" title={daemonBootId?.trim() || undefined}>
               {shortBootId
                 ? `boot: ${shortBootId}`
                 : isEn
@@ -240,8 +259,12 @@ export const AboutModal: React.FC<AboutModalProps> = ({
                 focusable="false"
               />
             </div>
-            <div className="nx-about-cell-value">{repoSlug}</div>
-            <div className="nx-about-cell-meta">github.com/{repoSlug}</div>
+            <div className="nx-about-cell-value" title={repoSlug}>
+              {repoSlug}
+            </div>
+            <div className="nx-about-cell-meta" title={`github.com/${repoSlug}`}>
+              github.com/{repoSlug}
+            </div>
           </button>
         </section>
 
