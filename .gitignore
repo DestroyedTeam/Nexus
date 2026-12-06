@@ -16,6 +16,7 @@ apps/desktop/src-tauri/target
 .nx_ui_cli_scratch/
 benchmarks/v41_arena/logs/
 benchmarks/v41_arena/reports/
+benchmarks/v41_arena/v021_top21/logs/
 benchmarks/v41_ui_ux/logs/
 benchmarks/v41_ui_ux/screenshots/
 benchmarks/v41_ui_ux/videos/

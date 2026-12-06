@@ -84,6 +84,7 @@ import {
   normalizeCodeLang,
 } from "./FilePreviewPane";
 import { GlassSelect } from "./GlassSelect";
+import { NexusLogo } from "./NexusLogo";
 import { SessionDetailCard } from "./SessionDetailCard";
 import { SessionMinimap, type SessionMinimapEntry } from "./SessionMinimap";
 import { WallpaperLayer } from "./WallpaperLayer";
@@ -753,29 +754,6 @@ const CodeBlockView: React.FC<{
     </div>
   );
 };
-
-/** Subtle monochrome Nexus emblem for the calm focal empty state (zero neon/blue sparkles). */
-const NexusMonochromeMark: React.FC = () => (
-  <svg
-    width="26"
-    height="26"
-    viewBox="0 0 28 28"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    className="nx-monochrome-emblem"
-    aria-hidden="true"
-    focusable="false"
-  >
-    <rect x="2.5" y="2.5" width="23" height="23" rx="6.5" stroke="currentColor" strokeWidth="1.5" />
-    <path
-      d="M9 19V9L19 19V9"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </svg>
-);
 
 export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   dict,
@@ -2150,7 +2128,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
           />
           <section className="nx-welcome-stage" aria-label={dict.canvas.welcomeTitle}>
             <div className="nx-welcome-identity">
-              <NexusMonochromeMark />
+              <NexusLogo size={46} variant="badge" animated />
               <span className="nx-welcome-project-pill">
                 <span>{projectName}</span>
                 <span className="nx-dot-sep" aria-hidden="true">

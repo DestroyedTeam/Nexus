@@ -8,7 +8,8 @@ use nexus_types::{
     ArtifactRecord, BackgroundTaskSummary, CommandId, ComputerUseRouteDecision,
     ComputerUseSubstrateStatus, ConfigApplyMode, ConfigFieldMeta, ConfigPatchOp,
     ConfigRevisionSummary, ConfigRiskLevel, ContextWindowBreakdown, DaemonRestartStatus,
-    DiffBatchId, ExternalMcpServerConfig, GitHubIssueSummary, GitWorkspaceStatus, GoalSpec,
+    DiagnosticBundle, DiffBatchId, ExternalMcpServerConfig, FeedbackIssueResult,
+    GitHubIssueSummary, GitWorkspaceStatus, GoalSpec,
     GraphNodeStatus, HtmlCardSpec, IssueWorktreeSessionInfo, MarketplaceSearchQuery,
     McpPromptDescriptor, McpResourceDescriptor, McpServerStatusSummary, ModelOptionSchema,
     ModelRole, ModelRuntimeOptions, ObserverInterventionEvent, OutputDisclosureLevel,
@@ -857,6 +858,28 @@ pub enum ClientRequest {
     ApplySettingsPreset {
         preset_id: String,
     },
+    /// Collect redacted system, daemon, and client diagnostics for About & Feedback reporting.
+    CollectDiagnostics {
+        #[serde(default)]
+        client_context: Option<String>,
+        #[serde(default)]
+        recent_client_errors: Vec<String>,
+    },
+    /// Submit (or dry-run preview) a redacted Feedback / Crash Issue to GitHub (`gh` CLI + browser fallback).
+    SubmitFeedbackIssue {
+        title: String,
+        body: String,
+        #[serde(default)]
+        category: String,
+        #[serde(default)]
+        repo_slug: Option<String>,
+        #[serde(default)]
+        include_diagnostics: bool,
+        #[serde(default)]
+        recent_client_errors: Vec<String>,
+        #[serde(default)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1296,6 +1319,12 @@ pub enum ServerResponse {
         apply_mode: ConfigApplyMode,
         restart_required_keys: Vec<String>,
         subagent_governance: SubAgentGovernanceConfig,
+    },
+    DiagnosticBundleResult {
+        bundle: DiagnosticBundle,
+    },
+    FeedbackIssueSubmitted {
+        result: FeedbackIssueResult,
     },
     Error {
         code: String,
@@ -2660,6 +2689,89 @@ impl LoopbackDaemon {
                 issues: Vec::new(),
                 error: Some("Issue Console requires live nexusd".to_string()),
             }),
+            ClientRequest::CollectDiagnostics {
+                client_context,
+                recent_client_errors,
+            } => {
+                let active_sessions = self.state.read().await.sessions.len();
+                let recent_errors: Vec<String> = recent_client_errors
+                    .into_iter()
+                    .rev()
+                    .take(30)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                let mut md = format!(
+                    "### Nexus Diagnostics (Loopback)\n- **Version**: {}\n- **Protocol**: v{}\n- **Platform**: {} ({})\n- **Daemon Boot ID**: `{}`\n- **Active Sessions**: {}\n",
+                    env!("CARGO_PKG_VERSION"),
+                    PROTOCOL_VERSION,
+                    std::env::consts::OS,
+                    std::env::consts::ARCH,
+                    self.boot_id,
+                    active_sessions,
+                );
+                if let Some(ctx) = client_context.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    md.push_str(&format!("\n#### Client Context\n{ctx}\n"));
+                }
+                if !recent_errors.is_empty() {
+                    md.push_str("\n#### Recent Client Errors\n```text\n");
+                    for line in &recent_errors {
+                        md.push_str(line);
+                        md.push('\n');
+                    }
+                    md.push_str("```\n");
+                }
+                Ok(ServerResponse::DiagnosticBundleResult {
+                    bundle: DiagnosticBundle {
+                        app_version: env!("CARGO_PKG_VERSION").to_string(),
+                        daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+                        protocol_version: PROTOCOL_VERSION.to_string(),
+                        os: std::env::consts::OS.to_string(),
+                        arch: std::env::consts::ARCH.to_string(),
+                        daemon_boot_id: self.boot_id.clone(),
+                        active_sessions,
+                        pending_restart_keys: Vec::new(),
+                        github_repo: "DestroyedTeam/Nexus".to_string(),
+                        auto_prompt_on_crash: true,
+                        recent_errors,
+                        generated_at_ms: std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as i64)
+                            .unwrap_or(0),
+                        markdown_summary: md,
+                    },
+                })
+            }
+            ClientRequest::SubmitFeedbackIssue {
+                title,
+                body,
+                repo_slug,
+                dry_run,
+                ..
+            } => {
+                let repo = repo_slug
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "DestroyedTeam/Nexus".to_string());
+                let fallback_url = format!("https://github.com/{repo}/issues/new");
+                let method = if dry_run {
+                    "dry_run"
+                } else {
+                    "browser_fallback"
+                };
+                Ok(ServerResponse::FeedbackIssueSubmitted {
+                    result: FeedbackIssueResult {
+                        submitted: false,
+                        method: method.to_string(),
+                        repo_slug: repo,
+                        issue_url: fallback_url.clone(),
+                        issue_number: None,
+                        fallback_url,
+                        redacted_body: format!("{title}\n\n{body}"),
+                        message: "Loopback mode generated browser fallback URL.".to_string(),
+                    },
+                })
+            }
             ClientRequest::SteerTurn { .. }
             | ClientRequest::UpsertScheduledTaskEx { .. }
             | ClientRequest::RunScheduledTaskNowEx { .. }

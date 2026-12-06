@@ -13,7 +13,9 @@ import {
   type ContextWindowBreakdown,
   type DaemonRestartActionResult,
   type DecodedWireFrame,
+  type DiagnosticBundle,
   type ExternalMcpServerConfig,
+  type FeedbackIssueResult,
   FrameTag,
   type GitHubIssueSummary,
   type GitWorkspaceStatus,
@@ -78,6 +80,13 @@ import {
   WireFrameStreamDecoder,
   encodeWireFrame,
 } from "./wireProtocol";
+import {
+  DEFAULT_GITHUB_REPO_SLUG,
+  buildClientFallbackDiagnosticsMarkdown,
+  buildPrefilledGitHubIssueUrl,
+  normalizeRepoSlug,
+  sanitizeDiagnosticText,
+} from "./feedbackDiagnostics";
 
 export interface UiTelemetryPayload {
   appliedStreamSeq: number;
@@ -615,6 +624,8 @@ class BrowserPreviewFallbackDaemon {
     ],
     "routing.max_retries": 3,
     "routing.circuit_breaker_threshold": 4,
+    "feedback.auto_prompt_on_crash": true,
+    "feedback.github_repo": DEFAULT_GITHUB_REPO_SLUG,
   };
   private configRevision = 1;
   private daemonBootSeq = 1;
@@ -3422,6 +3433,111 @@ class BrowserPreviewFallbackDaemon {
   ): ServerResponse {
     return readWorkspaceFilePreviewFallback(workspaceRoot, relPath, maxBytes);
   }
+
+  collectDiagnostics(clientContext?: string, recentClientErrors?: string[]): ServerResponse {
+    const githubRepo = normalizeRepoSlug(
+      typeof this.configState["feedback.github_repo"] === "string"
+        ? this.configState["feedback.github_repo"]
+        : DEFAULT_GITHUB_REPO_SLUG
+    );
+    const autoPromptOnCrash =
+      typeof this.configState["feedback.auto_prompt_on_crash"] === "boolean"
+        ? this.configState["feedback.auto_prompt_on_crash"]
+        : true;
+    const recentErrors = (recentClientErrors ?? [])
+      .map((item) => sanitizeDiagnosticText(String(item)).trim())
+      .filter(Boolean)
+      .slice(-30);
+    const cleanContext = clientContext ? sanitizeDiagnosticText(clientContext).trim() : "";
+    const baseMarkdown = buildClientFallbackDiagnosticsMarkdown({
+      appVersion: "0.2.1",
+      daemonVersion: "0.2.1",
+      transportMode: "loopback_wire",
+      daemonBootId: this.daemonBootId,
+      repoSlug: githubRepo,
+      recentErrors,
+    });
+    const markdownSummary = cleanContext
+      ? `${baseMarkdown}\n\n- **Client Context**: \`${cleanContext}\``
+      : baseMarkdown;
+    const bundle: DiagnosticBundle = {
+      app_version: "0.2.1",
+      daemon_version: "0.2.1",
+      protocol_version: "1",
+      os: "macos",
+      arch: "aarch64",
+      daemon_boot_id: this.daemonBootId,
+      active_sessions: this.sessions.length,
+      pending_restart_keys: Array.from(this.pendingRestartKeys),
+      github_repo: githubRepo,
+      auto_prompt_on_crash: autoPromptOnCrash,
+      recent_errors: recentErrors,
+      generated_at_ms: Date.now(),
+      markdown_summary: sanitizeDiagnosticText(markdownSummary),
+    };
+    return { kind: "diagnostic_bundle_result", bundle };
+  }
+
+  submitFeedbackIssue(payload: {
+    title: string;
+    body: string;
+    category: string;
+    repoSlug?: string;
+    includeDiagnostics?: boolean;
+    recentClientErrors?: string[];
+    dryRun?: boolean;
+  }): ServerResponse {
+    const repoSlug = normalizeRepoSlug(
+      payload.repoSlug ||
+        (typeof this.configState["feedback.github_repo"] === "string"
+          ? this.configState["feedback.github_repo"]
+          : DEFAULT_GITHUB_REPO_SLUG)
+    );
+    const category = (payload.category || "bug").trim().toLowerCase() || "bug";
+    const cleanTitle = sanitizeDiagnosticText(payload.title || "Nexus Desktop Feedback").trim();
+    const cleanBody = sanitizeDiagnosticText(payload.body || "").trim();
+    const includeDiagnostics = payload.includeDiagnostics !== false;
+
+    let redactedBody = cleanBody;
+    if (includeDiagnostics && !cleanBody.includes("### Nexus Desktop Diagnostics")) {
+      const diagResp = this.collectDiagnostics("feedback-submit", payload.recentClientErrors);
+      if (diagResp.kind === "diagnostic_bundle_result") {
+        redactedBody = [cleanBody, "---", diagResp.bundle.markdown_summary]
+          .filter(Boolean)
+          .join("\n\n");
+      }
+    }
+    redactedBody = sanitizeDiagnosticText(redactedBody);
+
+    const labels =
+      category === "crash"
+        ? ["bug", "crash"]
+        : category === "feature"
+          ? ["enhancement"]
+          : category === "performance"
+            ? ["performance"]
+            : ["bug"];
+    const fallbackUrl = buildPrefilledGitHubIssueUrl({
+      repoSlug,
+      title: cleanTitle,
+      body: redactedBody,
+      labels,
+    });
+    const isDryRun = Boolean(payload.dryRun);
+    const result: FeedbackIssueResult = {
+      submitted: false,
+      method: isDryRun ? "dry_run" : "browser_fallback",
+      repo_slug: repoSlug,
+      issue_url: "",
+      issue_number: null,
+      fallback_url: fallbackUrl,
+      redacted_body: redactedBody,
+      message: isDryRun
+        ? "Dry-run verified: diagnostics sanitized and prefilled GitHub Issue URL generated."
+        : "Browser preview fallback active: open the prefilled GitHub Issue link in your browser to submit.",
+    };
+    return { kind: "feedback_issue_submitted", result };
+  }
 }
 
 function inferPreviewLanguageClient(relPath: string): string {
@@ -5387,5 +5503,41 @@ export const nexusBridge = {
       return invoke<ServerResponse>("rpc_export_session", { sessionId, format });
     }
     return previewFallback.exportSession(sessionId, format);
+  },
+
+  async collectDiagnostics(
+    clientContext?: string,
+    recentClientErrors?: string[]
+  ): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_collect_diagnostics", {
+        clientContext: clientContext ?? null,
+        recentClientErrors: recentClientErrors ?? null,
+      });
+    }
+    return previewFallback.collectDiagnostics(clientContext, recentClientErrors);
+  },
+
+  async submitFeedbackIssue(payload: {
+    title: string;
+    body: string;
+    category: string;
+    repoSlug?: string;
+    includeDiagnostics?: boolean;
+    recentClientErrors?: string[];
+    dryRun?: boolean;
+  }): Promise<ServerResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ServerResponse>("rpc_submit_feedback_issue", {
+        title: payload.title,
+        body: payload.body,
+        category: payload.category ?? "bug",
+        repoSlug: payload.repoSlug ?? null,
+        includeDiagnostics: payload.includeDiagnostics ?? true,
+        recentClientErrors: payload.recentClientErrors ?? [],
+        dryRun: payload.dryRun ?? false,
+      });
+    }
+    return previewFallback.submitFeedbackIssue(payload);
   },
 };

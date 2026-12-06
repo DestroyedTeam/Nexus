@@ -10,9 +10,10 @@ use nexus_session::SessionManager;
 use nexus_storage::SessionDocKind;
 use nexus_tools::GitWorktreePrEngine;
 use nexus_types::{
-    CallerOrigin, CommandId, GitHubIssueSummary, IssueWorktreeSessionInfo, PrCheckoutWorktreeInfo,
-    ProjectId, PullRequestCheckItem, PullRequestDetail, PullRequestReviewComment,
-    PullRequestSummary, SessionId,
+    CallerOrigin, CommandId, DiagnosticBundle, FeedbackIssueResult, GitHubIssueSummary,
+    IssueWorktreeSessionInfo, PROTOCOL_VERSION, PrCheckoutWorktreeInfo, ProjectId,
+    PullRequestCheckItem, PullRequestDetail, PullRequestReviewComment, PullRequestSummary,
+    SessionId,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -22,6 +23,9 @@ use std::time::Duration;
 const GITHUB_LINKS_SESSION_ID: &str = "__github_links__";
 const GH_TIMEOUT_SECS: u64 = 15;
 const MAX_PR_DIFF_PREVIEW_CHARS: usize = 24 * 1024;
+const DEFAULT_FEEDBACK_GITHUB_REPO: &str = "DestroyedTeam/Nexus";
+const MAX_RECENT_CLIENT_ERRORS: usize = 30;
+const MAX_FEEDBACK_FALLBACK_URL_LEN: usize = 4000;
 
 fn err(code: &str, message: impl Into<String>) -> ServerResponse {
     ServerResponse::Error {
@@ -554,6 +558,38 @@ pub(crate) async fn handle(
                 *number,
                 title,
                 body.as_deref(),
+            )
+            .await
+        }
+        ClientRequest::CollectDiagnostics {
+            client_context,
+            recent_client_errors,
+        } => handle_collect_diagnostics(h, sessions, client_context.as_deref(), recent_client_errors),
+        ClientRequest::SubmitFeedbackIssue {
+            title,
+            body,
+            category,
+            repo_slug,
+            include_diagnostics,
+            recent_client_errors,
+            dry_run,
+        } => {
+            if !*dry_run && !is_human_origin(origin) {
+                return Some(err(
+                    "ERR_ORIGIN_FORBIDDEN",
+                    "submit_feedback_issue requires a verified human surface when dry_run is false",
+                ));
+            }
+            handle_submit_feedback_issue(
+                h,
+                sessions,
+                title,
+                body,
+                category,
+                repo_slug.as_deref(),
+                *include_diagnostics,
+                recent_client_errors,
+                *dry_run,
             )
             .await
         }
@@ -1428,6 +1464,517 @@ async fn handle_issue_open_worktree_session(
     }
 }
 
+/// Strictly redacts secrets, tokens, API keys, and local user home paths before diagnostics
+/// or feedback issue drafts leave the local machine.
+pub fn redact_diagnostics_text(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+
+    let is_word_boundary_before = |pos: usize| -> bool {
+        pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_')
+    };
+    let is_kv_boundary_before = |pos: usize| -> bool {
+        pos == 0 || !bytes[pos - 1].is_ascii_alphabetic()
+    };
+
+    while i < len {
+        let rest = &bytes[i..];
+
+        // 1. `sk-[A-Za-z0-9_-]{8,}`
+        if is_word_boundary_before(i) && rest.starts_with(b"sk-") {
+            let mut j = i + 3;
+            while j < len
+                && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'-')
+            {
+                j += 1;
+            }
+            if j - (i + 3) >= 8 {
+                out.push_str("[REDACTED:API_KEY]");
+                i = j;
+                continue;
+            }
+        }
+
+        // 2. GitHub personal / OAuth / fine-grained PAT tokens
+        if is_word_boundary_before(i) {
+            let gh_prefix = [
+                b"github_pat_".as_slice(),
+                b"gho_".as_slice(),
+                b"ghp_".as_slice(),
+                b"ghu_".as_slice(),
+                b"ghs_".as_slice(),
+                b"ghr_".as_slice(),
+            ]
+            .into_iter()
+            .find(|p| rest.starts_with(p));
+            if let Some(pref) = gh_prefix {
+                let mut j = i + pref.len();
+                while j < len && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                    j += 1;
+                }
+                if j > i + pref.len() {
+                    out.push_str("[REDACTED:GH_TOKEN]");
+                    i = j;
+                    continue;
+                }
+            }
+        }
+
+        // 3. `AIza[A-Za-z0-9_-]+`
+        if is_word_boundary_before(i) && rest.starts_with(b"AIza") {
+            let mut j = i + 4;
+            while j < len
+                && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'-')
+            {
+                j += 1;
+            }
+            if j > i + 4 {
+                out.push_str("[REDACTED:API_KEY]");
+                i = j;
+                continue;
+            }
+        }
+
+        // 4. `Bearer [A-Za-z0-9._+/=-]+` (case-insensitive `Bearer`)
+        if is_word_boundary_before(i)
+            && rest.len() >= 7
+            && rest[..6].eq_ignore_ascii_case(b"bearer")
+            && matches!(rest[6], b' ' | b'\t')
+        {
+            let mut j = i + 6;
+            while j < len && matches!(bytes[j], b' ' | b'\t') {
+                j += 1;
+            }
+            let tok_start = j;
+            while j < len
+                && (bytes[j].is_ascii_alphanumeric()
+                    || matches!(bytes[j], b'.' | b'_' | b'-' | b'+' | b'/' | b'='))
+            {
+                j += 1;
+            }
+            if j > tok_start {
+                out.push_str("[REDACTED:BEARER]");
+                i = j;
+                continue;
+            }
+        }
+
+        // 5. `api_key=...`, `api-key=...`, `token=...` (case-insensitive)
+        if is_kv_boundary_before(i) {
+            let kv_prefix = [
+                b"api_key=".as_slice(),
+                b"api-key=".as_slice(),
+                b"token=".as_slice(),
+            ]
+            .into_iter()
+            .find(|p| rest.len() >= p.len() && rest[..p.len()].eq_ignore_ascii_case(p));
+            if let Some(pref) = kv_prefix {
+                let val_start = i + pref.len();
+                if val_start < len {
+                    let quote = match bytes[val_start] {
+                        b'"' => Some(b'"'),
+                        b'\'' => Some(b'\''),
+                        _ => None,
+                    };
+                    if let Some(q) = quote {
+                        let mut j = val_start + 1;
+                        while j < len && bytes[j] != q && bytes[j] != b'\r' && bytes[j] != b'\n' {
+                            j += 1;
+                        }
+                        out.push_str(&input[i..val_start]);
+                        out.push(q as char);
+                        out.push_str("[REDACTED]");
+                        if j < len && bytes[j] == q {
+                            out.push(q as char);
+                            j += 1;
+                        }
+                        i = j;
+                        continue;
+                    } else {
+                        let mut j = val_start;
+                        while j < len
+                            && !bytes[j].is_ascii_whitespace()
+                            && !matches!(
+                                bytes[j],
+                                b'&' | b';' | b',' | b'"' | b'\'' | b')' | b'}' | b']' | b'>' | b'`'
+                            )
+                        {
+                            j += 1;
+                        }
+                        if j > val_start {
+                            out.push_str(&input[i..val_start]);
+                            out.push_str("[REDACTED]");
+                            i = j;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. `/Users/<username>` and `/home/<username>` -> `~`
+        if is_word_boundary_before(i) {
+            let home_prefix_len = if rest.starts_with(b"/Users/") {
+                Some(7usize)
+            } else if rest.starts_with(b"/home/") {
+                Some(6usize)
+            } else {
+                None
+            };
+            if let Some(plen) = home_prefix_len {
+                let user_start = i + plen;
+                let mut user_end = user_start;
+                for ch in input[user_start..].chars() {
+                    if ch.is_whitespace()
+                        || matches!(
+                            ch,
+                            '/' | '\\' | '"' | '\'' | ':' | ',' | ';' | ')' | ']' | '}' | '>' | '`' | '?' | '#' | '\0'
+                        )
+                    {
+                        break;
+                    }
+                    user_end += ch.len_utf8();
+                }
+                if user_end > user_start {
+                    out.push('~');
+                    i = user_end;
+                    continue;
+                }
+            }
+        }
+
+        let ch = input[i..].chars().next().expect("valid utf-8 boundary");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+fn percent_encode_bounded(s: &str, max_encoded_len: usize) -> (String, bool) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(s.len().min(max_encoded_len));
+    let mut utf8_buf = [0u8; 4];
+    for ch in s.chars() {
+        let encoded_bytes = ch.encode_utf8(&mut utf8_buf).as_bytes();
+        let needed: usize = encoded_bytes
+            .iter()
+            .map(|&b| {
+                if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                    1
+                } else {
+                    3
+                }
+            })
+            .sum();
+        if out.len() + needed > max_encoded_len {
+            return (out, true);
+        }
+        for &b in encoded_bytes {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                out.push(b as char);
+            } else {
+                out.push('%');
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
+        }
+    }
+    (out, false)
+}
+
+fn build_prefilled_github_issue_url(repo_slug: &str, title: &str, body: &str) -> String {
+    const TRUNC_SUFFIX: &str = "%0A%0A...%20%28truncated%29";
+    let base = format!("https://github.com/{repo_slug}/issues/new?title=");
+    let (enc_title, _) = percent_encode_bounded(title, 512);
+    let prefix = format!("{base}{enc_title}&body=");
+    let remaining = MAX_FEEDBACK_FALLBACK_URL_LEN.saturating_sub(prefix.len());
+    let (enc_body, truncated) = percent_encode_bounded(body, remaining);
+    if truncated && remaining > TRUNC_SUFFIX.len() {
+        let (short_body, _) = percent_encode_bounded(body, remaining - TRUNC_SUFFIX.len());
+        format!("{prefix}{short_body}{TRUNC_SUFFIX}")
+    } else {
+        format!("{prefix}{enc_body}")
+    }
+}
+
+fn read_feedback_config(h: &NexusEcosystemHub) -> (String, bool) {
+    let github_repo = h
+        .vault
+        .get_redacted_field(&["feedback".to_string(), "github_repo".to_string()])
+        .ok()
+        .and_then(|(v, _, _, _)| v.as_str().map(str::to_string))
+        .filter(|s| nexus_vault::is_valid_github_repo_slug(s))
+        .unwrap_or_else(|| DEFAULT_FEEDBACK_GITHUB_REPO.to_string());
+    let auto_prompt_on_crash = h
+        .vault
+        .get_redacted_field(&["feedback".to_string(), "auto_prompt_on_crash".to_string()])
+        .ok()
+        .and_then(|(v, _, _, _)| v.as_bool())
+        .unwrap_or(true);
+    (github_repo, auto_prompt_on_crash)
+}
+
+fn build_diagnostic_bundle(
+    h: &NexusEcosystemHub,
+    sessions: &SessionManager,
+    client_context: Option<&str>,
+    recent_client_errors: &[String],
+) -> DiagnosticBundle {
+    let app_version = env!("CARGO_PKG_VERSION").to_string();
+    let daemon_version = env!("CARGO_PKG_VERSION").to_string();
+    let protocol_version = PROTOCOL_VERSION.to_string();
+    let os = std::env::consts::OS.to_string();
+    let arch = std::env::consts::ARCH.to_string();
+    let daemon_boot_id = sessions.boot_id().to_string();
+    let active_sessions = sessions.active_session_count();
+    let pending_restart_keys = sessions.pending_restart_keys();
+    let (github_repo, auto_prompt_on_crash) = read_feedback_config(h);
+    let generated_at_ms = now_epoch_ms();
+
+    let skip_n = recent_client_errors
+        .len()
+        .saturating_sub(MAX_RECENT_CLIENT_ERRORS);
+    let recent_errors: Vec<String> = recent_client_errors
+        .iter()
+        .skip(skip_n)
+        .map(|line| redact_diagnostics_text(line.trim()))
+        .filter(|line| !line.is_empty())
+        .collect();
+
+    let redacted_context = client_context
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(redact_diagnostics_text);
+
+    let pending_display = if pending_restart_keys.is_empty() {
+        "none".to_string()
+    } else {
+        pending_restart_keys.join(", ")
+    };
+
+    let mut md = format!(
+        "### Nexus Diagnostics\n\
+         - **App Version**: `{app_version}`\n\
+         - **Daemon Version**: `{daemon_version}`\n\
+         - **Protocol Version**: `v{protocol_version}`\n\
+         - **Platform**: `{os}/{arch}`\n\
+         - **Daemon Boot ID**: `{daemon_boot_id}`\n\
+         - **Active Sessions**: `{active_sessions}`\n\
+         - **Pending Restart Keys**: `{pending_display}`\n\
+         - **Feedback Repo**: `{github_repo}`\n\
+         - **Auto-Prompt On Crash**: `{auto_prompt_on_crash}`\n"
+    );
+
+    if let Some(ctx) = redacted_context {
+        md.push_str("\n#### Client Context\n");
+        md.push_str(&ctx);
+        md.push('\n');
+    }
+
+    if !recent_errors.is_empty() {
+        md.push_str("\n#### Recent Errors\n```text\n");
+        for line in &recent_errors {
+            md.push_str(line);
+            md.push('\n');
+        }
+        md.push_str("```\n");
+    }
+
+    let markdown_summary = redact_diagnostics_text(&md);
+
+    DiagnosticBundle {
+        app_version,
+        daemon_version,
+        protocol_version,
+        os,
+        arch,
+        daemon_boot_id,
+        active_sessions,
+        pending_restart_keys,
+        github_repo,
+        auto_prompt_on_crash,
+        recent_errors,
+        generated_at_ms,
+        markdown_summary,
+    }
+}
+
+fn handle_collect_diagnostics(
+    h: &NexusEcosystemHub,
+    sessions: &SessionManager,
+    client_context: Option<&str>,
+    recent_client_errors: &[String],
+) -> ServerResponse {
+    let bundle = build_diagnostic_bundle(h, sessions, client_context, recent_client_errors);
+    ServerResponse::DiagnosticBundleResult { bundle }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_submit_feedback_issue(
+    h: &NexusEcosystemHub,
+    sessions: &SessionManager,
+    title: &str,
+    body: &str,
+    category: &str,
+    repo_slug_override: Option<&str>,
+    include_diagnostics: bool,
+    recent_client_errors: &[String],
+    dry_run: bool,
+) -> ServerResponse {
+    let raw_title = title.trim();
+    if raw_title.is_empty() {
+        return err(
+            "ERR_INVALID_FEEDBACK_TITLE",
+            "feedback issue title must not be empty",
+        );
+    }
+
+    let (default_repo, _) = read_feedback_config(h);
+    let repo_slug = match repo_slug_override.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => {
+            if !nexus_vault::is_valid_github_repo_slug(custom) {
+                return err(
+                    "ERR_INVALID_GITHUB_REPO",
+                    format!(
+                        "invalid GitHub repo slug '{custom}' (expected [A-Za-z0-9._-]+/[A-Za-z0-9._-]+)"
+                    ),
+                );
+            }
+            custom.to_string()
+        }
+        None => default_repo,
+    };
+
+    let redacted_title = redact_diagnostics_text(raw_title);
+    let redacted_category = redact_diagnostics_text(category.trim());
+    let redacted_user_body = redact_diagnostics_text(body.trim());
+
+    let mut assembled_body = String::new();
+    if !redacted_category.is_empty() {
+        assembled_body.push_str(&format!("**Category**: `{redacted_category}`\n\n"));
+    }
+    if !redacted_user_body.is_empty() {
+        assembled_body.push_str(&redacted_user_body);
+    }
+    if include_diagnostics {
+        let bundle = build_diagnostic_bundle(h, sessions, None, recent_client_errors);
+        if !assembled_body.is_empty() {
+            assembled_body.push_str("\n\n---\n\n");
+        }
+        assembled_body.push_str(&bundle.markdown_summary);
+    }
+    let redacted_body = redact_diagnostics_text(&assembled_body);
+    let fallback_url =
+        build_prefilled_github_issue_url(&repo_slug, &redacted_title, &redacted_body);
+
+    if dry_run {
+        return ServerResponse::FeedbackIssueSubmitted {
+            result: FeedbackIssueResult {
+                submitted: false,
+                method: "dry_run".to_string(),
+                repo_slug,
+                issue_url: fallback_url.clone(),
+                issue_number: None,
+                fallback_url,
+                redacted_body,
+                message: "Dry-run preview generated with redacted diagnostics; no GitHub Issue was created.".to_string(),
+            },
+        };
+    }
+
+    let Some(gh) = resolve_gh_bin() else {
+        return ServerResponse::FeedbackIssueSubmitted {
+            result: FeedbackIssueResult {
+                submitted: false,
+                method: "browser_fallback".to_string(),
+                repo_slug,
+                issue_url: fallback_url.clone(),
+                issue_number: None,
+                fallback_url,
+                redacted_body,
+                message: "GitHub CLI (`gh`) is not installed; open fallback_url in your browser to submit the prefilled issue.".to_string(),
+            },
+        };
+    };
+
+    let args = vec![
+        "issue".to_string(),
+        "create".to_string(),
+        "-R".to_string(),
+        repo_slug.clone(),
+        "--title".to_string(),
+        redacted_title,
+        "--body".to_string(),
+        redacted_body.clone(),
+    ];
+    let temp_cwd = std::env::temp_dir();
+    match run_cmd_timeout(&gh, &temp_cwd, &args, GH_TIMEOUT_SECS).await {
+        Ok(stdout) => {
+            let issue_url = stdout
+                .lines()
+                .map(str::trim)
+                .find(|line| line.starts_with("https://") || line.starts_with("http://"))
+                .map(str::to_string)
+                .unwrap_or_else(|| stdout.trim().to_string());
+            if issue_url.is_empty() {
+                return ServerResponse::FeedbackIssueSubmitted {
+                    result: FeedbackIssueResult {
+                        submitted: false,
+                        method: "browser_fallback".to_string(),
+                        repo_slug,
+                        issue_url: fallback_url.clone(),
+                        issue_number: None,
+                        fallback_url,
+                        redacted_body,
+                        message: "gh CLI returned empty output; use fallback_url in your browser to submit.".to_string(),
+                    },
+                };
+            }
+            let issue_number = issue_url
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .and_then(|seg| seg.parse::<u64>().ok());
+            let message = match issue_number {
+                Some(n) => format!("GitHub Issue #{n} created via gh CLI."),
+                None => "GitHub Issue created via gh CLI.".to_string(),
+            };
+            ServerResponse::FeedbackIssueSubmitted {
+                result: FeedbackIssueResult {
+                    submitted: true,
+                    method: "gh_cli".to_string(),
+                    repo_slug,
+                    issue_url,
+                    issue_number,
+                    fallback_url,
+                    redacted_body,
+                    message,
+                },
+            }
+        }
+        Err(raw_err) => {
+            let safe_err = redact_diagnostics_text(&raw_err);
+            ServerResponse::FeedbackIssueSubmitted {
+                result: FeedbackIssueResult {
+                    submitted: false,
+                    method: "browser_fallback".to_string(),
+                    repo_slug,
+                    issue_url: fallback_url.clone(),
+                    issue_number: None,
+                    fallback_url,
+                    redacted_body,
+                    message: format!(
+                        "gh CLI unavailable or failed ({safe_err}); open fallback_url in your browser to submit."
+                    ),
+                },
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1450,5 +1997,46 @@ mod tests {
             parse_github_slug_from_remote("https://gitlab.example.com/a/b.git"),
             None
         );
+    }
+
+    #[test]
+    fn redact_diagnostics_text_scrubs_secrets_and_user_paths_without_false_positives() {
+        let raw = "Crash in /Users/alice/projects/nexus and /home/bob/.config: \
+                   sk-live_1234567890abcdef gho_SecretOauth123 ghp_SecretPat456 \
+                   github_pat_11AAbbCC_9988 AIzaSyDummyKey123456 \
+                   Authorization: Bearer eyJhbGciOi.payload.sig \
+                   url=https://example.com?api_key=my_secret_key&access_token=tok_9988 \
+                   benign=task-1234567890";
+        let out = redact_diagnostics_text(raw);
+        assert!(!out.contains("alice"), "username leaked: {out}");
+        assert!(!out.contains("bob"), "home username leaked: {out}");
+        assert!(out.contains("~/projects/nexus"), "expected ~ path: {out}");
+        assert!(out.contains("~/.config"), "expected ~ path: {out}");
+        assert!(!out.contains("sk-live_1234567890abcdef"));
+        assert!(!out.contains("gho_SecretOauth123"));
+        assert!(!out.contains("ghp_SecretPat456"));
+        assert!(!out.contains("github_pat_11AAbbCC_9988"));
+        assert!(!out.contains("AIzaSyDummyKey123456"));
+        assert!(!out.contains("eyJhbGciOi"));
+        assert!(!out.contains("my_secret_key"));
+        assert!(!out.contains("tok_9988"));
+        assert!(out.contains("benign=task-1234567890"), "false positive: {out}");
+    }
+
+    #[test]
+    fn fallback_url_is_url_encoded_and_capped_at_4000_chars() {
+        let huge_body = "崩溃诊断日志 line\n".repeat(500);
+        let url = build_prefilled_github_issue_url(
+            "DestroyedTeam/Nexus",
+            "Crash Report & Bug",
+            &huge_body,
+        );
+        assert!(url.starts_with("https://github.com/DestroyedTeam/Nexus/issues/new?title="));
+        assert!(
+            url.len() <= MAX_FEEDBACK_FALLBACK_URL_LEN,
+            "fallback_url exceeded 4000 chars: {}",
+            url.len()
+        );
+        assert!(!url.contains(' '), "URL must be percent-encoded: {url}");
     }
 }

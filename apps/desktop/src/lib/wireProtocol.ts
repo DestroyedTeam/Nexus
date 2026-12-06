@@ -708,6 +708,33 @@ export interface UsageLeaderboardSnapshot {
   daily_trend: ProtocolUsageDailyPoint[];
 }
 
+export interface DiagnosticBundle {
+  app_version: string;
+  daemon_version: string;
+  protocol_version: string;
+  os: string;
+  arch: string;
+  daemon_boot_id: string;
+  active_sessions: number;
+  pending_restart_keys: string[];
+  github_repo: string;
+  auto_prompt_on_crash: boolean;
+  recent_errors: string[];
+  generated_at_ms: number;
+  markdown_summary: string;
+}
+
+export interface FeedbackIssueResult {
+  submitted: boolean;
+  method: string;
+  repo_slug: string;
+  issue_url: string;
+  issue_number?: number | null;
+  fallback_url: string;
+  redacted_body: string;
+  message: string;
+}
+
 export interface SessionSearchHit {
   session_id: string;
   title: string;
@@ -1256,6 +1283,8 @@ export type ServerResponse =
       restart_required_keys: string[];
       subagent_governance: SubAgentGovernanceConfig;
     }
+  | { kind: "diagnostic_bundle_result"; bundle: DiagnosticBundle }
+  | { kind: "feedback_issue_submitted"; result: FeedbackIssueResult }
   | { kind: "error"; code: string; message: string };
 
 export interface BiometricCapabilityInfo {

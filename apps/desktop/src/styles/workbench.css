@@ -1,5 +1,6 @@
 @import "./phase3-consoles.css";
 @import "./phase4-settings-wallpaper.css";
+@import "./phase5-brand-about-feedback.css";
 
 /* ============================================================================
  * Nexus macOS Desktop Workbench (Track V2-C2)
@@ -9827,4 +9828,160 @@ select:disabled {
 .nx-topbar-restart-pill:hover {
   background: color-mix(in srgb, var(--nx-warn) 22%, var(--nx-surface-elevated));
   border-color: var(--nx-warn);
+}
+
+/* Phase 5: Auto-Prompt Crash Feedback Banner & Settings Rail Footer */
+.nx-crash-banner-slot {
+  position: relative;
+  z-index: 29;
+  padding: 6px 12px 2px;
+  flex-shrink: 0;
+}
+
+.nx-crash-banner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--nx-danger) 42%, var(--nx-border-strong));
+  background: color-mix(in srgb, var(--nx-danger-soft) 72%, var(--nx-surface-elevated));
+  color: var(--nx-fg-primary);
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.14),
+    inset 0 1px 0 var(--nx-specular-rim);
+}
+
+:root[data-material="liquid-glass"] .nx-crash-banner {
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  background: color-mix(in srgb, var(--nx-danger) 12%, var(--nx-glass-tint-2, var(--nx-modal-bg)));
+}
+
+:root[data-material="neural-console"] .nx-crash-banner {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: color-mix(in srgb, var(--nx-danger) 10%, var(--nx-surface-elevated));
+}
+
+.nx-crash-banner-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.nx-crash-banner-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--nx-danger) 20%, transparent);
+  color: var(--nx-danger);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.nx-crash-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.nx-crash-banner-headline {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--nx-fg-primary);
+}
+
+.nx-crash-banner-summary {
+  display: block;
+  font-family: var(--nx-font-mono);
+  font-size: 11px;
+  color: var(--nx-fg-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.nx-crash-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.nx-crash-btn-primary,
+.nx-crash-btn-dismiss {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+
+.nx-crash-btn-primary {
+  background: var(--nx-accent);
+  color: var(--nx-accent-fg);
+}
+
+.nx-crash-btn-primary:hover {
+  filter: brightness(1.07);
+}
+
+.nx-crash-btn-dismiss {
+  background: transparent;
+  border-color: var(--nx-border-strong);
+  color: var(--nx-fg-secondary);
+}
+
+.nx-crash-btn-dismiss:hover {
+  background: var(--nx-surface-hover);
+  color: var(--nx-fg-primary);
+}
+
+.nx-settings-rail-footer {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--nx-border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nx-settings-rail-footer-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--nx-fg-muted);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.nx-settings-rail-footer-btn:hover {
+  background: var(--nx-surface-hover);
+  color: var(--nx-fg-primary);
 }

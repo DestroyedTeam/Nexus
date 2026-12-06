@@ -85,6 +85,9 @@ pub const TOOLS: &[&str] = &[
     "issue_open_worktree_session",
     // Cross-project usage leaderboard
     "usage_leaderboard_get",
+    // About diagnostics & GitHub feedback issue loop
+    "feedback_collect_diagnostics",
+    "feedback_submit_issue",
 ];
 
 const APPEARANCE_KEYS: &[(&str, &str)] = &[
@@ -1017,6 +1020,57 @@ async fn call_tool(client: Option<&NexusClient>, params: &Value) -> Value {
             "usage_leaderboard_get" => Some(ClientRequest::UsageLeaderboard {
                 days: args.get("days").and_then(Value::as_u64).map(|v| v as u32),
             }),
+            "feedback_collect_diagnostics" => Some(ClientRequest::CollectDiagnostics {
+                client_context: args
+                    .get("client_context")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                recent_client_errors: args
+                    .get("recent_client_errors")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            }),
+            "feedback_submit_issue" => Some(ClientRequest::SubmitFeedbackIssue {
+                title: args["title"].as_str()?.to_string(),
+                body: args
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                category: args
+                    .get("category")
+                    .and_then(Value::as_str)
+                    .unwrap_or("bug")
+                    .to_string(),
+                repo_slug: args
+                    .get("repo_slug")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                include_diagnostics: args
+                    .get("include_diagnostics")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+                recent_client_errors: args
+                    .get("recent_client_errors")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                dry_run: args
+                    .get("dry_run")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            }),
             "marketplace_search" => Some(ClientRequest::SearchMarketplaceDetailed {
                 query: nexus_types::MarketplaceSearchQuery {
                     query: args["query"].as_str().unwrap_or("").into(),
@@ -1486,6 +1540,30 @@ fn tool_schema(name: &str) -> Value {
         }
         "usage_leaderboard_get" => {
             json!({"type": "object", "properties": {"days": {"type": "integer"}}})
+        }
+        "feedback_collect_diagnostics" => {
+            json!({
+                "type": "object",
+                "properties": {
+                    "client_context": {"type": "string", "description": "Optional client/UI context text (strictly redacted server-side)"},
+                    "recent_client_errors": {"type": "array", "items": {"type": "string"}, "description": "Optional recent client error lines (max 30 retained, strictly redacted)"}
+                }
+            })
+        }
+        "feedback_submit_issue" => {
+            json!({
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "GitHub Issue title"},
+                    "body": {"type": "string", "description": "GitHub Issue description body"},
+                    "category": {"type": "string", "description": "Feedback category (bug | crash | feature | docs)"},
+                    "repo_slug": {"type": "string", "description": "Optional target GitHub owner/repo override"},
+                    "include_diagnostics": {"type": "boolean", "description": "Attach redacted DiagnosticBundle markdown summary (default true)"},
+                    "recent_client_errors": {"type": "array", "items": {"type": "string"}, "description": "Optional recent client errors attached with diagnostics"},
+                    "dry_run": {"type": "boolean", "description": "Preview redacted issue body and prefilled browser fallback URL without invoking gh CLI"}
+                },
+                "required": ["title"]
+            })
         }
         "session_create" => {
             json!({"type": "object", "properties": {"title": {"type": "string"}, "project_id": {"type": "string"}, "workspace_root": {"type": "string"}}})

@@ -7,8 +7,10 @@ import {
   GitBranch,
   GitFork,
   Globe,
+  Info,
   Layers,
   MessageCircleQuestion,
+  MessageSquareWarning,
   MonitorSmartphone,
   MoreHorizontal,
   OctagonX,
@@ -66,6 +68,8 @@ export interface TopHeaderBarProps {
   onOpenPromptXRay?: () => void;
   pendingRestartCount?: number;
   onOpenRestartSettings?: () => void;
+  onOpenFeedback?: () => void;
+  onOpenAbout?: () => void;
   locale?: "zh-CN" | "en-US";
 }
 
@@ -108,6 +112,8 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
   onOpenPromptXRay,
   pendingRestartCount = 0,
   onOpenRestartSettings,
+  onOpenFeedback,
+  onOpenAbout,
   locale = "zh-CN",
 }) => {
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -522,6 +528,61 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
                   <span className="nx-topbar-more-label">{dict.topbar.toggleTrace}</span>
                 </button>
               </div>
+
+              {(onOpenFeedback || onOpenAbout) && (
+                <>
+                  <div className="nx-topbar-more-divider" role="separator" />
+                  <div className="nx-topbar-more-section">
+                    <div className="nx-topbar-more-heading">
+                      {locale === "en-US" ? "Help & About" : "帮助与关于"}
+                    </div>
+                    {onOpenFeedback && (
+                      <button
+                        type="button"
+                        className="nx-topbar-more-item"
+                        onClick={() => {
+                          onOpenFeedback();
+                          setMoreMenuOpen(false);
+                        }}
+                        {...axProps(
+                          "nx-topbar-btn-feedback",
+                          locale === "en-US" ? "Feedback / Report Issue" : "问题反馈 / 提 Issue"
+                        )}
+                      >
+                        <MessageSquareWarning
+                          size={13}
+                          strokeWidth={1.8}
+                          aria-hidden="true"
+                          focusable="false"
+                        />
+                        <span className="nx-topbar-more-label">
+                          {locale === "en-US" ? "Feedback / Report Issue" : "问题反馈 / 提 Issue"}
+                        </span>
+                      </button>
+                    )}
+
+                    {onOpenAbout && (
+                      <button
+                        type="button"
+                        className="nx-topbar-more-item"
+                        onClick={() => {
+                          onOpenAbout();
+                          setMoreMenuOpen(false);
+                        }}
+                        {...axProps(
+                          "nx-topbar-btn-about",
+                          locale === "en-US" ? "About Nexus" : "关于 Nexus"
+                        )}
+                      >
+                        <Info size={13} strokeWidth={1.8} aria-hidden="true" focusable="false" />
+                        <span className="nx-topbar-more-label">
+                          {locale === "en-US" ? "About Nexus" : "关于 Nexus"}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
           </div>
 

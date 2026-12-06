@@ -1402,6 +1402,38 @@ pub struct UsageLeaderboardSnapshot {
     pub daily_trend: Vec<UsageDailyPoint>,
 }
 
+/// Redacted diagnostic bundle for About & automatic Feedback / crash reporting (`CollectDiagnostics`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DiagnosticBundle {
+    pub app_version: String,
+    pub daemon_version: String,
+    pub protocol_version: String,
+    pub os: String,
+    pub arch: String,
+    pub daemon_boot_id: String,
+    pub active_sessions: usize,
+    pub pending_restart_keys: Vec<String>,
+    pub github_repo: String,
+    pub auto_prompt_on_crash: bool,
+    pub recent_errors: Vec<String>,
+    pub generated_at_ms: i64,
+    pub markdown_summary: String,
+}
+
+/// Result of submitting (or dry-run previewing) a redacted GitHub Feedback Issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FeedbackIssueResult {
+    pub submitted: bool,
+    pub method: String,
+    pub repo_slug: String,
+    pub issue_url: String,
+    #[serde(default)]
+    pub issue_number: Option<u64>,
+    pub fallback_url: String,
+    pub redacted_body: String,
+    pub message: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

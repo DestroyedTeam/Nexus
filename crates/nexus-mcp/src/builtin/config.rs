@@ -1333,6 +1333,7 @@ fn category_for_dot_path(dot: &str) -> &'static str {
         "routing" | "providers" | "context" | "memory" | "rag" | "web" => "models",
         "subagents" => "subagents",
         "git" => "git",
+        "feedback" => "feedback",
         "permissions" | "security" | "policy" | "vault" | "credentials" | "billing" | "budget" => {
             "permissions"
         }
@@ -1522,6 +1523,26 @@ fn build_canonical_schema() -> Vec<SchemaFieldSpec> {
             false,
             true,
             Some(json!(false)),
+        ),
+        entry(
+            "feedback.auto_prompt_on_crash",
+            "Auto-Prompt Feedback on Crash",
+            "Automatically prompt with redacted diagnostics and one-click GitHub Issue reporting after an unhandled crash.",
+            "应用遇到未捕获崩溃或致命错误时自动弹出脱敏诊断与一键 GitHub Issue 提交引导。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            Some(json!(true)),
+        ),
+        entry(
+            "feedback.github_repo",
+            "Feedback GitHub Repository",
+            "Target GitHub repository (`owner/repo`) for one-click bug reports and crash diagnostics (default `DestroyedTeam/Nexus`).",
+            "一键提交 Bug 报告与崩溃诊断的目标 GitHub 仓库（格式 owner/repo，默认 DestroyedTeam/Nexus）。",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+            Some(json!("DestroyedTeam/Nexus")),
         ),
         entry(
             "daemon.socket_dir",

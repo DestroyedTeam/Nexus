@@ -381,13 +381,14 @@ async fn phase4_mcp_server_exposes_45_plus_tools_and_apply_mode_contract() {
         false
     );
 
-    // 1. tools/list must expose 45+ tools including all Phase 4 additions
+    // 1. tools/list must expose 65 tools including all Phase 4 + Feedback additions
     let tools = responses[&2]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert!(
-        tools.len() >= 45,
-        "expected >= 45 MCP tools, got {}",
+    assert_eq!(
+        tools.len(),
+        65,
+        "expected 65 MCP tools (63 baseline + 2 feedback tools), got {}",
         tools.len()
     );
     let tool_names: BTreeSet<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
@@ -429,6 +430,8 @@ async fn phase4_mcp_server_exposes_45_plus_tools_and_apply_mode_contract() {
         "issue_set_state",
         "issue_open_worktree_session",
         "usage_leaderboard_get",
+        "feedback_collect_diagnostics",
+        "feedback_submit_issue",
     ] {
         assert!(
             tool_names.contains(required),

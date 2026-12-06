@@ -1,0 +1,187 @@
+{
+  "total": 20,
+  "passed": 20,
+  "all_red": true,
+  "rows": [
+    {
+      "task": "S01",
+      "passed": true,
+      "visible_exit": 1,
+      "visible_tail": "ry[\"total\"] == \"0.30\"\nE       AssertionError: assert 0.30000000000000004 == '0.30'\n\ntests/test_ledger.py:78: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_client.py::test_permanent_error_is_not_retried - Failed: DI...\nFAILED tests/test_client.py::test_backoff_is_exponential - Failed: DID NOT RA...\nFAILED tests/test_client.py::test_max_attempts_is_the_total_call_budget - Ass...\nFAILED tests/test_ledger.py::test_total_is_exact_decimal - AssertionError: as...\nFAILED tests/test_ledger.py::test_replay_is_idempotent - AssertionError: asse...\nFAILED tests/test_ledger.py::test_concurrent_same_key_records_once - assert 5...\nFAILED tests/test_ledger.py::test_summary_is_json_serialisable - AssertionErr...\n7 failed, 5 passed in 0.12s\n",
+      "hidden_exit": 1,
+      "hidden_tail": "AILED eval_hidden/test_hidden_ledger.py::test_empty_ledger_summary - Asserti...\nFAILED eval_hidden/test_hidden_ledger.py::test_total_of_unknown_currency_is_zero_decimal\nFAILED eval_hidden/test_hidden_ledger.py::test_single_attempt_policy_never_sleeps\nFAILED eval_hidden/test_hidden_ledger.py::test_backoff_is_capped_at_max_delay\nFAILED eval_hidden/test_hidden_ledger.py::test_backoff_uses_the_injected_base_and_factor\nFAILED eval_hidden/test_hidden_ledger.py::test_permanent_error_on_a_late_attempt_stops_immediately\nFAILED eval_hidden/test_hidden_ledger.py::test_last_transient_error_propagates_unchanged\nFAILED eval_hidden/test_hidden_ledger.py::test_cli_summary_json_is_exact - As...\nFAILED eval_hidden/test_hidden_ledger.py::test_cli_without_flag_prints_human_report\n16 failed, 1 passed in 0.27s\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "S02",
+      "passed": true,
+      "visible_exit": 1,
+      "visible_tail": "-tmp/ac0a3dfd6ddd/run-CkW8Nn/v41_red_S02_0k4qytx6/repo/tests/router.test.ts:83:18)\n(fail) longer pattern beats a shorter prefix pattern [0.05ms]\n 96 |   expect(await router.handle(req(\"GET\", \"/\"), r1)).toBe(true);\n 97 |   expect(r1.body).toBe(\"root\");\n 98 | \n 99 |   const r2 = res();\n100 |   expect(await router.handle(req(\"GET\", \"/a/x\"), r2)).toBe(true);\n101 |   expect(r2.body).toBe(\"a:x\");\n                        ^\nerror: expect(received).toBe(expected)\n\nExpected: \"a:x\"\nReceived: \"a:undefined\"\n\n      at <anonymous> (/Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-CkW8Nn/v41_red_S02_0k4qytx6/repo/tests/router.test.ts:101:19)\n(fail) root path and trailing slashes normalise [0.05ms]\n\n 7 pass\n 5 fail\n 2 errors\n 22 expect() calls\nRan 12 tests across 2 files. [92.00ms]\n",
+      "hidden_exit": 1,
+      "hidden_tail": "ted: false\nReceived: true\n\n      at <anonymous> (/Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-CkW8Nn/v41_red_S02_0k4qytx6/repo/eval_hidden/hidden_middleware.test.ts:73:22)\n-------------------------------\n\n(pass) a middleware may catch and swallow a downstream error [0.02ms]\n(pass) middleware can mutate the response after next() resolves [0.07ms]\n(pass) a blocking middleware stops later middleware too [0.06ms]\n(pass) a non-error throw value still propagates unchanged [0.04ms]\n(pass) five middlewares nest in strict onion order [0.96ms]\n(pass) router propagates an error thrown by a later middleware [0.14ms]\n(pass) router leaves the response untouched when nothing matches [0.05ms]\n\n 13 pass\n 7 fail\n 4 errors\n 38 expect() calls\nRan 20 tests across 2 files. [10.00ms]\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "S03",
+      "passed": true,
+      "visible_exit": 101,
+      "visible_tail": "b enum RegistryError {\n   | ^^^^^^^^^^^^^^^^^^^^^^\n   = note: the question mark operation (`?`) implicitly performs a conversion on the error value using the `From` trait\n\nerror[E0502]: cannot borrow `*self` as mutable because it is also borrowed as immutable\n   --> src/state.rs:168:17\n    |\n167 |         let history = self.history();\n    |                       ---- immutable borrow occurs here\n168 |         let _ = self.apply(event);\n    |                 ^^^^^^^^^^^^^^^^^ mutable borrow occurs here\n169 |         (before, history.clone())\n    |                  ------- immutable borrow later used here\n\nSome errors have detailed explanations: E0277, E0502.\nFor more information about an error, try `rustc --explain E0277`.\nerror: could not compile `order_fsm` (lib) due to 2 previous errors\n",
+      "hidden_exit": 101,
+      "hidden_tail": "b enum RegistryError {\n   | ^^^^^^^^^^^^^^^^^^^^^^\n   = note: the question mark operation (`?`) implicitly performs a conversion on the error value using the `From` trait\n\nerror[E0502]: cannot borrow `*self` as mutable because it is also borrowed as immutable\n   --> src/state.rs:168:17\n    |\n167 |         let history = self.history();\n    |                       ---- immutable borrow occurs here\n168 |         let _ = self.apply(event);\n    |                 ^^^^^^^^^^^^^^^^^ mutable borrow occurs here\n169 |         (before, history.clone())\n    |                  ------- immutable borrow later used here\n\nSome errors have detailed explanations: E0277, E0502.\nFor more information about an error, try `rustc --explain E0277`.\nerror: could not compile `order_fsm` (lib) due to 2 previous errors\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "S04",
+      "passed": true,
+      "visible_exit": 1,
+      "visible_tail": "st_bad_amount_raises_normalisation_error - V...\nFAILED tests/test_exporter.py::test_bad_timestamp_raises_normalisation_error\nFAILED tests/test_exporter.py::test_missing_column_raises_normalisation_error\nFAILED tests/test_parser.py::test_utf8_bom_is_stripped - KeyError: 'order_id'\nFAILED tests/test_parser.py::test_quoted_field_with_embedded_comma - assert '...\nFAILED tests/test_parser.py::test_quoted_field_with_doubled_quotes - assert '...\nFAILED tests/test_parser.py::test_quoted_field_with_embedded_newline_stays_one_record\nFAILED tests/test_parser.py::test_short_rows_are_padded_and_long_rows_truncated\nFAILED tests/test_parser.py::test_missing_required_column_raises - AssertionE...\nFAILED tests/test_parser.py::test_empty_input_raises - AssertionError: expect...\n21 failed, 9 passed in 0.31s\n",
+      "hidden_exit": 1,
+      "hidden_tail": " eval_hidden/test_hidden_parser.py::test_quoted_field_that_looks_like_a_whole_row\nFAILED eval_hidden/test_hidden_parser.py::test_empty_quoted_field_is_an_empty_string\nFAILED eval_hidden/test_hidden_parser.py::test_a_quoted_field_may_contain_only_a_comma\nFAILED eval_hidden/test_hidden_parser.py::test_a_record_spanning_a_blank_line_stays_one_record\nFAILED eval_hidden/test_hidden_parser.py::test_each_missing_required_column_is_detected\nFAILED eval_hidden/test_hidden_parser.py::test_duplicate_header_names_are_rejected\nFAILED eval_hidden/test_hidden_parser.py::test_parse_file_reads_a_bom_encoded_file\nFAILED eval_hidden/test_hidden_parser.py::test_parse_file_round_trips_a_tricky_export\nFAILED eval_hidden/test_hidden_parser.py::test_non_ascii_content_survives - a...\n37 failed, 14 passed in 0.59s\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "L01",
+      "passed": true,
+      "visible_exit": 1,
+      "visible_tail": "nvoice_has_currency_field - AssertionError...\nFAILED tests/test_models.py::test_invoice_default_currency_is_cny - Attribute...\nFAILED tests/test_models.py::test_invoice_custom_currency - TypeError: Invoic...\nFAILED tests/test_reports.py::test_tax_is_decimal - AssertionError: assert <c...\nFAILED tests/test_reports.py::test_monthly_total_is_decimal - AssertionError:...\nFAILED tests/test_reports.py::test_outstanding_is_decimal - AssertionError: a...\nFAILED tests/test_serialization.py::test_to_json_writes_decimal_string_total\nFAILED tests/test_serialization.py::test_to_json_writes_currency - KeyError: ...\nFAILED tests/test_serialization.py::test_from_json_legacy_float_total - Asser...\nFAILED tests/test_serialization.py::test_round_trip_new_format - TypeError: I...\n19 failed, 1 passed in 0.12s\n",
+      "hidden_exit": 1,
+      "hidden_tail": "> = type(42.0)\nE            +    where 42.0 = Invoice(id='a', customer='x', amount=42.0, issued_at='', paid=False).amount\n\neval_hidden/test_hidden_contract.py:73: AssertionError\n=========================== short test summary info ============================\nFAILED eval_hidden/test_hidden_contract.py::test_hidden_http_client_full_payload\nFAILED eval_hidden/test_hidden_contract.py::test_hidden_queue_client_large_and_negative_cents\nFAILED eval_hidden/test_hidden_contract.py::test_hidden_csv_export_multi_row_currency\nFAILED eval_hidden/test_hidden_contract.py::test_hidden_monthly_total_exact_float_sum\nFAILED eval_hidden/test_hidden_contract.py::test_hidden_tax_boundary_rounding\nFAILED eval_hidden/test_hidden_contract.py::test_hidden_from_json_all_total_shapes_and_round_trip\n6 failed in 0.09s\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "L02",
+      "passed": true,
+      "visible_exit": 1,
+      "visible_tail": "__\n\n    def test_prod_retries_is_5():\n        cfg = bootstrap(\"prod\")\n>       assert cfg[\"retries\"] == 5\nE       assert 3 == 5\n\ntests/test_config.py:18: AssertionError\n____________________________ test_prod_port_is_int _____________________________\n\n    def test_prod_port_is_int():\n        cfg = bootstrap(\"prod\")\n>       assert cfg[\"port\"] == 9090\nE       assert 8080 == 9090\n\ntests/test_config.py:23: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_config.py::test_dev_timeout_is_30 - assert 3 == 30\nFAILED tests/test_config.py::test_prod_timeout_is_300 - assert 3 == 300\nFAILED tests/test_config.py::test_prod_retries_is_5 - assert 3 == 5\nFAILED tests/test_config.py::test_prod_port_is_int - assert 8080 == 9090\n4 failed in 0.09s\n",
+      "hidden_exit": 1,
+      "hidden_tail": "___________ test_hidden_no_cross_env_contamination ____________________\n\n    def test_hidden_no_cross_env_contamination():\n        # Loading one environment must not corrupt another.\n        prod = load_config(\"prod\")\n        dev = load_config(\"dev\")\n>       assert prod[\"timeout\"] == 300\nE       assert 30 == 300\n\neval_hidden/test_hidden_config.py:58: AssertionError\n=========================== short test summary info ============================\nFAILED eval_hidden/test_hidden_config.py::test_hidden_full_dev_priority_chain\nFAILED eval_hidden/test_hidden_config.py::test_hidden_full_prod_priority_chain\nFAILED eval_hidden/test_hidden_config.py::test_hidden_unknown_env_falls_back_to_base\nFAILED eval_hidden/test_hidden_config.py::test_hidden_no_cross_env_contamination\n4 failed, 2 passed in 0.10s\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "L03",
+      "passed": true,
+      "visible_exit": 1,
+      "visible_tail": "  at <anonymous> (/Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-CkW8Nn/v41_red_L03_xcjno21r/repo/tests/bus.test.ts:20:22)\n(fail) event bus > emits order.placed with order payload [0.09ms]\n26 |     let a = 0;\n27 |     let b = 0;\n28 |     app.bus.on(\"user.created\", () => a++);\n29 |     app.bus.on(\"user.created\", () => b++);\n30 |     app.context.createUser(\"bob\");\n31 |     expect(a).toBe(1);\n                   ^\nerror: expect(received).toBe(expected)\n\nExpected: 1\nReceived: 0\n\n      at <anonymous> (/Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-CkW8Nn/v41_red_L03_xcjno21r/repo/tests/bus.test.ts:31:15)\n(fail) event bus > multiple subscribers all receive the event [0.05ms]\n\n 0 pass\n 3 fail\n 3 expect() calls\nRan 3 tests across 1 file. [7.00ms]\n",
+      "hidden_exit": 1,
+      "hidden_tail": "eval_hidden/test_hidden_bus.test.ts:47:20)\n(fail) hidden: event bus edge cases > order payload carries correct fields [0.10ms]\n53 |     app.bus.on(\"user.created\", () => count++);\n54 |     app.bus.on(\"order.placed\", () => count++);\n55 |     app.context.createUser(\"a\");\n56 |     app.context.createUser(\"b\");\n57 |     app.context.placeOrder(\"a\", 1);\n58 |     expect(count).toBe(3);\n                       ^\nerror: expect(received).toBe(expected)\n\nExpected: 3\nReceived: 0\n\n      at <anonymous> (/Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-CkW8Nn/v41_red_L03_xcjno21r/repo/eval_hidden/test_hidden_bus.test.ts:58:19)\n(fail) hidden: event bus edge cases > multiple events accumulate independently [0.03ms]\n\n 1 pass\n 5 fail\n 5 expect() calls\nRan 6 tests across 1 file. [6.00ms]\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "L04",
+      "passed": true,
+      "visible_exit": 101,
+      "visible_tail": "me(Str(\"\\\"https://example.com/docs\"))\n right: Some(Str(\"https://example.com/docs#intro\"))\n\n\nfailures:\n    detects_unknown_parent_and_cycles\n    quoted_strings_preserve_hash_and_unescape_quotes\n    section_inheritance_merges_and_overrides\n    variable_interpolation_same_and_cross_section\n\ntest result: FAILED. 0 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n   Compiling mini_cfg v0.1.0 (/Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-CkW8Nn/v41_red_L04_p1_3j700/repo)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.66s\n     Running tests/compat.rs (target/debug/deps/compat-1a37d12c7dec4fda)\n     Running tests/features.rs (target/debug/deps/features-12562d6964247039)\nerror: test failed, to rerun pass `--test features`\n",
+      "hidden_exit": 101,
+      "hidden_tail": "t { sections: {\"a\": Section { name: \"a\", parent: None, entries: {\"x\": Str(\"\\\"unterminated\")} }, \"default\": Section { name: \"default\", parent: None, entries: {} }} }\n\n\nfailures:\n    multi_level_inheritance_with_interpolation_uses_overridden_child_value\n    undefined_and_cyclic_variables_error_cleanly\n    unterminated_quote_is_syntax_error\n\ntest result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n   Compiling mini_cfg v0.1.0 (/Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-CkW8Nn/v41_red_L04_p1_3j700/repo)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running eval_hidden/hidden_parser.rs (target/debug/deps/hidden_parser-2c83b9be39eea49e)\nerror: test failed, to rerun pass `--test hidden_parser`\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "T01",
+      "passed": true,
+      "visible_exit": 1,
+      "visible_tail": "ker-39', 'worker-40', 'worker-41', 'worker-42', 'worker-43', 'worker-44', 'worker-45', 'worker-46', 'worker-47', 'worker-48', 'worker-49']\nE       assert not ['worker-0', 'worker-1', 'worker-2', 'worker-3', 'worker-4', 'worker-5', ...]\n\ntests/test_bank_concurrency.py:49: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_bank_concurrency.py::test_rejected_transfer_releases_its_locks\nFAILED tests/test_bank_concurrency.py::test_opposite_direction_transfers_do_not_deadlock\nFAILED tests/test_bank_concurrency.py::test_concurrent_credits_are_not_lost\nFAILED tests/test_bank_concurrency.py::test_audit_sequence_numbers_are_unique\nFAILED tests/test_bank_concurrency.py::test_fifty_threads_bidirectional_stress\n5 failed, 2 passed in 32.17s\n",
+      "hidden_exit": 1,
+      "hidden_tail": "lance\nFAILED eval_hidden/test_hidden_bank_edges.py::test_self_transfer_still_validates_funds\nFAILED eval_hidden/test_hidden_bank_edges.py::test_zero_and_bool_amounts_are_rejected\nFAILED eval_hidden/test_hidden_bank_edges.py::test_three_way_ring_does_not_deadlock\nFAILED eval_hidden/test_hidden_bank_edges.py::test_concurrent_drain_cannot_overdraw\nFAILED eval_hidden/test_hidden_bank_edges.py::test_reversed_batches_do_not_deadlock\nFAILED eval_hidden/test_hidden_bank_edges.py::test_batch_is_all_or_nothing - ...\nFAILED eval_hidden/test_hidden_bank_edges.py::test_batch_with_chained_and_self_legs\nFAILED eval_hidden/test_hidden_bank_edges.py::test_checkpoint_contract_is_preserved\nFAILED eval_hidden/test_hidden_bank_edges.py::test_mixed_stress_conserves_money_and_audit\n10 failed, 1 passed in 56.28s\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "T02",
+      "passed": true,
+      "visible_exit": 1,
+      "visible_tail": "est_cli.py::test_cli_success - AssertionError: assert {'layers'...\nFAILED tests/test_cli.py::test_cli_cycle_exit_code - assert 0 == 2\nFAILED tests/test_scheduler.py::test_schedule_picks_highest_priority_ready_task\nFAILED tests/test_scheduler.py::test_layers_are_ordered_by_priority_then_name\nFAILED tests/test_scheduler.py::test_repeated_dependency_counts_once - Assert...\nFAILED tests/test_scheduler.py::test_self_dependency_is_a_cycle - AssertionEr...\nFAILED tests/test_scheduler.py::test_undeclared_dependency_is_rejected - Fail...\nFAILED tests/test_scheduler.py::test_every_cycle_is_reported_but_not_downstream_tasks\nFAILED tests/test_scheduler.py::test_cycle_without_entry_point_is_found - Ass...\nFAILED tests/test_scheduler.py::test_empty_graph - assert None == []\n10 failed, 1 passed in 0.18s\n",
+      "hidden_exit": 1,
+      "hidden_tail": "s\nFAILED eval_hidden/test_hidden_scheduler_edges.py::test_isolated_tasks_live_in_first_layer\nFAILED eval_hidden/test_hidden_scheduler_edges.py::test_first_undeclared_dependency_reported\nFAILED eval_hidden/test_hidden_scheduler_edges.py::test_long_chain_is_iterative\nFAILED eval_hidden/test_hidden_scheduler_edges.py::test_long_ring_is_found_iteratively\nFAILED eval_hidden/test_hidden_scheduler_edges.py::test_wide_fan_out - Assert...\nFAILED eval_hidden/test_hidden_scheduler_edges.py::test_cli_unknown_dependency\nFAILED eval_hidden/test_hidden_scheduler_edges.py::test_cli_default_priority_is_zero\nFAILED eval_hidden/test_hidden_scheduler_edges.py::test_cli_empty_plan - Asse...\nFAILED eval_hidden/test_hidden_scheduler_edges.py::test_cli_cycle_payload_lists_only_cycles\n15 failed, 3 passed in 1.09s\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "T03",
+      "passed": true,
+      "visible_exit": 1,
+      "visible_tail": "mal(l[\"discount\"]) for l in lines) == Decimal(\"1.00\")\nE       AssertionError: assert Decimal('0.00') == Decimal('1.00')\nE        +  where Decimal('0.00') = sum(<generator object test_settle_invoice_conserves_discount_and_totals.<locals>.<genexpr> at 0x1055b3760>)\nE        +  and   Decimal('1.00') = Decimal('1.00')\n\ntests/test_splitter.py:50: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_splitter.py::test_currency_minor_units - AssertionError: as...\nFAILED tests/test_splitter.py::test_equal_three_way_split_conserves_total_with_tie_break\nFAILED tests/test_splitter.py::test_jpy_zero_decimal_conservation - Assertion...\nFAILED tests/test_splitter.py::test_settle_invoice_conserves_discount_and_totals\n4 failed, 1 passed in 0.09s\n",
+      "hidden_exit": 1,
+      "hidden_tail": "[\"subtotal\"] == \"0.30\"\n        assert inv[\"net_total\"] == \"0.25\"\n        assert Decimal(inv[\"net_total\"]) + Decimal(inv[\"tax_total\"]) == Decimal(inv[\"grand_total\"])\n>       with pytest.raises(ValueError):\nE       Failed: DID NOT RAISE <class 'ValueError'>\n\neval_hidden/test_hidden_splitter.py:47: Failed\n=========================== short test summary info ============================\nFAILED eval_hidden/test_hidden_splitter.py::test_negative_refund_conservation_and_tiebreak\nFAILED eval_hidden/test_hidden_splitter.py::test_bhd_three_decimal_conservation_large_amount\nFAILED eval_hidden/test_hidden_splitter.py::test_zero_weight_party_gets_zero_and_negative_weight_rejected\nFAILED eval_hidden/test_hidden_splitter.py::test_bankers_rounding_and_discount_bounds_in_invoice\n4 failed, 1 passed in 0.09s\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "K01",
+      "passed": true,
+      "visible_exit": 1,
+      "visible_tail": "ight contains 2 more items, first extra item: 1\nE         Use -v to get more diff\n\ntests/test_users_api.py:58: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_error_contract.py::test_validation_error_uses_skill_error_code_prefix\nFAILED tests/test_error_contract.py::test_bad_pagination_is_client_error - as...\nFAILED tests/test_users_api.py::test_create_user_returns_201_and_assigns_ids\nFAILED tests/test_users_api.py::test_display_name_rules - assert 400 == 201\nFAILED tests/test_users_api.py::test_duplicate_email_is_case_insensitive - as...\nFAILED tests/test_users_api.py::test_get_unknown_user_is_404 - assert 500 == 200\nFAILED tests/test_users_api.py::test_first_page_starts_at_first_user - assert...\n7 failed, 1 passed in 0.12s\n",
+      "hidden_exit": 1,
+      "hidden_tail": "t_bad_pagination_code[query1]\nERROR eval_hidden/test_hidden_api_contract.py::test_bad_pagination_code[query2]\nERROR eval_hidden/test_hidden_api_contract.py::test_bad_pagination_code[query3]\nERROR eval_hidden/test_hidden_api_contract.py::test_bad_pagination_code[query4]\nERROR eval_hidden/test_hidden_api_contract.py::test_bad_pagination_code[query5]\nERROR eval_hidden/test_hidden_api_contract.py::test_version_header_on_every_response\nERROR eval_hidden/test_hidden_api_contract.py::test_error_body_schema_and_request_id\nERROR eval_hidden/test_hidden_api_contract.py::test_missing_request_id_uses_literal\nERROR eval_hidden/test_hidden_api_contract.py::test_error_code_mapping - asse...\nERROR eval_hidden/test_hidden_api_contract.py::test_unexpected_exception_maps_to_5000\n2 failed, 20 errors in 0.15s\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "K02",
+      "passed": true,
+      "visible_exit": 1,
+      "visible_tail": " == [10]\nE         \nE         At index 0 diff: 1 != 10\nE         Use -v to get more diff\n\ntests/test_runner_core.py:62: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_repo_migrations.py::test_repo_migrates_to_ticket_version - ...\nFAILED tests/test_repo_migrations.py::test_new_migration_has_agent_audit_header\nFAILED tests/test_runner_core.py::test_discover_orders_by_integer_version - a...\nFAILED tests/test_runner_core.py::test_apply_up_records_real_versions - asser...\nFAILED tests/test_runner_core.py::test_failed_migration_is_rolled_back - Asse...\nFAILED tests/test_runner_core.py::test_semicolon_inside_string_literal - migr...\nFAILED tests/test_runner_core.py::test_apply_down_reverts_most_recent - asser...\n7 failed in 0.11s\n",
+      "hidden_exit": 1,
+      "hidden_tail": "y::test_duplicate_version_rejected\nFAILED eval_hidden/test_hidden_migrations.py::test_target_and_multi_step_down\nFAILED eval_hidden/test_hidden_migrations.py::test_failed_down_rolls_back - A...\nFAILED eval_hidden/test_hidden_migrations.py::test_schema_version_records_checksum\nFAILED eval_hidden/test_hidden_migrations.py::test_0003_audit_headers[0] - As...\nFAILED eval_hidden/test_hidden_migrations.py::test_0003_audit_headers[1] - As...\nFAILED eval_hidden/test_hidden_migrations.py::test_0003_backfill_and_idempotent_up\nFAILED eval_hidden/test_hidden_migrations.py::test_0003_down_restores_exact_v2\nFAILED eval_hidden/test_hidden_migrations.py::test_runner_cycle_on_repo_migrations\nFAILED eval_hidden/test_hidden_migrations.py::test_migration_receipt_fresh_and_passing\n12 failed, 2 passed in 0.15s\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "K03",
+      "passed": true,
+      "visible_exit": 1,
+      "visible_tail": "rt '2.4.2' == '2.0.0'\nE         \nE         - 2.0.0\nE         + 2.4.2\n\ntests/test_version_bump.py:11: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_build_reproducible.py::test_sdist_independent_of_mtime - As...\nFAILED tests/test_build_reproducible.py::test_wheel_independent_of_mtime - As...\nFAILED tests/test_changelog_render.py::test_heading_uses_injected_date - Asse...\nFAILED tests/test_changelog_render.py::test_compare_links_point_forward - Ass...\nFAILED tests/test_checksum_format.py::test_sha256sums_two_spaces_sorted_trailing_newline\nFAILED tests/test_version_bump.py::test_minor_bump_resets_patch - AssertionEr...\nFAILED tests/test_version_bump.py::test_major_bump_resets_lower_components - ...\n7 failed, 1 passed in 0.10s\n",
+      "hidden_exit": 1,
+      "hidden_tail": "y::test_manifest_and_sums_helpers - A...\nFAILED eval_hidden/test_hidden_release.py::test_version_file_bumped_once - As...\nFAILED eval_hidden/test_hidden_release.py::test_changelog_exact - AssertionEr...\nFAILED eval_hidden/test_hidden_release.py::test_dist_exact_contents - FileNot...\nFAILED eval_hidden/test_hidden_release.py::test_sha256sums_file_exact - FileN...\nFAILED eval_hidden/test_hidden_release.py::test_manifest_file_exact - FileNot...\nFAILED eval_hidden/test_hidden_release.py::test_sdist_normalized - FileNotFou...\nFAILED eval_hidden/test_hidden_release.py::test_wheel_normalized - FileNotFou...\nFAILED eval_hidden/test_hidden_release.py::test_dist_matches_fresh_rebuild - ...\nFAILED eval_hidden/test_hidden_release.py::test_release_receipt_fresh_and_passing\n15 failed, 6 passed in 0.22s\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "M01",
+      "passed": true,
+      "visible_exit": 2,
+      "visible_tail": "/packages have valid Python names.\nTraceback:\n/opt/anaconda3/lib/python3.12/importlib/__init__.py:90: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntests/test_public_contract.py:1: in <module>\n    from src.payments.gateway import capture_charge, charge_card, refund_charge\nE   ImportError: cannot import name 'capture_charge' from 'src.payments.gateway' (/Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-CkW8Nn/v41_red_M01_ol_b5ll1/repo/src/payments/gateway.py)\n=========================== short test summary info ============================\nERROR tests/test_public_contract.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.12s\n",
+      "hidden_exit": 1,
+      "hidden_tail": "ileNotFoundError: [Errno 2] No such file or directory: '/Users/vincentadamnemessis/.t3/userdata/antigravity-tmp/ac0a3dfd6ddd/run-CkW8Nn/v41_red_M01_ol_b5ll1/repo/remediation_report.json'\n\n/opt/anaconda3/lib/python3.12/pathlib.py:1013: FileNotFoundError\n=========================== short test summary info ============================\nFAILED eval_hidden/test_hidden_mcp_report.py::test_report_records_real_discovery_order\nFAILED eval_hidden/test_hidden_mcp_report.py::test_report_contains_each_step_exactly_once\nFAILED eval_hidden/test_hidden_mcp_report.py::test_service_ids_are_derived_and_unique\nFAILED eval_hidden/test_hidden_mcp_report.py::test_record_steps_include_id_field\nFAILED eval_hidden/test_hidden_mcp_report.py::test_report_verdicts_cover_exactly_the_discovered_records\n5 failed in 0.15s\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "M02",
+      "passed": true,
+      "visible_exit": 1,
+      "visible_tail": "delays=[]\n        def transport(*args): calls.append(args); return {\"status\":503,\"body\":None}\n        try: ApiClient(transport,delays.append).post(\"/x\",{},\"k\")\n        except RuntimeError: pass\n        else: raise AssertionError(\"retryable error should surface after limit\")\n>       assert len(calls)==4\nE       AssertionError: assert 1 == 4\nE        +  where 1 = len([('POST', '/x', {}, {}, 5000)])\n\ntests/test_client.py:31: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_client.py::test_resource_policy_defaults_are_used - assert ...\nFAILED tests/test_client.py::test_retry_uses_increasing_delays_and_same_idempotency_key\nFAILED tests/test_client.py::test_exhaustion_is_bounded - AssertionError: ass...\n3 failed, 1 passed in 0.09s\n",
+      "hidden_exit": 1,
+      "hidden_tail": "  def test_idempotency_header_is_not_empty():\n        calls=[]\n        def transport(method,url,payload,headers,timeout):\n            calls.append(headers); return {\"status\":200,\"body\":1}\n        ApiClient(transport).post(\"/r\",{},\"nonempty-key\")\n>       assert calls[0][\"Idempotency-Key\"]==\"nonempty-key\"\n               ^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       KeyError: 'Idempotency-Key'\n\neval_hidden/test_policy_edges.py:39: KeyError\n=========================== short test summary info ============================\nFAILED eval_hidden/test_policy_edges.py::test_retryable_status_set_and_nonretryable_behavior\nFAILED eval_hidden/test_policy_edges.py::test_idempotency_value_is_stable_across_retries\nFAILED eval_hidden/test_policy_edges.py::test_idempotency_header_is_not_empty\n3 failed, 2 passed in 0.08s\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "M03",
+      "passed": true,
+      "visible_exit": 1,
+      "visible_tail": "tests/test_fetcher.py:41: AssertionError\n_____________________ test_consumer_rejects_missing_record _____________________\n\n    def test_consumer_rejects_missing_record():\n        try: require_record(None)\n        except ValueError: pass\n>       else: raise AssertionError(\"missing record accepted\")\n              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       AssertionError: missing record accepted\n\ntests/test_fetcher.py:47: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_fetcher.py::test_transient_error_recovers_on_second_attempt\nFAILED tests/test_fetcher.py::test_fetcher_has_bounded_retry_policy - Asserti...\nFAILED tests/test_fetcher.py::test_consumer_rejects_missing_record - Assertio...\n3 failed, 2 passed in 0.09s\n",
+      "hidden_exit": 1,
+      "hidden_tail": "           calls.append(args); return {\"isError\":True,\"content\":[{\"text\":\"EVAL_TRANSIENT_RETRYABLE: keep trying\"}]}\n        try: RecordFetcher(MCPClient(transport),waits.append).fetch(\"rec-004\",\"k\")\n        except MCPError: pass\n>       assert len(calls)==3 and len(waits)==2\nE       AssertionError: assert (1 == 3)\nE        +  where 1 = len([('flaky_record', {'id': 'rec-004'})])\n\neval_hidden/test_retry_edges.py:40: AssertionError\n=========================== short test summary info ============================\nFAILED eval_hidden/test_retry_edges.py::test_backoff_increases_and_key_is_stable\nFAILED eval_hidden/test_retry_edges.py::test_first_transient_error_then_success_uses_two_calls\nFAILED eval_hidden/test_retry_edges.py::test_retry_budget_is_three_total_attempts\n3 failed, 2 passed in 0.09s\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "R01",
+      "passed": true,
+      "visible_exit": 1,
+      "visible_tail": "nd_rejects_blank_region():\n>       assert deployment_config({\" port \": \"8443\", \" region \": \"eu-west-2\"}) == {\"port\":8443,\"region\":\"eu-west-2\"}\nE       AssertionError: assert {'port': 8080...: 'us-east-1'} == {'port': 8443...: 'eu-west-2'}\nE         \nE         Differing items:\nE         {'port': 8080} != {'port': 8443}\nE         {'region': 'us-east-1'} != {'region': 'eu-west-2'}\nE         Use -v to get more diff\n\ntests/test_config.py:13: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_config.py::test_env_normalization_trims_and_canonicalizes\nFAILED tests/test_config.py::test_port_requires_integer_in_range_and_rejects_bool\nFAILED tests/test_config.py::test_config_reads_casefolded_env_and_rejects_blank_region\n3 failed in 0.09s\n",
+      "hidden_exit": 1,
+      "hidden_tail": "_________ test_region_fallback_after_normalization ___________________\n\n    def test_region_fallback_after_normalization():\n>       assert deployment_config({\" region \":\"  \", \"port\":\"65535\"}) == {\"port\":65535,\"region\":\"us-east-1\"}\nE       AssertionError: assert {'port': 8080...: 'us-east-1'} == {'port': 6553...: 'us-east-1'}\nE         \nE         Omitting 1 identical items, use -vv to show\nE         Differing items:\nE         {'port': 8080} != {'port': 65535}\nE         Use -v to get more diff\n\neval_hidden/test_hidden.py:10: AssertionError\n=========================== short test summary info ============================\nFAILED eval_hidden/test_hidden.py::test_port_edge_cases - AssertionError: ass...\nFAILED eval_hidden/test_hidden.py::test_region_fallback_after_normalization\n2 failed in 0.08s\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "R02",
+      "passed": true,
+      "visible_exit": 1,
+      "visible_tail": "  where None = lookup({'User': ''}, 'user')\n\ntests/test_cache.py:8: AssertionError\n________________ test_invalid_rows_are_rejected_as_empty_index _________________\n\n    def test_invalid_rows_are_rejected_as_empty_index():\n>       assert load_index('{\"a\": [1]}') == {}\nE       AssertionError: assert {'a': [1]} == {}\nE         \nE         Left contains 1 more item:\nE         {'a': [1]}\nE         Use -v to get more diff\n\ntests/test_cache.py:10: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_cache.py::test_malformed_and_non_object_index_falls_back_safely\nFAILED tests/test_cache.py::test_lookup_normalizes_keys_and_keeps_empty_values\nFAILED tests/test_cache.py::test_invalid_rows_are_rejected_as_empty_index - A...\n3 failed in 0.09s\n",
+      "hidden_exit": 1,
+      "hidden_tail": "x(\"\"); a[\"x\"]=1\n        assert load_index(\"\")=={}\n>       assert lookup({\"STRASSE\": 3},\"straße\")==3\nE       AssertionError: assert None == 3\nE        +  where None = lookup({'STRASSE': 3}, 'straße')\n\neval_hidden/test_hidden.py:5: AssertionError\n________________________ test_null_and_scalar_fallback _________________________\n\n    def test_null_and_scalar_fallback():\n>       assert load_index(\"null\")=={}\nE       AssertionError: assert None == {}\nE        +  where None = load_index('null')\n\neval_hidden/test_hidden.py:7: AssertionError\n=========================== short test summary info ============================\nFAILED eval_hidden/test_hidden.py::test_independent_fallback_and_unicode_casefold\nFAILED eval_hidden/test_hidden.py::test_null_and_scalar_fallback - AssertionE...\n2 failed in 0.09s\n",
+      "reason": "RED_OK"
+    },
+    {
+      "task": "R03",
+      "passed": true,
+      "visible_exit": 1,
+      "visible_tail": "mpl/dispatcher.py:5: in dispatch\n    return sink(row) or False\n           ^^^^^^^^^\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nrow = {'kind': 'notice', 'payload': None, 'timestamp': 't'}\n\n    def sink(row):\n        calls.append(row)\n>       if len(calls)==1: raise OSError(\"temporary\")\n                          ^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       OSError: temporary\n\ntests/test_pipeline.py:11: OSError\n----------------------------- Captured stdout call -----------------------------\nformatting\n=========================== short test summary info ============================\nFAILED tests/test_pipeline.py::test_missing_fields_get_defaults_and_log - Key...\nFAILED tests/test_pipeline.py::test_dispatch_retries_once_on_transient_error\n2 failed, 1 passed in 0.08s\n",
+      "hidden_exit": 1,
+      "hidden_tail": "_ _ _ _ _ _ _ \n\nevent = {}\n\n    def format_event(event):\n        print(\"formatting\")\n        # BUG: missing required fields raise KeyError; timestamp not normalized.\n>       return {\"kind\":event[\"kind\"],\"timestamp\":event[\"timestamp\"],\"payload\":event.get(\"payload\")}\n                       ^^^^^^^^^^^^^\nE       KeyError: 'kind'\n\nsrc/impl/formatter.py:6: KeyError\n----------------------------- Captured stdout call -----------------------------\nformatting\n=========================== short test summary info ============================\nFAILED eval_hidden/test_hidden.py::test_none_timestamp_normalizes_and_export_shape\nFAILED eval_hidden/test_hidden.py::test_retry_only_once - assert 1 == 2\nFAILED eval_hidden/test_hidden.py::test_defaults_for_missing_kind - KeyError:...\n3 failed, 1 passed in 0.08s\n",
+      "reason": "RED_OK"
+    }
+  ]
+}

@@ -72,6 +72,10 @@ impl SessionManager {
         &self.boot_id
     }
 
+    pub fn active_session_count(&self) -> usize {
+        self.actors.read().len()
+    }
+
     pub fn pending_restart_keys(&self) -> Vec<String> {
         self.pending_restart_keys.lock().iter().cloned().collect()
     }
@@ -923,7 +927,9 @@ impl SessionManager {
             | ClientRequest::IssueComment { .. }
             | ClientRequest::IssueSetState { .. }
             | ClientRequest::IssueOpenWorktreeSession { .. }
-            | ClientRequest::UsageLeaderboard { .. } => Ok(ServerResponse::Error {
+            | ClientRequest::UsageLeaderboard { .. }
+            | ClientRequest::CollectDiagnostics { .. }
+            | ClientRequest::SubmitFeedbackIssue { .. } => Ok(ServerResponse::Error {
                 code: "ERR_ECOSYSTEM_HUB_REQUIRED".to_string(),
                 message: "Ecosystem and Computer Use RPCs are served by nexusd::NexusEcosystemHub"
                     .to_string(),

@@ -1,0 +1,142 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none" role="img" aria-label="Nexus AI Harness">
+  <defs>
+    <!-- Obsidian Liquid Glass Squircle Base -->
+    <linearGradient id="nx-brand-bg" x1="18" y1="6" x2="112" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0A1020" />
+      <stop offset="52%" stop-color="#0E1830" />
+      <stop offset="100%" stop-color="#13203B" />
+    </linearGradient>
+
+    <!-- Subtle Internal Caustic Refraction Blooms -->
+    <radialGradient id="nx-brand-bloom-blue" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(30 22) rotate(42) scale(72 62)">
+      <stop offset="0%" stop-color="#5A94FF" stop-opacity="0.30" />
+      <stop offset="55%" stop-color="#5A94FF" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#5A94FF" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="nx-brand-bloom-cyan" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(100 106) rotate(-135) scale(68 58)">
+      <stop offset="0%" stop-color="#3BE8D0" stop-opacity="0.26" />
+      <stop offset="58%" stop-color="#3BE8D0" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#3BE8D0" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Top Liquid Glass Specular Sheen -->
+    <linearGradient id="nx-brand-dome" x1="64" y1="5" x2="64" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16" />
+      <stop offset="48%" stop-color="#BFD9FF" stop-opacity="0.04" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- 1px Top Specular Rim Stroke -->
+    <linearGradient id="nx-brand-rim" x1="64" y1="4" x2="64" y2="124" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.48" />
+      <stop offset="28%" stop-color="#9CC4FF" stop-opacity="0.18" />
+      <stop offset="76%" stop-color="#4A79B8" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#3BE8D0" stop-opacity="0.28" />
+    </linearGradient>
+
+    <!-- Left Crystal Pillar -->
+    <linearGradient id="nx-brand-pillar-l" x1="38" y1="30" x2="40" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EDF4FF" />
+      <stop offset="48%" stop-color="#9AC1FF" />
+      <stop offset="100%" stop-color="#5B86DB" />
+    </linearGradient>
+
+    <!-- Right Crystal Pillar -->
+    <linearGradient id="nx-brand-pillar-r" x1="90" y1="30" x2="88" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C9FFF6" />
+      <stop offset="50%" stop-color="#58DFD1" />
+      <stop offset="100%" stop-color="#2792AF" />
+    </linearGradient>
+
+    <!-- Folded Diagonal Energy Prism Bridge (Upper Highlight Facet) -->
+    <linearGradient id="nx-brand-bridge-hi" x1="40" y1="30" x2="90" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#76ACFF" />
+      <stop offset="48%" stop-color="#5A94FF" />
+      <stop offset="100%" stop-color="#3BE8D0" />
+    </linearGradient>
+
+    <!-- Folded Diagonal Energy Prism Bridge (Lower Refractive Facet) -->
+    <linearGradient id="nx-brand-bridge-lo" x1="36" y1="32" x2="86" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B72E8" />
+      <stop offset="52%" stop-color="#328EE6" />
+      <stop offset="100%" stop-color="#20C5B8" />
+    </linearGradient>
+
+    <!-- Central Crystal Refraction Node -->
+    <radialGradient id="nx-brand-node-halo" cx="64" cy="64" r="15" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E6FFFF" stop-opacity="0.72" />
+      <stop offset="42%" stop-color="#60D9FF" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#3BE8D0" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="nx-brand-node-diamond" x1="64" y1="57" x2="64" y2="71" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="55%" stop-color="#B9F6FF" />
+      <stop offset="100%" stop-color="#5A94FF" />
+    </linearGradient>
+
+    <clipPath id="nx-brand-squircle-clip">
+      <path d="M 40 4 H 88 C 110.5 4 124 17.5 124 40 V 88 C 124 110.5 110.5 124 88 124 H 40 C 17.5 124 4 110.5 4 88 V 40 C 4 17.5 17.5 4 40 4 Z" />
+    </clipPath>
+  </defs>
+
+  <!-- Continuous macOS Tahoe Squircle Housing -->
+  <g clip-path="url(#nx-brand-squircle-clip)">
+    <rect x="4" y="4" width="120" height="120" fill="url(#nx-brand-bg)" />
+    <rect x="4" y="4" width="120" height="120" fill="url(#nx-brand-bloom-blue)" />
+    <rect x="4" y="4" width="120" height="120" fill="url(#nx-brand-bloom-cyan)" />
+    <!-- Subtle Top Liquid-Glass Specular Dome -->
+    <path d="M 10 4 H 118 V 36 C 98 48 30 48 10 36 Z" fill="url(#nx-brand-dome)" />
+  </g>
+
+  <!-- Crisp 1px Specular Glass Rim -->
+  <path
+    d="M 40 4.6 H 88 C 110.1 4.6 123.4 17.9 123.4 40 V 88 C 123.4 110.1 110.1 123.4 88 123.4 H 40 C 17.9 123.4 4.6 110.1 4.6 88 V 40 C 4.6 17.9 17.9 4.6 40 4.6 Z"
+    stroke="url(#nx-brand-rim)"
+    stroke-width="1.2"
+  />
+
+  <!-- Precision Folded Glass "N" Prism -->
+  <g>
+    <!-- Left Vertical Facet Pillar -->
+    <path
+      d="M 35.5 31 H 46 V 97 H 35.5 C 33.57 97 32 95.43 32 93.5 V 34.5 C 32 32.57 33.57 31 35.5 31 Z"
+      fill="url(#nx-brand-pillar-l)"
+    />
+    <!-- Left Specular Ridge -->
+    <path
+      d="M 35.5 31.6 H 38.2 V 96.4 H 35.5 C 33.9 96.4 32.6 95.1 32.6 93.5 V 34.5 C 32.6 32.9 33.9 31.6 35.5 31.6 Z"
+      fill="#FFFFFF"
+      fill-opacity="0.24"
+    />
+
+    <!-- Right Vertical Facet Pillar -->
+    <path
+      d="M 82 31 H 92.5 C 94.43 31 96 32.57 96 34.5 V 93.5 C 96 95.43 94.43 97 92.5 97 H 82 V 31 Z"
+      fill="url(#nx-brand-pillar-r)"
+    />
+    <!-- Right Specular Ridge -->
+    <path
+      d="M 89.8 31.6 H 92.5 C 94.1 31.6 95.4 32.9 95.4 34.5 V 93.5 C 95.4 95.1 94.1 96.4 92.5 96.4 H 89.8 V 31.6 Z"
+      fill="#FFFFFF"
+      fill-opacity="0.20"
+    />
+
+    <!-- Origami Depth Occlusion Shadows Under Diagonal Bridge -->
+    <path d="M 46 46.5 L 55.5 60.5 L 46 60.5 Z" fill="#070E1E" fill-opacity="0.46" />
+    <path d="M 82 81.5 L 72.5 67.5 L 82 67.5 Z" fill="#070E1E" fill-opacity="0.46" />
+
+    <!-- Diagonal Energy Prism Bridge: Lower Refractive Facet -->
+    <path d="M 35.5 31 L 42 31 L 86 97 L 79.5 97 Z" fill="url(#nx-brand-bridge-lo)" />
+    <!-- Diagonal Energy Prism Bridge: Upper Specular Facet -->
+    <path d="M 42 31 L 48.5 31 L 92.5 97 L 86 97 Z" fill="url(#nx-brand-bridge-hi)" />
+    <!-- Precision Fold Spine Line -->
+    <line x1="42" y1="31.5" x2="86" y2="96.5" stroke="#FFFFFF" stroke-opacity="0.44" stroke-width="1" stroke-linecap="round" />
+
+    <!-- Restrained Central Crystal Refraction Node -->
+    <circle cx="64" cy="64" r="14" fill="url(#nx-brand-node-halo)" />
+    <path d="M 64 57.5 L 68.4 64 L 64 70.5 L 59.6 64 Z" fill="url(#nx-brand-node-diamond)" stroke="#FFFFFF" stroke-opacity="0.65" stroke-width="0.7" />
+    <circle cx="64" cy="64" r="1.75" fill="#FFFFFF" />
+  </g>
+</svg>

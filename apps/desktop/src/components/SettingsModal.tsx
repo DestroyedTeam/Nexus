@@ -12,9 +12,11 @@ import {
   GitBranch,
   History,
   Image as ImageIcon,
+  Info,
   Layers,
   Loader2,
   Lock,
+  MessageSquareWarning,
   Monitor,
   Moon,
   Palette,
@@ -165,6 +167,8 @@ export interface SettingsModalProps {
   configCatalog?: SettingsConfigCatalogItem[];
   subagentGovernance?: SettingsSubagentGovernance;
   onSaveSubagentGovernance?: (cfg: SettingsSubagentGovernance) => Promise<void> | void;
+  onOpenAbout?: () => void;
+  onOpenFeedback?: () => void;
 }
 
 const FONT_SIZES = [12, 13, 14, 15, 16, 18, 20];
@@ -212,6 +216,7 @@ const MCP_CAPABILITY_DOMAINS: ReadonlyArray<{
   { key: "github", zh: "PR & Issue 控制台", en: "PR & Issues", tools: 11 },
   { key: "scheduler", zh: "定时调度与 FinOps", en: "Scheduler & FinOps", tools: 8 },
   { key: "ecosystem", zh: "MCP、技能与市场", en: "Ecosystem", tools: 4 },
+  { key: "feedback", zh: "诊断脱敏与自动提 Issue", en: "Diagnostics & Feedback", tools: 2 },
 ];
 
 const COLD_START_POLICY_KEYS = new Set<string>([
@@ -374,6 +379,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   configCatalog = [],
   subagentGovernance,
   onSaveSubagentGovernance,
+  onOpenAbout,
+  onOpenFeedback,
 }) => {
   const isEn = locale === "en-US";
   const appearance = useAppearance();
@@ -1391,6 +1398,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 );
               })}
             </div>
+
+            {(onOpenAbout || onOpenFeedback) && (
+              <div className="nx-settings-rail-footer">
+                {onOpenFeedback && (
+                  <button
+                    type="button"
+                    className="nx-settings-rail-footer-btn"
+                    onClick={onOpenFeedback}
+                    {...axProps(
+                      "nx-settings-btn-feedback",
+                      isEn ? "Feedback / Report Issue" : "问题反馈"
+                    )}
+                  >
+                    <MessageSquareWarning size={13} strokeWidth={1.8} aria-hidden="true" />
+                    <span>{isEn ? "Feedback" : "问题反馈"}</span>
+                  </button>
+                )}
+                {onOpenAbout && (
+                  <button
+                    type="button"
+                    className="nx-settings-rail-footer-btn"
+                    onClick={onOpenAbout}
+                    {...axProps("nx-settings-btn-about", isEn ? "About Nexus" : "关于 Nexus")}
+                  >
+                    <Info size={13} strokeWidth={1.8} aria-hidden="true" />
+                    <span>{isEn ? "About Nexus" : "关于 Nexus"}</span>
+                  </button>
+                )}
+              </div>
+            )}
           </aside>
         )}
 

@@ -2332,6 +2332,45 @@ pub async fn rpc_usage_leaderboard(
 }
 
 #[tauri::command]
+pub async fn rpc_collect_diagnostics(
+    client_context: Option<String>,
+    recent_client_errors: Option<Vec<String>>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::CollectDiagnostics {
+        client_context,
+        recent_client_errors: recent_client_errors.unwrap_or_default(),
+    })
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn rpc_submit_feedback_issue(
+    title: String,
+    body: String,
+    category: Option<String>,
+    repo_slug: Option<String>,
+    include_diagnostics: Option<bool>,
+    recent_client_errors: Option<Vec<String>>,
+    dry_run: Option<bool>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::SubmitFeedbackIssue {
+        title,
+        body,
+        category: category.unwrap_or_else(|| "bug".to_string()),
+        repo_slug,
+        include_diagnostics: include_diagnostics.unwrap_or(true),
+        recent_client_errors: recent_client_errors.unwrap_or_default(),
+        dry_run: dry_run.unwrap_or(false),
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn rpc_search_sessions(
     query: String,
     limit: Option<usize>,

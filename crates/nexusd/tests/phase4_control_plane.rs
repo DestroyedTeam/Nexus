@@ -145,6 +145,8 @@ async fn phase4_config_catalog_apply_mode_and_pending_restart_tracking() {
         "git.default_branch",
         "git.worktree_by_default",
         "git.auto_prune_merged",
+        "feedback.auto_prompt_on_crash",
+        "feedback.github_repo",
     ] {
         assert_eq!(
             by_key.get(hot_key),
@@ -981,6 +983,18 @@ async fn m4_b2_and_b4_external_mcp_origin_demotion_and_enum_alignment() {
                 set_upstream: false,
             },
         ),
+        (
+            "submit_feedback_issue_live",
+            ClientRequest::SubmitFeedbackIssue {
+                title: "Unauthorized external issue".into(),
+                body: "Should be blocked when dry_run=false".into(),
+                category: "bug".into(),
+                repo_slug: None,
+                include_diagnostics: true,
+                recent_client_errors: Vec::new(),
+                dry_run: false,
+            },
+        ),
     ];
 
     for (idx, (label, req)) in protected_writes.into_iter().enumerate() {
@@ -1064,4 +1078,211 @@ async fn m4_b2_and_b4_external_mcp_origin_demotion_and_enum_alignment() {
 
     let _ = shutdown.send(true);
     let _ = server_task.await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn feedback_diagnostics_and_dry_run_issue_redact_secrets_and_gate_external_mcp() {
+    let h = boot_v3().await;
+
+    // 1. Feedback config defaults and slug validation
+    match h
+        .rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::GetConfig {
+                key: "feedback.github_repo".into(),
+            },
+        )
+        .await
+    {
+        ServerResponse::ConfigValue { value, meta, .. } => {
+            assert_eq!(value, json!("DestroyedTeam/Nexus"));
+            let meta = meta.expect("feedback.github_repo metadata");
+            assert_eq!(meta.category, "feedback");
+            assert_eq!(meta.apply_mode, ConfigApplyMode::HotReload);
+        }
+        other => panic!("expected ConfigValue for feedback.github_repo, got {other:?}"),
+    }
+    match h
+        .rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::GetConfig {
+                key: "feedback.auto_prompt_on_crash".into(),
+            },
+        )
+        .await
+    {
+        ServerResponse::ConfigValue {
+            value,
+            current_revision,
+            meta,
+            ..
+        } => {
+            assert_eq!(value, json!(true));
+            let meta = meta.expect("feedback.auto_prompt_on_crash metadata");
+            assert_eq!(meta.category, "feedback");
+            assert_eq!(meta.apply_mode, ConfigApplyMode::HotReload);
+
+            // Invalid repo slug MUST be rejected by vault schema validation
+            let bad_repo = h
+                .rpc(
+                    CallerOrigin::VerifiedHumanSurface,
+                    ClientRequest::ProposeConfigPatch {
+                        command_id: CommandId::new(),
+                        expected_revision: current_revision,
+                        ops: vec![ConfigPatchOp::Set {
+                            path: vec!["feedback".into(), "github_repo".into()],
+                            value: json!("not a valid repo/slug/extra"),
+                        }],
+                    },
+                )
+                .await;
+            assert!(
+                matches!(bad_repo, ServerResponse::Error { .. }),
+                "invalid feedback.github_repo must be rejected, got {bad_repo:?}"
+            );
+        }
+        other => panic!("expected ConfigValue for feedback.auto_prompt_on_crash, got {other:?}"),
+    }
+
+    // 2. CollectDiagnostics scrubs all secret patterns & user paths and caps recent_errors at 30
+    let mut dirty_errors: Vec<String> = (0..35)
+        .map(|i| format!("err#{i}: failed at /Users/alice/workspace/nexus"))
+        .collect();
+    dirty_errors.push(
+        "leaks: sk-proj_1234567890abcdef gho_OauthSecret999 ghp_PatSecret888 \
+         github_pat_FineGrained777 AIzaSyFakeGoogleKey999 \
+         Authorization: Bearer eyJhbGci.payload.sig \
+         ?api_key=raw_api_secret_1&token=raw_tok_secret_2 \
+         path=/home/bob/.nexus/config"
+            .into(),
+    );
+
+    let bundle = match h
+        .rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::CollectDiagnostics {
+                client_context: Some(
+                    "Renderer panic at /Users/alice/app with Bearer super.secret.jwt and sk-secret12345678"
+                        .into(),
+                ),
+                recent_client_errors: dirty_errors.clone(),
+            },
+        )
+        .await
+    {
+        ServerResponse::DiagnosticBundleResult { bundle } => bundle,
+        other => panic!("expected DiagnosticBundleResult, got {other:?}"),
+    };
+    assert_eq!(bundle.app_version, "0.2.1");
+    assert_eq!(bundle.daemon_version, "0.2.1");
+    assert_eq!(bundle.github_repo, "DestroyedTeam/Nexus");
+    assert!(bundle.auto_prompt_on_crash);
+    assert_eq!(
+        bundle.recent_errors.len(),
+        30,
+        "recent_errors must be capped at 30 entries"
+    );
+    let combined_diag = format!(
+        "{}\n{}",
+        bundle.markdown_summary,
+        bundle.recent_errors.join("\n")
+    );
+    for forbidden in [
+        "sk-proj_1234567890abcdef",
+        "sk-secret12345678",
+        "gho_OauthSecret999",
+        "ghp_PatSecret888",
+        "github_pat_FineGrained777",
+        "AIzaSyFakeGoogleKey999",
+        "eyJhbGci.payload.sig",
+        "super.secret.jwt",
+        "raw_api_secret_1",
+        "raw_tok_secret_2",
+        "/Users/alice",
+        "/home/bob",
+    ] {
+        assert!(
+            !combined_diag.contains(forbidden),
+            "CollectDiagnostics leaked `{forbidden}` in: {combined_diag}"
+        );
+    }
+    assert!(
+        bundle.markdown_summary.contains("~/app")
+            && bundle.markdown_summary.contains("~/workspace/nexus")
+            && bundle.markdown_summary.contains("~/.nexus/config"),
+        "expected home paths replaced with ~: {}",
+        bundle.markdown_summary
+    );
+
+    // 3. SubmitFeedbackIssue(dry_run=true) redacts everything & returns valid prefilled URL
+    let dry = match h
+        .rpc(
+            CallerOrigin::AgentSubprocess,
+            ClientRequest::SubmitFeedbackIssue {
+                title: "Crash in /Users/alice/app with sk-title12345678".into(),
+                body: "Auth failed: Bearer tok.abc.def gho_BodySecret123 api_key=body_secret"
+                    .into(),
+                category: "crash".into(),
+                repo_slug: None,
+                include_diagnostics: true,
+                recent_client_errors: dirty_errors,
+                dry_run: true,
+            },
+        )
+        .await
+    {
+        ServerResponse::FeedbackIssueSubmitted { result } => result,
+        other => panic!("expected FeedbackIssueSubmitted for dry_run, got {other:?}"),
+    };
+    assert!(!dry.submitted);
+    assert_eq!(dry.method, "dry_run");
+    assert_eq!(dry.repo_slug, "DestroyedTeam/Nexus");
+    assert_eq!(dry.issue_url, dry.fallback_url);
+    assert!(
+        dry.fallback_url
+            .starts_with("https://github.com/DestroyedTeam/Nexus/issues/new?title="),
+        "unexpected fallback_url: {}",
+        dry.fallback_url
+    );
+    assert!(
+        dry.fallback_url.len() <= 4000,
+        "fallback_url must stay <= 4000 chars, got {}",
+        dry.fallback_url.len()
+    );
+    let combined_submit = format!("{}\n{}", dry.redacted_body, dry.fallback_url);
+    for forbidden in [
+        "alice",
+        "bob",
+        "sk-title12345678",
+        "sk-proj_1234567890abcdef",
+        "gho_BodySecret123",
+        "gho_OauthSecret999",
+        "tok.abc.def",
+        "body_secret",
+    ] {
+        assert!(
+            !combined_submit.contains(forbidden),
+            "SubmitFeedbackIssue(dry_run=true) leaked `{forbidden}`"
+        );
+    }
+
+    // 4. Non-human origin (`AgentSubprocess` / `ExternalMcp`) MUST be hard-blocked when dry_run=false
+    let blocked = h
+        .rpc(
+            CallerOrigin::AgentSubprocess,
+            ClientRequest::SubmitFeedbackIssue {
+                title: "Automated spam issue".into(),
+                body: "Attempted live submission from non-human origin".into(),
+                category: "bug".into(),
+                repo_slug: None,
+                include_diagnostics: false,
+                recent_client_errors: Vec::new(),
+                dry_run: false,
+            },
+        )
+        .await;
+    assert!(
+        matches!(blocked, ServerResponse::Error { ref code, .. } if code == "ERR_ORIGIN_FORBIDDEN"),
+        "expected ERR_ORIGIN_FORBIDDEN for non-human dry_run=false submit, got {blocked:?}"
+    );
 }

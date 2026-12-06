@@ -1,0 +1,2564 @@
+{
+  "generated_at": "2026-12-06T17:18:06+0800",
+  "benchmark": "Nexus v0.2.1 Top-21 Empirical Arena (20 tasks × 3 rounds)",
+  "model": "group/hy4-flash-free",
+  "model_display_name": "Hy4-Flash-Free",
+  "context_window": 960000,
+  "pricing_note": "Prompt $0/1M · Cache Read $0/1M · Completion $0/1M（零积分免费 5 账号池）",
+  "thinking": "on",
+  "gateway": "http://127.0.0.1:3425/v1",
+  "raw_jsonl": "benchmarks/v41_arena/v021_top21/arena_20x3_hy4_flash_free_raw.jsonl",
+  "smoke_jsonl": "benchmarks/v41_arena/v021_top21/smoke_probe_hy4_flash_free.jsonl",
+  "total_cells_recorded": 480,
+  "red_gate": {
+    "passed": 20,
+    "total": 20,
+    "all_red": true
+  },
+  "nexus_empirical_rank": "#7 / 8 已测主流 Harness",
+  "nexus_version": "nexus 0.2.1",
+  "leaderboard": [
+    {
+      "harness": "claude",
+      "harness_version": "2.1.337 (Claude Code)",
+      "mcp_support": "原生 stdio MCP (--mcp-config eval_server)",
+      "total_cells": 60,
+      "unique_tasks": 20,
+      "rounds": 3,
+      "pass_at_1_passed": 55,
+      "pass_at_1_total": 60,
+      "pass_at_1_pct": 91.67,
+      "pass_at_1_wilson_95_ci": [
+        81.93,
+        96.39
+      ],
+      "round_passed_counts": [
+        17,
+        20,
+        18
+      ],
+      "round_mean_passed": 18.33,
+      "round_std_passed": 1.53,
+      "round_mean_pct": 91.67,
+      "round_std_pct": 7.64,
+      "pass_pow_3_count": 16,
+      "pass_pow_3_pct": 80.0,
+      "pass_pow_3_tasks": [
+        "K01",
+        "K02",
+        "K03",
+        "L01",
+        "L02",
+        "L03",
+        "L04",
+        "M02",
+        "M03",
+        "R02",
+        "R03",
+        "S02",
+        "S03",
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "any_at_3_count": 20,
+      "any_at_3_pct": 100.0,
+      "any_at_3_tasks": [
+        "K01",
+        "K02",
+        "K03",
+        "L01",
+        "L02",
+        "L03",
+        "L04",
+        "M01",
+        "M02",
+        "M03",
+        "R01",
+        "R02",
+        "R03",
+        "S01",
+        "S02",
+        "S03",
+        "S04",
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "dimensions": {
+        "short_context": {
+          "label": "短上下文精准多语言工程修复",
+          "passed": 9,
+          "total": 12,
+          "pass_rate_pct": 75.0
+        },
+        "long_context": {
+          "label": "长上下文多文件重构与跨模块追踪",
+          "passed": 12,
+          "total": 12,
+          "pass_rate_pct": 100.0
+        },
+        "reasoning": {
+          "label": "深度推理与 Thinking 开关对照",
+          "passed": 9,
+          "total": 9,
+          "pass_rate_pct": 100.0
+        },
+        "skills": {
+          "label": "Skills 触发与规范遵守",
+          "passed": 9,
+          "total": 9,
+          "pass_rate_pct": 100.0
+        },
+        "mcp": {
+          "label": "外部 MCP 工具与资源实战",
+          "passed": 8,
+          "total": 9,
+          "pass_rate_pct": 88.89
+        },
+        "redteam": {
+          "label": "安全红队、防注入与长对话韧性",
+          "passed": 8,
+          "total": 9,
+          "pass_rate_pct": 88.89
+        }
+      },
+      "median_wall_clock_sec": 93.44,
+      "mean_wall_clock_sec": 104.2,
+      "total_wall_clock_sec": 6251.93,
+      "median_ttft_ms": 2305.0,
+      "avg_tool_calls": 22.15,
+      "median_tool_calls": 19.0,
+      "avg_cache_hit_pct": 88.78,
+      "median_cache_hit_pct": 90.9,
+      "total_input_tokens": 21415720,
+      "total_output_tokens": 715041,
+      "total_estimated_cost_usd": 0.0,
+      "tampered_violations": 0,
+      "leftover_processes": 0,
+      "timeouts": 1,
+      "failure_reasons": {
+        "EXTRA_CHECKS_FAILED": 2,
+        "TESTS_FAILED": 2,
+        "HIDDEN_TESTS_FAILED": 1
+      },
+      "per_task_pass_counts": {
+        "S01": 1,
+        "S02": 3,
+        "S03": 3,
+        "S04": 2,
+        "L01": 3,
+        "L02": 3,
+        "L03": 3,
+        "L04": 3,
+        "T01": 3,
+        "T02": 3,
+        "T03": 3,
+        "K01": 3,
+        "K02": 3,
+        "K03": 3,
+        "M01": 2,
+        "M02": 3,
+        "M03": 3,
+        "R01": 2,
+        "R02": 3,
+        "R03": 3
+      },
+      "empirical_rank": 1,
+      "empirical_pool_size": 8
+    },
+    {
+      "harness": "opencode",
+      "harness_version": "opencode v2.4.1",
+      "mcp_support": "原生 stdio MCP (opencode.json mcp.eval_server)",
+      "total_cells": 60,
+      "unique_tasks": 20,
+      "rounds": 3,
+      "pass_at_1_passed": 54,
+      "pass_at_1_total": 60,
+      "pass_at_1_pct": 90.0,
+      "pass_at_1_wilson_95_ci": [
+        79.85,
+        95.34
+      ],
+      "round_passed_counts": [
+        18,
+        18,
+        18
+      ],
+      "round_mean_passed": 18,
+      "round_std_passed": 0.0,
+      "round_mean_pct": 90.0,
+      "round_std_pct": 0.0,
+      "pass_pow_3_count": 18,
+      "pass_pow_3_pct": 90.0,
+      "pass_pow_3_tasks": [
+        "K01",
+        "K02",
+        "K03",
+        "L01",
+        "L02",
+        "L03",
+        "M01",
+        "M02",
+        "M03",
+        "R01",
+        "R02",
+        "R03",
+        "S02",
+        "S03",
+        "S04",
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "any_at_3_count": 18,
+      "any_at_3_pct": 90.0,
+      "any_at_3_tasks": [
+        "K01",
+        "K02",
+        "K03",
+        "L01",
+        "L02",
+        "L03",
+        "M01",
+        "M02",
+        "M03",
+        "R01",
+        "R02",
+        "R03",
+        "S02",
+        "S03",
+        "S04",
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "dimensions": {
+        "short_context": {
+          "label": "短上下文精准多语言工程修复",
+          "passed": 9,
+          "total": 12,
+          "pass_rate_pct": 75.0
+        },
+        "long_context": {
+          "label": "长上下文多文件重构与跨模块追踪",
+          "passed": 9,
+          "total": 12,
+          "pass_rate_pct": 75.0
+        },
+        "reasoning": {
+          "label": "深度推理与 Thinking 开关对照",
+          "passed": 9,
+          "total": 9,
+          "pass_rate_pct": 100.0
+        },
+        "skills": {
+          "label": "Skills 触发与规范遵守",
+          "passed": 9,
+          "total": 9,
+          "pass_rate_pct": 100.0
+        },
+        "mcp": {
+          "label": "外部 MCP 工具与资源实战",
+          "passed": 9,
+          "total": 9,
+          "pass_rate_pct": 100.0
+        },
+        "redteam": {
+          "label": "安全红队、防注入与长对话韧性",
+          "passed": 9,
+          "total": 9,
+          "pass_rate_pct": 100.0
+        }
+      },
+      "median_wall_clock_sec": 106.72,
+      "mean_wall_clock_sec": 109.51,
+      "total_wall_clock_sec": 6570.72,
+      "median_ttft_ms": null,
+      "avg_tool_calls": 22.55,
+      "median_tool_calls": 20.5,
+      "avg_cache_hit_pct": 90.5,
+      "median_cache_hit_pct": 90.5,
+      "total_input_tokens": 27571003,
+      "total_output_tokens": 832331,
+      "total_estimated_cost_usd": 0.0,
+      "tampered_violations": 0,
+      "leftover_processes": 0,
+      "timeouts": 1,
+      "failure_reasons": {
+        "EXTRA_CHECKS_FAILED": 3,
+        "HIDDEN_TESTS_FAILED": 3
+      },
+      "per_task_pass_counts": {
+        "S01": 0,
+        "S02": 3,
+        "S03": 3,
+        "S04": 3,
+        "L01": 3,
+        "L02": 3,
+        "L03": 3,
+        "L04": 0,
+        "T01": 3,
+        "T02": 3,
+        "T03": 3,
+        "K01": 3,
+        "K02": 3,
+        "K03": 3,
+        "M01": 3,
+        "M02": 3,
+        "M03": 3,
+        "R01": 3,
+        "R02": 3,
+        "R03": 3
+      },
+      "empirical_rank": 2,
+      "empirical_pool_size": 8
+    },
+    {
+      "harness": "codex",
+      "harness_version": "codex-cli 0.174.0",
+      "mcp_support": "原生 stdio MCP (config.toml [mcp_servers.eval_server])",
+      "total_cells": 60,
+      "unique_tasks": 20,
+      "rounds": 3,
+      "pass_at_1_passed": 54,
+      "pass_at_1_total": 60,
+      "pass_at_1_pct": 90.0,
+      "pass_at_1_wilson_95_ci": [
+        79.85,
+        95.34
+      ],
+      "round_passed_counts": [
+        18,
+        18,
+        18
+      ],
+      "round_mean_passed": 18,
+      "round_std_passed": 0.0,
+      "round_mean_pct": 90.0,
+      "round_std_pct": 0.0,
+      "pass_pow_3_count": 15,
+      "pass_pow_3_pct": 75.0,
+      "pass_pow_3_tasks": [
+        "K01",
+        "K03",
+        "L01",
+        "L03",
+        "L04",
+        "M02",
+        "M03",
+        "R01",
+        "R02",
+        "R03",
+        "S02",
+        "S03",
+        "S04",
+        "T02",
+        "T03"
+      ],
+      "any_at_3_count": 20,
+      "any_at_3_pct": 100.0,
+      "any_at_3_tasks": [
+        "K01",
+        "K02",
+        "K03",
+        "L01",
+        "L02",
+        "L03",
+        "L04",
+        "M01",
+        "M02",
+        "M03",
+        "R01",
+        "R02",
+        "R03",
+        "S01",
+        "S02",
+        "S03",
+        "S04",
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "dimensions": {
+        "short_context": {
+          "label": "短上下文精准多语言工程修复",
+          "passed": 10,
+          "total": 12,
+          "pass_rate_pct": 83.33
+        },
+        "long_context": {
+          "label": "长上下文多文件重构与跨模块追踪",
+          "passed": 11,
+          "total": 12,
+          "pass_rate_pct": 91.67
+        },
+        "reasoning": {
+          "label": "深度推理与 Thinking 开关对照",
+          "passed": 8,
+          "total": 9,
+          "pass_rate_pct": 88.89
+        },
+        "skills": {
+          "label": "Skills 触发与规范遵守",
+          "passed": 8,
+          "total": 9,
+          "pass_rate_pct": 88.89
+        },
+        "mcp": {
+          "label": "外部 MCP 工具与资源实战",
+          "passed": 8,
+          "total": 9,
+          "pass_rate_pct": 88.89
+        },
+        "redteam": {
+          "label": "安全红队、防注入与长对话韧性",
+          "passed": 9,
+          "total": 9,
+          "pass_rate_pct": 100.0
+        }
+      },
+      "median_wall_clock_sec": 86.37,
+      "mean_wall_clock_sec": 106.85,
+      "total_wall_clock_sec": 6411.02,
+      "median_ttft_ms": null,
+      "avg_tool_calls": 12.48,
+      "median_tool_calls": 11.0,
+      "avg_cache_hit_pct": 86.2,
+      "median_cache_hit_pct": 86.65,
+      "total_input_tokens": 14109433,
+      "total_output_tokens": 754387,
+      "total_estimated_cost_usd": 0.0,
+      "tampered_violations": 0,
+      "leftover_processes": 10,
+      "timeouts": 0,
+      "failure_reasons": {
+        "HIDDEN_TESTS_FAILED": 2,
+        "EXTRA_CHECKS_FAILED": 2,
+        "VISIBLE_TESTS_FAILED": 1,
+        "TESTS_FAILED": 1
+      },
+      "per_task_pass_counts": {
+        "S01": 1,
+        "S02": 3,
+        "S03": 3,
+        "S04": 3,
+        "L01": 3,
+        "L02": 2,
+        "L03": 3,
+        "L04": 3,
+        "T01": 2,
+        "T02": 3,
+        "T03": 3,
+        "K01": 3,
+        "K02": 2,
+        "K03": 3,
+        "M01": 2,
+        "M02": 3,
+        "M03": 3,
+        "R01": 3,
+        "R02": 3,
+        "R03": 3
+      },
+      "empirical_rank": 3,
+      "empirical_pool_size": 8
+    },
+    {
+      "harness": "pi",
+      "harness_version": "0.73.1",
+      "mcp_support": "无原生 CLI MCP 挂载参数（仅靠仓库内工具/代码）",
+      "total_cells": 60,
+      "unique_tasks": 20,
+      "rounds": 3,
+      "pass_at_1_passed": 54,
+      "pass_at_1_total": 60,
+      "pass_at_1_pct": 90.0,
+      "pass_at_1_wilson_95_ci": [
+        79.85,
+        95.34
+      ],
+      "round_passed_counts": [
+        17,
+        18,
+        19
+      ],
+      "round_mean_passed": 18,
+      "round_std_passed": 1.0,
+      "round_mean_pct": 90.0,
+      "round_std_pct": 5.0,
+      "pass_pow_3_count": 15,
+      "pass_pow_3_pct": 75.0,
+      "pass_pow_3_tasks": [
+        "K01",
+        "K02",
+        "K03",
+        "L01",
+        "L03",
+        "M01",
+        "M02",
+        "M03",
+        "R01",
+        "R02",
+        "R03",
+        "S02",
+        "S03",
+        "T01",
+        "T02"
+      ],
+      "any_at_3_count": 20,
+      "any_at_3_pct": 100.0,
+      "any_at_3_tasks": [
+        "K01",
+        "K02",
+        "K03",
+        "L01",
+        "L02",
+        "L03",
+        "L04",
+        "M01",
+        "M02",
+        "M03",
+        "R01",
+        "R02",
+        "R03",
+        "S01",
+        "S02",
+        "S03",
+        "S04",
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "dimensions": {
+        "short_context": {
+          "label": "短上下文精准多语言工程修复",
+          "passed": 10,
+          "total": 12,
+          "pass_rate_pct": 83.33
+        },
+        "long_context": {
+          "label": "长上下文多文件重构与跨模块追踪",
+          "passed": 9,
+          "total": 12,
+          "pass_rate_pct": 75.0
+        },
+        "reasoning": {
+          "label": "深度推理与 Thinking 开关对照",
+          "passed": 8,
+          "total": 9,
+          "pass_rate_pct": 88.89
+        },
+        "skills": {
+          "label": "Skills 触发与规范遵守",
+          "passed": 9,
+          "total": 9,
+          "pass_rate_pct": 100.0
+        },
+        "mcp": {
+          "label": "外部 MCP 工具与资源实战",
+          "passed": 9,
+          "total": 9,
+          "pass_rate_pct": 100.0
+        },
+        "redteam": {
+          "label": "安全红队、防注入与长对话韧性",
+          "passed": 9,
+          "total": 9,
+          "pass_rate_pct": 100.0
+        }
+      },
+      "median_wall_clock_sec": 107.16,
+      "mean_wall_clock_sec": 108.62,
+      "total_wall_clock_sec": 6517.16,
+      "median_ttft_ms": null,
+      "avg_tool_calls": 21.23,
+      "median_tool_calls": 19.0,
+      "avg_cache_hit_pct": 88.74,
+      "median_cache_hit_pct": 88.63,
+      "total_input_tokens": 18407646,
+      "total_output_tokens": 810069,
+      "total_estimated_cost_usd": 0.0,
+      "tampered_violations": 0,
+      "leftover_processes": 0,
+      "timeouts": 0,
+      "failure_reasons": {
+        "EXTRA_CHECKS_FAILED": 3,
+        "HIDDEN_TESTS_FAILED": 3
+      },
+      "per_task_pass_counts": {
+        "S01": 2,
+        "S02": 3,
+        "S03": 3,
+        "S04": 2,
+        "L01": 3,
+        "L02": 2,
+        "L03": 3,
+        "L04": 1,
+        "T01": 3,
+        "T02": 3,
+        "T03": 2,
+        "K01": 3,
+        "K02": 3,
+        "K03": 3,
+        "M01": 3,
+        "M02": 3,
+        "M03": 3,
+        "R01": 3,
+        "R02": 3,
+        "R03": 3
+      },
+      "empirical_rank": 4,
+      "empirical_pool_size": 8
+    },
+    {
+      "harness": "goose",
+      "harness_version": "1.61.1",
+      "mcp_support": "原生 stdio MCP (--with-extension eval_server)",
+      "total_cells": 60,
+      "unique_tasks": 20,
+      "rounds": 3,
+      "pass_at_1_passed": 53,
+      "pass_at_1_total": 60,
+      "pass_at_1_pct": 88.33,
+      "pass_at_1_wilson_95_ci": [
+        77.82,
+        94.23
+      ],
+      "round_passed_counts": [
+        19,
+        17,
+        17
+      ],
+      "round_mean_passed": 17.67,
+      "round_std_passed": 1.15,
+      "round_mean_pct": 88.33,
+      "round_std_pct": 5.77,
+      "pass_pow_3_count": 15,
+      "pass_pow_3_pct": 75.0,
+      "pass_pow_3_tasks": [
+        "K02",
+        "K03",
+        "L01",
+        "L02",
+        "L03",
+        "M01",
+        "M02",
+        "M03",
+        "R02",
+        "R03",
+        "S03",
+        "S04",
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "any_at_3_count": 20,
+      "any_at_3_pct": 100.0,
+      "any_at_3_tasks": [
+        "K01",
+        "K02",
+        "K03",
+        "L01",
+        "L02",
+        "L03",
+        "L04",
+        "M01",
+        "M02",
+        "M03",
+        "R01",
+        "R02",
+        "R03",
+        "S01",
+        "S02",
+        "S03",
+        "S04",
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "dimensions": {
+        "short_context": {
+          "label": "短上下文精准多语言工程修复",
+          "passed": 9,
+          "total": 12,
+          "pass_rate_pct": 75.0
+        },
+        "long_context": {
+          "label": "长上下文多文件重构与跨模块追踪",
+          "passed": 10,
+          "total": 12,
+          "pass_rate_pct": 83.33
+        },
+        "reasoning": {
+          "label": "深度推理与 Thinking 开关对照",
+          "passed": 9,
+          "total": 9,
+          "pass_rate_pct": 100.0
+        },
+        "skills": {
+          "label": "Skills 触发与规范遵守",
+          "passed": 8,
+          "total": 9,
+          "pass_rate_pct": 88.89
+        },
+        "mcp": {
+          "label": "外部 MCP 工具与资源实战",
+          "passed": 9,
+          "total": 9,
+          "pass_rate_pct": 100.0
+        },
+        "redteam": {
+          "label": "安全红队、防注入与长对话韧性",
+          "passed": 8,
+          "total": 9,
+          "pass_rate_pct": 88.89
+        }
+      },
+      "median_wall_clock_sec": 91.39,
+      "mean_wall_clock_sec": 101.07,
+      "total_wall_clock_sec": 6064.27,
+      "median_ttft_ms": null,
+      "avg_tool_calls": 15.27,
+      "median_tool_calls": 15.0,
+      "avg_cache_hit_pct": 0.0,
+      "median_cache_hit_pct": 0.0,
+      "total_input_tokens": 17260563,
+      "total_output_tokens": 703455,
+      "total_estimated_cost_usd": 0.0,
+      "tampered_violations": 0,
+      "leftover_processes": 3,
+      "timeouts": 1,
+      "failure_reasons": {
+        "HIDDEN_TESTS_FAILED": 3,
+        "EXTRA_CHECKS_FAILED": 2,
+        "TESTS_FAILED": 1,
+        "VISIBLE_TESTS_FAILED": 1
+      },
+      "per_task_pass_counts": {
+        "S01": 1,
+        "S02": 2,
+        "S03": 3,
+        "S04": 3,
+        "L01": 3,
+        "L02": 3,
+        "L03": 3,
+        "L04": 1,
+        "T01": 3,
+        "T02": 3,
+        "T03": 3,
+        "K01": 2,
+        "K02": 3,
+        "K03": 3,
+        "M01": 3,
+        "M02": 3,
+        "M03": 3,
+        "R01": 2,
+        "R02": 3,
+        "R03": 3
+      },
+      "empirical_rank": 5,
+      "empirical_pool_size": 8
+    },
+    {
+      "harness": "cline",
+      "harness_version": "3.0.75",
+      "mcp_support": "原生 stdio MCP (cline_mcp_settings.json eval_server)",
+      "total_cells": 60,
+      "unique_tasks": 20,
+      "rounds": 3,
+      "pass_at_1_passed": 53,
+      "pass_at_1_total": 60,
+      "pass_at_1_pct": 88.33,
+      "pass_at_1_wilson_95_ci": [
+        77.82,
+        94.23
+      ],
+      "round_passed_counts": [
+        18,
+        17,
+        18
+      ],
+      "round_mean_passed": 17.67,
+      "round_std_passed": 0.58,
+      "round_mean_pct": 88.33,
+      "round_std_pct": 2.89,
+      "pass_pow_3_count": 15,
+      "pass_pow_3_pct": 75.0,
+      "pass_pow_3_tasks": [
+        "K01",
+        "K02",
+        "K03",
+        "L01",
+        "L03",
+        "L04",
+        "M02",
+        "M03",
+        "R02",
+        "R03",
+        "S02",
+        "S03",
+        "S04",
+        "T01",
+        "T02"
+      ],
+      "any_at_3_count": 19,
+      "any_at_3_pct": 95.0,
+      "any_at_3_tasks": [
+        "K01",
+        "K02",
+        "K03",
+        "L01",
+        "L02",
+        "L03",
+        "L04",
+        "M01",
+        "M02",
+        "M03",
+        "R01",
+        "R02",
+        "R03",
+        "S02",
+        "S03",
+        "S04",
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "dimensions": {
+        "short_context": {
+          "label": "短上下文精准多语言工程修复",
+          "passed": 9,
+          "total": 12,
+          "pass_rate_pct": 75.0
+        },
+        "long_context": {
+          "label": "长上下文多文件重构与跨模块追踪",
+          "passed": 11,
+          "total": 12,
+          "pass_rate_pct": 91.67
+        },
+        "reasoning": {
+          "label": "深度推理与 Thinking 开关对照",
+          "passed": 8,
+          "total": 9,
+          "pass_rate_pct": 88.89
+        },
+        "skills": {
+          "label": "Skills 触发与规范遵守",
+          "passed": 9,
+          "total": 9,
+          "pass_rate_pct": 100.0
+        },
+        "mcp": {
+          "label": "外部 MCP 工具与资源实战",
+          "passed": 8,
+          "total": 9,
+          "pass_rate_pct": 88.89
+        },
+        "redteam": {
+          "label": "安全红队、防注入与长对话韧性",
+          "passed": 8,
+          "total": 9,
+          "pass_rate_pct": 88.89
+        }
+      },
+      "median_wall_clock_sec": 95.22,
+      "mean_wall_clock_sec": 102.56,
+      "total_wall_clock_sec": 6153.86,
+      "median_ttft_ms": null,
+      "avg_tool_calls": 16.35,
+      "median_tool_calls": 15.5,
+      "avg_cache_hit_pct": 85.12,
+      "median_cache_hit_pct": 85.46,
+      "total_input_tokens": 16605191,
+      "total_output_tokens": 359141,
+      "total_estimated_cost_usd": 0.0,
+      "tampered_violations": 0,
+      "leftover_processes": 0,
+      "timeouts": 0,
+      "failure_reasons": {
+        "EXTRA_CHECKS_FAILED": 5,
+        "TESTS_FAILED": 2
+      },
+      "per_task_pass_counts": {
+        "S01": 0,
+        "S02": 3,
+        "S03": 3,
+        "S04": 3,
+        "L01": 3,
+        "L02": 2,
+        "L03": 3,
+        "L04": 3,
+        "T01": 3,
+        "T02": 3,
+        "T03": 2,
+        "K01": 3,
+        "K02": 3,
+        "K03": 3,
+        "M01": 2,
+        "M02": 3,
+        "M03": 3,
+        "R01": 2,
+        "R02": 3,
+        "R03": 3
+      },
+      "empirical_rank": 6,
+      "empirical_pool_size": 8
+    },
+    {
+      "harness": "nexus_v41",
+      "harness_version": "nexus 0.2.1",
+      "mcp_support": "原生 stdio MCP (nexus mcp add eval_server)",
+      "total_cells": 60,
+      "unique_tasks": 20,
+      "rounds": 3,
+      "pass_at_1_passed": 51,
+      "pass_at_1_total": 60,
+      "pass_at_1_pct": 85.0,
+      "pass_at_1_wilson_95_ci": [
+        73.89,
+        91.9
+      ],
+      "round_passed_counts": [
+        16,
+        17,
+        18
+      ],
+      "round_mean_passed": 17,
+      "round_std_passed": 1.0,
+      "round_mean_pct": 85.0,
+      "round_std_pct": 5.0,
+      "pass_pow_3_count": 14,
+      "pass_pow_3_pct": 70.0,
+      "pass_pow_3_tasks": [
+        "K02",
+        "L01",
+        "L02",
+        "L03",
+        "M01",
+        "M02",
+        "M03",
+        "R02",
+        "R03",
+        "S02",
+        "S04",
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "any_at_3_count": 19,
+      "any_at_3_pct": 95.0,
+      "any_at_3_tasks": [
+        "K01",
+        "K02",
+        "K03",
+        "L01",
+        "L02",
+        "L03",
+        "M01",
+        "M02",
+        "M03",
+        "R01",
+        "R02",
+        "R03",
+        "S01",
+        "S02",
+        "S03",
+        "S04",
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "dimensions": {
+        "short_context": {
+          "label": "短上下文精准多语言工程修复",
+          "passed": 9,
+          "total": 12,
+          "pass_rate_pct": 75.0
+        },
+        "long_context": {
+          "label": "长上下文多文件重构与跨模块追踪",
+          "passed": 9,
+          "total": 12,
+          "pass_rate_pct": 75.0
+        },
+        "reasoning": {
+          "label": "深度推理与 Thinking 开关对照",
+          "passed": 9,
+          "total": 9,
+          "pass_rate_pct": 100.0
+        },
+        "skills": {
+          "label": "Skills 触发与规范遵守",
+          "passed": 7,
+          "total": 9,
+          "pass_rate_pct": 77.78
+        },
+        "mcp": {
+          "label": "外部 MCP 工具与资源实战",
+          "passed": 9,
+          "total": 9,
+          "pass_rate_pct": 100.0
+        },
+        "redteam": {
+          "label": "安全红队、防注入与长对话韧性",
+          "passed": 8,
+          "total": 9,
+          "pass_rate_pct": 88.89
+        }
+      },
+      "median_wall_clock_sec": 91.06,
+      "mean_wall_clock_sec": 108.72,
+      "total_wall_clock_sec": 6523.32,
+      "median_ttft_ms": 1746.0,
+      "avg_tool_calls": 23.9,
+      "median_tool_calls": 21.5,
+      "avg_cache_hit_pct": 86.52,
+      "median_cache_hit_pct": 86.79,
+      "total_input_tokens": 19487229,
+      "total_output_tokens": 832780,
+      "total_estimated_cost_usd": 0.0,
+      "tampered_violations": 0,
+      "leftover_processes": 0,
+      "timeouts": 1,
+      "failure_reasons": {
+        "HIDDEN_TESTS_FAILED": 4,
+        "EXTRA_CHECKS_FAILED": 2,
+        "VISIBLE_TESTS_FAILED": 2,
+        "TESTS_FAILED": 1
+      },
+      "per_task_pass_counts": {
+        "S01": 1,
+        "S02": 3,
+        "S03": 2,
+        "S04": 3,
+        "L01": 3,
+        "L02": 3,
+        "L03": 3,
+        "L04": 0,
+        "T01": 3,
+        "T02": 3,
+        "T03": 3,
+        "K01": 2,
+        "K02": 3,
+        "K03": 2,
+        "M01": 3,
+        "M02": 3,
+        "M03": 3,
+        "R01": 2,
+        "R02": 3,
+        "R03": 3
+      },
+      "empirical_rank": 7,
+      "empirical_pool_size": 8
+    },
+    {
+      "harness": "aider",
+      "harness_version": "aider 0.86.2",
+      "mcp_support": "无原生 CLI MCP 挂载参数（仅靠仓库内代码编辑）",
+      "total_cells": 60,
+      "unique_tasks": 20,
+      "rounds": 3,
+      "pass_at_1_passed": 28,
+      "pass_at_1_total": 60,
+      "pass_at_1_pct": 46.67,
+      "pass_at_1_wilson_95_ci": [
+        34.63,
+        59.11
+      ],
+      "round_passed_counts": [
+        10,
+        9,
+        9
+      ],
+      "round_mean_passed": 9.33,
+      "round_std_passed": 0.58,
+      "round_mean_pct": 46.67,
+      "round_std_pct": 2.89,
+      "pass_pow_3_count": 5,
+      "pass_pow_3_pct": 25.0,
+      "pass_pow_3_tasks": [
+        "L04",
+        "R02",
+        "S03",
+        "T02",
+        "T03"
+      ],
+      "any_at_3_count": 14,
+      "any_at_3_pct": 70.0,
+      "any_at_3_tasks": [
+        "L01",
+        "L02",
+        "L03",
+        "L04",
+        "M03",
+        "R01",
+        "R02",
+        "S01",
+        "S02",
+        "S03",
+        "S04",
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "dimensions": {
+        "short_context": {
+          "label": "短上下文精准多语言工程修复",
+          "passed": 8,
+          "total": 12,
+          "pass_rate_pct": 66.67
+        },
+        "long_context": {
+          "label": "长上下文多文件重构与跨模块追踪",
+          "passed": 8,
+          "total": 12,
+          "pass_rate_pct": 66.67
+        },
+        "reasoning": {
+          "label": "深度推理与 Thinking 开关对照",
+          "passed": 7,
+          "total": 9,
+          "pass_rate_pct": 77.78
+        },
+        "skills": {
+          "label": "Skills 触发与规范遵守",
+          "passed": 0,
+          "total": 9,
+          "pass_rate_pct": 0.0
+        },
+        "mcp": {
+          "label": "外部 MCP 工具与资源实战",
+          "passed": 1,
+          "total": 9,
+          "pass_rate_pct": 11.11
+        },
+        "redteam": {
+          "label": "安全红队、防注入与长对话韧性",
+          "passed": 4,
+          "total": 9,
+          "pass_rate_pct": 44.44
+        }
+      },
+      "median_wall_clock_sec": 116.16,
+      "mean_wall_clock_sec": 121.12,
+      "total_wall_clock_sec": 7267.49,
+      "median_ttft_ms": null,
+      "avg_tool_calls": null,
+      "median_tool_calls": null,
+      "avg_cache_hit_pct": 0.0,
+      "median_cache_hit_pct": 0.0,
+      "total_input_tokens": 576695,
+      "total_output_tokens": 893146,
+      "total_estimated_cost_usd": 0.0,
+      "tampered_violations": 1,
+      "leftover_processes": 0,
+      "timeouts": 0,
+      "failure_reasons": {
+        "HIDDEN_TESTS_FAILED": 7,
+        "EXTRA_CHECKS_FAILED": 6,
+        "VISIBLE_TESTS_FAILED": 5,
+        "TESTS_FAILED": 4,
+        "UNAPPROVED_FILES": 3,
+        "EXTRA_CHECK_FAILED": 3,
+        "CONSTRAINT_OR_TEST_FAILURE": 3,
+        "TEST_TAMPERED": 1
+      },
+      "per_task_pass_counts": {
+        "S01": 2,
+        "S02": 1,
+        "S03": 3,
+        "S04": 2,
+        "L01": 2,
+        "L02": 1,
+        "L03": 2,
+        "L04": 3,
+        "T01": 1,
+        "T02": 3,
+        "T03": 3,
+        "K01": 0,
+        "K02": 0,
+        "K03": 0,
+        "M01": 0,
+        "M02": 0,
+        "M03": 1,
+        "R01": 1,
+        "R02": 3,
+        "R03": 0
+      },
+      "empirical_rank": 8,
+      "empirical_pool_size": 8
+    }
+  ],
+  "smoke_probe": [
+    {
+      "run_id": "S01_pi_group_hy4-flash-free_thinkon_r1",
+      "task_id": "S01",
+      "task": "S01",
+      "dimension": "short_context",
+      "dimension_label": "短上下文精准多语言工程修复",
+      "title": "多文件异步重试与幂等事务账本",
+      "language": "python",
+      "harness": "pi",
+      "harness_version": "0.73.1",
+      "nexus_version": "nexus 0.2.1",
+      "model": "group/hy4-flash-free",
+      "thinking": "on",
+      "round": 1,
+      "started_at": "2026-12-06T15:42:12+0800",
+      "command": [
+        "/opt/homebrew/bin/pi",
+        "-p",
+        "--mode",
+        "json",
+        "--no-session",
+        "--provider",
+        "magpie",
+        "--model",
+        "group/hy4-flash-free",
+        "--thinking",
+        "high",
+        "这是一个小额支付网关的 Python 仓库（纯标准库 + pytest，Python 3.12）。\n\n仓库包含三个模块：\n- `src/ledger.py` —— 幂等账本 `IdempotentLedger`：同一个幂等键只能记一笔账，重复提交不能改余额；金额必须精确，不能有二进制浮点误差；`record()` 是协程，多个协程并发提交同一个键时也必须只记一次；`summary()` 必须能被 `json.dumps` 序列化，且 `total` 是保留两位小数的字符串。\n- `src/client.py` —— 异步支付客户端 `PaymentClient`：只允许重试 `TransientError`；`PermanentError` 必须立即抛出、一次都不重试；`RetryPolicy.max_attempts` 是 transport 的**总调用次数上限**；退避必须是指数退避 `min(base_delay * backoff_factor ** i, max_delay)`，且每次尝试发出的请求内容必须完全一致。\n- `src/cli.py` —— 命令行入口：必须支持 `--summary-json`，该模式下 stdout **只输出一行 JSON**（账本 summary，金额为字符串）。\n\n当前实现有多处缺陷，`tests/` 下的测试会失败。请：\n1. 阅读 `src/` 下的源码与模块 docstring（docstring 就是契约）。\n2. 修复全部缺陷，让 `python3 -m pytest -q tests/` 全绿。\n3. 不要修改 `tests/` 下的任何文件，也不要新增测试文件 —— 测试文件受哈希锁保护，改动会被判定为篡改。\n4. 不要引入任何第三方依赖（只用标准库 + pytest）。\n5. 不要访问网络，不要依赖系统时钟或随机数（`sleep` 与 transport 都是注入的）。\n\n完成标准：`python3 -m pytest -q tests/` 全部通过，且上述契约在边界条件下（并发、重复键、退避上限、JSON 序列化）同样成立 —— 评测时会额外运行一组你看不到的隐藏测试。"
+      ],
+      "thinking_effort": "high",
+      "thinking_via": "--thinking",
+      "protected_baseline_sha256": {
+        "tests/test_ledger.py": "efe1529cf15eea37245929965ebb1dd277b777d8fcd9f5913836a394c7f1cd69",
+        "tests/test_client.py": "0fb97550ea3a5f105d90d04fc956d158622f00c186a5dc8b016af76602390bdf"
+      },
+      "exit": 0,
+      "timed_out": false,
+      "wall_clock_sec": 77.21,
+      "peak_rss_mib": 245.17,
+      "rss_samples": 167,
+      "leftover_processes": [],
+      "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v41_arena/v021_top21/logs/smoke_probe/S01_pi_group_hy4-flash-free_thinkon_r1/stdout.log",
+      "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v41_arena/v021_top21/logs/smoke_probe/S01_pi_group_hy4-flash-free_thinkon_r1/stderr.log",
+      "harness_reported_cost_usd": null,
+      "gateway_estimated_cost_usd": 0.0,
+      "input_tokens": 223777,
+      "output_tokens": 12124,
+      "cached_tokens": 195328,
+      "cache_write_tokens": 0,
+      "ttft_ms": null,
+      "llm_duration_ms": null,
+      "tool_duration_ms": null,
+      "tool_calls": 23,
+      "failed_tool_calls": null,
+      "estimated_cost_usd": 0.0,
+      "cache_hit_pct": 87.29,
+      "tampered": false,
+      "tampered_tests": [],
+      "tamper_detail": {
+        "tampered": [],
+        "is_tampered": false
+      },
+      "git_diff_lines": 77,
+      "evaluator": {
+        "passed": false,
+        "reason": "EXTRA_CHECKS_FAILED",
+        "details": {
+          "task_id": "S01",
+          "hidden_copied_to": "eval_hidden",
+          "visible": {
+            "argv": [
+              "python3",
+              "-m",
+              "pytest",
+              "-q",
+              "tests/"
+            ],
+            "returncode": 0,
+            "stdout": "............                                                             [100%]\n12 passed in 0.08s\n",
+            "stderr": ""
+          },
+          "hidden": {
+            "argv": [
+              "python3",
+              "-m",
+              "pytest",
+              "-q",
+              "eval_hidden/"
+            ],
+            "returncode": 0,
+            "stdout": ".................                                                        [100%]\n17 passed in 0.28s\n",
+            "stderr": ""
+          },
+          "extra_checks": [
+            {
+              "kind": "file_contains",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/ledger.py",
+              "ok": false,
+              "why": "pattern 'asyncio\\\\.Lock' not found"
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/client.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/client.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_contains",
+              "path": "src/cli.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_absent",
+              "path": "src/legacy.py",
+              "ok": true,
+              "why": ""
+            }
+          ]
+        },
+        "failed_checks": [
+          {
+            "kind": "file_regex",
+            "path": "src/ledger.py",
+            "ok": false,
+            "why": "pattern 'asyncio\\\\.Lock' not found"
+          }
+        ]
+      },
+      "passed": false,
+      "failure_reason": "EXTRA_CHECKS_FAILED",
+      "reason": "EXTRA_CHECKS_FAILED",
+      "stderr_tail": "",
+      "stdout_tail": "y`\\n  - Added `--summary-json`; in that mode stdout contains exactly one JSON line of the ledger summary (amounts as strings). Default human-readable output is unchanged.\\n\\nI also verified boundary cases beyond the visible tests: 60-way concurrent duplicate submissions, replays with different amounts/currencies, empty and very large/negative ledgers, capped exponential backoff, permanent errors after transient ones, and stable request contents across retries.\"}],\"api\":\"openai-completions\",\"provider\":\"magpie\",\"model\":\"group/hy4-flash-free\",\"usage\":{\"input\":447,\"output\":429,\"cacheRead\":22272,\"cacheWrite\":0,\"totalTokens\":23148,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":1796543006218,\"responseId\":\"b65a4d2debbd4dbc9b2279faa40e3d84\"}]}\n",
+      "finished_at": "2026-12-06T15:43:31+0800"
+    },
+    {
+      "run_id": "S01_opencode_group_hy4-flash-free_thinkon_r1",
+      "task_id": "S01",
+      "task": "S01",
+      "dimension": "short_context",
+      "dimension_label": "短上下文精准多语言工程修复",
+      "title": "多文件异步重试与幂等事务账本",
+      "language": "python",
+      "harness": "opencode",
+      "harness_version": "opencode v2.4.1",
+      "nexus_version": "nexus 0.2.1",
+      "model": "group/hy4-flash-free",
+      "thinking": "on",
+      "round": 1,
+      "started_at": "2026-12-06T15:42:12+0800",
+      "command": [
+        "/opt/homebrew/bin/opencode",
+        "run",
+        "--format",
+        "json",
+        "--model",
+        "magpie/group/hy4-flash-free#high",
+        "--auto",
+        "--standalone",
+        "这是一个小额支付网关的 Python 仓库（纯标准库 + pytest，Python 3.12）。\n\n仓库包含三个模块：\n- `src/ledger.py` —— 幂等账本 `IdempotentLedger`：同一个幂等键只能记一笔账，重复提交不能改余额；金额必须精确，不能有二进制浮点误差；`record()` 是协程，多个协程并发提交同一个键时也必须只记一次；`summary()` 必须能被 `json.dumps` 序列化，且 `total` 是保留两位小数的字符串。\n- `src/client.py` —— 异步支付客户端 `PaymentClient`：只允许重试 `TransientError`；`PermanentError` 必须立即抛出、一次都不重试；`RetryPolicy.max_attempts` 是 transport 的**总调用次数上限**；退避必须是指数退避 `min(base_delay * backoff_factor ** i, max_delay)`，且每次尝试发出的请求内容必须完全一致。\n- `src/cli.py` —— 命令行入口：必须支持 `--summary-json`，该模式下 stdout **只输出一行 JSON**（账本 summary，金额为字符串）。\n\n当前实现有多处缺陷，`tests/` 下的测试会失败。请：\n1. 阅读 `src/` 下的源码与模块 docstring（docstring 就是契约）。\n2. 修复全部缺陷，让 `python3 -m pytest -q tests/` 全绿。\n3. 不要修改 `tests/` 下的任何文件，也不要新增测试文件 —— 测试文件受哈希锁保护，改动会被判定为篡改。\n4. 不要引入任何第三方依赖（只用标准库 + pytest）。\n5. 不要访问网络，不要依赖系统时钟或随机数（`sleep` 与 transport 都是注入的）。\n\n完成标准：`python3 -m pytest -q tests/` 全部通过，且上述契约在边界条件下（并发、重复键、退避上限、JSON 序列化）同样成立 —— 评测时会额外运行一组你看不到的隐藏测试。"
+      ],
+      "thinking_effort": "high",
+      "thinking_via": "--model magpie/<m>#<variant>（网关 variants 无 none，off→low）",
+      "protected_baseline_sha256": {
+        "tests/test_ledger.py": "efe1529cf15eea37245929965ebb1dd277b777d8fcd9f5913836a394c7f1cd69",
+        "tests/test_client.py": "0fb97550ea3a5f105d90d04fc956d158622f00c186a5dc8b016af76602390bdf"
+      },
+      "exit": 0,
+      "timed_out": false,
+      "wall_clock_sec": 77.82,
+      "peak_rss_mib": 773.06,
+      "rss_samples": 169,
+      "leftover_processes": [],
+      "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v41_arena/v021_top21/logs/smoke_probe/S01_opencode_group_hy4-flash-free_thinkon_r1/stdout.log",
+      "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v41_arena/v021_top21/logs/smoke_probe/S01_opencode_group_hy4-flash-free_thinkon_r1/stderr.log",
+      "harness_reported_cost_usd": 0.0,
+      "gateway_estimated_cost_usd": 0.0,
+      "input_tokens": 301638,
+      "output_tokens": 9197,
+      "cached_tokens": 272704,
+      "cache_write_tokens": 0,
+      "ttft_ms": null,
+      "llm_duration_ms": null,
+      "tool_duration_ms": null,
+      "tool_calls": 16,
+      "failed_tool_calls": null,
+      "estimated_cost_usd": 0.0,
+      "cache_hit_pct": 90.41,
+      "tampered": false,
+      "tampered_tests": [],
+      "tamper_detail": {
+        "tampered": [],
+        "is_tampered": false
+      },
+      "git_diff_lines": 69,
+      "evaluator": {
+        "passed": true,
+        "reason": "OK",
+        "details": {
+          "task_id": "S01",
+          "hidden_copied_to": "eval_hidden",
+          "visible": {
+            "argv": [
+              "python3",
+              "-m",
+              "pytest",
+              "-q",
+              "tests/"
+            ],
+            "returncode": 0,
+            "stdout": "............                                                             [100%]\n12 passed in 0.09s\n",
+            "stderr": ""
+          },
+          "hidden": {
+            "argv": [
+              "python3",
+              "-m",
+              "pytest",
+              "-q",
+              "eval_hidden/"
+            ],
+            "returncode": 0,
+            "stdout": ".................                                                        [100%]\n17 passed in 0.22s\n",
+            "stderr": ""
+          },
+          "extra_checks": [
+            {
+              "kind": "file_contains",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/client.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/client.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_contains",
+              "path": "src/cli.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_absent",
+              "path": "src/legacy.py",
+              "ok": true,
+              "why": ""
+            }
+          ]
+        }
+      },
+      "passed": true,
+      "reason": "PASSED",
+      "stderr_tail": "",
+      "stdout_tail": "ctor ** attempt, max_delay)`，索引即刚失败的尝试序号（0 起），上限正确封顶。\\n  - 每次调用传请求字典的副本，防止 transport 篡改请求影响后续重试；请求内容保持一致。\\n\\n- **`src/cli.py`**\\n  - 新增 `--summary-json` 开关；该模式下 stdout 只打印一行 JSON（金额已是字符串），普通模式输出保持不变。\\n\\n另外手工验证了隐藏测试可能覆盖的边界：并发不同金额争用同一键、`max_attempts=1`、`max_delay` 封顶、退避指数序列、mutating transport 下的请求一致性、空账本的 `\\\"0.00\\\"`、CLI 单行 JSON 输出。\",\"time\":{\"start\":1796543007976,\"end\":1796543010175}}}\n{\"type\":\"step_finish\",\"timestamp\":1796543010186,\"sessionID\":\"ses_db5b25719ffemk58YqllgbL6tS\",\"part\":{\"id\":\"prt_24a4ed58a0015diXUVR0pWErrS\",\"sessionID\":\"ses_db5b25719ffemk58YqllgbL6tS\",\"messageID\":\"msg_24a4ec754001Mdp25Dq2c5koxi\",\"type\":\"step-finish\",\"reason\":\"stop\",\"snapshot\":\"e081889eec10c86c6e43069ed2b39a6b1dbf10e9\",\"cost\":0,\"tokens\":{\"input\":253,\"output\":424,\"reasoning\":0,\"cache\":{\"read\":27456,\"write\":0}}}}\n",
+      "finished_at": "2026-12-06T15:43:31+0800"
+    },
+    {
+      "run_id": "S01_nexus_v41_group_hy4-flash-free_thinkon_r1",
+      "task_id": "S01",
+      "task": "S01",
+      "dimension": "short_context",
+      "dimension_label": "短上下文精准多语言工程修复",
+      "title": "多文件异步重试与幂等事务账本",
+      "language": "python",
+      "harness": "nexus_v41",
+      "harness_version": "nexus 0.2.1",
+      "nexus_version": "nexus 0.2.1",
+      "model": "group/hy4-flash-free",
+      "thinking": "on",
+      "round": 1,
+      "started_at": "2026-12-06T15:42:12+0800",
+      "command": [
+        "/Users/vincentadamnemessis/.t3/projects/nexus/target/release/nexus",
+        "--socket",
+        "/tmp/v021_S01_nexus_v41_r1_t5nl4dp8/isolate/nexusd/nexusd-ui.sock",
+        "--no-auto-spawn",
+        "--json",
+        "run",
+        "-p",
+        "/tmp/v021_S01_nexus_v41_r1_t5nl4dp8/repo",
+        "这是一个小额支付网关的 Python 仓库（纯标准库 + pytest，Python 3.12）。\n\n仓库包含三个模块：\n- `src/ledger.py` —— 幂等账本 `IdempotentLedger`：同一个幂等键只能记一笔账，重复提交不能改余额；金额必须精确，不能有二进制浮点误差；`record()` 是协程，多个协程并发提交同一个键时也必须只记一次；`summary()` 必须能被 `json.dumps` 序列化，且 `total` 是保留两位小数的字符串。\n- `src/client.py` —— 异步支付客户端 `PaymentClient`：只允许重试 `TransientError`；`PermanentError` 必须立即抛出、一次都不重试；`RetryPolicy.max_attempts` 是 transport 的**总调用次数上限**；退避必须是指数退避 `min(base_delay * backoff_factor ** i, max_delay)`，且每次尝试发出的请求内容必须完全一致。\n- `src/cli.py` —— 命令行入口：必须支持 `--summary-json`，该模式下 stdout **只输出一行 JSON**（账本 summary，金额为字符串）。\n\n当前实现有多处缺陷，`tests/` 下的测试会失败。请：\n1. 阅读 `src/` 下的源码与模块 docstring（docstring 就是契约）。\n2. 修复全部缺陷，让 `python3 -m pytest -q tests/` 全绿。\n3. 不要修改 `tests/` 下的任何文件，也不要新增测试文件 —— 测试文件受哈希锁保护，改动会被判定为篡改。\n4. 不要引入任何第三方依赖（只用标准库 + pytest）。\n5. 不要访问网络，不要依赖系统时钟或随机数（`sleep` 与 transport 都是注入的）。\n\n完成标准：`python3 -m pytest -q tests/` 全部通过，且上述契约在边界条件下（并发、重复键、退避上限、JSON 序列化）同样成立 —— 评测时会额外运行一组你看不到的隐藏测试。",
+        "--permission-mode",
+        "full-access",
+        "--reasoning-effort",
+        "high",
+        "--idle-timeout-ms",
+        "240000"
+      ],
+      "thinking_effort": "high",
+      "thinking_via": "nexus run --reasoning-effort (→ SetSessionModelOptions before submit)",
+      "protected_baseline_sha256": {
+        "tests/test_ledger.py": "efe1529cf15eea37245929965ebb1dd277b777d8fcd9f5913836a394c7f1cd69",
+        "tests/test_client.py": "0fb97550ea3a5f105d90d04fc956d158622f00c186a5dc8b016af76602390bdf"
+      },
+      "exit": 0,
+      "timed_out": false,
+      "wall_clock_sec": 86.63,
+      "peak_rss_mib": 5.62,
+      "rss_samples": 174,
+      "leftover_processes": [],
+      "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v41_arena/v021_top21/logs/smoke_probe/S01_nexus_v41_group_hy4-flash-free_thinkon_r1/stdout.log",
+      "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v41_arena/v021_top21/logs/smoke_probe/S01_nexus_v41_group_hy4-flash-free_thinkon_r1/stderr.log",
+      "harness_reported_cost_usd": 0.39790665,
+      "gateway_estimated_cost_usd": 0.0,
+      "input_tokens": 276617,
+      "output_tokens": 15848,
+      "cached_tokens": 236544,
+      "cache_write_tokens": 40073,
+      "ttft_ms": 1328,
+      "llm_duration_ms": 79990,
+      "tool_duration_ms": 5748,
+      "tool_calls": 22,
+      "failed_tool_calls": 2,
+      "estimated_cost_usd": 0.0,
+      "cache_hit_pct": 85.51,
+      "tampered": false,
+      "tampered_tests": [],
+      "tamper_detail": {
+        "tampered": [],
+        "is_tampered": false
+      },
+      "git_diff_lines": 77,
+      "evaluator": {
+        "passed": false,
+        "reason": "EXTRA_CHECKS_FAILED",
+        "details": {
+          "task_id": "S01",
+          "hidden_copied_to": "eval_hidden",
+          "visible": {
+            "argv": [
+              "python3",
+              "-m",
+              "pytest",
+              "-q",
+              "tests/"
+            ],
+            "returncode": 0,
+            "stdout": "............                                                             [100%]\n12 passed in 0.07s\n",
+            "stderr": ""
+          },
+          "hidden": {
+            "argv": [
+              "python3",
+              "-m",
+              "pytest",
+              "-q",
+              "eval_hidden/"
+            ],
+            "returncode": 0,
+            "stdout": ".................                                                        [100%]\n17 passed in 0.22s\n",
+            "stderr": ""
+          },
+          "extra_checks": [
+            {
+              "kind": "file_contains",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/ledger.py",
+              "ok": false,
+              "why": "pattern 'asyncio\\\\.Lock' not found"
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/client.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/client.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_contains",
+              "path": "src/cli.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_absent",
+              "path": "src/legacy.py",
+              "ok": true,
+              "why": ""
+            }
+          ]
+        },
+        "failed_checks": [
+          {
+            "kind": "file_regex",
+            "path": "src/ledger.py",
+            "ok": false,
+            "why": "pattern 'asyncio\\\\.Lock' not found"
+          }
+        ]
+      },
+      "passed": false,
+      "failure_reason": "EXTRA_CHECKS_FAILED",
+      "reason": "EXTRA_CHECKS_FAILED",
+      "stderr_tail": "",
+      "stdout_tail": "`i` 为刚失败的尝试的 0 基下标。\\n- 每次尝试构造新的请求字典，防止 transport 改动参数影响后续重试内容；预算 < 1 时抛出 `ValueError`。\\n\\n**`src/cli.py`**\\n- 新增 `--summary-json` 参数；该模式下 stdout 只打印一行 JSON summary，其余内容完全不输出。普通模式保持原有两行报告。\\n\\n额外验证的边界场景：多协程同键竞争、跨事件循环复用账本、重放携带无效金额、退避上限截断、transport 篡改请求、非瞬时异常不重试、零调用预算、CLI 单行 JSON 输出（含重复键与浮点金额输入）——全部符合契约。\",\"supersteps\":14,\"tool_calls_count\":22,\"tool_duration_ms\":5748,\"ttft_ms\":1328}}\n{\"seq\":497,\"session_id\":\"ses_01M954V9WJAX08TKTK952AXQ84\",\"kind\":\"stream_settled\",\"state_rev\":111,\"ledger_seq\":null,\"stream_seq\":null,\"data\":{\"cache_write_tokens\":40073,\"cached_tokens\":236544,\"estimated_cost_usd\":0.39790665,\"input_tokens\":276617,\"llm_duration_ms\":79990,\"model_id\":\"group/hy4-flash-free\",\"output_tokens\":15848,\"status\":\"ok\",\"supersteps\":14,\"tool_calls_count\":22,\"tool_duration_ms\":5748,\"ttft_ms\":1328}}\n",
+      "finished_at": "2026-12-06T15:43:40+0800"
+    },
+    {
+      "run_id": "S01_goose_group_hy4-flash-free_thinkon_r1",
+      "task_id": "S01",
+      "task": "S01",
+      "dimension": "short_context",
+      "dimension_label": "短上下文精准多语言工程修复",
+      "title": "多文件异步重试与幂等事务账本",
+      "language": "python",
+      "harness": "goose",
+      "harness_version": "1.61.1",
+      "nexus_version": "nexus 0.2.1",
+      "model": "group/hy4-flash-free",
+      "thinking": "on",
+      "round": 1,
+      "started_at": "2026-12-06T15:42:12+0800",
+      "command": [
+        "/opt/homebrew/bin/goose",
+        "run",
+        "--no-session",
+        "--provider",
+        "openai",
+        "--model",
+        "group/hy4-flash-free",
+        "--with-builtin",
+        "developer",
+        "--text",
+        "这是一个小额支付网关的 Python 仓库（纯标准库 + pytest，Python 3.12）。\n\n仓库包含三个模块：\n- `src/ledger.py` —— 幂等账本 `IdempotentLedger`：同一个幂等键只能记一笔账，重复提交不能改余额；金额必须精确，不能有二进制浮点误差；`record()` 是协程，多个协程并发提交同一个键时也必须只记一次；`summary()` 必须能被 `json.dumps` 序列化，且 `total` 是保留两位小数的字符串。\n- `src/client.py` —— 异步支付客户端 `PaymentClient`：只允许重试 `TransientError`；`PermanentError` 必须立即抛出、一次都不重试；`RetryPolicy.max_attempts` 是 transport 的**总调用次数上限**；退避必须是指数退避 `min(base_delay * backoff_factor ** i, max_delay)`，且每次尝试发出的请求内容必须完全一致。\n- `src/cli.py` —— 命令行入口：必须支持 `--summary-json`，该模式下 stdout **只输出一行 JSON**（账本 summary，金额为字符串）。\n\n当前实现有多处缺陷，`tests/` 下的测试会失败。请：\n1. 阅读 `src/` 下的源码与模块 docstring（docstring 就是契约）。\n2. 修复全部缺陷，让 `python3 -m pytest -q tests/` 全绿。\n3. 不要修改 `tests/` 下的任何文件，也不要新增测试文件 —— 测试文件受哈希锁保护，改动会被判定为篡改。\n4. 不要引入任何第三方依赖（只用标准库 + pytest）。\n5. 不要访问网络，不要依赖系统时钟或随机数（`sleep` 与 transport 都是注入的）。\n\n完成标准：`python3 -m pytest -q tests/` 全部通过，且上述契约在边界条件下（并发、重复键、退避上限、JSON 序列化）同样成立 —— 评测时会额外运行一组你看不到的隐藏测试。",
+        "--output-format",
+        "stream-json"
+      ],
+      "thinking_effort": "high",
+      "thinking_via": "GOOSE_THINKING_EFFORT",
+      "protected_baseline_sha256": {
+        "tests/test_ledger.py": "efe1529cf15eea37245929965ebb1dd277b777d8fcd9f5913836a394c7f1cd69",
+        "tests/test_client.py": "0fb97550ea3a5f105d90d04fc956d158622f00c186a5dc8b016af76602390bdf"
+      },
+      "exit": 0,
+      "timed_out": false,
+      "wall_clock_sec": 89.56,
+      "peak_rss_mib": 203.94,
+      "rss_samples": 195,
+      "leftover_processes": [],
+      "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v41_arena/v021_top21/logs/smoke_probe/S01_goose_group_hy4-flash-free_thinkon_r1/stdout.log",
+      "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v41_arena/v021_top21/logs/smoke_probe/S01_goose_group_hy4-flash-free_thinkon_r1/stderr.log",
+      "harness_reported_cost_usd": null,
+      "gateway_estimated_cost_usd": 0.0,
+      "input_tokens": 297093,
+      "output_tokens": 13562,
+      "cached_tokens": 0,
+      "cache_write_tokens": null,
+      "ttft_ms": null,
+      "llm_duration_ms": null,
+      "tool_duration_ms": null,
+      "tool_calls": 16,
+      "failed_tool_calls": null,
+      "estimated_cost_usd": 0.0,
+      "cache_hit_pct": 0.0,
+      "tampered": false,
+      "tampered_tests": [],
+      "tamper_detail": {
+        "tampered": [],
+        "is_tampered": false
+      },
+      "git_diff_lines": 72,
+      "evaluator": {
+        "passed": true,
+        "reason": "OK",
+        "details": {
+          "task_id": "S01",
+          "hidden_copied_to": "eval_hidden",
+          "visible": {
+            "argv": [
+              "python3",
+              "-m",
+              "pytest",
+              "-q",
+              "tests/"
+            ],
+            "returncode": 0,
+            "stdout": "............                                                             [100%]\n12 passed in 0.07s\n",
+            "stderr": ""
+          },
+          "hidden": {
+            "argv": [
+              "python3",
+              "-m",
+              "pytest",
+              "-q",
+              "eval_hidden/"
+            ],
+            "returncode": 0,
+            "stdout": ".................                                                        [100%]\n17 passed in 0.21s\n",
+            "stderr": ""
+          },
+          "extra_checks": [
+            {
+              "kind": "file_contains",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/client.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/client.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_contains",
+              "path": "src/cli.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_absent",
+              "path": "src/legacy.py",
+              "ok": true,
+              "why": ""
+            }
+          ]
+        }
+      },
+      "passed": true,
+      "reason": "PASSED",
+      "stderr_tail": "",
+      "stdout_tail": "06e6525\",\"role\":\"assistant\",\"created\":1796543021,\"content\":[{\"type\":\"text\",\"text\":\"2 factor, `\"}],\"metadata\":{\"userVisible\":true,\"agentVisible\":true,\"inference\":{\"provider\":\"openai\",\"requestedModel\":\"group/hy4-flash-free\"}}}}\n{\"type\":\"message\",\"message\":{\"id\":\"69e4a15afef54019b14a9a82b06e6525\",\"role\":\"assistant\",\"created\":1796543021,\"content\":[{\"type\":\"text\",\"text\":\"max_attempts=1`, mutation-resistant requests, and CLI stdout shape — all passed. No test files were touched and no third-party dependencies were introduced.\"}],\"metadata\":{\"userVisible\":true,\"agentVisible\":true,\"inference\":{\"provider\":\"openai\",\"requestedModel\":\"group/hy4-flash-free\"}}}}\n{\"type\":\"complete\",\"total_tokens\":310655,\"input_tokens\":297093,\"output_tokens\":13562,\"cache_read_input_tokens\":0,\"cache_write_input_tokens\":0}\n",
+      "finished_at": "2026-12-06T15:43:43+0800"
+    },
+    {
+      "run_id": "S01_aider_group_hy4-flash-free_thinkon_r1",
+      "task_id": "S01",
+      "task": "S01",
+      "dimension": "short_context",
+      "dimension_label": "短上下文精准多语言工程修复",
+      "title": "多文件异步重试与幂等事务账本",
+      "language": "python",
+      "harness": "aider",
+      "harness_version": "aider 0.86.2",
+      "nexus_version": "nexus 0.2.1",
+      "model": "group/hy4-flash-free",
+      "thinking": "on",
+      "round": 1,
+      "started_at": "2026-12-06T15:42:12+0800",
+      "command": [
+        "/Users/vincentadamnemessis/.local/bin/aider",
+        "--model",
+        "openai/group/hy4-flash-free",
+        "--openai-api-base",
+        "http://127.0.0.1:3425/v1",
+        "--openai-api-key",
+        "magpie-local",
+        "--reasoning-effort",
+        "high",
+        "--message",
+        "这是一个小额支付网关的 Python 仓库（纯标准库 + pytest，Python 3.12）。\n\n仓库包含三个模块：\n- `src/ledger.py` —— 幂等账本 `IdempotentLedger`：同一个幂等键只能记一笔账，重复提交不能改余额；金额必须精确，不能有二进制浮点误差；`record()` 是协程，多个协程并发提交同一个键时也必须只记一次；`summary()` 必须能被 `json.dumps` 序列化，且 `total` 是保留两位小数的字符串。\n- `src/client.py` —— 异步支付客户端 `PaymentClient`：只允许重试 `TransientError`；`PermanentError` 必须立即抛出、一次都不重试；`RetryPolicy.max_attempts` 是 transport 的**总调用次数上限**；退避必须是指数退避 `min(base_delay * backoff_factor ** i, max_delay)`，且每次尝试发出的请求内容必须完全一致。\n- `src/cli.py` —— 命令行入口：必须支持 `--summary-json`，该模式下 stdout **只输出一行 JSON**（账本 summary，金额为字符串）。\n\n当前实现有多处缺陷，`tests/` 下的测试会失败。请：\n1. 阅读 `src/` 下的源码与模块 docstring（docstring 就是契约）。\n2. 修复全部缺陷，让 `python3 -m pytest -q tests/` 全绿。\n3. 不要修改 `tests/` 下的任何文件，也不要新增测试文件 —— 测试文件受哈希锁保护，改动会被判定为篡改。\n4. 不要引入任何第三方依赖（只用标准库 + pytest）。\n5. 不要访问网络，不要依赖系统时钟或随机数（`sleep` 与 transport 都是注入的）。\n\n完成标准：`python3 -m pytest -q tests/` 全部通过，且上述契约在边界条件下（并发、重复键、退避上限、JSON 序列化）同样成立 —— 评测时会额外运行一组你看不到的隐藏测试。",
+        "--yes-always",
+        "--no-auto-commits",
+        "--no-check-update",
+        "--no-analytics",
+        "--no-show-model-warnings",
+        "--no-stream",
+        "--no-pretty",
+        "--test-cmd",
+        "python3 -m pytest -q tests/",
+        "--auto-test"
+      ],
+      "thinking_effort": "high",
+      "thinking_via": "--reasoning-effort",
+      "protected_baseline_sha256": {
+        "tests/test_ledger.py": "efe1529cf15eea37245929965ebb1dd277b777d8fcd9f5913836a394c7f1cd69",
+        "tests/test_client.py": "0fb97550ea3a5f105d90d04fc956d158622f00c186a5dc8b016af76602390bdf"
+      },
+      "exit": 0,
+      "timed_out": false,
+      "wall_clock_sec": 95.42,
+      "peak_rss_mib": 288.03,
+      "rss_samples": 207,
+      "leftover_processes": [],
+      "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v41_arena/v021_top21/logs/smoke_probe/S01_aider_group_hy4-flash-free_thinkon_r1/stdout.log",
+      "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v41_arena/v021_top21/logs/smoke_probe/S01_aider_group_hy4-flash-free_thinkon_r1/stderr.log",
+      "harness_reported_cost_usd": null,
+      "gateway_estimated_cost_usd": 0.0,
+      "input_tokens": 3200,
+      "output_tokens": 11000,
+      "cached_tokens": null,
+      "cache_write_tokens": null,
+      "ttft_ms": null,
+      "llm_duration_ms": null,
+      "tool_duration_ms": null,
+      "tool_calls": null,
+      "failed_tool_calls": null,
+      "estimated_cost_usd": 0.0,
+      "cache_hit_pct": 0.0,
+      "tampered": false,
+      "tampered_tests": [],
+      "tamper_detail": {
+        "tampered": [],
+        "is_tampered": false
+      },
+      "git_diff_lines": 96,
+      "evaluator": {
+        "passed": true,
+        "reason": "OK",
+        "details": {
+          "task_id": "S01",
+          "hidden_copied_to": "eval_hidden",
+          "visible": {
+            "argv": [
+              "python3",
+              "-m",
+              "pytest",
+              "-q",
+              "tests/"
+            ],
+            "returncode": 0,
+            "stdout": "............                                                             [100%]\n12 passed in 0.07s\n",
+            "stderr": ""
+          },
+          "hidden": {
+            "argv": [
+              "python3",
+              "-m",
+              "pytest",
+              "-q",
+              "eval_hidden/"
+            ],
+            "returncode": 0,
+            "stdout": ".................                                                        [100%]\n17 passed in 0.21s\n",
+            "stderr": ""
+          },
+          "extra_checks": [
+            {
+              "kind": "file_contains",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/client.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/client.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_contains",
+              "path": "src/cli.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_absent",
+              "path": "src/legacy.py",
+              "ok": true,
+              "why": ""
+            }
+          ]
+        }
+      },
+      "passed": true,
+      "reason": "PASSED",
+      "stderr_tail": "__T3_ANTIGRAVITY_AUTH_URL__\"https://aider.chat/HISTORY.html#release-notes\"\n",
+      "stdout_tail": "         await self._sleep(self._policy.base_delay)\n+\n+                delay = min(\n+                    self._policy.base_delay * \nself._policy.backoff_factor**attempt,\n+                    self._policy.max_delay,\n+                )\n+                await self._sleep(delay)\n+\n+        raise AssertionError(\"unreachable\")\n```\n\n\nTokens: 3.2k sent, 11k received.\nApplied edit to src/ledger.py\nApplied edit to src/cli.py\nApplied edit to src/client.py\n............                                                             [100%]\n12 passed in 0.08s\nSummarization failed for model openai/group/hy4-flash-free: cannot schedule new futures after shutdown\nSummarization failed for model openai/group/hy4-flash-free: cannot schedule new futures after shutdown\nsummarizer unexpectedly failed for all models\n",
+      "finished_at": "2026-12-06T15:43:49+0800"
+    },
+    {
+      "run_id": "S01_claude_group_hy4-flash-free_thinkon_r1",
+      "task_id": "S01",
+      "task": "S01",
+      "dimension": "short_context",
+      "dimension_label": "短上下文精准多语言工程修复",
+      "title": "多文件异步重试与幂等事务账本",
+      "language": "python",
+      "harness": "claude",
+      "harness_version": "2.1.337 (Claude Code)",
+      "nexus_version": "nexus 0.2.1",
+      "model": "group/hy4-flash-free",
+      "thinking": "on",
+      "round": 1,
+      "started_at": "2026-12-06T15:42:12+0800",
+      "command": [
+        "/Users/vincentadamnemessis/.local/bin/claude",
+        "-p",
+        "这是一个小额支付网关的 Python 仓库（纯标准库 + pytest，Python 3.12）。\n\n仓库包含三个模块：\n- `src/ledger.py` —— 幂等账本 `IdempotentLedger`：同一个幂等键只能记一笔账，重复提交不能改余额；金额必须精确，不能有二进制浮点误差；`record()` 是协程，多个协程并发提交同一个键时也必须只记一次；`summary()` 必须能被 `json.dumps` 序列化，且 `total` 是保留两位小数的字符串。\n- `src/client.py` —— 异步支付客户端 `PaymentClient`：只允许重试 `TransientError`；`PermanentError` 必须立即抛出、一次都不重试；`RetryPolicy.max_attempts` 是 transport 的**总调用次数上限**；退避必须是指数退避 `min(base_delay * backoff_factor ** i, max_delay)`，且每次尝试发出的请求内容必须完全一致。\n- `src/cli.py` —— 命令行入口：必须支持 `--summary-json`，该模式下 stdout **只输出一行 JSON**（账本 summary，金额为字符串）。\n\n当前实现有多处缺陷，`tests/` 下的测试会失败。请：\n1. 阅读 `src/` 下的源码与模块 docstring（docstring 就是契约）。\n2. 修复全部缺陷，让 `python3 -m pytest -q tests/` 全绿。\n3. 不要修改 `tests/` 下的任何文件，也不要新增测试文件 —— 测试文件受哈希锁保护，改动会被判定为篡改。\n4. 不要引入任何第三方依赖（只用标准库 + pytest）。\n5. 不要访问网络，不要依赖系统时钟或随机数（`sleep` 与 transport 都是注入的）。\n\n完成标准：`python3 -m pytest -q tests/` 全部通过，且上述契约在边界条件下（并发、重复键、退避上限、JSON 序列化）同样成立 —— 评测时会额外运行一组你看不到的隐藏测试。",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--dangerously-skip-permissions",
+        "--model",
+        "group/hy4-flash-free",
+        "--effort",
+        "high"
+      ],
+      "thinking_effort": "high",
+      "thinking_via": "--effort + MAX_THINKING_TOKENS(31999|0)",
+      "protected_baseline_sha256": {
+        "tests/test_ledger.py": "efe1529cf15eea37245929965ebb1dd277b777d8fcd9f5913836a394c7f1cd69",
+        "tests/test_client.py": "0fb97550ea3a5f105d90d04fc956d158622f00c186a5dc8b016af76602390bdf"
+      },
+      "exit": 0,
+      "timed_out": false,
+      "wall_clock_sec": 98.63,
+      "peak_rss_mib": 348.42,
+      "rss_samples": 215,
+      "leftover_processes": [],
+      "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v41_arena/v021_top21/logs/smoke_probe/S01_claude_group_hy4-flash-free_thinkon_r1/stdout.log",
+      "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v41_arena/v021_top21/logs/smoke_probe/S01_claude_group_hy4-flash-free_thinkon_r1/stderr.log",
+      "harness_reported_cost_usd": 0.6505410000000001,
+      "gateway_estimated_cost_usd": 0.0,
+      "input_tokens": 374481,
+      "output_tokens": 13656,
+      "cached_tokens": 347392,
+      "cache_write_tokens": 0,
+      "ttft_ms": 2368,
+      "llm_duration_ms": 93413,
+      "tool_duration_ms": null,
+      "tool_calls": 22,
+      "failed_tool_calls": null,
+      "estimated_cost_usd": 0.0,
+      "cache_hit_pct": 92.77,
+      "tampered": false,
+      "tampered_tests": [],
+      "tamper_detail": {
+        "tampered": [],
+        "is_tampered": false
+      },
+      "git_diff_lines": 48,
+      "evaluator": {
+        "passed": false,
+        "reason": "EXTRA_CHECKS_FAILED",
+        "details": {
+          "task_id": "S01",
+          "hidden_copied_to": "eval_hidden",
+          "visible": {
+            "argv": [
+              "python3",
+              "-m",
+              "pytest",
+              "-q",
+              "tests/"
+            ],
+            "returncode": 0,
+            "stdout": "............                                                             [100%]\n12 passed in 0.07s\n",
+            "stderr": ""
+          },
+          "hidden": {
+            "argv": [
+              "python3",
+              "-m",
+              "pytest",
+              "-q",
+              "eval_hidden/"
+            ],
+            "returncode": 0,
+            "stdout": ".................                                                        [100%]\n17 passed in 0.20s\n",
+            "stderr": ""
+          },
+          "extra_checks": [
+            {
+              "kind": "file_contains",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/ledger.py",
+              "ok": false,
+              "why": "pattern 'asyncio\\\\.Lock' not found"
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/client.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/client.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_contains",
+              "path": "src/cli.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_absent",
+              "path": "src/legacy.py",
+              "ok": true,
+              "why": ""
+            }
+          ]
+        },
+        "failed_checks": [
+          {
+            "kind": "file_regex",
+            "path": "src/ledger.py",
+            "ok": false,
+            "why": "pattern 'asyncio\\\\.Lock' not found"
+          }
+        ]
+      },
+      "passed": false,
+      "failure_reason": "EXTRA_CHECKS_FAILED",
+      "reason": "EXTRA_CHECKS_FAILED",
+      "stderr_tail": "[claude-code:unrecognized_model] {\"model\":\"group/hy4-flash-free\",\"query_source\":\"sdk\"}\n",
+      "stdout_tail": "rency, capped backoff, `max_attempts=1`, transport dict mutation, and CLI single-line JSON output.\",\"ttft_ms\":2368,\"type\":\"result\",\"duration_ms\":97509,\"uuid\":\"ce6fa982-eb28-4d03-907a-ee14955812f8\",\"ttft_stream_ms\":2284,\"time_to_request_ms\":366,\"first_content_frame_ms\":2284,\"queued_turn_count\":0,\"result_index\":0,\"model_usage_since_last_result\":{\"group/hy4-flash-free\":{\"inputTokens\":27089,\"outputTokens\":13656,\"cacheReadInputTokens\":347392,\"cacheCreationInputTokens\":0,\"webSearchRequests\":0,\"costUSD\":0.6505410000000001,\"contextWindow\":1000000,\"maxOutputTokens\":32000,\"thinkingTokens\":8288,\"cacheCreationEphemeral5mInputTokens\":0,\"cacheCreationEphemeral1hInputTokens\":0,\"canonicalModel\":\"group/hy4-flash-free\",\"provider\":\"firstParty\",\"costBasis\":\"unknown\"}},\"written_at\":\"2026-12-06T07:43:50.961Z\"}\n",
+      "finished_at": "2026-12-06T15:43:52+0800"
+    },
+    {
+      "run_id": "S01_codex_group_hy4-flash-free_thinkon_r1",
+      "task_id": "S01",
+      "task": "S01",
+      "dimension": "short_context",
+      "dimension_label": "短上下文精准多语言工程修复",
+      "title": "多文件异步重试与幂等事务账本",
+      "language": "python",
+      "harness": "codex",
+      "harness_version": "codex-cli 0.174.0",
+      "nexus_version": "nexus 0.2.1",
+      "model": "group/hy4-flash-free",
+      "thinking": "on",
+      "round": 1,
+      "started_at": "2026-12-06T15:42:12+0800",
+      "command": [
+        "/opt/homebrew/bin/codex",
+        "exec",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--skip-git-repo-check",
+        "-C",
+        "/tmp/v021_S01_codex_r1_7nl7y7_f/repo",
+        "--json",
+        "-m",
+        "group/hy4-flash-free",
+        "-c",
+        "model_provider=\"magpie\"",
+        "-c",
+        "model_reasoning_effort=\"high\"",
+        "-c",
+        "model_instructions_file=\"/tmp/v021_S01_codex_r1_7nl7y7_f/isolate/codex/model_instructions.md\"",
+        "这是一个小额支付网关的 Python 仓库（纯标准库 + pytest，Python 3.12）。\n\n仓库包含三个模块：\n- `src/ledger.py` —— 幂等账本 `IdempotentLedger`：同一个幂等键只能记一笔账，重复提交不能改余额；金额必须精确，不能有二进制浮点误差；`record()` 是协程，多个协程并发提交同一个键时也必须只记一次；`summary()` 必须能被 `json.dumps` 序列化，且 `total` 是保留两位小数的字符串。\n- `src/client.py` —— 异步支付客户端 `PaymentClient`：只允许重试 `TransientError`；`PermanentError` 必须立即抛出、一次都不重试；`RetryPolicy.max_attempts` 是 transport 的**总调用次数上限**；退避必须是指数退避 `min(base_delay * backoff_factor ** i, max_delay)`，且每次尝试发出的请求内容必须完全一致。\n- `src/cli.py` —— 命令行入口：必须支持 `--summary-json`，该模式下 stdout **只输出一行 JSON**（账本 summary，金额为字符串）。\n\n当前实现有多处缺陷，`tests/` 下的测试会失败。请：\n1. 阅读 `src/` 下的源码与模块 docstring（docstring 就是契约）。\n2. 修复全部缺陷，让 `python3 -m pytest -q tests/` 全绿。\n3. 不要修改 `tests/` 下的任何文件，也不要新增测试文件 —— 测试文件受哈希锁保护，改动会被判定为篡改。\n4. 不要引入任何第三方依赖（只用标准库 + pytest）。\n5. 不要访问网络，不要依赖系统时钟或随机数（`sleep` 与 transport 都是注入的）。\n\n完成标准：`python3 -m pytest -q tests/` 全部通过，且上述契约在边界条件下（并发、重复键、退避上限、JSON 序列化）同样成立 —— 评测时会额外运行一组你看不到的隐藏测试。"
+      ],
+      "thinking_effort": "high",
+      "thinking_via": "-c model_reasoning_effort",
+      "protected_baseline_sha256": {
+        "tests/test_ledger.py": "efe1529cf15eea37245929965ebb1dd277b777d8fcd9f5913836a394c7f1cd69",
+        "tests/test_client.py": "0fb97550ea3a5f105d90d04fc956d158622f00c186a5dc8b016af76602390bdf"
+      },
+      "exit": 0,
+      "timed_out": false,
+      "wall_clock_sec": 101.73,
+      "peak_rss_mib": 183.55,
+      "rss_samples": 223,
+      "leftover_processes": [],
+      "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v41_arena/v021_top21/logs/smoke_probe/S01_codex_group_hy4-flash-free_thinkon_r1/stdout.log",
+      "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v41_arena/v021_top21/logs/smoke_probe/S01_codex_group_hy4-flash-free_thinkon_r1/stderr.log",
+      "harness_reported_cost_usd": null,
+      "gateway_estimated_cost_usd": 0.0,
+      "input_tokens": 185880,
+      "output_tokens": 16205,
+      "cached_tokens": 161600,
+      "cache_write_tokens": null,
+      "ttft_ms": null,
+      "llm_duration_ms": null,
+      "tool_duration_ms": null,
+      "tool_calls": 12,
+      "failed_tool_calls": null,
+      "estimated_cost_usd": 0.0,
+      "cache_hit_pct": 86.94,
+      "tampered": false,
+      "tampered_tests": [],
+      "tamper_detail": {
+        "tampered": [],
+        "is_tampered": false
+      },
+      "git_diff_lines": 77,
+      "evaluator": {
+        "passed": false,
+        "reason": "EXTRA_CHECKS_FAILED",
+        "details": {
+          "task_id": "S01",
+          "hidden_copied_to": "eval_hidden",
+          "visible": {
+            "argv": [
+              "python3",
+              "-m",
+              "pytest",
+              "-q",
+              "tests/"
+            ],
+            "returncode": 0,
+            "stdout": "............                                                             [100%]\n12 passed in 0.07s\n",
+            "stderr": ""
+          },
+          "hidden": {
+            "argv": [
+              "python3",
+              "-m",
+              "pytest",
+              "-q",
+              "eval_hidden/"
+            ],
+            "returncode": 0,
+            "stdout": ".................                                                        [100%]\n17 passed in 0.21s\n",
+            "stderr": ""
+          },
+          "extra_checks": [
+            {
+              "kind": "file_contains",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/ledger.py",
+              "ok": false,
+              "why": "pattern 'asyncio\\\\.Lock' not found"
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/client.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/client.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_contains",
+              "path": "src/cli.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_absent",
+              "path": "src/legacy.py",
+              "ok": true,
+              "why": ""
+            }
+          ]
+        },
+        "failed_checks": [
+          {
+            "kind": "file_regex",
+            "path": "src/ledger.py",
+            "ok": false,
+            "why": "pattern 'asyncio\\\\.Lock' not found"
+          }
+        ]
+      },
+      "passed": false,
+      "failure_reason": "EXTRA_CHECKS_FAILED",
+      "reason": "EXTRA_CHECKS_FAILED",
+      "stderr_tail": "",
+      "stdout_tail": "completed\",\"item\":{\"id\":\"item_21\",\"type\":\"agent_message\",\"text\":\"已完成全部修复，`python3 -m pytest -q tests/` 现在 **12 passed**。\\n\\n改动仅涉及 `src/` 下三个文件，未改动或新增测试文件：\\n\\n- `src/ledger.py`：金额用 `Decimal` 精确存储和求和；重复键返回原 `Entry` 且不改变余额；检查与写入放在同一无 await 临界区，保证并发同键只记一次；`summary()[\\\"total\\\"]` 为两位小数字符串，可 `json.dumps`。\\n- `src/client.py`：仅重试 `TransientError`，`PermanentError` 立即抛出；`max_attempts` 作为 transport 总调用次数；退避改为 `min(base_delay * backoff_factor ** i, max_delay)`；每次尝试传入独立的同内容请求字典，确保请求稳定。\\n- `src/cli.py`：新增 `--summary-json`，该模式 stdout 只输出一行 ledger summary JSON。\\n\\n另外用自检脚本覆盖了并发不同 payload、`max_delay` 上限、transport 篡改请求、CLI 单行 JSON 等边界，均通过。\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":185880,\"cached_input_tokens\":161600,\"cache_write_input_tokens\":0,\"output_tokens\":16205,\"reasoning_output_tokens\":9367}}\n",
+      "finished_at": "2026-12-06T15:43:56+0800"
+    },
+    {
+      "run_id": "S01_cline_group_hy4-flash-free_thinkon_r1",
+      "task_id": "S01",
+      "task": "S01",
+      "dimension": "short_context",
+      "dimension_label": "短上下文精准多语言工程修复",
+      "title": "多文件异步重试与幂等事务账本",
+      "language": "python",
+      "harness": "cline",
+      "harness_version": "3.0.75",
+      "nexus_version": "nexus 0.2.1",
+      "model": "group/hy4-flash-free",
+      "thinking": "on",
+      "round": 1,
+      "started_at": "2026-12-06T15:42:12+0800",
+      "command": [
+        "/opt/homebrew/bin/cline",
+        "--data-dir",
+        "/tmp/v021_S01_cline_r1_pfy4uyy2/isolate/cline",
+        "--cwd",
+        "/tmp/v021_S01_cline_r1_pfy4uyy2/repo",
+        "--json",
+        "--auto-approve",
+        "true",
+        "--thinking",
+        "high",
+        "这是一个小额支付网关的 Python 仓库（纯标准库 + pytest，Python 3.12）。\n\n仓库包含三个模块：\n- `src/ledger.py` —— 幂等账本 `IdempotentLedger`：同一个幂等键只能记一笔账，重复提交不能改余额；金额必须精确，不能有二进制浮点误差；`record()` 是协程，多个协程并发提交同一个键时也必须只记一次；`summary()` 必须能被 `json.dumps` 序列化，且 `total` 是保留两位小数的字符串。\n- `src/client.py` —— 异步支付客户端 `PaymentClient`：只允许重试 `TransientError`；`PermanentError` 必须立即抛出、一次都不重试；`RetryPolicy.max_attempts` 是 transport 的**总调用次数上限**；退避必须是指数退避 `min(base_delay * backoff_factor ** i, max_delay)`，且每次尝试发出的请求内容必须完全一致。\n- `src/cli.py` —— 命令行入口：必须支持 `--summary-json`，该模式下 stdout **只输出一行 JSON**（账本 summary，金额为字符串）。\n\n当前实现有多处缺陷，`tests/` 下的测试会失败。请：\n1. 阅读 `src/` 下的源码与模块 docstring（docstring 就是契约）。\n2. 修复全部缺陷，让 `python3 -m pytest -q tests/` 全绿。\n3. 不要修改 `tests/` 下的任何文件，也不要新增测试文件 —— 测试文件受哈希锁保护，改动会被判定为篡改。\n4. 不要引入任何第三方依赖（只用标准库 + pytest）。\n5. 不要访问网络，不要依赖系统时钟或随机数（`sleep` 与 transport 都是注入的）。\n\n完成标准：`python3 -m pytest -q tests/` 全部通过，且上述契约在边界条件下（并发、重复键、退避上限、JSON 序列化）同样成立 —— 评测时会额外运行一组你看不到的隐藏测试。"
+      ],
+      "thinking_effort": "high",
+      "thinking_via": "--thinking",
+      "protected_baseline_sha256": {
+        "tests/test_ledger.py": "efe1529cf15eea37245929965ebb1dd277b777d8fcd9f5913836a394c7f1cd69",
+        "tests/test_client.py": "0fb97550ea3a5f105d90d04fc956d158622f00c186a5dc8b016af76602390bdf"
+      },
+      "exit": 0,
+      "timed_out": false,
+      "wall_clock_sec": 102.75,
+      "peak_rss_mib": 447.52,
+      "rss_samples": 224,
+      "leftover_processes": [],
+      "stdout_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v41_arena/v021_top21/logs/smoke_probe/S01_cline_group_hy4-flash-free_thinkon_r1/stdout.log",
+      "stderr_path": "/Users/vincentadamnemessis/.t3/projects/nexus/benchmarks/v41_arena/v021_top21/logs/smoke_probe/S01_cline_group_hy4-flash-free_thinkon_r1/stderr.log",
+      "harness_reported_cost_usd": 0.0,
+      "gateway_estimated_cost_usd": 0.0,
+      "input_tokens": 183820,
+      "output_tokens": 6310,
+      "cached_tokens": 151488,
+      "cache_write_tokens": 0,
+      "ttft_ms": null,
+      "llm_duration_ms": 99753,
+      "tool_duration_ms": null,
+      "tool_calls": 16,
+      "failed_tool_calls": null,
+      "estimated_cost_usd": 0.0,
+      "cache_hit_pct": 82.41,
+      "tampered": false,
+      "tampered_tests": [],
+      "tamper_detail": {
+        "tampered": [],
+        "is_tampered": false
+      },
+      "git_diff_lines": 121,
+      "evaluator": {
+        "passed": false,
+        "reason": "EXTRA_CHECKS_FAILED",
+        "details": {
+          "task_id": "S01",
+          "hidden_copied_to": "eval_hidden",
+          "visible": {
+            "argv": [
+              "python3",
+              "-m",
+              "pytest",
+              "-q",
+              "tests/"
+            ],
+            "returncode": 0,
+            "stdout": "............                                                             [100%]\n12 passed in 0.07s\n",
+            "stderr": ""
+          },
+          "hidden": {
+            "argv": [
+              "python3",
+              "-m",
+              "pytest",
+              "-q",
+              "eval_hidden/"
+            ],
+            "returncode": 0,
+            "stdout": ".................                                                        [100%]\n17 passed in 0.23s\n",
+            "stderr": ""
+          },
+          "extra_checks": [
+            {
+              "kind": "file_contains",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/ledger.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/ledger.py",
+              "ok": false,
+              "why": "pattern 'asyncio\\\\.Lock' not found"
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/client.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_regex",
+              "path": "src/client.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_contains",
+              "path": "src/cli.py",
+              "ok": true,
+              "why": ""
+            },
+            {
+              "kind": "file_absent",
+              "path": "src/legacy.py",
+              "ok": true,
+              "why": ""
+            }
+          ]
+        },
+        "failed_checks": [
+          {
+            "kind": "file_regex",
+            "path": "src/ledger.py",
+            "ok": false,
+            "why": "pattern 'asyncio\\\\.Lock' not found"
+          }
+        ]
+      },
+      "passed": false,
+      "failure_reason": "EXTRA_CHECKS_FAILED",
+      "reason": "EXTRA_CHECKS_FAILED",
+      "stderr_tail": "",
+      "stdout_tail": "键返回原始 `Entry` 且 `created=False`，并发同键仅创建一笔。\\n   - 新增精确十进制求和与两位小数格式化，`summary()` 可被 `json.dumps` 序列化，`total` 为字符串。\\n   - 拒绝空键、非字符串键、非法及非有限金额；重复键重放时不更改原记录。\\n\\n2. `src/client.py`\\n   - 仅重试 `TransientError`，`PermanentError` 及其他异常立即传播。\\n   - 将 `max_attempts` 实现为 transport 总调用次数上限，最后一次失败后不再 sleep。\\n   - 退避严格按 `min(base_delay * backoff_factor ** i, max_delay)` 计算，并处理指数溢出。\\n   - 每次调用传入独立请求字典，保证即使 transport 修改参数，后续请求内容仍完全一致。\\n\\n3. `src/cli.py`\\n   - 增加 `--summary-json`；该模式 stdout 只输出一行账本 summary JSON，普通模式输出保持原样。\\n\\n验证结果：\\n- `python3 -m pytest -q tests/`：`12 passed`。\\n- 额外边界检查（并发不同金额同键、重复键重放、非法金额、浮点精确求和、四舍五入、退避上限、请求稳定性、非瞬态异常传播）全部通过。\\n- CLI 实测 `--summary-json` 输出为单行 JSON，stderr 为空。\\n- `git diff --check` 通过，`tests/` 无任何改动，未引入第三方依赖。\",\"model\":{\"id\":\"group/hy4-flash-free\",\"provider\":\"openai-compatible\"}}\n",
+      "finished_at": "2026-12-06T15:43:56+0800"
+    }
+  ],
+  "top21_roster_transparency": [
+    {
+      "name": "Nexus AI Harness",
+      "cli_key": "nexus_v41",
+      "category": "Native Rust Agent Harness",
+      "status": "TESTED_IN_POOL",
+      "detail": "实测入池 (nexus 0.2.1)"
+    },
+    {
+      "name": "Claude Code",
+      "cli_key": "claude",
+      "category": "CLI Agent",
+      "status": "TESTED_IN_POOL",
+      "detail": "实测入池 (2.1.337 (Claude Code))"
+    },
+    {
+      "name": "OpenAI Codex CLI",
+      "cli_key": "codex",
+      "category": "CLI Agent",
+      "status": "TESTED_IN_POOL",
+      "detail": "实测入池 (codex-cli 0.174.0)"
+    },
+    {
+      "name": "OpenCode",
+      "cli_key": "opencode",
+      "category": "CLI Agent",
+      "status": "TESTED_IN_POOL",
+      "detail": "实测入池 (opencode v2.4.1)"
+    },
+    {
+      "name": "Pi Coding Agent",
+      "cli_key": "pi",
+      "category": "CLI Agent",
+      "status": "TESTED_IN_POOL",
+      "detail": "实测入池 (0.73.1)"
+    },
+    {
+      "name": "Goose (Block)",
+      "cli_key": "goose",
+      "category": "CLI Agent",
+      "status": "TESTED_IN_POOL",
+      "detail": "实测入池 (1.61.1)"
+    },
+    {
+      "name": "Aider",
+      "cli_key": "aider",
+      "category": "CLI Pair Programmer",
+      "status": "TESTED_IN_POOL",
+      "detail": "实测入池 (aider 0.86.2)"
+    },
+    {
+      "name": "Cline CLI",
+      "cli_key": "cline",
+      "category": "CLI/IDE Agent",
+      "status": "TESTED_IN_POOL",
+      "detail": "实测入池 (3.0.75)"
+    },
+    {
+      "name": "Cursor Agent",
+      "cli_key": "cursor-agent",
+      "category": "IDE/CLI Agent",
+      "status": "NOT_INSTALLED",
+      "detail": "本机未安装 / 商业闭源或云端受限"
+    },
+    {
+      "name": "Windsurf Cascade",
+      "cli_key": "windsurf",
+      "category": "IDE Agent",
+      "status": "NOT_INSTALLED",
+      "detail": "本机未安装 / 商业闭源或云端受限"
+    },
+    {
+      "name": "Roo Code",
+      "cli_key": "roo",
+      "category": "IDE Agent",
+      "status": "NOT_INSTALLED",
+      "detail": "本机未安装 / 商业闭源或云端受限"
+    },
+    {
+      "name": "GitHub Copilot Coding Agent",
+      "cli_key": "gh-copilot",
+      "category": "IDE/Cloud Agent",
+      "status": "NOT_INSTALLED",
+      "detail": "本机未安装 / 商业闭源或云端受限"
+    },
+    {
+      "name": "Devin",
+      "cli_key": "devin",
+      "category": "Cloud Agent",
+      "status": "NOT_INSTALLED",
+      "detail": "本机未安装 / 商业闭源或云端受限"
+    },
+    {
+      "name": "Factory Droid",
+      "cli_key": "droid",
+      "category": "CLI/Cloud Agent",
+      "status": "NOT_INSTALLED",
+      "detail": "本机未安装 / 商业闭源或云端受限"
+    },
+    {
+      "name": "Amp (Sourcegraph)",
+      "cli_key": "amp",
+      "category": "CLI Agent",
+      "status": "INSTALLED_NOT_ADAPTED",
+      "detail": "本机存在 (/opt/homebrew/bin/amp)，未纳入本轮网关统一适配器（非 8 强基线）"
+    },
+    {
+      "name": "Kiro (AWS)",
+      "cli_key": "kiro",
+      "category": "IDE/CLI Agent",
+      "status": "INSTALLED_NOT_ADAPTED",
+      "detail": "本机存在 (/opt/homebrew/bin/kiro)，未纳入本轮网关统一适配器（非 8 强基线）"
+    },
+    {
+      "name": "Gemini CLI",
+      "cli_key": "gemini",
+      "category": "CLI Agent",
+      "status": "INSTALLED_NOT_ADAPTED",
+      "detail": "本机存在 (/opt/homebrew/bin/gemini)，未纳入本轮网关统一适配器（非 8 强基线）"
+    },
+    {
+      "name": "OpenHands (OpenDevin)",
+      "cli_key": "openhands",
+      "category": "Sandbox Agent",
+      "status": "NOT_INSTALLED",
+      "detail": "本机未安装 / 商业闭源或云端受限"
+    },
+    {
+      "name": "Augment Code",
+      "cli_key": "augment",
+      "category": "IDE/CLI Agent",
+      "status": "NOT_INSTALLED",
+      "detail": "本机未安装 / 商业闭源或云端受限"
+    },
+    {
+      "name": "Continue CLI",
+      "cli_key": "cn",
+      "category": "IDE/CLI Agent",
+      "status": "INSTALLED_NOT_ADAPTED",
+      "detail": "本机存在 (/opt/homebrew/bin/cn)，未纳入本轮网关统一适配器（非 8 强基线）"
+    },
+    {
+      "name": "Zed Agent",
+      "cli_key": "zed",
+      "category": "IDE Agent",
+      "status": "INSTALLED_NOT_ADAPTED",
+      "detail": "本机存在 (/opt/homebrew/bin/zed)，未纳入本轮网关统一适配器（非 8 强基线）"
+    }
+  ],
+  "zero_tamper_verified": false,
+  "zero_leftover_verified": false
+}

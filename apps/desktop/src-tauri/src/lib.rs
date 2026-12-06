@@ -275,6 +275,8 @@ pub fn run() {
             commands::rpc_issue_set_state,
             commands::rpc_issue_open_worktree_session,
             commands::rpc_usage_leaderboard,
+            commands::rpc_collect_diagnostics,
+            commands::rpc_submit_feedback_issue,
             commands::rpc_search_sessions,
             commands::rpc_rename_session,
             commands::rpc_export_session,

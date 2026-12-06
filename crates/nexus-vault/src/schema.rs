@@ -13,6 +13,7 @@ pub fn category_for_path(path: &[String]) -> &'static str {
         Some("routing" | "providers" | "context" | "rag" | "web") => "models",
         Some("subagents") => "subagents",
         Some("git") => "git",
+        Some("feedback") => "feedback",
         Some("permissions" | "security" | "policy" | "credentials" | "budget") => "permissions",
         Some("mcp" | "plugins") => "mcp",
         Some("daemon" | "telemetry" | "network" | "logging" | "computer_use") => "daemon",
@@ -252,6 +253,26 @@ pub fn builtin_config_catalog() -> Vec<ConfigFieldMeta> {
             "Auto-Prune Merged Branches",
             "Worktree 合并完成后自动提示或清理已合入基线的本地分支。",
             "Automatically prune merged local branches after worktree merges complete.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["feedback", "auto_prompt_on_crash"],
+            "崩溃后自动弹出反馈向导",
+            "Auto-Prompt Feedback on Crash",
+            "应用遇到未捕获崩溃或致命错误时自动弹出脱敏诊断与一键 GitHub Issue 提交引导。",
+            "Automatically prompt with redacted diagnostics and one-click GitHub Issue reporting after an unhandled crash.",
+            ConfigRiskLevel::L0Safe,
+            false,
+            true,
+        ),
+        meta_entry(
+            &["feedback", "github_repo"],
+            "反馈默认 GitHub 仓库",
+            "Feedback GitHub Repository",
+            "一键提交 Bug 报告与崩溃诊断的目标 GitHub 仓库（格式 owner/repo，默认 DestroyedTeam/Nexus）。",
+            "Target GitHub repository (`owner/repo`) for one-click bug reports and crash diagnostics (default `DestroyedTeam/Nexus`).",
             ConfigRiskLevel::L0Safe,
             false,
             true,
@@ -710,6 +731,30 @@ pub fn normalize_language_code(raw: &str) -> Option<&'static str> {
     }
 }
 
+/// Validates a GitHub `owner/repo` slug matching `[A-Za-z0-9._-]+/[A-Za-z0-9._-]+`
+/// (rejecting empty segments, `.` / `..`, whitespace, or extra slashes).
+pub fn is_valid_github_repo_slug(raw: &str) -> bool {
+    let mut parts = raw.split('/');
+    let Some(owner) = parts.next() else {
+        return false;
+    };
+    let Some(repo) = parts.next() else {
+        return false;
+    };
+    if parts.next().is_some() {
+        return false;
+    }
+    let valid_seg = |seg: &str| {
+        !seg.is_empty()
+            && seg != "."
+            && seg != ".."
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    valid_seg(owner) && valid_seg(repo)
+}
+
 fn validate_op_value(op: &ConfigPatchOp) -> Result<(), VaultError> {
     if let ConfigPatchOp::Set { path, value } = op {
         let joined = path.join(".");
@@ -839,6 +884,7 @@ fn validate_op_value(op: &ConfigPatchOp) -> Result<(), VaultError> {
             "ui.reduce_motion"
             | "git.worktree_by_default"
             | "git.auto_prune_merged"
+            | "feedback.auto_prompt_on_crash"
             | "daemon.enforce_apfs"
                 if !value.is_boolean() =>
             {
@@ -846,6 +892,22 @@ fn validate_op_value(op: &ConfigPatchOp) -> Result<(), VaultError> {
                     path: joined,
                     reason: "expected boolean".into(),
                 });
+            }
+            "feedback.github_repo" => {
+                let Some(s) = value.as_str() else {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: "expected GitHub repo slug string `owner/repo`".into(),
+                    });
+                };
+                if !is_valid_github_repo_slug(s) {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: format!(
+                            "invalid GitHub repo slug '{s}' (expected [A-Za-z0-9._-]+/[A-Za-z0-9._-]+)"
+                        ),
+                    });
+                }
             }
             "ui.performance_profile"
                 if !matches!(

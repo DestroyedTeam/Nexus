@@ -20,7 +20,9 @@ import {
   GitBranch,
   GitFork,
   GitPullRequest,
+  Info,
   Languages,
+  MessageSquareWarning,
   Monitor,
   Moon,
   MoreHorizontal,
@@ -95,6 +97,8 @@ export interface SidebarNavProps {
   onOpenUsageLeaderboard?: () => void;
   onArchiveSession?: (sessionId: string, archived: boolean) => Promise<void> | void;
   onDeleteSession?: (sessionId: string) => Promise<void> | void;
+  onOpenFeedback?: () => void;
+  onOpenAbout?: () => void;
 }
 
 const THEME_MODES: ReadonlyArray<ThemePreference> = ["auto", "dark", "light"];
@@ -141,6 +145,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   onOpenUsageLeaderboard,
   onArchiveSession,
   onDeleteSession,
+  onOpenFeedback,
+  onOpenAbout,
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
   const [copiedSessionIdToast, setCopiedSessionIdToast] = useState<string | null>(null);
@@ -1330,6 +1336,41 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           </span>
 
           <div className="nx-rail-quick-toggles">
+            {onOpenFeedback && (
+              <button
+                type="button"
+                className="nx-rail-mini-btn"
+                onClick={onOpenFeedback}
+                title={locale === "en-US" ? "Feedback / Report Issue" : "问题反馈 / Feedback"}
+                {...axProps(
+                  "nx-sidebar-btn-feedback",
+                  locale === "en-US" ? "Feedback / Report Issue" : "问题反馈 / Feedback"
+                )}
+              >
+                <MessageSquareWarning
+                  size={12}
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                  focusable="false"
+                />
+              </button>
+            )}
+
+            {onOpenAbout && (
+              <button
+                type="button"
+                className="nx-rail-mini-btn"
+                onClick={onOpenAbout}
+                title={locale === "en-US" ? "About Nexus" : "关于 Nexus / About Nexus"}
+                {...axProps(
+                  "nx-sidebar-btn-about",
+                  locale === "en-US" ? "About Nexus" : "关于 Nexus / About Nexus"
+                )}
+              >
+                <Info size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+              </button>
+            )}
+
             <button
               type="button"
               className="nx-rail-mini-btn"

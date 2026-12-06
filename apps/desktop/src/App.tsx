@@ -1,4 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, MessageSquareWarning, X } from "lucide-react";
+import { axProps } from "./lib/axContract";
+import {
+  DEFAULT_GITHUB_REPO_SLUG,
+  buildClientFallbackDiagnosticsMarkdown,
+  clearUnackedCrash,
+  getUnackedCrash,
+  installGlobalErrorCapture,
+  normalizeRepoSlug,
+  sanitizeDiagnosticText,
+  subscribeDiagnosticErrors,
+  type DiagnosticErrorEntry,
+} from "./lib/feedbackDiagnostics";
 import { createImeGuardController } from "./lib/imeGuard";
 import {
   DICTIONARIES,
@@ -130,6 +143,14 @@ import {
   type UsageLeaderboardData,
   type UsageTimeRange,
 } from "./components/UsageLeaderboardView";
+import { AboutModal } from "./components/AboutModal";
+import {
+  FeedbackModal,
+  type CollectedDiagnosticsSummary,
+  type FeedbackCategory,
+  type SubmitFeedbackPayload,
+  type SubmitFeedbackResult,
+} from "./components/FeedbackModal";
 
 type MainConsoleView = "chat" | "prs" | "issues" | "usage";
 
@@ -539,6 +560,16 @@ export const App: React.FC = () => {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [scheduledTasksViewOpen, setScheduledTasksViewOpen] = useState(false);
   const [projectWizardOpen, setProjectWizardOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [feedbackDraft, setFeedbackDraft] = useState<{
+    category: FeedbackCategory;
+    title: string;
+    details: string;
+  }>({ category: "bug", title: "", details: "" });
+  const [autoPromptOnCrash, setAutoPromptOnCrash] = useState<boolean>(true);
+  const [feedbackRepoSlug, setFeedbackRepoSlug] = useState<string>(DEFAULT_GITHUB_REPO_SLUG);
+  const [unackedCrash, setUnackedCrash] = useState<DiagnosticErrorEntry | null>(null);
   const [activeMainView, setActiveMainView] = useState<MainConsoleView>("chat");
 
   // Phase 3 First-Class Console States (PR / Issue / Usage & FinOps)
@@ -1544,6 +1575,8 @@ export const App: React.FC = () => {
         fallbackResp,
         retriesResp,
         breakerResp,
+        autoPromptCrashResp,
+        feedbackRepoResp,
         ...roleResps
       ] = await Promise.all([
         nexusBridge.listProjects().catch(() => null),
@@ -1557,6 +1590,8 @@ export const App: React.FC = () => {
         nexusBridge.getConfig("routing.fallback_chain").catch(() => null),
         nexusBridge.getConfig("routing.max_retries").catch(() => null),
         nexusBridge.getConfig("routing.circuit_breaker_threshold").catch(() => null),
+        nexusBridge.getConfig("feedback.auto_prompt_on_crash").catch(() => null),
+        nexusBridge.getConfig("feedback.github_repo").catch(() => null),
         ...MODEL_ROLE_SLOTS.map((slot) =>
           nexusBridge.getConfig(slot.configKey).catch(() => null)
         ),
@@ -1607,6 +1642,19 @@ export const App: React.FC = () => {
       if (breakerResp?.kind === "config_value" && typeof breakerResp.value === "number") {
         setCircuitBreakerThreshold(breakerResp.value);
       }
+      if (
+        autoPromptCrashResp?.kind === "config_value" &&
+        typeof autoPromptCrashResp.value === "boolean"
+      ) {
+        setAutoPromptOnCrash(autoPromptCrashResp.value);
+      }
+      if (
+        feedbackRepoResp?.kind === "config_value" &&
+        typeof feedbackRepoResp.value === "string" &&
+        feedbackRepoResp.value.trim()
+      ) {
+        setFeedbackRepoSlug(normalizeRepoSlug(feedbackRepoResp.value));
+      }
 
       setModelRoles((prev) => {
         const next = { ...prev };
@@ -1647,6 +1695,8 @@ export const App: React.FC = () => {
           setPaletteOpen(false);
           setScheduledTasksViewOpen(false);
           setProjectWizardOpen(false);
+          setAboutOpen(false);
+          setFeedbackOpen(false);
           setActiveMainView("chat");
           composerInputRef.current?.focus();
         } else if (action === "jump_approval") {
@@ -1680,6 +1730,31 @@ export const App: React.FC = () => {
     });
     return unsub;
   }, [refreshDaemonRestartStatus]);
+
+  // Global crash & unhandled error capture + auto-prompt banner subscription
+  useEffect(() => {
+    const uninstallCapture = installGlobalErrorCapture();
+    const initialCrash = getUnackedCrash();
+    if (initialCrash) {
+      setUnackedCrash(initialCrash);
+    }
+    const unsubDiag = subscribeDiagnosticErrors((entry) => {
+      const storedCrash = getUnackedCrash();
+      if (storedCrash) {
+        setUnackedCrash(storedCrash);
+      } else if (
+        entry.source === "react_boundary" ||
+        entry.source === "window_error" ||
+        entry.source === "unhandled_rejection"
+      ) {
+        setUnackedCrash(entry);
+      }
+    });
+    return () => {
+      unsubDiag();
+      uninstallCapture();
+    };
+  }, []);
 
   useEffect(() => {
     if (scheduledTasksViewOpen) {
@@ -1777,7 +1852,13 @@ export const App: React.FC = () => {
           setInspectorOpen(true);
         }
       } else if (e.key === "Escape") {
-        if (paletteOpen) {
+        if (feedbackOpen) {
+          e.preventDefault();
+          setFeedbackOpen(false);
+        } else if (aboutOpen) {
+          e.preventDefault();
+          setAboutOpen(false);
+        } else if (paletteOpen) {
           e.preventDefault();
           setPaletteOpen(false);
         } else if (settingsOpen) {
@@ -1825,6 +1906,8 @@ export const App: React.FC = () => {
     };
   }, [
     openApprovalId,
+    feedbackOpen,
+    aboutOpen,
     paletteOpen,
     settingsOpen,
     marketplaceOpen,
@@ -4287,6 +4370,126 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleOpenAboutModal = useCallback(() => {
+    setFeedbackOpen(false);
+    setAboutOpen(true);
+  }, []);
+
+  const handleOpenFeedbackModal = useCallback(
+    (preset?: { category?: FeedbackCategory; title?: string; details?: string }) => {
+      setFeedbackDraft({
+        category: preset?.category ?? "bug",
+        title: preset?.title ?? "",
+        details: preset?.details ?? "",
+      });
+      setAboutOpen(false);
+      setFeedbackOpen(true);
+    },
+    []
+  );
+
+  const handleOpenCrashFeedback = useCallback(
+    (entry: DiagnosticErrorEntry) => {
+      const cleanMessage = sanitizeDiagnosticText(entry.message);
+      const detailsParts = [
+        locale === "en-US"
+          ? `Automatically captured runtime error (${entry.source}):`
+          : `自动捕获的运行异常（${entry.source}）：`,
+        `\`${cleanMessage}\``,
+      ];
+      if (entry.stack) {
+        detailsParts.push("", "```text", sanitizeDiagnosticText(entry.stack), "```");
+      }
+      handleOpenFeedbackModal({
+        category: "crash",
+        title: cleanMessage.slice(0, 120),
+        details: detailsParts.join("\n"),
+      });
+    },
+    [handleOpenFeedbackModal, locale]
+  );
+
+  const handleDismissCrashBanner = useCallback(() => {
+    clearUnackedCrash();
+    setUnackedCrash(null);
+  }, []);
+
+  const handleToggleAutoPromptOnCrash = useCallback((next: boolean) => {
+    setAutoPromptOnCrash(next);
+    void nexusBridge.setConfig("feedback.auto_prompt_on_crash", next).catch(() => {});
+  }, []);
+
+  const handleCollectDiagnostics = useCallback(
+    async (recentErrors: string[]): Promise<CollectedDiagnosticsSummary | null> => {
+      const resp = await nexusBridge.collectDiagnostics("desktop-workbench", recentErrors);
+      if (resp.kind === "diagnostic_bundle_result") {
+        return {
+          markdown_summary: resp.bundle.markdown_summary,
+          daemon_version: resp.bundle.daemon_version,
+          os: resp.bundle.os,
+          arch: resp.bundle.arch,
+          github_repo: resp.bundle.github_repo,
+        };
+      }
+      return null;
+    },
+    []
+  );
+
+  const handleCopyDiagnostics = useCallback(async () => {
+    const collected = await handleCollectDiagnostics([]).catch(() => null);
+    const markdown =
+      collected?.markdown_summary ||
+      buildClientFallbackDiagnosticsMarkdown({
+        appVersion: "0.2.1",
+        daemonVersion: "0.2.1",
+        transportMode: bootstrap.transportMode,
+        daemonBootId: bootstrap.daemonBootId,
+        repoSlug: feedbackRepoSlug,
+      });
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(markdown);
+    }
+    showToast(
+      locale === "en-US"
+        ? "Sanitized diagnostics copied to clipboard."
+        : "已复制脱敏诊断摘要到剪贴板"
+    );
+  }, [
+    bootstrap.daemonBootId,
+    bootstrap.transportMode,
+    feedbackRepoSlug,
+    handleCollectDiagnostics,
+    locale,
+    showToast,
+  ]);
+
+  const handleSubmitFeedback = useCallback(
+    async (payload: SubmitFeedbackPayload): Promise<SubmitFeedbackResult> => {
+      const resp = await nexusBridge.submitFeedbackIssue({
+        title: payload.title,
+        body: payload.body,
+        category: payload.category,
+        repoSlug: payload.repoSlug,
+        includeDiagnostics: payload.includeDiagnostics,
+        recentClientErrors: payload.recentClientErrors,
+        dryRun: payload.dryRun,
+      });
+      if (resp.kind === "feedback_issue_submitted") {
+        if (resp.result.submitted) {
+          clearUnackedCrash();
+          setUnackedCrash(null);
+        }
+        return resp.result;
+      }
+      if (resp.kind === "error") {
+        throw new Error(`${resp.code}: ${resp.message}`);
+      }
+      throw new Error("Unexpected feedback submission response");
+    },
+    []
+  );
+
   const sid = activeSession?.session_id ?? "";
   const activeMessages = sid ? (messagesBySession[sid] ?? []) : [];
   const activeToolTraces = sid ? (toolTracesBySession[sid] ?? []) : [];
@@ -4432,6 +4635,8 @@ export const App: React.FC = () => {
           onOpenMarketplace={() => setMarketplaceOpen(true)}
           onOpenRag={() => setRagOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
+          onOpenFeedback={() => handleOpenFeedbackModal()}
+          onOpenAbout={handleOpenAboutModal}
           onToggleLocale={toggleLocale}
           onSelectTheme={setThemePreference}
         />
@@ -4496,6 +4701,8 @@ export const App: React.FC = () => {
             onOpenScheduledTasks={() => setScheduledTasksViewOpen(true)}
             pendingRestartCount={pendingRestartKeys.length}
             onOpenRestartSettings={() => openSettingsOnTab("daemon_mcp")}
+            onOpenFeedback={() => handleOpenFeedbackModal()}
+            onOpenAbout={handleOpenAboutModal}
             locale={locale}
           />
 
@@ -4508,6 +4715,69 @@ export const App: React.FC = () => {
                 onRestartNow={() => void handleRestartDaemon()}
                 onOpenSettings={() => openSettingsOnTab("daemon_mcp")}
               />
+            </div>
+          )}
+
+          {autoPromptOnCrash && unackedCrash && (
+            <div className="nx-crash-banner-slot">
+              <div
+                className="nx-crash-banner"
+                role="alert"
+                aria-live="polite"
+                {...axProps(
+                  "nx-crash-auto-prompt-banner",
+                  locale === "en-US"
+                    ? "Runtime error detected feedback banner"
+                    : "检测到运行异常自动反馈提示条"
+                )}
+              >
+                <div className="nx-crash-banner-main">
+                  <span className="nx-crash-banner-icon" aria-hidden="true">
+                    <AlertTriangle size={15} strokeWidth={2} />
+                  </span>
+                  <div className="nx-crash-banner-copy">
+                    <strong className="nx-crash-banner-headline">
+                      {locale === "en-US"
+                        ? "Runtime error detected. Submit feedback with sanitized diagnostics to GitHub?"
+                        : "检测到运行异常，是否附带脱敏诊断包向 GitHub 提交反馈？"}
+                    </strong>
+                    <code className="nx-crash-banner-summary">
+                      {sanitizeDiagnosticText(unackedCrash.message)}
+                    </code>
+                  </div>
+                </div>
+                <div className="nx-crash-banner-actions">
+                  <button
+                    type="button"
+                    className="nx-crash-btn-primary"
+                    onClick={() => handleOpenCrashFeedback(unackedCrash)}
+                    {...axProps(
+                      "nx-crash-btn-quick-feedback",
+                      locale === "en-US" ? "One-Click Feedback" : "一键反馈"
+                    )}
+                  >
+                    <MessageSquareWarning
+                      size={13}
+                      strokeWidth={2}
+                      aria-hidden="true"
+                      focusable="false"
+                    />
+                    <span>{locale === "en-US" ? "One-Click Feedback" : "一键反馈"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="nx-crash-btn-dismiss"
+                    onClick={handleDismissCrashBanner}
+                    {...axProps(
+                      "nx-crash-btn-dismiss",
+                      locale === "en-US" ? "Dismiss" : "忽略"
+                    )}
+                  >
+                    <X size={13} strokeWidth={2} aria-hidden="true" focusable="false" />
+                    <span>{locale === "en-US" ? "Dismiss" : "忽略"}</span>
+                  </button>
+                </div>
+              </div>
             </div>
           )}
 
@@ -4886,6 +5156,14 @@ export const App: React.FC = () => {
         configCatalog={configCatalog}
         subagentGovernance={subAgentGovernance}
         onSaveSubagentGovernance={handleUpdateSubAgentGovernance}
+        onOpenAbout={() => {
+          setSettingsOpen(false);
+          handleOpenAboutModal();
+        }}
+        onOpenFeedback={() => {
+          setSettingsOpen(false);
+          handleOpenFeedbackModal();
+        }}
       />
 
       <MarketplaceView
@@ -4941,6 +5219,34 @@ export const App: React.FC = () => {
         dict={dict}
         onClose={() => setProjectWizardOpen(false)}
         onSubmitInit={handleInitWorkspaceProject}
+      />
+
+      <AboutModal
+        open={aboutOpen}
+        onClose={() => setAboutOpen(false)}
+        locale={locale}
+        appVersion="0.2.1"
+        daemonVersion="0.2.1"
+        transportMode={bootstrap.transportMode}
+        daemonBootId={bootstrap.daemonBootId}
+        repoUrl={`https://github.com/${feedbackRepoSlug}`}
+        onOpenFeedback={() => handleOpenFeedbackModal()}
+        onCopyDiagnostics={handleCopyDiagnostics}
+      />
+
+      <FeedbackModal
+        open={feedbackOpen}
+        onClose={() => setFeedbackOpen(false)}
+        locale={locale}
+        appVersion="0.2.1"
+        defaultRepoSlug={feedbackRepoSlug}
+        initialCategory={feedbackDraft.category}
+        initialTitle={feedbackDraft.title}
+        initialDetails={feedbackDraft.details}
+        autoPromptOnCrash={autoPromptOnCrash}
+        onToggleAutoPromptOnCrash={handleToggleAutoPromptOnCrash}
+        onCollectDiagnostics={handleCollectDiagnostics}
+        onSubmitFeedback={handleSubmitFeedback}
       />
 
       <L1ApprovalModal

@@ -1,0 +1,1136 @@
+/* ============================================================================
+ * Nexus Desktop — Phase 5 Brand Identity, Crash Recovery, Feedback & About
+ * UI Quality OS: Liquid Glass × Neural Console | Dark × Light Dual-Theme
+ * ============================================================================ */
+
+/* ----------------------------------------------------------------------------
+ * 1. Brand Emblem (<NexusLogo />)
+ * ---------------------------------------------------------------------------- */
+
+.nx-logo {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.nx-logo-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.nx-logo.is-badge .nx-logo-svg {
+  filter: drop-shadow(0 6px 14px rgba(8, 16, 36, 0.34));
+}
+
+:root[data-theme="light"] .nx-logo.is-badge .nx-logo-svg {
+  filter: drop-shadow(0 6px 14px rgba(15, 28, 60, 0.2));
+}
+
+.nx-logo.is-animated .nx-logo-node {
+  transform-origin: 64px 64px;
+  animation: nx-logo-node-breathe 4.4s ease-in-out infinite;
+}
+
+.nx-logo.is-animated .nx-logo-bloom {
+  animation: nx-logo-bloom-breathe 6s ease-in-out infinite alternate;
+}
+
+@keyframes nx-logo-node-breathe {
+  0%,
+  100% {
+    opacity: 0.88;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes nx-logo-bloom-breathe {
+  0% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+/* Shared Phase 5 Utility Spin */
+@keyframes nx-phase5-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.nx-feedback-modal .nx-spin {
+  animation: nx-phase5-spin 0.9s linear infinite;
+}
+
+/* ----------------------------------------------------------------------------
+ * 2. Shared Modal Scrim & Close Button Polish
+ * ---------------------------------------------------------------------------- */
+
+.nx-phase5-scrim {
+  z-index: 80;
+  padding: 20px;
+}
+
+.nx-phase5-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--nx-fg-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 140ms var(--nx-ease-out),
+    color 140ms var(--nx-ease-out),
+    border-color 140ms var(--nx-ease-out);
+}
+
+.nx-phase5-close-btn:hover {
+  background: var(--nx-surface-hover);
+  border-color: var(--nx-border);
+  color: var(--nx-fg-primary);
+}
+
+.nx-phase5-close-btn:focus-visible {
+  outline: 2px solid var(--nx-accent);
+  outline-offset: 2px;
+}
+
+/* ----------------------------------------------------------------------------
+ * 3. Crash Recovery Surface (<ErrorBoundary />)
+ * ---------------------------------------------------------------------------- */
+
+.nx-error-boundary-shell {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background:
+    radial-gradient(ellipse 62% 48% at 22% 14%, rgba(90, 148, 255, 0.14), transparent 62%),
+    radial-gradient(ellipse 52% 44% at 80% 86%, rgba(59, 232, 208, 0.11), transparent 60%),
+    var(--nx-canvas-bg);
+  color: var(--nx-fg-primary);
+  font-family: var(--nx-font-sans);
+  overflow-y: auto;
+}
+
+.nx-error-boundary-card {
+  width: min(560px, 100%);
+  padding: 28px 28px 24px;
+  border-radius: 22px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-modal-bg);
+  box-shadow: var(--nx-shadow-modal);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+:root[data-material="liquid-glass"] .nx-error-boundary-card {
+  background: var(--nx-glass-tint-3, var(--nx-modal-bg));
+  backdrop-filter: var(--nx-glass-blur-lg, blur(32px) saturate(190%));
+  -webkit-backdrop-filter: var(--nx-glass-blur-lg, blur(32px) saturate(190%));
+  border-color: var(--nx-glass-border-strong, var(--nx-border-strong));
+  box-shadow: var(--nx-glass-shadow-modal, var(--nx-shadow-modal));
+}
+
+:root[data-material="neural-console"] .nx-error-boundary-card {
+  border-radius: 14px;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--nx-modal-bg);
+}
+
+.nx-eb-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.nx-eb-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--nx-danger);
+  background: var(--nx-danger-soft);
+  border: 1px solid color-mix(in srgb, var(--nx-danger) 35%, transparent);
+}
+
+.nx-eb-title {
+  margin: 0;
+  text-align: center;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--nx-fg-primary);
+}
+
+.nx-eb-subtitle {
+  margin: -6px 0 0;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-eb-summary-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 13px;
+  background: var(--nx-surface-subtle);
+  border: 1px solid var(--nx-border);
+}
+
+.nx-eb-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nx-eb-summary-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-eb-shield-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--nx-ok);
+  background: var(--nx-ok-soft);
+  border: 1px solid color-mix(in srgb, var(--nx-ok) 32%, transparent);
+}
+
+.nx-eb-summary-message {
+  display: block;
+  font-family: var(--nx-font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--nx-fg-primary);
+  word-break: break-word;
+}
+
+.nx-eb-stack-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nx-eb-stack-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nx-eb-disclosure-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--nx-fg-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.nx-eb-disclosure-btn:hover {
+  color: var(--nx-fg-primary);
+  background: var(--nx-surface-hover);
+}
+
+.nx-eb-copy-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-surface-elevated);
+  color: var(--nx-fg-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.nx-eb-copy-mini:hover {
+  color: var(--nx-fg-primary);
+  background: var(--nx-surface-hover);
+}
+
+.nx-eb-stack-pre {
+  margin: 0;
+  padding: 11px 12px;
+  max-height: 180px;
+  overflow: auto;
+  border-radius: 10px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-code-bg);
+  color: var(--nx-fg-secondary);
+  font-family: var(--nx-font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.nx-eb-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.nx-eb-btn-primary,
+.nx-eb-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 11px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    transform 120ms var(--nx-ease-out),
+    background-color 140ms var(--nx-ease-out),
+    border-color 140ms var(--nx-ease-out),
+    opacity 140ms var(--nx-ease-out);
+}
+
+.nx-eb-btn-primary {
+  border: 1px solid color-mix(in srgb, #5a94ff 55%, transparent);
+  background: linear-gradient(135deg, #5a94ff 0%, #3478f6 55%, #24b6b8 100%);
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 8px 20px rgba(45, 118, 245, 0.28);
+}
+
+.nx-eb-btn-primary:hover {
+  filter: brightness(1.06);
+}
+
+.nx-eb-btn-secondary {
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-surface-elevated);
+  color: var(--nx-fg-primary);
+}
+
+.nx-eb-btn-secondary:hover {
+  background: var(--nx-surface-hover);
+}
+
+.nx-eb-btn-primary:active,
+.nx-eb-btn-secondary:active {
+  transform: scale(0.985);
+}
+
+/* ----------------------------------------------------------------------------
+ * 4. Feedback & GitHub Issue Modal (<FeedbackModal />)
+ * ---------------------------------------------------------------------------- */
+
+.nx-feedback-modal {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  width: min(640px, calc(100vw - 32px));
+  max-height: min(760px, calc(100vh - 40px));
+  border-radius: 20px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-modal-bg);
+  color: var(--nx-fg-primary);
+  box-shadow: var(--nx-shadow-modal);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-family: var(--nx-font-sans);
+}
+
+:root[data-material="liquid-glass"] .nx-feedback-modal {
+  background: var(--nx-glass-tint-3, var(--nx-modal-bg));
+  backdrop-filter: var(--nx-glass-blur-lg, blur(36px) saturate(200%));
+  -webkit-backdrop-filter: var(--nx-glass-blur-lg, blur(36px) saturate(200%));
+  border-color: var(--nx-glass-border-strong, var(--nx-border-strong));
+  box-shadow: var(--nx-glass-shadow-modal, var(--nx-shadow-modal));
+}
+
+:root[data-material="neural-console"] .nx-feedback-modal {
+  border-radius: 14px;
+  background: var(--nx-modal-bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.nx-feedback-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--nx-border);
+}
+
+.nx-feedback-header-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.nx-feedback-header-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nx-feedback-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--nx-fg-primary);
+}
+
+.nx-feedback-subtitle {
+  margin: 0;
+  font-size: 12px;
+  color: var(--nx-fg-secondary);
+  line-height: 1.4;
+}
+
+.nx-feedback-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+.nx-feedback-body {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.nx-feedback-top-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: end;
+}
+
+.nx-feedback-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nx-feedback-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-feedback-required {
+  color: var(--nx-danger);
+}
+
+.nx-feedback-repo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-surface-subtle);
+  color: var(--nx-fg-primary);
+  font-family: var(--nx-font-mono);
+  font-size: 12px;
+  cursor: pointer;
+  min-width: 0;
+  transition:
+    background-color 140ms var(--nx-ease-out),
+    border-color 140ms var(--nx-ease-out);
+}
+
+.nx-feedback-repo-pill:hover {
+  background: var(--nx-surface-hover);
+  border-color: color-mix(in srgb, var(--nx-accent) 45%, var(--nx-border-strong));
+}
+
+.nx-feedback-repo-slug {
+  flex: 1;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-feedback-input,
+.nx-feedback-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-surface-subtle);
+  color: var(--nx-fg-primary);
+  font-family: var(--nx-font-sans);
+  font-size: 12.5px;
+  transition:
+    border-color 140ms var(--nx-ease-out),
+    box-shadow 140ms var(--nx-ease-out),
+    background-color 140ms var(--nx-ease-out);
+}
+
+.nx-feedback-input {
+  height: 34px;
+  padding: 0 11px;
+}
+
+.nx-feedback-textarea {
+  padding: 9px 11px;
+  line-height: 1.5;
+  resize: vertical;
+  min-height: 88px;
+}
+
+.nx-feedback-input::placeholder,
+.nx-feedback-textarea::placeholder {
+  color: var(--nx-fg-muted);
+}
+
+.nx-feedback-input:focus,
+.nx-feedback-textarea:focus {
+  outline: none;
+  border-color: var(--nx-accent);
+  box-shadow: 0 0 0 3px var(--nx-accent-soft);
+}
+
+.nx-feedback-card-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-elevated);
+}
+
+:root[data-material="liquid-glass"] .nx-feedback-card-block {
+  box-shadow: inset 0 1px 0 var(--nx-glass-specular-soft, rgba(255, 255, 255, 0.08));
+}
+
+.nx-feedback-card-block.is-compact {
+  padding: 11px 14px;
+}
+
+.nx-feedback-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.nx-feedback-toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nx-feedback-toggle-headline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--nx-fg-primary);
+}
+
+.nx-feedback-toggle-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-feedback-shield-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--nx-ok);
+  background: var(--nx-ok-soft);
+  border: 1px solid color-mix(in srgb, var(--nx-ok) 32%, transparent);
+}
+
+.nx-feedback-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--nx-border);
+}
+
+.nx-feedback-preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nx-feedback-preview-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px;
+  margin-left: -6px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--nx-fg-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.nx-feedback-preview-toggle:hover {
+  color: var(--nx-fg-primary);
+  background: var(--nx-surface-hover);
+}
+
+.nx-feedback-preview-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nx-feedback-meta-chip {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--nx-surface-subtle);
+  border: 1px solid var(--nx-border);
+  font-family: var(--nx-font-mono);
+  font-size: 10.5px;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-feedback-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-subtle);
+  color: var(--nx-fg-secondary);
+  cursor: pointer;
+}
+
+.nx-feedback-refresh-btn:hover:not(:disabled) {
+  color: var(--nx-fg-primary);
+  border-color: var(--nx-border-strong);
+}
+
+.nx-feedback-preview-pre {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 176px;
+  overflow: auto;
+  border-radius: 10px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-code-bg);
+  color: var(--nx-fg-secondary);
+  font-family: var(--nx-font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.nx-feedback-result-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--nx-border-strong);
+}
+
+.nx-feedback-result-banner.is-success {
+  background: color-mix(in srgb, var(--nx-ok-soft) 84%, var(--nx-surface-elevated));
+  border-color: color-mix(in srgb, var(--nx-ok) 44%, transparent);
+}
+
+.nx-feedback-result-banner.is-fallback {
+  background: color-mix(in srgb, var(--nx-accent-soft) 82%, var(--nx-surface-elevated));
+  border-color: color-mix(in srgb, var(--nx-accent) 44%, transparent);
+}
+
+.nx-feedback-result-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.nx-feedback-result-icon {
+  display: inline-flex;
+  margin-top: 1px;
+  flex-shrink: 0;
+}
+
+.nx-feedback-result-banner.is-success .nx-feedback-result-icon {
+  color: var(--nx-ok);
+}
+
+.nx-feedback-result-banner.is-fallback .nx-feedback-result-icon {
+  color: var(--nx-accent);
+}
+
+.nx-feedback-result-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.nx-feedback-result-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--nx-fg-primary);
+}
+
+.nx-feedback-issue-num {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--nx-ok) 22%, transparent);
+  color: var(--nx-ok);
+  font-family: var(--nx-font-mono);
+  font-size: 11.5px;
+}
+
+.nx-feedback-result-msg {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-feedback-inline-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-surface-elevated);
+  color: var(--nx-fg-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.nx-feedback-inline-cta:hover {
+  background: var(--nx-surface-hover);
+}
+
+.nx-feedback-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 13px 20px;
+  border-top: 1px solid var(--nx-border);
+  background: color-mix(in srgb, var(--nx-surface-subtle) 55%, transparent);
+}
+
+.nx-feedback-footer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nx-feedback-submit-btn {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.nx-feedback-submit-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.nx-feedback-copy-btn {
+  height: 32px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+/* ----------------------------------------------------------------------------
+ * 5. Flagship About Modal (<AboutModal />)
+ * ---------------------------------------------------------------------------- */
+
+.nx-about-modal {
+  position: relative;
+  margin: 0;
+  padding: 28px 24px 20px;
+  width: min(472px, calc(100vw - 32px));
+  border-radius: 24px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-modal-bg);
+  color: var(--nx-fg-primary);
+  box-shadow: var(--nx-shadow-modal);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  font-family: var(--nx-font-sans);
+  overflow: hidden;
+}
+
+:root[data-material="liquid-glass"] .nx-about-modal {
+  background: var(--nx-glass-tint-3, var(--nx-modal-bg));
+  backdrop-filter: var(--nx-glass-blur-lg, blur(36px) saturate(200%));
+  -webkit-backdrop-filter: var(--nx-glass-blur-lg, blur(36px) saturate(200%));
+  border-color: var(--nx-glass-border-strong, var(--nx-border-strong));
+  box-shadow: var(--nx-glass-shadow-modal, var(--nx-shadow-modal));
+}
+
+:root[data-material="neural-console"] .nx-about-modal {
+  border-radius: 16px;
+  background: var(--nx-modal-bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.nx-about-close-btn {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 2;
+}
+
+.nx-about-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+}
+
+.nx-about-logo-stage {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+}
+
+.nx-about-logo-aura {
+  position: absolute;
+  inset: -18px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(90, 148, 255, 0.28) 0%,
+    rgba(59, 232, 208, 0.16) 44%,
+    transparent 72%
+  );
+  filter: blur(12px);
+  pointer-events: none;
+}
+
+:root[data-theme="light"] .nx-about-logo-aura {
+  background: radial-gradient(
+    circle,
+    rgba(90, 148, 255, 0.22) 0%,
+    rgba(59, 232, 208, 0.16) 44%,
+    transparent 72%
+  );
+}
+
+:root[data-material="neural-console"] .nx-about-logo-aura {
+  opacity: 0.4;
+}
+
+.nx-about-identity {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.nx-about-title-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nx-about-product-name {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--nx-fg-primary);
+}
+
+.nx-about-version-capsule {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-family: var(--nx-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--nx-accent);
+  background: var(--nx-accent-soft);
+  border: 1px solid color-mix(in srgb, var(--nx-accent) 34%, transparent);
+}
+
+.nx-about-tagline {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-about-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.nx-about-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-elevated);
+  text-align: left;
+  min-width: 0;
+}
+
+:root[data-material="liquid-glass"] .nx-about-cell {
+  background: color-mix(in srgb, var(--nx-surface-elevated) 82%, transparent);
+  box-shadow: inset 0 1px 0 var(--nx-glass-specular-soft, rgba(255, 255, 255, 0.08));
+}
+
+:root[data-material="neural-console"] .nx-about-cell {
+  border-radius: 10px;
+}
+
+.nx-about-cell.is-interactive {
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--nx-ease-out),
+    border-color 140ms var(--nx-ease-out),
+    transform 120ms var(--nx-ease-out);
+}
+
+.nx-about-cell.is-interactive:hover {
+  background: var(--nx-surface-hover);
+  border-color: color-mix(in srgb, var(--nx-accent) 44%, var(--nx-border-strong));
+}
+
+.nx-about-cell.is-interactive:active {
+  transform: scale(0.99);
+}
+
+.nx-about-cell-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--nx-fg-muted);
+}
+
+.nx-about-cell-ext {
+  margin-left: auto;
+  opacity: 0.72;
+}
+
+.nx-about-cell-value {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--nx-fg-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-about-cell-meta {
+  font-family: var(--nx-font-mono);
+  font-size: 10.5px;
+  color: var(--nx-fg-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-about-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.nx-about-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-surface-elevated);
+  color: var(--nx-fg-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--nx-ease-out),
+    border-color 140ms var(--nx-ease-out),
+    transform 120ms var(--nx-ease-out);
+}
+
+.nx-about-action-btn:hover {
+  background: var(--nx-surface-hover);
+  border-color: color-mix(in srgb, var(--nx-accent) 36%, var(--nx-border-strong));
+}
+
+.nx-about-action-btn.is-primary {
+  background: var(--nx-send-bg);
+  color: var(--nx-send-fg);
+  border-color: transparent;
+}
+
+.nx-about-action-btn.is-primary:hover {
+  opacity: 0.92;
+}
+
+.nx-about-action-btn:active {
+  transform: scale(0.985);
+}
+
+.nx-about-action-btn:focus-visible,
+.nx-about-cell.is-interactive:focus-visible {
+  outline: 2px solid var(--nx-accent);
+  outline-offset: 2px;
+}
+
+.nx-about-footnote {
+  margin: -6px 0 0;
+  text-align: center;
+  font-size: 11px;
+  color: var(--nx-fg-muted);
+}
+
+/* ----------------------------------------------------------------------------
+ * 6. Responsive & Reduced-Motion Compliance
+ * ---------------------------------------------------------------------------- */
+
+@media (max-width: 560px) {
+  .nx-feedback-top-grid,
+  .nx-about-grid,
+  .nx-about-actions,
+  .nx-eb-actions {
+    grid-template-columns: 1fr;
+  }
+
+  .nx-feedback-footer {
+    justify-content: stretch;
+  }
+
+  .nx-feedback-footer-right {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
+:root[data-reduce-motion="true"] .nx-logo.is-animated .nx-logo-node,
+:root[data-reduce-motion="true"] .nx-logo.is-animated .nx-logo-bloom,
+:root[data-reduce-motion="true"] .nx-feedback-modal .nx-spin {
+  animation: none !important;
+  transform: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nx-logo.is-animated .nx-logo-node,
+  .nx-logo.is-animated .nx-logo-bloom,
+  .nx-feedback-modal .nx-spin {
+    animation: none !important;
+    transform: none !important;
+  }
+}

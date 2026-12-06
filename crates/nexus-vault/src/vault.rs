@@ -700,6 +700,10 @@ impl NexusVault {
                 "worktree_by_default": false,
                 "auto_prune_merged": false
             },
+            "feedback": {
+                "auto_prompt_on_crash": true,
+                "github_repo": "DestroyedTeam/Nexus"
+            },
             "daemon": {
                 "socket_dir": "",
                 "pty_shim_socket": "",
