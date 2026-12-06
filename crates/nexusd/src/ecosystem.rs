@@ -173,59 +173,101 @@ fn parse_skill_markdown(content: &str) -> ParsedSkillFrontmatter {
 }
 
 /// Discovers executable `SKILL.md` skills from every registered workspace project
-/// (`<root>/.nexus/skills/*/SKILL.md` and `<root>/.claude/skills/*/SKILL.md`).
+/// (`<root>/.nexus/skills/*/SKILL.md` and `<root>/.claude/skills/*/SKILL.md`) first, followed by
+/// global user & Magpie Library skill directories (unless `NEXUS_DISABLE_GLOBAL_SKILLS=1`),
+/// deduplicating by skill `id` with project-local priority and returning results sorted by `id`.
 fn discover_skills(storage: Option<&SqliteStorage>) -> Vec<SkillSummary> {
-    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut project_roots: Vec<PathBuf> = Vec::new();
     if let Some(s) = storage
         && let Ok(projects) = s.list_workspace_projects()
     {
-        roots.extend(projects.into_iter().map(|p| PathBuf::from(p.root_path)));
+        project_roots.extend(projects.into_iter().map(|p| PathBuf::from(p.root_path)));
     }
     if let Ok(cwd) = std::env::current_dir()
-        && !roots.iter().any(|r| r == &cwd)
+        && !project_roots.iter().any(|r| r == &cwd)
     {
-        roots.push(cwd);
+        project_roots.push(cwd);
     }
 
-    let mut out = Vec::new();
-    for root in roots {
+    let mut global_skill_dirs: Vec<PathBuf> = Vec::new();
+    let disable_global = std::env::var("NEXUS_DISABLE_GLOBAL_SKILLS")
+        .ok()
+        .as_deref()
+        == Some("1");
+    if !disable_global
+        && let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+    {
+        global_skill_dirs.push(home.join(".nexus/skills"));
+        global_skill_dirs.push(home.join(".config/magpie/library/skills"));
+        global_skill_dirs.push(home.join(".agents/skills"));
+        global_skill_dirs.push(home.join(".claude/skills"));
+    }
+
+    discover_skills_with_dirs(&project_roots, &global_skill_dirs)
+}
+
+fn discover_skills_with_dirs(
+    project_roots: &[PathBuf],
+    global_skill_dirs: &[PathBuf],
+) -> Vec<SkillSummary> {
+    let mut scan_dirs: Vec<PathBuf> = Vec::new();
+    for root in project_roots {
         for sub in [".nexus/skills", ".claude/skills"] {
-            let base = root.join(sub);
-            let Ok(entries) = std::fs::read_dir(&base) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let skill_dir = entry.path();
-                if !skill_dir.is_dir() {
-                    continue;
-                }
-                let md = skill_dir.join("SKILL.md");
-                let Ok(content) = std::fs::read_to_string(&md) else {
-                    continue;
-                };
-                let parsed = parse_skill_markdown(&content);
-                let dir_name = skill_dir
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_string();
-                let name = if parsed.name.is_empty() {
-                    dir_name.clone()
-                } else {
-                    parsed.name.clone()
-                };
-                out.push(SkillSummary {
-                    id: name.clone(),
-                    name,
-                    description: parsed.description,
-                    source_format: "SKILL.md".to_string(),
-                    source_path: md.to_string_lossy().into_owned(),
-                    allowed_tools: parsed.allowed_tools,
-                    enabled: true,
-                });
+            let candidate = root.join(sub);
+            if !scan_dirs.iter().any(|d| d == &candidate) {
+                scan_dirs.push(candidate);
             }
         }
     }
+    for dir in global_skill_dirs {
+        if !scan_dirs.iter().any(|d| d == dir) {
+            scan_dirs.push(dir.clone());
+        }
+    }
+
+    let mut seen_ids = std::collections::HashSet::<String>::new();
+    let mut out = Vec::new();
+    for base in scan_dirs {
+        let Ok(entries) = std::fs::read_dir(&base) else {
+            continue;
+        };
+        let mut skill_dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        skill_dirs.sort();
+        for skill_dir in skill_dirs {
+            // `Path::is_dir` follows symlinks (e.g., `~/.agents/skills/* -> ~/.config/magpie/library/skills/*`).
+            if !skill_dir.is_dir() {
+                continue;
+            }
+            let md = skill_dir.join("SKILL.md");
+            let Ok(content) = std::fs::read_to_string(&md) else {
+                continue;
+            };
+            let parsed = parse_skill_markdown(&content);
+            let dir_name = skill_dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            let name = if parsed.name.is_empty() {
+                dir_name.clone()
+            } else {
+                parsed.name.clone()
+            };
+            if name.is_empty() || !seen_ids.insert(name.clone()) {
+                continue;
+            }
+            out.push(SkillSummary {
+                id: name.clone(),
+                name,
+                description: parsed.description,
+                source_format: "SKILL.md".to_string(),
+                source_path: md.to_string_lossy().into_owned(),
+                allowed_tools: parsed.allowed_tools,
+                enabled: true,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
     out
 }
 
@@ -4237,5 +4279,80 @@ mod persistence_tests {
             matches!(valid_res, Ok(FsReadResponse::VerifiedMedia { .. })),
             "genuine PNG in data_dir must succeed as VerifiedMedia: {valid_res:?}"
         );
+    }
+
+    #[test]
+    fn discover_skills_merges_global_magpie_library_with_project_priority_and_symlinks() {
+        let tmp = TempDir::new().unwrap();
+        let proj = tmp.path().join("workspace");
+        let fake_home = tmp.path().join("home");
+
+        // Project-local skill overriding global skill of the same id ("shared-skill")
+        let proj_shared = proj.join(".nexus/skills/shared-skill");
+        std::fs::create_dir_all(&proj_shared).unwrap();
+        std::fs::write(
+            proj_shared.join("SKILL.md"),
+            "---\nname: shared-skill\ndescription: Project local override\n---\nlocal body\n",
+        )
+        .unwrap();
+
+        // Global Magpie Library skills (including one shared id + one unique skill)
+        let magpie_dir = fake_home.join(".config/magpie/library/skills");
+        let magpie_shared = magpie_dir.join("shared-skill");
+        let magpie_alpha = magpie_dir.join("alpha-magpie");
+        std::fs::create_dir_all(&magpie_shared).unwrap();
+        std::fs::create_dir_all(&magpie_alpha).unwrap();
+        std::fs::write(
+            magpie_shared.join("SKILL.md"),
+            "---\nname: shared-skill\ndescription: Global fallback should be shadowed\n---\nglobal body\n",
+        )
+        .unwrap();
+        std::fs::write(
+            magpie_alpha.join("SKILL.md"),
+            "---\nname: alpha-magpie\ndescription: From Magpie Library\n---\nmagpie body\n",
+        )
+        .unwrap();
+
+        // Symlinked directory in `~/.agents/skills` pointing to a target skill outside `.agents/skills`
+        let agents_dir = fake_home.join(".agents/skills");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        let linked_target = tmp.path().join("external-repo/zeta-linked");
+        std::fs::create_dir_all(&linked_target).unwrap();
+        std::fs::write(
+            linked_target.join("SKILL.md"),
+            "---\nname: zeta-linked\ndescription: Symlinked agent skill\n---\nlinked body\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&linked_target, agents_dir.join("zeta-linked")).unwrap();
+            // Also symlink duplicate `alpha-magpie` into `.agents/skills` to verify deduplication!
+            std::os::unix::fs::symlink(&magpie_alpha, agents_dir.join("alpha-magpie")).unwrap();
+        }
+
+        let global_dirs = vec![
+            fake_home.join(".nexus/skills"),
+            magpie_dir.clone(),
+            agents_dir,
+            fake_home.join(".claude/skills"),
+        ];
+        let skills = discover_skills_with_dirs(&[proj], &global_dirs);
+
+        // Must be sorted by `id` and deduplicated
+        let ids: Vec<&str> = skills.iter().map(|s| s.id.as_str()).collect();
+        #[cfg(unix)]
+        assert_eq!(ids, vec!["alpha-magpie", "shared-skill", "zeta-linked"]);
+        #[cfg(not(unix))]
+        assert_eq!(ids, vec!["alpha-magpie", "shared-skill"]);
+
+        // Project-local skill MUST win over Magpie Library global skill
+        let shared = skills.iter().find(|s| s.id == "shared-skill").unwrap();
+        assert_eq!(shared.description, "Project local override");
+        assert!(shared.source_path.contains(".nexus/skills/shared-skill/SKILL.md"));
+
+        // Magpie Library skill MUST be resolved from `.config/magpie/library/skills` (not duplicate `.agents/skills`)
+        let alpha = skills.iter().find(|s| s.id == "alpha-magpie").unwrap();
+        assert_eq!(alpha.description, "From Magpie Library");
+        assert!(alpha.source_path.contains(".config/magpie/library/skills/alpha-magpie/SKILL.md"));
     }
 }

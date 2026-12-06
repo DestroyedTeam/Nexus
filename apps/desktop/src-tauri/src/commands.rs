@@ -729,21 +729,27 @@ pub async fn rpc_restart_daemon(
 
     if current_mode == TransportMode::LoopbackWire {
         let next_client =
-            UdsMultiplexClient::connect_or_loopback(true, state.shared_wire_tx.clone()).await?;
+            UdsMultiplexClient::connect_or_loopback(false, state.shared_wire_tx.clone()).await?;
         let new_boot_id = next_client.daemon_boot_id().await;
-        let mode_str = next_client.mode().as_str().to_string();
+        let next_mode = next_client.mode();
+        let mode_str = next_mode.as_str().to_string();
         let sock_str = next_client.socket_path().display().to_string();
         next_client.replay_loopback_pty_banner();
         *state.uds.write().await = next_client;
+        let note = if next_mode == TransportMode::LiveUds {
+            "Connected to live nexusd daemon from loopback.".to_string()
+        } else {
+            "Reinitialized embedded loopback daemon with a fresh boot ID.".to_string()
+        };
         return Ok(DaemonRestartActionResult {
             restarted: new_boot_id != previous_boot_id,
             reconnected: true,
-            managed: false,
+            managed: next_mode == TransportMode::LiveUds,
             previous_boot_id,
             daemon_boot_id: new_boot_id,
             transport_mode: mode_str,
             socket_path: sock_str,
-            note: "Reinitialized embedded loopback daemon with a fresh boot ID.".to_string(),
+            note,
         });
     }
 

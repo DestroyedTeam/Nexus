@@ -16,7 +16,7 @@ pub use broker::{
     ExternalMcpBroker, ExternalMcpSpawnSpec, McpServerHealth, SeatbeltExecutionMode,
     SeatbeltProfileSpec, SpawnedMcpServerInfo, build_sanitized_environment,
     build_spawn_command_line, canonicalize_sbpl_path, is_pid_alive, is_process_group_alive,
-    probe_sandbox_exec_available, select_test_seatbelt_mode,
+    probe_sandbox_exec_available, resolve_program_seatbelt_read_paths, select_test_seatbelt_mode,
 };
 pub use builtin::{
     ArtifactKind, ArtifactRecord, ArtifactStore, ArtifactsMcpBackend, BuiltinBackends,

@@ -213,6 +213,9 @@ pub enum ConfigCommand {
         value: String,
         #[arg(long, default_value_t = 1)]
         expected_rev: u64,
+        /// Explicitly approve an L1 sensitive configuration patch over the verified human CLI socket.
+        #[arg(long, default_value_t = false)]
+        approve_l1: bool,
     },
     /// Show ordered configuration patch revision history.
     History {

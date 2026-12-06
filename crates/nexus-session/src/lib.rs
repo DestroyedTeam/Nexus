@@ -410,4 +410,193 @@ mod tests {
         mgr.storage().flush().await.unwrap();
         assert!(mgr.mailbox().poll_pending(&s2.session_id).unwrap().is_empty());
     }
+
+    #[tokio::test]
+    async fn global_l1_config_approval_lifecycle_and_agent_spoof_rejection() {
+        use nexus_protocol::SemanticEventPayload;
+
+        let tmp = TempDir::new().unwrap();
+        let mgr = make_manager(&tmp, None);
+        let mut events_rx = mgr.subscribe_all_semantic_events();
+
+        // 1. Propose global L1Sensitive config patch (`providers.magpie.base_url`) with no active session.
+        let propose_resp = mgr
+            .handle_client_request(
+                CallerOrigin::VerifiedHumanSurface,
+                3001,
+                "nexus-cli",
+                ClientRequest::ProposeConfigPatch {
+                    command_id: CommandId::new(),
+                    expected_revision: 1,
+                    ops: vec![ConfigPatchOp::Set {
+                        path: vec!["providers".into(), "magpie".into(), "base_url".into()],
+                        value: json!("http://127.0.0.1:8787/v1"),
+                    }],
+                },
+            )
+            .await;
+        let msg = match propose_resp {
+            ServerResponse::Error { code, message } => {
+                assert_eq!(code, "L1_APPROVAL_REQUIRED");
+                message
+            }
+            other => panic!("expected L1_APPROVAL_REQUIRED, got {other:?}"),
+        };
+
+        // 2. Verify ApprovalPending was broadcast on global_events_tx so Nexus.app pops L1ApprovalModal.
+        let pending_ev = events_rx.try_recv().expect("ApprovalPending must be broadcast");
+        let approval_req = match pending_ev.payload {
+            SemanticEventPayload::ApprovalPending { request } => request,
+            other => panic!("expected ApprovalPending, got {other:?}"),
+        };
+        assert!(
+            mgr.get_actor(&approval_req.session_id).is_err(),
+            "global L1 config approval has no active SessionActor"
+        );
+        assert!(
+            msg.contains(&approval_req.approval_id.0),
+            "error message should carry approval id: {msg}"
+        );
+
+        // 3. AgentSubprocess attempting to approve the global L1 config MUST be blocked with PrivilegeViolation!
+        let spoof_resp = mgr
+            .handle_client_request(
+                CallerOrigin::AgentSubprocess,
+                9999,
+                "spoofed-agent",
+                ClientRequest::ResolveApproval {
+                    command_id: CommandId::new(),
+                    session_id: SessionId::default(),
+                    approval_id: approval_req.approval_id.clone(),
+                    expected_state_rev: approval_req.expected_state_rev,
+                    decision: ApprovalDecision::ApproveOnce,
+                },
+            )
+            .await;
+        assert!(
+            matches!(
+                spoof_resp,
+                ServerResponse::Error { ref code, .. } if code == ERR_AGENT_PRIVILEGE_DENIED
+            ),
+            "AgentSubprocess MUST be denied: {spoof_resp:?}"
+        );
+
+        // 4. VerifiedHumanSurface resolves approval (using a fresh `SessionId::default()`, matching CLI `--approve-l1`)
+        //    -> commits config & broadcasts ApprovalResolved.
+        let approve_resp = mgr
+            .handle_client_request(
+                CallerOrigin::VerifiedHumanSurface,
+                3001,
+                "nexus-cli",
+                ClientRequest::ResolveApproval {
+                    command_id: CommandId::new(),
+                    session_id: SessionId::default(),
+                    approval_id: approval_req.approval_id.clone(),
+                    expected_state_rev: approval_req.expected_state_rev,
+                    decision: ApprovalDecision::ApproveOnce,
+                },
+            )
+            .await;
+        let new_rev = match approve_resp {
+            ServerResponse::CommandApplied { new_state_rev, .. } => new_state_rev,
+            other => panic!("expected CommandApplied for verified human approval, got {other:?}"),
+        };
+        assert!(new_rev >= 2, "vault revision must advance on L1 commit");
+
+        let resolved_ev = events_rx.try_recv().expect("ApprovalResolved must be broadcast");
+        match resolved_ev.payload {
+            SemanticEventPayload::ApprovalResolved {
+                approval_id,
+                decision,
+                resolved_by,
+            } => {
+                assert_eq!(approval_id, approval_req.approval_id);
+                assert_eq!(decision, ApprovalDecision::ApproveOnce);
+                assert_eq!(resolved_by, "nexus-cli");
+            }
+            other => panic!("expected ApprovalResolved, got {other:?}"),
+        }
+
+        // Verify the config value was actually persisted in NexusVault!
+        let get_resp = mgr
+            .handle_client_request(
+                CallerOrigin::VerifiedHumanSurface,
+                3001,
+                "nexus-cli",
+                ClientRequest::GetConfig {
+                    key: "providers.magpie.base_url".into(),
+                },
+            )
+            .await;
+        match get_resp {
+            ServerResponse::ConfigValue { value, .. } => {
+                assert_eq!(value, json!("http://127.0.0.1:8787/v1"));
+            }
+            other => panic!("expected ConfigValue, got {other:?}"),
+        }
+
+        // 5. Denying a second global L1 config patch broadcasts ApprovalResolved(Deny) and leaves value unchanged.
+        let deny_propose = mgr
+            .handle_client_request(
+                CallerOrigin::VerifiedHumanSurface,
+                3001,
+                "nexus-cli",
+                ClientRequest::ProposeConfigPatch {
+                    command_id: CommandId::new(),
+                    expected_revision: new_rev,
+                    ops: vec![ConfigPatchOp::Set {
+                        path: vec!["providers".into(), "magpie".into(), "base_url".into()],
+                        value: json!("http://127.0.0.1:9999/v1"),
+                    }],
+                },
+            )
+            .await;
+        assert!(matches!(
+            deny_propose,
+            ServerResponse::Error { ref code, .. } if code == "L1_APPROVAL_REQUIRED"
+        ));
+        let deny_req = match events_rx.try_recv().unwrap().payload {
+            SemanticEventPayload::ApprovalPending { request } => request,
+            other => panic!("expected ApprovalPending, got {other:?}"),
+        };
+        let deny_resp = mgr
+            .handle_client_request(
+                CallerOrigin::VerifiedHumanSurface,
+                3001,
+                "Nexus.app",
+                ClientRequest::ResolveApproval {
+                    command_id: CommandId::new(),
+                    session_id: deny_req.session_id.clone(),
+                    approval_id: deny_req.approval_id.clone(),
+                    expected_state_rev: deny_req.expected_state_rev,
+                    decision: ApprovalDecision::Deny,
+                },
+            )
+            .await;
+        assert!(matches!(deny_resp, ServerResponse::CommandApplied { .. }));
+        let denied_ev = events_rx.try_recv().unwrap();
+        assert!(matches!(
+            denied_ev.payload,
+            SemanticEventPayload::ApprovalResolved {
+                decision: ApprovalDecision::Deny,
+                ..
+            }
+        ));
+        let after_deny = mgr
+            .handle_client_request(
+                CallerOrigin::VerifiedHumanSurface,
+                3001,
+                "nexus-cli",
+                ClientRequest::GetConfig {
+                    key: "providers.magpie.base_url".into(),
+                },
+            )
+            .await;
+        match after_deny {
+            ServerResponse::ConfigValue { value, .. } => {
+                assert_eq!(value, json!("http://127.0.0.1:8787/v1"));
+            }
+            other => panic!("expected unchanged ConfigValue, got {other:?}"),
+        }
+    }
 }

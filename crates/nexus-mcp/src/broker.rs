@@ -274,6 +274,90 @@ fn escape_sbpl_path(path: &Path) -> String {
         .replace('"', "\\\"")
 }
 
+fn is_safe_executable_read_dir(dir: &Path, user_home_dir: &Path) -> bool {
+    let canon = canonicalize_sbpl_path(dir);
+    let canon_home = canonicalize_sbpl_path(user_home_dir);
+    if canon == canon_home {
+        return false;
+    }
+    let s = canon.to_string_lossy();
+    !matches!(
+        s.as_ref(),
+        "" | "/" | "/Users" | "/home" | "/private" | "/var" | "/private/var" | "/opt" | "/usr" | "/System" | "/Library"
+    )
+}
+
+/// Resolves an external MCP command (either an explicit path or a bare command name searched on
+/// `env_path`, host `PATH`, and `<user_home_dir>/.local/bin`) and returns its symlink parent dir
+/// plus the canonicalized real binary's parent and grandparent directories (e.g.,
+/// `~/.codegraph/versions/v1.6.0/bin` and `~/.codegraph/versions/v1.6.0`) so macOS Seatbelt can
+/// execute symlinked versioned binaries without relaxing any deny rules.
+pub fn resolve_program_seatbelt_read_paths(
+    program: &str,
+    env_path: Option<&str>,
+    user_home_dir: &Path,
+) -> Vec<PathBuf> {
+    let trimmed = program.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    let candidate: Option<PathBuf> = if trimmed.contains('/')
+        || trimmed.contains(std::path::MAIN_SEPARATOR)
+    {
+        let p = PathBuf::from(trimmed);
+        if p.exists() || p.symlink_metadata().is_ok() {
+            Some(p)
+        } else {
+            None
+        }
+    } else {
+        let mut search_dirs: Vec<PathBuf> = Vec::new();
+        if let Some(ep) = env_path {
+            search_dirs.extend(std::env::split_paths(ep));
+        }
+        if let Some(host_path) = std::env::var_os("PATH") {
+            search_dirs.extend(std::env::split_paths(&host_path));
+        }
+        search_dirs.push(user_home_dir.join(".local/bin"));
+        search_dirs
+            .into_iter()
+            .map(|d| d.join(trimmed))
+            .find(|p| p.is_file())
+    };
+
+    let Some(bin_path) = candidate else {
+        return Vec::new();
+    };
+
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut push_if_safe = |dir: &Path| {
+        if is_safe_executable_read_dir(dir, user_home_dir) {
+            let canon = canonicalize_sbpl_path(dir);
+            if !out.iter().any(|existing| existing == &canon) {
+                out.push(canon);
+            }
+        }
+    };
+
+    if let Some(sym_parent) = bin_path.parent()
+        && !sym_parent.as_os_str().is_empty()
+    {
+        push_if_safe(sym_parent);
+    }
+
+    if let Ok(canon_bin) = std::fs::canonicalize(&bin_path)
+        && let Some(real_parent) = canon_bin.parent()
+    {
+        push_if_safe(real_parent);
+        if let Some(grandparent) = real_parent.parent() {
+            push_if_safe(grandparent);
+        }
+    }
+
+    out
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExternalMcpSpawnSpec {
     pub server_id: String,
@@ -465,19 +549,59 @@ impl ExternalMcpBroker {
     /// enforcing Seatbelt via `/usr/bin/sandbox-exec` (unless `DirectForAlreadySandboxedTestHost`
     /// is explicitly configured), clearing inherited environment variables, and continuously
     /// draining `stderr` into a bounded 64 KiB ring buffer so verbose logs never deadlock stdio.
+    /// If an instance with the same `server_id` already exists, stops and reaps it cleanly first.
     pub async fn spawn_server(
         &self,
-        spec: ExternalMcpSpawnSpec,
+        mut spec: ExternalMcpSpawnSpec,
     ) -> Result<SpawnedMcpServerInfo, McpError> {
-        let mut guard = self.active.lock().await;
-        if guard.contains_key(&spec.server_id) {
-            return Err(McpError::BrokerError(format!(
-                "external MCP server '{}' is already running",
-                spec.server_id
-            )));
+        // Stop and reap any previous instance with the same server_id before respawning so a
+        // prior crashed/half-initialized handle never deadlocks retries with "is already running".
+        let previous = {
+            let mut guard = self.active.lock().await;
+            guard.remove(&spec.server_id)
+        };
+        if let Some(mut old) = previous {
+            let survived = terminate_and_reap(&mut old).await;
+            if survived {
+                record_unreaped_orphan(
+                    &mut *self.unreaped_orphans.lock().await,
+                    old.info.pid,
+                    old.info.process_group_id,
+                );
+            }
         }
 
-        let sanitized_env = build_sanitized_environment(&spec.allowed_env)?;
+        let mut sanitized_env = build_sanitized_environment(&spec.allowed_env)?;
+        let extra_read_paths = resolve_program_seatbelt_read_paths(
+            &spec.program,
+            sanitized_env.get("PATH").map(String::as_str),
+            &self.user_home_dir,
+        );
+        for dir in &extra_read_paths {
+            if !spec
+                .seatbelt
+                .allowed_read_paths
+                .iter()
+                .any(|p| canonicalize_sbpl_path(p) == *dir)
+            {
+                spec.seatbelt.allowed_read_paths.push(dir.clone());
+            }
+        }
+        // If the command is a bare executable name resolved via host PATH / ~/.local/bin, ensure
+        // its parent directory is visible on the sanitized PATH when caller did not override PATH.
+        if !spec.allowed_env.contains_key("PATH")
+            && !spec.program.contains('/')
+            && !spec.program.contains(std::path::MAIN_SEPARATOR)
+            && let Some(first_dir) = extra_read_paths.first()
+            && let Some(cur_path) = sanitized_env.get_mut("PATH")
+        {
+            let dir_str = first_dir.to_string_lossy();
+            if !cur_path.split(':').any(|seg| seg == dir_str.as_ref()) {
+                cur_path.push(':');
+                cur_path.push_str(&dir_str);
+            }
+        }
+
         let sbpl = spec
             .seatbelt
             .render_sbpl(&self.nexus_data_dir, &self.user_home_dir);
@@ -510,31 +634,33 @@ impl ExternalMcpBroker {
             ))
         })?;
 
-        let pid = child.id().ok_or_else(|| {
-            McpError::BrokerError(format!(
-                "spawned external MCP server '{}' exited without PID",
-                spec.server_id
-            ))
-        })?;
+        let pid = match child.id() {
+            Some(pid) => pid,
+            None => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return Err(McpError::BrokerError(format!(
+                    "spawned external MCP server '{}' exited without PID",
+                    spec.server_id
+                )));
+            }
+        };
 
-        let stdin = child.stdin.take().ok_or_else(|| {
-            McpError::BrokerError(format!(
-                "external MCP server '{}' missing piped stdin",
-                spec.server_id
-            ))
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            McpError::BrokerError(format!(
-                "external MCP server '{}' missing piped stdout",
-                spec.server_id
-            ))
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            McpError::BrokerError(format!(
-                "external MCP server '{}' missing piped stderr",
-                spec.server_id
-            ))
-        })?;
+        let (stdin, stdout, stderr) = match (
+            child.stdin.take(),
+            child.stdout.take(),
+            child.stderr.take(),
+        ) {
+            (Some(stdin), Some(stdout), Some(stderr)) => (stdin, stdout, stderr),
+            _ => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return Err(McpError::BrokerError(format!(
+                    "external MCP server '{}' missing piped stdio handles",
+                    spec.server_id
+                )));
+            }
+        };
 
         let stderr_ring = Arc::new(parking_lot::Mutex::new(BoundedStderrRing::default()));
         let stderr_task = spawn_stderr_drain_task(stderr, stderr_ring.clone());
@@ -555,7 +681,8 @@ impl ExternalMcpBroker {
             seatbelt_sbpl: sbpl,
         };
 
-        guard.insert(
+        let mut guard = self.active.lock().await;
+        if let Some(mut racer) = guard.insert(
             spec.server_id,
             ManagedChild {
                 info: info.clone(),
@@ -565,7 +692,17 @@ impl ExternalMcpBroker {
                 stderr_task,
                 tools_list_changed: Arc::new(AtomicBool::new(false)),
             },
-        );
+        ) {
+            drop(guard);
+            let survived = terminate_and_reap(&mut racer).await;
+            if survived {
+                record_unreaped_orphan(
+                    &mut *self.unreaped_orphans.lock().await,
+                    racer.info.pid,
+                    racer.info.process_group_id,
+                );
+            }
+        }
         Ok(info)
     }
 

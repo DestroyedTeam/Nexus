@@ -523,7 +523,46 @@ impl SessionManager {
                     "resolve_approval",
                     now_epoch_ms(),
                 )?;
-                let actor = self.get_actor(&session_id)?;
+                let actor = match self.get_actor(&session_id) {
+                    Ok(actor) => actor,
+                    Err(err) => {
+                        if let Some(paths) = self.policy.pending_l1_paths(&approval_id) {
+                            let resolved = self.policy.resolve_l1_config_approval(
+                                caller_origin,
+                                peer_pid,
+                                &approval_id,
+                                decision,
+                                now_epoch_ms(),
+                            )?;
+                            let new_state_rev = match resolved {
+                                Some(new_rev) => {
+                                    let _ = self.record_restart_required_raw_paths(&paths);
+                                    new_rev
+                                }
+                                None => self
+                                    .policy
+                                    .vault()
+                                    .current_revision()
+                                    .unwrap_or(expected_state_rev),
+                            };
+                            self.publish_event(SemanticEvent {
+                                session_id,
+                                ledger_seq: 0,
+                                state_rev: new_state_rev,
+                                payload: SemanticEventPayload::ApprovalResolved {
+                                    approval_id,
+                                    decision,
+                                    resolved_by: client_label.to_string(),
+                                },
+                            });
+                            return Ok(ServerResponse::CommandApplied {
+                                command_id,
+                                new_state_rev,
+                            });
+                        }
+                        return Err(err);
+                    }
+                };
                 let resp = actor
                     .resolve_approval(
                         caller_origin,
@@ -576,13 +615,23 @@ impl SessionManager {
                     }
                     PolicyPatchOutcome::SuspendedForL1Approval {
                         approval_request, ..
-                    } => Ok(ServerResponse::Error {
-                        code: "L1_APPROVAL_REQUIRED".to_string(),
-                        message: format!(
-                            "L1 approval {} required: {}",
-                            approval_request.approval_id, approval_request.summary
-                        ),
-                    }),
+                    } => {
+                        self.publish_event(SemanticEvent {
+                            session_id: approval_request.session_id.clone(),
+                            ledger_seq: 0,
+                            state_rev: approval_request.expected_state_rev,
+                            payload: SemanticEventPayload::ApprovalPending {
+                                request: approval_request.clone(),
+                            },
+                        });
+                        Ok(ServerResponse::Error {
+                            code: "L1_APPROVAL_REQUIRED".to_string(),
+                            message: format!(
+                                "L1 approval {} required: {}",
+                                approval_request.approval_id, approval_request.summary
+                            ),
+                        })
+                    }
                     PolicyPatchOutcome::HardInterceptedL2 { code, message, .. } => {
                         Ok(ServerResponse::Error {
                             code: code.to_string(),

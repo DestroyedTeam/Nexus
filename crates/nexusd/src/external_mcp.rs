@@ -10,7 +10,7 @@
 
 use nexus_mcp::{
     ExternalMcpBroker, ExternalMcpSpawnSpec, McpToolDescriptor, SeatbeltProfileSpec,
-    select_test_seatbelt_mode,
+    resolve_program_seatbelt_read_paths, select_test_seatbelt_mode,
 };
 use nexus_types::{
     ExternalMcpServerConfig, ExternalMcpTransport, McpPromptDescriptor, McpResourceDescriptor,
@@ -127,6 +127,7 @@ fn parse_sse_jsonrpc(
 pub(crate) struct ExternalMcpRegistry {
     stdio: ExternalMcpBroker,
     http: reqwest::Client,
+    user_home_dir: PathBuf,
     configs: Mutex<BTreeMap<String, ExternalMcpServerConfig>>,
     tools: Mutex<BTreeMap<String, Vec<McpToolDescriptor>>>,
     http_sessions: Mutex<BTreeMap<String, String>>,
@@ -142,12 +143,13 @@ impl ExternalMcpRegistry {
         let persist_path = nexus_data_dir.join("external_mcp_servers.json");
         let stdio = ExternalMcpBroker::with_execution_mode(
             nexus_data_dir,
-            user_home_dir,
+            user_home_dir.clone(),
             select_test_seatbelt_mode(),
         );
         let registry = Self {
             stdio,
             http: reqwest::Client::new(),
+            user_home_dir,
             configs: Mutex::new(BTreeMap::new()),
             tools: Mutex::new(BTreeMap::new()),
             http_sessions: Mutex::new(BTreeMap::new()),
@@ -208,19 +210,22 @@ impl ExternalMcpRegistry {
         args: &[String],
         env: &BTreeMap<String, String>,
     ) -> Result<Vec<McpToolDescriptor>, String> {
+        // Stop any pre-existing instance with the same server_id before respawning.
+        let _ = self.stdio.uninstall(&config.server_id).await;
+
         let spec = ExternalMcpSpawnSpec {
             server_id: config.server_id.clone(),
             program: command.to_string(),
             args: args.to_vec(),
             cwd: None,
             allowed_env: env.clone(),
-            seatbelt: stdio_seatbelt_spec(command, args),
+            seatbelt: stdio_seatbelt_spec(command, args, &self.user_home_dir, env),
         };
         self.stdio
             .spawn_server(spec)
             .await
             .map_err(|e| e.to_string())?;
-        let _ = self
+        if let Err(e) = self
             .stdio
             .call_jsonrpc(
                 &config.server_id,
@@ -232,12 +237,21 @@ impl ExternalMcpRegistry {
                 }),
             )
             .await
-            .map_err(|e| e.to_string())?;
-        let list = self
+        {
+            let _ = self.stdio.uninstall(&config.server_id).await;
+            return Err(e.to_string());
+        }
+        let list = match self
             .stdio
             .call_jsonrpc(&config.server_id, "tools/list", json!({}))
             .await
-            .map_err(|e| e.to_string())?;
+        {
+            Ok(list) => list,
+            Err(e) => {
+                let _ = self.stdio.uninstall(&config.server_id).await;
+                return Err(e.to_string());
+            }
+        };
         Ok(parse_tools(&config.server_id, &list))
     }
 
@@ -624,7 +638,12 @@ impl ExternalMcpRegistry {
 /// dirs, while still denying the daemon's own vault + UI sockets (enforced by `render_sbpl`'s final
 /// deny rules). Read access starts from the runtime defaults (`/usr`, `/bin`, `/sbin`, `/System`,
 /// `/Library`) — without them the Apple `python3` shim + `xcrun` fail the macOS-version check.
-fn stdio_seatbelt_spec(command: &str, args: &[String]) -> SeatbeltProfileSpec {
+fn stdio_seatbelt_spec(
+    command: &str,
+    args: &[String],
+    user_home_dir: &Path,
+    env: &BTreeMap<String, String>,
+) -> SeatbeltProfileSpec {
     let mut read_paths = SeatbeltProfileSpec::default().allowed_read_paths;
     read_paths.extend([
         PathBuf::from("/tmp"),
@@ -634,6 +653,19 @@ fn stdio_seatbelt_spec(command: &str, args: &[String]) -> SeatbeltProfileSpec {
         PathBuf::from("/opt/homebrew"),
         PathBuf::from("/usr/local"),
     ]);
+
+    // Resolve symlinked/versioned executable directories (e.g. `~/.local/bin/codegraph ->
+    // `~/.codegraph/versions/v1.6.0/bin/codegraph`) so Seatbelt allows reading the real binary
+    // and its sibling assets without relaxing any deny rules (`nexusd-ui.sock`, `vault.nxcfg`, `~/.ssh`).
+    for dir in resolve_program_seatbelt_read_paths(
+        command,
+        env.get("PATH").map(String::as_str),
+        user_home_dir,
+    ) {
+        if !read_paths.iter().any(|p| p == &dir) {
+            read_paths.push(dir);
+        }
+    }
 
     // Write: standard temp dirs (`$TMPDIR` xcrun caches, `__pycache__`) plus the script's own dir.
     let mut write_paths = vec![
@@ -658,6 +690,13 @@ fn stdio_seatbelt_spec(command: &str, args: &[String]) -> SeatbeltProfileSpec {
     {
         read_paths.push(parent.to_path_buf());
         write_paths.push(parent.to_path_buf());
+    }
+    if let Ok(canon_script) = std::fs::canonicalize(&script)
+        && let Some(canon_parent) = canon_script.parent()
+        && !canon_parent.as_os_str().is_empty()
+        && !read_paths.iter().any(|p| p == canon_parent)
+    {
+        read_paths.push(canon_parent.to_path_buf());
     }
 
     SeatbeltProfileSpec {
@@ -785,5 +824,103 @@ for line in sys.stdin:
             refreshed.iter().any(|t| t.tool_name == "dynamic_v2_tool"),
             "dynamic_v2_tool must appear after the notification: {refreshed:?}"
         );
+    }
+
+    /// Proves that:
+    /// 1. Symlinked versioned binaries (e.g. `~/.local/bin/codegraph -> ~/.codegraph/versions/v1.6.0/bin/codegraph`)
+    ///    are resolved into Seatbelt `allowed_read_paths` without relaxing `nexusd-ui.sock`/`vault.nxcfg`/`.ssh` denies.
+    /// 2. Failed MCP handshakes clean up residual broker state, and re-upserting an existing server
+    ///    cleanly stops the previous instance instead of deadlocking with `is already running`.
+    #[tokio::test]
+    async fn stdio_symlinked_binary_seatbelt_and_failed_upsert_rollback() {
+        let dir = TempDir::new().unwrap();
+        let data = dir.path().join("nexus-data");
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(data.join("run")).unwrap();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+
+        let real_version_dir = home.join(".codegraph/versions/v1.6.0");
+        let real_bin_dir = real_version_dir.join("bin");
+        let local_bin_dir = home.join(".local/bin");
+        std::fs::create_dir_all(&real_bin_dir).unwrap();
+        std::fs::create_dir_all(&local_bin_dir).unwrap();
+
+        let real_bin = real_bin_dir.join("sym_mcp");
+        let launcher = format!("#!/usr/bin/env python3\n{DYNAMIC_MCP_PY}");
+        std::fs::write(&real_bin, launcher).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&real_bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&real_bin, perms).unwrap();
+        }
+        let symlink_bin = local_bin_dir.join("sym_mcp");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real_bin, &symlink_bin).unwrap();
+        #[cfg(not(unix))]
+        std::fs::copy(&real_bin, &symlink_bin).unwrap();
+
+        let registry = ExternalMcpRegistry::new(data.clone(), home.clone());
+
+        // 1. Failing handshake (process exits immediately without replying) must roll back broker state!
+        let bad_cfg = ExternalMcpServerConfig {
+            server_id: "sym-codegraph".into(),
+            transport: ExternalMcpTransport::Stdio {
+                command: "/usr/bin/true".into(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+            },
+            enabled: true,
+            auto_start: true,
+            description: "failing server".into(),
+        };
+        assert!(registry.upsert(bad_cfg).await.is_err());
+        assert!(
+            registry.stdio.active_servers().await.is_empty(),
+            "failed handshake must remove residual process handle from ExternalMcpBroker"
+        );
+
+        // 2. Retrying upsert with the SAME server_id pointing at the symlinked executable succeeds!
+        let good_cfg = ExternalMcpServerConfig {
+            server_id: "sym-codegraph".into(),
+            transport: ExternalMcpTransport::Stdio {
+                command: symlink_bin.to_string_lossy().into_owned(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+            },
+            enabled: true,
+            auto_start: true,
+            description: "symlinked MCP server".into(),
+        };
+        let tools = registry.upsert(good_cfg.clone()).await.unwrap();
+        assert!(tools.iter().any(|t| t.tool_name == "unlock_dynamic"));
+
+        // Verify Seatbelt SBPL includes canonical real version dir AND still hard-denies vault/socket/.ssh.
+        let active = registry.stdio.active_servers().await;
+        let info = active
+            .iter()
+            .find(|s| s.server_id == "sym-codegraph")
+            .expect("active server info");
+        let canon_ver = nexus_mcp::canonicalize_sbpl_path(&real_version_dir);
+        assert!(
+            info.seatbelt_sbpl.contains(&canon_ver.display().to_string()),
+            "SBPL must allow canonical version directory {}: {}",
+            canon_ver.display(),
+            info.seatbelt_sbpl
+        );
+        assert!(info.seatbelt_sbpl.contains("nexusd-ui.sock"));
+        assert!(info.seatbelt_sbpl.contains("vault.nxcfg"));
+        assert!(info.seatbelt_sbpl.contains(".ssh"));
+
+        // 3. Re-upserting the SAME running server_id stops the old instance cleanly and restarts!
+        let old_pid = info.pid;
+        let tools2 = registry.upsert(good_cfg).await.unwrap();
+        assert!(tools2.iter().any(|t| t.tool_name == "unlock_dynamic"));
+        assert!(
+            !nexus_mcp::is_pid_alive(old_pid),
+            "re-upsert must stop and reap old PID {old_pid}"
+        );
+        assert!(registry.remove("sym-codegraph").await);
     }
 }

@@ -5,7 +5,10 @@
 //! and `L2Forbidden` mutations are rejected at the boundary.
 
 use nexus_protocol::{ClientRequest, ServerResponse};
-use nexus_types::{CommandId, ConfigApplyMode, ConfigFieldMeta, ConfigPatchOp, ConfigRiskLevel};
+use nexus_types::{
+    ApprovalDecision, ApprovalId, CommandId, ConfigApplyMode, ConfigFieldMeta, ConfigPatchOp,
+    ConfigRiskLevel, SessionId,
+};
 use serde::Serialize;
 
 use crate::cli::ConfigCommand;
@@ -588,6 +591,7 @@ pub async fn execute_config_command(
             key,
             value,
             expected_rev,
+            approve_l1,
         } => {
             let (meta, _) = resolve_field_meta(key)?;
             if meta.risk_level == ConfigRiskLevel::L2Forbidden {
@@ -611,7 +615,28 @@ pub async fn execute_config_command(
                     }],
                 })
                 .await?;
-            render_patch_outcome(&meta.path.join("."), resp, json_mode)
+            let final_resp = match resp {
+                ServerResponse::Error {
+                    ref code,
+                    ref message,
+                } if code == "L1_APPROVAL_REQUIRED" && *approve_l1 => {
+                    if let Some(approval_id) = extract_approval_id(message) {
+                        client
+                            .request(ClientRequest::ResolveApproval {
+                                command_id: CommandId::new(),
+                                session_id: SessionId::default(),
+                                approval_id,
+                                expected_state_rev: 1,
+                                decision: ApprovalDecision::ApproveOnce,
+                            })
+                            .await?
+                    } else {
+                        resp
+                    }
+                }
+                other => other,
+            };
+            render_patch_outcome(&meta.path.join("."), final_resp, json_mode)
         }
         ConfigCommand::History { limit } => {
             match client
@@ -816,5 +841,33 @@ fn render_patch_outcome(
         }
         ServerResponse::Error { code, message } => Err(TransportError::ServerError { code, message }),
         other => Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+    }
+}
+
+fn extract_approval_id(message: &str) -> Option<ApprovalId> {
+    message.split_whitespace().find_map(|tok| {
+        let cleaned = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+        if cleaned.starts_with("apr_") && cleaned.len() > 4 {
+            Some(ApprovalId(cleaned.to_string()))
+        } else {
+            None
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_approval_id_parses_l1_message() {
+        let aid = extract_approval_id(
+            "L1 approval apr_01JXYZ1234567890ABCDEFGHJK required: 请求变更 1 项敏感配置",
+        );
+        assert_eq!(
+            aid,
+            Some(ApprovalId("apr_01JXYZ1234567890ABCDEFGHJK".to_string()))
+        );
+        assert_eq!(extract_approval_id("no approval token here"), None);
     }
 }
