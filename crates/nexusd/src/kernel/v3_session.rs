@@ -738,12 +738,9 @@ impl NexusEcosystemHub {
                 branch,
                 create,
             } => {
-                if !matches!(
-                    caller_origin,
-                    CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness
-                ) {
+                if !crate::kernel::is_human_origin(caller_origin) {
                     return Some(err(
-                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "ERR_ORIGIN_FORBIDDEN",
                         "git checkout requires a verified human surface",
                     ));
                 }
@@ -777,12 +774,9 @@ impl NexusEcosystemHub {
                 branch,
                 base_ref,
             } => {
-                if !matches!(
-                    caller_origin,
-                    CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness
-                ) {
+                if !crate::kernel::is_human_origin(caller_origin) {
                     return Some(err(
-                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "ERR_ORIGIN_FORBIDDEN",
                         "git worktree creation requires a verified human surface",
                     ));
                 }
@@ -835,12 +829,9 @@ impl NexusEcosystemHub {
                 worktree_path,
                 force,
             } => {
-                if !matches!(
-                    caller_origin,
-                    CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness
-                ) {
+                if !crate::kernel::is_human_origin(caller_origin) {
                     return Some(err(
-                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "ERR_ORIGIN_FORBIDDEN",
                         "git worktree removal requires a verified human surface",
                     ));
                 }
@@ -876,12 +867,9 @@ impl NexusEcosystemHub {
                 paths,
                 message,
             } => {
-                if !matches!(
-                    caller_origin,
-                    CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness
-                ) {
+                if !crate::kernel::is_human_origin(caller_origin) {
                     return Some(err(
-                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "ERR_ORIGIN_FORBIDDEN",
                         "git commit requires a verified human surface",
                     ));
                 }
@@ -995,12 +983,9 @@ impl NexusEcosystemHub {
                 branch,
                 set_upstream,
             } => {
-                if !matches!(
-                    caller_origin,
-                    CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness
-                ) {
+                if !crate::kernel::is_human_origin(caller_origin) {
                     return Some(err(
-                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "ERR_ORIGIN_FORBIDDEN",
                         "git push requires a verified human surface",
                     ));
                 }

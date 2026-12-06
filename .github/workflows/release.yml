@@ -1,0 +1,209 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (defaults to current ref name, e.g. v0.2.1)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  GIT_AUTHOR_NAME: Nexus Release CI
+  GIT_AUTHOR_EMAIL: release@nexus.local
+  GIT_COMMITTER_NAME: Nexus Release CI
+  GIT_COMMITTER_EMAIL: release@nexus.local
+
+jobs:
+  verify:
+    name: Pre-Release Quality Gate
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Static redline guards
+        run: |
+          set -euo pipefail
+          DIFF_OUT="$(git diff 935f49b -- \
+            apps/desktop/src/test/t25_v4_desktop_parity.test.tsx \
+            crates/nexus-cli/tests/v4_p0_cli_red.rs \
+            crates/nexus-cli/tests/approval_race_tui.rs)"
+          if [[ -n "$DIFF_OUT" ]]; then
+            echo "::error::Frozen test baseline (935f49b) was modified!"
+            exit 1
+          fi
+          if grep -rnE '<select\b' apps/desktop/src/components/; then
+            echo "::error::Native <select> element detected in apps/desktop/src/components/!"
+            exit 1
+          fi
+          if grep -rnE 'gemini-4-neon|gemini-4-carbon|gemini-4-hydrogen|claude-opus-5-5|claude-sonnet-5-5|antigravity/' crates/ apps/desktop/src/; then
+            echo "::error::Forbidden Antigravity model ID detected!"
+            exit 1
+          fi
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Desktop typecheck, Vitest, and build
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Install Rust stable toolchain (with clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust workspace & Tauri dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/desktop/src-tauri -> target
+
+      - name: Clippy & Cargo workspace + Tauri tests
+        run: |
+          cargo clippy -p nexusd --lib --bins -- -D warnings
+          cargo clippy -p nexus-cli --all-targets -- -D warnings
+          cargo test --workspace --quiet
+          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+
+  package-and-release:
+    name: Package macOS Bundle & Publish GitHub Release
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          if [[ -z "$TAG" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if [[ "$TAG" != v* ]]; then
+            SEMVER="$(awk '
+              /^\[workspace\.package\]/ { in_section=1; next }
+              /^\[/ { in_section=0 }
+              in_section && /^version[[:space:]]*=/ {
+                gsub(/"/, "", $3)
+                print $3
+                exit
+              }
+            ' Cargo.toml)"
+            TAG="v${SEMVER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "arch=$(uname -m)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust workspace & Tauri dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/desktop/src-tauri -> target
+
+      - name: Build & package macOS release artifacts
+        run: bash scripts/package-macos.sh "${{ steps.meta.outputs.tag }}"
+
+      - name: Verify release artifacts and SHA-256 checksums
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          ARCH="${{ steps.meta.outputs.arch }}"
+          OUT_DIR="dist/release/${TAG}"
+          for f in \
+            "nexus-cli-${TAG}-macos-${ARCH}.tar.gz" \
+            "Nexus-${TAG}-macos-${ARCH}.app.tar.gz" \
+            "Nexus-${TAG}-macos-${ARCH}.dmg" \
+            "SHA256SUMS.txt"; do
+            if [[ ! -s "${OUT_DIR}/${f}" ]]; then
+              echo "::error::Missing or empty release artifact: ${OUT_DIR}/${f}"
+              exit 1
+            fi
+          done
+          (cd "${OUT_DIR}" && shasum -a 256 -c SHA256SUMS.txt)
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          ARCH="${{ steps.meta.outputs.arch }}"
+          OUT_DIR="dist/release/${TAG}"
+          NOTES_FILE="$(mktemp)"
+
+          {
+            echo "## Nexus AI Harness ${TAG}"
+            echo ""
+            echo "### Highlights"
+            echo "- Unified macOS release bundle (\`Nexus.app\`, \`nexus\`, \`nexusd\`, \`nexus-pty-shim\`) verified by full Rust workspace, Tauri native, Vitest, and redline guard suites."
+            echo "- \`DaemonColdConfig\` tilde path expansion & runtime OTLP/Proxy environment propagation."
+            echo "- Unified \`ERR_ORIGIN_FORBIDDEN\` enforcement across protected MCP/daemon write RPCs."
+            echo "- Full 17-key \`ConfigApplyMode::RestartRequired\` cold-start diff detection on \`RollbackConfig\`."
+            echo ""
+            echo "### macOS Artifacts (\`${ARCH}\`)"
+            echo "- \`Nexus-${TAG}-macos-${ARCH}.dmg\` — Drag-and-drop macOS installer image (\`Nexus.app\` + \`/Applications\` link)"
+            echo "- \`Nexus-${TAG}-macos-${ARCH}.app.tar.gz\` — Ad-hoc signed standalone \`Nexus.app\` bundle"
+            echo "- \`nexus-cli-${TAG}-macos-${ARCH}.tar.gz\` — CLI + daemon binaries (\`nexus\`, \`nexusd\`, \`nexus-pty-shim\`)"
+            echo "- \`SHA256SUMS.txt\` — SHA-256 checksums for all artifacts"
+            echo ""
+            echo "### Checksums"
+            echo '```text'
+            cat "${OUT_DIR}/SHA256SUMS.txt"
+            echo '```'
+          } > "$NOTES_FILE"
+
+          ASSETS=(
+            "${OUT_DIR}/nexus-cli-${TAG}-macos-${ARCH}.tar.gz"
+            "${OUT_DIR}/Nexus-${TAG}-macos-${ARCH}.app.tar.gz"
+            "${OUT_DIR}/Nexus-${TAG}-macos-${ARCH}.dmg"
+            "${OUT_DIR}/SHA256SUMS.txt"
+          )
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            gh release edit "$TAG" --notes-file "$NOTES_FILE"
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --title "Nexus ${TAG}" \
+              --notes-file "$NOTES_FILE"
+          fi
+          rm -f "$NOTES_FILE"

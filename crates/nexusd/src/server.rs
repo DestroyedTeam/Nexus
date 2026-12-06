@@ -164,6 +164,58 @@ fn read_vault_bool(vault: &NexusVault, path: &[&str]) -> Option<bool> {
         .and_then(|(val, _, _, _)| val.as_bool())
 }
 
+fn expand_cold_path(raw: &str) -> Result<PathBuf, NexusdError> {
+    crate::kernel::rpc::expand_tilde_path(raw)
+        .map_err(|msg| NexusdError::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, msg)))
+}
+
+fn env_is_non_empty(keys: &[&str]) -> bool {
+    keys.iter().any(|key| {
+        std::env::var(key)
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+    })
+}
+
+static COLD_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Propagates resolved cold-start `otlp_endpoint` and `proxy_url` into standard process
+/// environment variables when not already populated, so downstream `reqwest` HTTP clients
+/// and OpenTelemetry exporters honor persisted `vault.nxcfg` values automatically.
+fn propagate_cold_config_env(cold_config: &DaemonColdConfig) {
+    let _guard = COLD_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(ref endpoint) = cold_config.otlp_endpoint {
+        if !env_is_non_empty(&["OTEL_EXPORTER_OTLP_ENDPOINT"]) {
+            // SAFETY: Serialized under `COLD_ENV_LOCK` during daemon cold-start boot.
+            unsafe {
+                std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint);
+            }
+        }
+        if !env_is_non_empty(&["NEXUS_OTLP_ENDPOINT"]) {
+            // SAFETY: Serialized under `COLD_ENV_LOCK` during daemon cold-start boot.
+            unsafe {
+                std::env::set_var("NEXUS_OTLP_ENDPOINT", endpoint);
+            }
+        }
+    }
+    if let Some(ref proxy) = cold_config.proxy_url {
+        if !env_is_non_empty(&["HTTPS_PROXY", "https_proxy"]) {
+            // SAFETY: Serialized under `COLD_ENV_LOCK` during daemon cold-start boot.
+            unsafe {
+                std::env::set_var("HTTPS_PROXY", proxy);
+            }
+        }
+        if !env_is_non_empty(&["HTTP_PROXY", "http_proxy"]) {
+            // SAFETY: Serialized under `COLD_ENV_LOCK` during daemon cold-start boot.
+            unsafe {
+                std::env::set_var("HTTP_PROXY", proxy);
+            }
+        }
+    }
+}
+
 impl NexusDaemon {
     pub async fn boot(
         mut config: DaemonConfig,
@@ -176,8 +228,8 @@ impl NexusDaemon {
         let lock = SingleInstanceLock::acquire(config.lock_path())?;
         let vault = Arc::new(NexusVault::open(config.vault_path(), key_provider)?);
 
-        // M4-B1: Consume persisted cold-start settings from `vault.nxcfg` when not explicitly
-        // overridden via CLI/ENV flags.
+        // M4-B1 / v0.2.1: Consume persisted cold-start settings from `vault.nxcfg` when not
+        // explicitly overridden via CLI/ENV flags, with `~` home-directory expansion.
         if !config.enforce_apfs_overridden
             && config.enforce_apfs
             && let Some(vault_enforce_apfs) = read_vault_bool(&vault, &["daemon", "enforce_apfs"])
@@ -188,14 +240,24 @@ impl NexusDaemon {
             && let Some(vault_socket_dir) =
                 read_vault_non_empty_string(&vault, &["daemon", "socket_dir"])
         {
-            config.socket_dir = PathBuf::from(vault_socket_dir);
+            config.socket_dir = expand_cold_path(&vault_socket_dir)?;
+        } else {
+            let raw_socket_dir = config.socket_dir.to_string_lossy().into_owned();
+            if raw_socket_dir.trim_start().starts_with('~') {
+                config.socket_dir = expand_cold_path(&raw_socket_dir)?;
+            }
         }
         if !config.pty_shim_socket_overridden
             && config.pty_shim_socket.is_none()
             && let Some(vault_pty_sock) =
                 read_vault_non_empty_string(&vault, &["daemon", "pty_shim_socket"])
         {
-            config.pty_shim_socket = Some(PathBuf::from(vault_pty_sock));
+            config.pty_shim_socket = Some(expand_cold_path(&vault_pty_sock)?);
+        } else if let Some(ref pty_path) = config.pty_shim_socket {
+            let raw_pty = pty_path.to_string_lossy().into_owned();
+            if raw_pty.trim_start().starts_with('~') {
+                config.pty_shim_socket = Some(expand_cold_path(&raw_pty)?);
+            }
         }
 
         let resolved_otlp_endpoint = config
@@ -256,6 +318,7 @@ impl NexusDaemon {
             socket_dir: config.socket_dir.clone(),
             pty_shim_socket: config.pty_shim_socket.clone(),
         };
+        propagate_cold_config_env(&cold_config);
         tracing::info!(
             otlp_endpoint = ?cold_config.otlp_endpoint,
             proxy_url = ?cold_config.proxy_url,
@@ -1292,5 +1355,84 @@ mod lifecycle_and_pty_wire_tests {
             .await,
             ServerResponse::CommandApplied { .. }
         ));
+    }
+
+    #[test]
+    fn v021_cold_config_tilde_expansion_and_env_propagation() {
+        let home = std::env::var("HOME").expect("HOME must be set on macOS/Unix");
+        let expanded_dir = expand_cold_path("~/.nexus/run").expect("expand ~/ socket_dir");
+        assert_eq!(expanded_dir, PathBuf::from(&home).join(".nexus/run"));
+        let expanded_pty =
+            expand_cold_path("~/.nexus/pty-shim.sock").expect("expand ~/ pty_shim_socket");
+        assert_eq!(
+            expanded_pty,
+            PathBuf::from(&home).join(".nexus/pty-shim.sock")
+        );
+        assert!(expand_cold_path("~otheruser/run").is_err());
+
+        let cold = DaemonColdConfig {
+            otlp_endpoint: Some("http://127.0.0.1:4318".into()),
+            proxy_url: Some("http://127.0.0.1:7890".into()),
+            enforce_apfs: false,
+            socket_dir: expanded_dir,
+            pty_shim_socket: Some(expanded_pty),
+        };
+        let prev_otel = std::env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT");
+        let prev_nexus_otlp = std::env::var_os("NEXUS_OTLP_ENDPOINT");
+        let prev_https = std::env::var_os("HTTPS_PROXY");
+        let prev_https_l = std::env::var_os("https_proxy");
+        let prev_http = std::env::var_os("HTTP_PROXY");
+        let prev_http_l = std::env::var_os("http_proxy");
+        {
+            let _guard = COLD_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            unsafe {
+                std::env::remove_var("OTEL_EXPORTER_OTLP_ENDPOINT");
+                std::env::remove_var("NEXUS_OTLP_ENDPOINT");
+                std::env::remove_var("HTTPS_PROXY");
+                std::env::remove_var("https_proxy");
+                std::env::remove_var("HTTP_PROXY");
+                std::env::remove_var("http_proxy");
+            }
+        }
+        propagate_cold_config_env(&cold);
+        assert_eq!(
+            std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok().as_deref(),
+            Some("http://127.0.0.1:4318")
+        );
+        assert_eq!(
+            std::env::var("NEXUS_OTLP_ENDPOINT").ok().as_deref(),
+            Some("http://127.0.0.1:4318")
+        );
+        assert_eq!(
+            std::env::var("HTTPS_PROXY").ok().as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            std::env::var("HTTP_PROXY").ok().as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        // Restore prior env cleanly so other tests in this process are unaffected
+        {
+            let _guard = COLD_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (k, prev) in [
+                ("OTEL_EXPORTER_OTLP_ENDPOINT", prev_otel),
+                ("NEXUS_OTLP_ENDPOINT", prev_nexus_otlp),
+                ("HTTPS_PROXY", prev_https),
+                ("https_proxy", prev_https_l),
+                ("HTTP_PROXY", prev_http),
+                ("http_proxy", prev_http_l),
+            ] {
+                unsafe {
+                    match prev {
+                        Some(v) => std::env::set_var(k, v),
+                        None => std::env::remove_var(k),
+                    }
+                }
+            }
+        }
     }
 }

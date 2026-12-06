@@ -451,7 +451,7 @@ pub(crate) async fn handle(
         } => {
             if !is_human_origin(origin) {
                 return Some(err(
-                    nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                    "ERR_ORIGIN_FORBIDDEN",
                     "pr_comment requires a verified human surface",
                 ));
             }
@@ -466,7 +466,7 @@ pub(crate) async fn handle(
         } => {
             if !is_human_origin(origin) {
                 return Some(err(
-                    nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                    "ERR_ORIGIN_FORBIDDEN",
                     "pr_link_session requires a verified human surface",
                 ));
             }
@@ -480,7 +480,7 @@ pub(crate) async fn handle(
         } => {
             if !is_human_origin(origin) {
                 return Some(err(
-                    nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                    "ERR_ORIGIN_FORBIDDEN",
                     "pr_checkout_worktree requires a verified human surface",
                 ));
             }
@@ -514,7 +514,7 @@ pub(crate) async fn handle(
         } => {
             if !is_human_origin(origin) {
                 return Some(err(
-                    nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                    "ERR_ORIGIN_FORBIDDEN",
                     "issue_comment requires a verified human surface",
                 ));
             }
@@ -527,7 +527,7 @@ pub(crate) async fn handle(
         } => {
             if !is_human_origin(origin) {
                 return Some(err(
-                    nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                    "ERR_ORIGIN_FORBIDDEN",
                     "issue_set_state requires a verified human surface",
                 ));
             }
@@ -542,7 +542,7 @@ pub(crate) async fn handle(
         } => {
             if !is_human_origin(origin) {
                 return Some(err(
-                    nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                    "ERR_ORIGIN_FORBIDDEN",
                     "issue_open_worktree_session requires a verified human surface",
                 ));
             }

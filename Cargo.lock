@@ -2469,7 +2469,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "bytes",
@@ -2498,7 +2498,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-graph"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "bytes",
@@ -2521,7 +2521,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -2552,7 +2552,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-memory"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "nexus-protocol",
@@ -2570,7 +2570,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-policy"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "bytes",
@@ -2595,7 +2595,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-protocol"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytes",
  "nexus-types",
@@ -2609,7 +2609,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-providers"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -2635,7 +2635,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-pty-shim"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytes",
  "libc",
@@ -2655,7 +2655,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-rag"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "blake3",
@@ -2675,7 +2675,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-session"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "bytes",
@@ -2700,7 +2700,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-storage"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "bytes",
@@ -2719,7 +2719,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-tools"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -2751,7 +2751,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-types"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "schemars",
  "serde",
@@ -2762,7 +2762,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-vault"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "bytes",
@@ -2790,7 +2790,7 @@ dependencies = [
 
 [[package]]
 name = "nexusd"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "blake3",

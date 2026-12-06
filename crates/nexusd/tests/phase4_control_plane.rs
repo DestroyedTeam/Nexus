@@ -708,6 +708,64 @@ async fn m4_b1_cold_start_loads_persisted_vault_config_and_clears_pending_restar
         }
         other => panic!("expected DaemonRestartStatusResult after cold start, got {other:?}"),
     }
+
+    // 5. v0.2.1: RollbackConfig scans ALL `ConfigApplyMode::RestartRequired` keys in
+    //    `builtin_config_catalog()` (17+ keys) and detects cold-start diffs on rollback.
+    let restart_catalog_count = nexus_vault::builtin_config_catalog()
+        .into_iter()
+        .filter(|m| m.apply_mode == ConfigApplyMode::RestartRequired)
+        .count();
+    assert!(
+        restart_catalog_count >= 17,
+        "expected >= 17 RestartRequired keys in builtin_config_catalog, got {restart_catalog_count}"
+    );
+    let boot_rev = h.daemon.vault().current_revision().unwrap();
+    // Apply an L0 cold-start mutation directly through the vault so `pending_restart_keys`
+    // stays empty prior to `RollbackConfig`, isolating the rollback diff check.
+    let patched_rev = h
+        .daemon
+        .vault()
+        .apply_l0_patch(
+            boot_rev,
+            &[ConfigPatchOp::Set {
+                path: vec!["daemon".into(), "enforce_apfs".into()],
+                value: json!(true),
+            }],
+        )
+        .expect("apply direct L0 cold-start patch");
+    let rb = h
+        .rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::RollbackConfig {
+                command_id: CommandId::new(),
+                target_revision: boot_rev,
+                expected_revision: patched_rev,
+            },
+        )
+        .await;
+    assert!(
+        matches!(rb, ServerResponse::CommandApplied { .. }),
+        "expected CommandApplied for RollbackConfig, got {rb:?}"
+    );
+    match h
+        .rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::GetDaemonRestartStatus,
+        )
+        .await
+    {
+        ServerResponse::DaemonRestartStatusResult { status } => {
+            assert!(status.restart_required);
+            assert!(
+                status
+                    .pending_keys
+                    .contains(&"daemon.enforce_apfs".to_string()),
+                "RollbackConfig must record changed RestartRequired catalog keys, got {:?}",
+                status.pending_keys
+            );
+        }
+        other => panic!("expected DaemonRestartStatusResult after rollback, got {other:?}"),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -764,7 +822,7 @@ async fn m4_b2_and_b4_external_mcp_origin_demotion_and_enum_alignment() {
         &ClientRequest::Hello {
             protocol_version: nexus_types::PROTOCOL_VERSION,
             client_kind: ClientKind::ExternalMcp,
-            client_version: "0.2.0".into(),
+            client_version: env!("CARGO_PKG_VERSION").into(),
         },
     )
     .await;
@@ -837,6 +895,92 @@ async fn m4_b2_and_b4_external_mcp_origin_demotion_and_enum_alignment() {
                 labels: Vec::new(),
             },
         ),
+        (
+            "pr_comment",
+            ClientRequest::PrComment {
+                repo_path: data.path().to_string_lossy().into_owned(),
+                number: 1,
+                body: "Blocked comment".into(),
+            },
+        ),
+        (
+            "pr_link_session",
+            ClientRequest::PrLinkSession {
+                session_id: nexus_types::SessionId::new().to_string(),
+                repo_path: data.path().to_string_lossy().into_owned(),
+                pr_number: 1,
+                pr_url: "https://example.invalid/pr/1".into(),
+                pr_title: "Blocked PR link".into(),
+            },
+        ),
+        (
+            "pr_checkout_worktree",
+            ClientRequest::PrCheckoutWorktree {
+                repo_path: data.path().to_string_lossy().into_owned(),
+                number: 1,
+                project_id: None,
+            },
+        ),
+        (
+            "issue_comment",
+            ClientRequest::IssueComment {
+                repo_path: data.path().to_string_lossy().into_owned(),
+                number: 1,
+                body: "Blocked issue comment".into(),
+            },
+        ),
+        (
+            "issue_set_state",
+            ClientRequest::IssueSetState {
+                repo_path: data.path().to_string_lossy().into_owned(),
+                number: 1,
+                state: "closed".into(),
+            },
+        ),
+        (
+            "issue_open_worktree_session",
+            ClientRequest::IssueOpenWorktreeSession {
+                repo_path: data.path().to_string_lossy().into_owned(),
+                project_id: "proj_blocked".into(),
+                number: 1,
+                title: "Blocked issue worktree".into(),
+                body: None,
+            },
+        ),
+        (
+            "set_subagent_governance",
+            ClientRequest::SetSubAgentGovernance {
+                command_id: CommandId::new(),
+                config: SubAgentGovernanceConfig::default(),
+            },
+        ),
+        (
+            "kill_subagent_tree",
+            ClientRequest::KillSubAgentTree {
+                command_id: CommandId::new(),
+                session_id: nexus_types::SessionId::new(),
+                run_id: SubAgentRunId::new(),
+                cascade: true,
+            },
+        ),
+        (
+            "git_create_worktree",
+            ClientRequest::GitCreateWorktree {
+                command_id: CommandId::new(),
+                workspace_root: data.path().to_path_buf(),
+                worktree_path: data.path().join("wt-blocked"),
+                branch: "feat/blocked".into(),
+                base_ref: None,
+            },
+        ),
+        (
+            "git_push_branch",
+            ClientRequest::GitPushBranch {
+                repo_path: data.path().to_string_lossy().into_owned(),
+                branch: Some("main".into()),
+                set_upstream: false,
+            },
+        ),
     ];
 
     for (idx, (label, req)) in protected_writes.into_iter().enumerate() {
@@ -857,7 +1001,7 @@ async fn m4_b2_and_b4_external_mcp_origin_demotion_and_enum_alignment() {
         &ClientRequest::Hello {
             protocol_version: nexus_types::PROTOCOL_VERSION,
             client_kind: ClientKind::CliHeadless,
-            client_version: "0.2.0".into(),
+            client_version: env!("CARGO_PKG_VERSION").into(),
         },
     )
     .await;

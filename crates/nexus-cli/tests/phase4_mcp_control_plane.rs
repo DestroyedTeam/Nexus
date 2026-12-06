@@ -102,7 +102,7 @@ async fn spawn_mock_nexusd_uds(sock_path: &std::path::Path) -> tokio::task::Join
                                     ServerResponse::HelloAck {
                                         protocol_version: PROTOCOL_VERSION,
                                         daemon_boot_id: guard.boot_id.clone(),
-                                        daemon_version: "0.2.0".into(),
+                                        daemon_version: env!("CARGO_PKG_VERSION").into(),
                                     }
                                 }
                                 ClientRequest::GetConfigCatalog => {
@@ -366,7 +366,7 @@ async fn phase4_mcp_server_exposes_45_plus_tools_and_apply_mode_contract() {
         .filter_map(|v| Some((v.get("id")?.as_u64()?, v)))
         .collect();
 
-    // 0. M4-B3 + M4-F6: initialize serverInfo version is 0.2.0 & resources capability declared
+    // 0. M4-B3 + M4-F6 + v0.2.1: initialize serverInfo version matches CARGO_PKG_VERSION (0.2.1) & resources capability declared
     let server_name = responses[&1]["result"]["serverInfo"]["name"]
         .as_str()
         .expect("serverInfo.name");
@@ -374,7 +374,8 @@ async fn phase4_mcp_server_exposes_45_plus_tools_and_apply_mode_contract() {
         .as_str()
         .expect("serverInfo.version");
     assert_eq!(server_name, "nexus-mcp-server");
-    assert_eq!(server_version, "0.2.0");
+    assert_eq!(server_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(server_version, "0.2.1");
     assert_eq!(
         responses[&1]["result"]["capabilities"]["resources"]["listChanged"],
         false
@@ -569,7 +570,11 @@ async fn m4_b2_default_external_mcp_blocks_privileged_writes_and_privileged_flag
         .filter_map(|v| Some((v.get("id")?.as_u64()?, v)))
         .collect();
 
-    assert_eq!(default_resps[&1]["result"]["serverInfo"]["version"], "0.2.0");
+    assert_eq!(
+        default_resps[&1]["result"]["serverInfo"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(default_resps[&1]["result"]["serverInfo"]["version"], "0.2.1");
     // Read-only tools succeed
     for ok_id in [2u64, 3, 4] {
         assert_eq!(
@@ -656,7 +661,7 @@ fn m3_f4_tui_inline_status_slash_command_works_and_autocompletes() {
     state.connection = ConnectionStatus::Connected {
         mode: "uds".into(),
         daemon_boot_id: "nexusd_status_test".into(),
-        daemon_version: "0.2.0".into(),
+        daemon_version: env!("CARGO_PKG_VERSION").into(),
         catchup_events: 0,
     };
 

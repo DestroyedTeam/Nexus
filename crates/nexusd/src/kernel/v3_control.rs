@@ -996,7 +996,7 @@ impl NexusEcosystemHub {
             ClientRequest::SetSubAgentGovernance { config, .. } => {
                 if !crate::kernel::is_human_origin(caller_origin) {
                     return Some(err(
-                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "ERR_ORIGIN_FORBIDDEN",
                         "set_subagent_governance requires a verified human surface",
                     ));
                 }
@@ -1016,7 +1016,7 @@ impl NexusEcosystemHub {
             } => {
                 if !crate::kernel::is_human_origin(caller_origin) {
                     return Some(err(
-                        nexus_policy::ERR_AGENT_PRIVILEGE_DENIED,
+                        "ERR_ORIGIN_FORBIDDEN",
                         "kill_subagent_tree requires a verified human surface",
                     ));
                 }

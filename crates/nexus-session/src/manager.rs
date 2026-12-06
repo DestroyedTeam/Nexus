@@ -718,19 +718,21 @@ impl SessionManager {
                         if let (Some(before), Ok(after)) =
                             (before_view, vault.redacted_config_view())
                         {
-                            let restart_candidates: [&[&str]; 4] = [
-                                &["daemon", "socket_dir"],
-                                &["daemon", "pty_shim_socket"],
-                                &["daemon", "enforce_apfs"],
-                                &["telemetry", "otlp_endpoint"],
-                            ];
                             let mut changed_paths = Vec::new();
-                            for segs in restart_candidates {
-                                let ptr = format!("/{}", segs.join("/"));
+                            for meta in nexus_vault::builtin_config_catalog() {
+                                if meta.apply_mode != ConfigApplyMode::RestartRequired {
+                                    continue;
+                                }
+                                let ptr = format!(
+                                    "/{}",
+                                    meta.path
+                                        .iter()
+                                        .map(|s| s.replace('~', "~0").replace('/', "~1"))
+                                        .collect::<Vec<_>>()
+                                        .join("/")
+                                );
                                 if before.pointer(&ptr) != after.pointer(&ptr) {
-                                    changed_paths.push(
-                                        segs.iter().map(|s| (*s).to_string()).collect::<Vec<_>>(),
-                                    );
+                                    changed_paths.push(meta.path);
                                 }
                             }
                             if !changed_paths.is_empty() {
