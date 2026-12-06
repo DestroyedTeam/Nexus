@@ -23,8 +23,8 @@ pub use fs_edit_cas::{
     FsEditBatchRequest, FsEditCasEngine, LexicographicalPathLockTable, PerFileCommitSummary,
 };
 pub use fs_read::{
-    FsReadEngine, FsReadRequest, FsReadResponse, MediaIntegrityMeta, resolve_confined_path,
-    verify_media_bytes,
+    FsReadEngine, FsReadRequest, FsReadResponse, MediaIntegrityMeta, managed_tool_output_dir,
+    resolve_confined_path, resolve_readonly_path, verify_media_bytes,
 };
 pub use git_pr::{
     CheckRunState, FastRepoStatus, GitHubRestPrClient, GitWorktreePrEngine, GoalTestVerification,

@@ -317,7 +317,7 @@ pub fn handle_key_event(state: &mut TuiState, key: KeyEvent) -> TuiAction {
                     submit_payload = Some((
                         qcard.request.session_id.clone(),
                         qcard.request.question_id.clone(),
-                        qcard.auto_decide_answers(),
+                        qcard.auto_decide_answers_for_locale(state.locale),
                     ));
                 }
                 KeyCode::Char(c) => {

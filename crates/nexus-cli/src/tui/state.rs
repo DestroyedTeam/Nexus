@@ -411,7 +411,10 @@ impl ActiveQuestionCard {
 
     /// Produce a complete answer set, filling unanswered items with the model-decide escape hatch.
     pub fn auto_decide_answers(&self) -> Vec<UserQuestionAnswer> {
-        const FALLBACK_ZH: &str = "请按你的推荐方案自行决定并继续。";
+        self.auto_decide_answers_for_locale(TuiLocale::ZhCn)
+    }
+
+    pub fn auto_decide_answers_for_locale(&self, locale: TuiLocale) -> Vec<UserQuestionAnswer> {
         self.request
             .questions
             .iter()
@@ -433,7 +436,7 @@ impl ActiveQuestionCard {
                     UserQuestionAnswer {
                         question_item_id: q.id.clone(),
                         selected_labels: Vec::new(),
-                        freeform_text: Some(FALLBACK_ZH.to_string()),
+                        freeform_text: Some(locale.question_auto_decide_fallback().to_string()),
                     }
                 } else {
                     UserQuestionAnswer {
@@ -1946,6 +1949,10 @@ impl TuiState {
             SemanticEventPayload::HtmlCardRendered { .. } => {}
             SemanticEventPayload::ObserverIntervention { .. } | SemanticEventPayload::StreamStalled { .. } => {}
             SemanticEventPayload::ToolCallObserved { trace } => {
+                let mut trace = trace;
+                if tool_call_is_failed(&trace) && matches!(trace.status, ToolCallStatus::Succeeded) {
+                    trace.status = ToolCallStatus::Failed;
+                }
                 let mut updated_in_place = false;
                 for (idx, entry) in view.messages.iter_mut().enumerate().rev() {
                     if idx < view.flushed_scrollback_count {
@@ -2728,6 +2735,38 @@ impl TuiState {
     }
 }
 
+/// Detect semantic failures reported by MCP/RWI tools even when transport-level status is green.
+pub(crate) fn tool_call_is_failed(trace: &ToolCallTrace) -> bool {
+    matches!(trace.status, ToolCallStatus::Failed | ToolCallStatus::Denied)
+        || trace
+            .output_preview
+            .as_deref()
+            .is_some_and(semantic_failure_preview)
+}
+
+fn semantic_failure_preview(raw: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return false;
+    };
+    semantic_failure_value(&value)
+}
+
+fn semantic_failure_value(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(map) => {
+            map.get("isError").and_then(serde_json::Value::as_bool) == Some(true)
+                || map.get("goal_verified").and_then(serde_json::Value::as_bool) == Some(false)
+                || map.get("ok").and_then(serde_json::Value::as_bool) == Some(false)
+                || map.values().any(semantic_failure_value)
+        }
+        serde_json::Value::Array(items) => items.iter().any(semantic_failure_value),
+        serde_json::Value::String(text) => serde_json::from_str::<serde_json::Value>(text)
+            .ok()
+            .is_some_and(|nested| semantic_failure_value(&nested)),
+        _ => false,
+    }
+}
+
 fn summarize_question_answers(answers: &[UserQuestionAnswer]) -> String {
     let mut parts = Vec::new();
     for ans in answers {
@@ -2809,6 +2848,7 @@ fn synthesize_approval_diff(req: &ApprovalRequest) -> String {
 #[cfg(test)]
 mod tests {
     use super::{ActiveQuestionCard, QuestionTabDraft};
+    use crate::tui::i18n::TuiLocale;
     use nexus_types::{
         QuestionId, SessionId, UserQuestionItem, UserQuestionOption, UserQuestionRequest,
     };
@@ -2844,9 +2884,48 @@ mod tests {
         let mut q = card();
         assert!(!q.select_option_shortcut(9));
         assert_eq!(
-            q.auto_decide_answers()[0].freeform_text.as_deref(),
+            q.auto_decide_answers_for_locale(TuiLocale::ZhCn)[0]
+                .freeform_text
+                .as_deref(),
             Some("请按你的推荐方案自行决定并继续。")
         );
+        let english = q.auto_decide_answers_for_locale(TuiLocale::EnUs);
+        assert_eq!(
+            english[0].freeform_text.as_deref(),
+            Some("Use your recommended option and continue.")
+        );
+        assert!(!english[0]
+            .freeform_text
+            .as_deref()
+            .unwrap_or_default()
+            .chars()
+            .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch)));
+    }
+
+    #[test]
+    fn semantic_tool_failure_overrides_green_transport_status() {
+        let trace = nexus_types::ToolCallTrace {
+            call_id: "call-1".into(),
+            tool_name: "rwi__click".into(),
+            summary: String::new(),
+            arguments_preview: None,
+            output_preview: Some(r#"{"isError":true}"#.into()),
+            status: nexus_types::ToolCallStatus::Succeeded,
+            duration_ms: None,
+        };
+        assert!(super::tool_call_is_failed(&trace));
+
+        let goal = nexus_types::ToolCallTrace {
+            output_preview: Some(r#"{"goal_verified":false}"#.into()),
+            ..trace.clone()
+        };
+        assert!(super::tool_call_is_failed(&goal));
+
+        let ok = nexus_types::ToolCallTrace {
+            output_preview: Some(r#"{"ok":false}"#.into()),
+            ..trace
+        };
+        assert!(super::tool_call_is_failed(&ok));
     }
 
     #[test]

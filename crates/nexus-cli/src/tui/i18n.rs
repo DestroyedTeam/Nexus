@@ -181,14 +181,14 @@ impl TuiLocale {
                 "• 引用与命令：输入 @ 模糊搜索工作区文件，输入 / 打开命令补全菜单，/status 查看状态",
                 "• 运行态控制：Esc 中断运行回合 · Enter 排队 · Alt+Enter 实时纠偏 · Ctrl+X 急停 RWI",
                 "• 会话与终端：Ctrl+K / Ctrl+S 切换会话 · Ctrl+P 交互终端 · Ctrl+D 变更视图",
-                "• 智能与工作流：/btw 批注（/note） · /context 7桶预算 · /plan · /goal · /skill · /undo",
+                "• 智能与工作流：/btw 旁路问答（不打断） · /note 加权批注（权重 1.8） · /context · /plan · /goal · /skill · /undo",
                 "• 快捷操作：Ctrl+O 切换输出披露 · Ctrl+D 变更分栏",
             ],
             Self::EnUs => [
                 "• Context & commands: Type @ for fuzzy file picker, / for slash commands",
                 "• Mid-turn control: Esc interrupt · Enter queue · Alt+Enter steer · Ctrl+X RWI stop",
                 "• Sessions & shell: Ctrl+K / Ctrl+S sessions · Ctrl+P live PTY · Ctrl+D Diff",
-                "• V3 workflows: /btw note (/note) · /context 7-bucket bar · /plan · /goal · /skill · /undo",
+                "• V3 workflows: /btw side Q&A (non-interrupting) · /note weighted annotation (1.8) · /context · /plan · /goal · /skill · /undo",
                 "• Quick actions: Ctrl+O disclosure · Ctrl+D Diff split",
             ],
         }
@@ -279,6 +279,13 @@ impl TuiLocale {
         match self {
             Self::ZhCn => "Other...（输入自定义回答）",
             Self::EnUs => "Other... (Type custom answer)",
+        }
+    }
+
+    pub const fn question_auto_decide_fallback(self) -> &'static str {
+        match self {
+            Self::ZhCn => "请按你的推荐方案自行决定并继续。",
+            Self::EnUs => "Use your recommended option and continue.",
         }
     }
 
@@ -568,7 +575,7 @@ impl TuiLocale {
                 "Ctrl+X              RWI 桌面操控紧急制动（立即取消在途操作并释放所有窗口租约）",
                 "Shift+Tab (/mode)   循环切换会话权限模式 Plan -> Ask -> AutoEdit -> FullAccess",
                 "@文件 / /命令       实时工作区模糊文件选择器 / V3 全量斜杠命令补全菜单",
-                "/btw /context /cost 零账本旁路问答 / 7 桶上下文透明分布 / 会话账单与缓存分析",
+                "/btw 旁路问答（不打断） · /note 加权批注（1.8） · /context 7 桶预算 · /cost 会话账单",
                 "/plan /goal /undo   结构化方案审批 / 带测试校验的自主闭环 / 原子撤销上一回合",
                 "/skill /tasks /pin  激活 SKILL.md 技能 / 管理后台 PTY 与 SubAgent / 权重标注锚定",
                 "Ctrl+K / Ctrl+S     打开会话切换卡片（j/k选择 · Enter切换 · n新建 · /过滤）",
@@ -581,7 +588,7 @@ impl TuiLocale {
                 "Ctrl+X              RWI Computer Use Emergency Stop (aborts ops & releases all leases)",
                 "Shift+Tab (/mode)   Cycle permission mode Plan -> Ask -> AutoEdit -> FullAccess",
                 "@file / /command    Fuzzy workspace file picker / Full V3 slash command menu",
-                "/btw /context /cost Ephemeral side-ask / 7-bucket context bar / Session token & USD cost",
+                "/btw side Q&A (non-interrupting) · /note weighted annotation (1.8) · /context 7-bucket bar · /cost session cost",
                 "/plan /goal /undo   Plan draft approval / Verified autonomous goal loop / Rewind last turn",
                 "/skill /tasks /pin  Invoke SKILL.md / Manage background PTYs & SubAgents / Pin constraints",
                 "Ctrl+K / Ctrl+S     Toggle Session Switcher card (j/k · Enter · n new · / filter)",

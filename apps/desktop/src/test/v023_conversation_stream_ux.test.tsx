@@ -93,7 +93,6 @@ function buildCanvasProps(overrides: Partial<ConversationCanvasProps> = {}): Con
     onPinAnnotation: async () => {},
     onUndoLastTurn: async () => {},
     onForkAtMessage: () => {},
-    onSaveMessageAsArtifact: () => {},
     onCopyCliRelay: () => {},
     onInspectDiffBatch: () => {},
     onRollbackDiffBatch: async () => {},

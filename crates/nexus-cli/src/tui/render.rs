@@ -22,7 +22,7 @@ use super::diff_highlight::render_compact_diff_localized;
 use super::markdown::render_markdown_prose;
 use super::state::{
     ActiveQuestionCard, DrawerSlot, PaneFocus, SessionViewProjection, ToastTone, TranscriptEntry,
-    TuiState,
+    TuiState, tool_call_is_failed,
 };
 use super::text_width::{
     compute_input_viewport, compute_multiline_input_viewport, display_width, sanitize_single_line,
@@ -514,7 +514,14 @@ pub fn render_transcript_entry_lines(
             }
         }
         TranscriptEntry::ToolCall(trace) => {
-            let (bg, status_glyph, glyph_fg) = match trace.status {
+            let status = if matches!(trace.status, ToolCallStatus::Succeeded)
+                && tool_call_is_failed(trace)
+            {
+                ToolCallStatus::Failed
+            } else {
+                trace.status
+            };
+            let (bg, status_glyph, glyph_fg) = match status {
                 ToolCallStatus::Pending | ToolCallStatus::Running => (
                     pal.tool_pending_bg,
                     state.spinner_glyph().to_string(),
@@ -958,10 +965,11 @@ fn render_transcript_surface(frame: &mut Frame<'_>, area: Rect, state: &TuiState
                 && let TranscriptEntry::ToolCall(first) = entry
                 && is_read_only_tool(&first.tool_name)
                 && first.status == ToolCallStatus::Succeeded
+                && !tool_call_is_failed(first)
             {
                 let mut end = idx + 1;
                 while end < view.messages.len()
-                    && matches!(&view.messages[end], TranscriptEntry::ToolCall(t) if is_read_only_tool(&t.tool_name) && t.status == ToolCallStatus::Succeeded)
+                    && matches!(&view.messages[end], TranscriptEntry::ToolCall(t) if is_read_only_tool(&t.tool_name) && t.status == ToolCallStatus::Succeeded && !tool_call_is_failed(t))
                 { end += 1; }
                 if end - idx >= 2 {
                     let targets = view.messages[idx..end].iter().filter_map(|entry| match entry {
@@ -1093,6 +1101,21 @@ fn desired_question_card_height(qcard: &ActiveQuestionCard, max_avail: u16) -> u
     }
 }
 
+fn localized_recommended_label(label: &str, locale: super::i18n::TuiLocale) -> String {
+    let marker = ["(Recommended)", "(recommended)", "(推荐)"]
+        .into_iter()
+        .find(|marker| label.contains(marker));
+    let Some(marker) = marker else {
+        return label.to_string();
+    };
+    let clean = label.replace(marker, "").trim().to_string();
+    let badge = match locale {
+        super::i18n::TuiLocale::ZhCn => "[推荐]",
+        super::i18n::TuiLocale::EnUs => "[Recommended]",
+    };
+    format!("{clean} {badge}")
+}
+
 fn render_user_question_card(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -1185,7 +1208,8 @@ fn render_user_question_card(
                 } else {
                     "○ "
                 };
-                let label_part = format!("{ptr}[{}] {mark}{}", row_idx + 1, opt.label);
+                let display_label = localized_recommended_label(&opt.label, loc);
+                let label_part = format!("{ptr}[{}] {mark}{display_label}", row_idx + 1);
                 let desc_budget = max_w
                     .saturating_sub(display_width(&label_part) + 6)
                     .min(48);
@@ -2676,6 +2700,24 @@ fn hairline_header_line(
         Span::styled(clipped, title_style),
         Span::styled("─".repeat(right_dashes), rule_style),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::localized_recommended_label;
+    use crate::tui::i18n::TuiLocale;
+
+    #[test]
+    fn recommended_option_labels_render_as_localized_badges() {
+        assert_eq!(
+            localized_recommended_label("Use RWI (Recommended)", TuiLocale::EnUs),
+            "Use RWI [Recommended]"
+        );
+        assert_eq!(
+            localized_recommended_label("使用 RWI (Recommended)", TuiLocale::ZhCn),
+            "使用 RWI [推荐]"
+        );
+    }
 }
 
 fn compact_workspace_label(raw: &str, max_cols: usize) -> String {

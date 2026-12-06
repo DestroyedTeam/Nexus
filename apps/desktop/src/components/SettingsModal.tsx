@@ -26,6 +26,7 @@ import {
   RotateCcw,
   Server,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -422,6 +423,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newRuleArg, setNewRuleArg] = useState("");
   const [newRuleDecision, setNewRuleDecision] = useState<PermissionDecision>("allow");
   const [newRuleNote, setNewRuleNote] = useState("");
+  const [fullAccessConfirmOpen, setFullAccessConfirmOpen] = useState(false);
 
   // SubAgent Governance & Compaction drafts
   const [subGovDraft, setSubGovDraft] = useState<SettingsSubagentGovernance>({
@@ -485,6 +487,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     subagentGovernance?.max_concurrent_per_session,
     subagentGovernance?.max_total_per_session,
   ]);
+
+  useEffect(() => {
+    if (!open || activeTab !== "permissions" || defaultPermissionMode === "full_access") {
+      setFullAccessConfirmOpen(false);
+    }
+  }, [open, activeTab, defaultPermissionMode]);
 
   useEffect(() => {
     if (!open) return;
@@ -2415,7 +2423,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             className={`nx-segment-choice ${
                               defaultPermissionMode === m ? "is-selected" : ""
                             }`}
-                            onClick={() => onSelectDefaultPermissionMode(m)}
+                            onClick={() => {
+                              if (m === "full_access" && defaultPermissionMode !== "full_access") {
+                                setFullAccessConfirmOpen(true);
+                                return;
+                              }
+                              setFullAccessConfirmOpen(false);
+                              onSelectDefaultPermissionMode(m);
+                            }}
                             {...axProps(
                               `nx-settings-btn-default-perm-${m}`,
                               dict.permissions[m].label
@@ -2425,6 +2440,59 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </button>
                         ))}
                       </div>
+                      {fullAccessConfirmOpen && (
+                        <div
+                          className="nx-perm-confirm-panel is-inline"
+                          role="alertdialog"
+                          {...axProps(
+                            "nx-settings-perm-confirm-dialog",
+                            isEn
+                              ? "Set Default to Full Access?"
+                              : "确认将默认权限设为「完全访问」？"
+                          )}
+                        >
+                          <div className="nx-perm-confirm-head">
+                            <ShieldAlert size={14} strokeWidth={2} aria-hidden="true" />
+                            <span>
+                              {isEn
+                                ? "Set Default to Full Access?"
+                                : "确认将默认权限设为「完全访问」？"}
+                            </span>
+                          </div>
+                          <p className="nx-perm-confirm-body">
+                            {isEn
+                              ? "New sessions will automatically run file edits and shell commands within sandbox and L2 safety baselines without per-step prompts. L2 hard guards (Keychain, OS auth, anti-self-tamper) stay enforced."
+                              : "设为默认后，新建会话将在沙箱与 L2 安全基线内自动执行文件修改与终端命令，不再逐次弹窗询问。钥匙串、系统鉴权与防自篡改等 L2 硬护栏仍强制生效。"}
+                          </p>
+                          <div className="nx-perm-confirm-actions">
+                            <button
+                              type="button"
+                              className="nx-perm-confirm-cancel"
+                              onClick={() => setFullAccessConfirmOpen(false)}
+                              {...axProps(
+                                "nx-settings-perm-confirm-cancel",
+                                isEn ? "Cancel" : "取消"
+                              )}
+                            >
+                              {isEn ? "Cancel" : "取消"}
+                            </button>
+                            <button
+                              type="button"
+                              className="nx-perm-confirm-accept"
+                              onClick={() => {
+                                setFullAccessConfirmOpen(false);
+                                onSelectDefaultPermissionMode("full_access");
+                              }}
+                              {...axProps(
+                                "nx-settings-perm-confirm-full-access",
+                                isEn ? "Confirm Full Access" : "确认开启完全访问"
+                              )}
+                            >
+                              {isEn ? "Confirm Full Access" : "确认开启完全访问"}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     {/* Granular ToolPermissionRule CRUD Table */}

@@ -439,7 +439,7 @@ impl NexusEcosystemHub {
             .get(&ctx.summary.session_id)
             .cloned();
 
-        let verdict = evaluate_tool_permission(PermissionContext {
+        let mut verdict = evaluate_tool_permission(PermissionContext {
             mode,
             tool_name,
             class,
@@ -448,6 +448,29 @@ impl NexusEcosystemHub {
             scope_ids: &scope_ids,
             session_grants: grants.as_ref(),
         });
+
+        // AutoEdit is confined to the active workspace. An absolute target outside it is a
+        // higher-risk boundary crossing and must always pause at L1 unless the operator explicitly
+        // allowlisted the path or already granted this exact call for the session.
+        if matches!(mode, PermissionMode::Ask | PermissionMode::AutoEdit)
+            && matches!(class, ToolMutationClass::FileWrite | ToolMutationClass::PatchApply)
+            && has_unallowed_external_write(
+                &ctx.summary,
+                &ctx.workspace_root,
+                &ctx.cfg_view,
+                self.memory.as_ref(),
+                tool_name,
+                args,
+            )
+            && !matches!(&verdict, PermissionVerdict::Deny { .. } | PermissionVerdict::Ask { .. })
+            && !matches!(&verdict, PermissionVerdict::Allow { source } if source.starts_with("session_grant:"))
+        {
+            verdict = PermissionVerdict::Ask {
+                reason: format!(
+                    "`{tool_name}` targets a path outside the workspace and requires explicit L1 approval"
+                ),
+            };
+        }
 
         match verdict {
             PermissionVerdict::Allow { .. } => GateOutcome::Proceed,
@@ -1351,6 +1374,93 @@ impl NexusEcosystemHub {
     }
 }
 
+fn has_unallowed_external_write(
+    summary: &nexus_types::SessionSummary,
+    workspace_root: &Path,
+    cfg_view: &Value,
+    memory: Option<&nexus_memory::MemoryEngine>,
+    tool_name: &str,
+    args: &Value,
+) -> bool {
+    let paths: Vec<&str> = if tool_name == "fs_write" {
+        args.get("path").and_then(Value::as_str).into_iter().collect()
+    } else if tool_name == "fs_edit_cas" {
+        args.get("mutations")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flat_map(|items| items.iter())
+            .filter_map(|m| m.get("path").and_then(Value::as_str))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let has_bound_workspace = summary.worktree_path.is_some()
+        || memory
+            .and_then(|m| m.get_project(&summary.project_id).ok().flatten())
+            .is_some()
+        || Path::new(summary.project_id.as_str()).is_dir();
+    let canon_ws = nexus_tools::fs_read::canonicalize_with_deepest_ancestor(workspace_root);
+    let spill_root = nexus_tools::fs_read::canonicalize_with_deepest_ancestor(
+        &nexus_tools::managed_tool_output_dir(),
+    );
+    let os_tmp_root =
+        nexus_tools::fs_read::canonicalize_with_deepest_ancestor(&std::env::temp_dir());
+    paths.into_iter().any(|path| {
+        let candidate_path = {
+            let p = Path::new(path);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                workspace_root.join(p)
+            }
+        };
+        let target = nexus_tools::fs_read::canonicalize_with_deepest_ancestor(&candidate_path);
+        // Managed spill directory is strictly read-only — never auto-allow writes to it.
+        if target.starts_with(&spill_root) {
+            return true;
+        }
+        if target.starts_with(&canon_ws) || resolve_confined_path(workspace_root, path).is_ok() {
+            return false;
+        }
+        let allowed = cfg_view
+            .pointer("/security/allowed_paths")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flat_map(|items| items.iter())
+            .filter_map(Value::as_str)
+            .map(|p| {
+                let p = Path::new(p);
+                let joined;
+                let candidate = if p.is_absolute() {
+                    p
+                } else {
+                    joined = workspace_root.join(p);
+                    &joined
+                };
+                nexus_tools::fs_read::canonicalize_with_deepest_ancestor(candidate)
+            })
+            .any(|root| target.starts_with(root));
+        if allowed {
+            return false;
+        }
+        // Only for unbound scratch sessions (no bound workspace/project), permit registered
+        // project roots and ephemeral OS scratch TempDir (excluding managed spill dir). Bound
+        // sessions remain strictly confined to `workspace_root` + `security.allowed_paths`.
+        if !has_bound_workspace {
+            let in_registered_project = memory
+                .and_then(|m| m.list_projects().ok())
+                .into_iter()
+                .flatten()
+                .map(|p| nexus_tools::fs_read::canonicalize_with_deepest_ancestor(Path::new(&p.root_path)))
+                .any(|root| target.starts_with(root));
+            if in_registered_project || target.starts_with(&os_tmp_root) {
+                return false;
+            }
+        }
+        true
+    })
+}
+
 fn count_diff_lines(diff: &str) -> (usize, usize) {
     let mut added = 0;
     let mut removed = 0;
@@ -1431,5 +1541,78 @@ mod tests {
     fn diff_line_counting() {
         let d = "--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-old\n+new\n+more\n ctx\n";
         assert_eq!(count_diff_lines(d), (2, 1));
+    }
+
+    #[test]
+    fn external_write_gate_confines_bound_workspace_and_blocks_home_and_spill_dir() {
+        let ws_a = tempfile::TempDir::new().unwrap();
+        let ws_b = tempfile::TempDir::new().unwrap();
+        let bound_summary = nexus_types::SessionSummary {
+            session_id: nexus_types::SessionId::new(),
+            project_id: nexus_types::ProjectId::new(),
+            title: "Bound".into(),
+            status: nexus_types::SessionStatus::Idle,
+            state_rev: 1,
+            updated_at_ms: 0,
+            worktree_path: Some(ws_a.path().to_string_lossy().into_owned()),
+            branch: None,
+            last_ledger_seq: 0,
+            last_stream_seq: 0,
+        };
+        let empty_cfg = serde_json::json!({});
+        // Bound workspace: writing inside ws_a is allowed; writing outside (even into TempDir ws_b) is blocked for L1!
+        let inside = ws_a.path().join("inside.rs");
+        let outside_tmp = ws_b.path().join("escaped.rs");
+        assert!(!has_unallowed_external_write(
+            &bound_summary,
+            ws_a.path(),
+            &empty_cfg,
+            None,
+            "fs_write",
+            &serde_json::json!({ "path": inside.to_string_lossy() })
+        ));
+        assert!(has_unallowed_external_write(
+            &bound_summary,
+            ws_a.path(),
+            &empty_cfg,
+            None,
+            "fs_write",
+            &serde_json::json!({ "path": outside_tmp.to_string_lossy() })
+        ));
+
+        // Explicit security.allowed_paths permits ws_b cleanly.
+        let allowed_cfg = serde_json::json!({
+            "security": { "allowed_paths": [ws_b.path().to_string_lossy()] }
+        });
+        assert!(!has_unallowed_external_write(
+            &bound_summary,
+            ws_a.path(),
+            &allowed_cfg,
+            None,
+            "fs_write",
+            &serde_json::json!({ "path": outside_tmp.to_string_lossy() })
+        ));
+
+        // Managed spill directory is ALWAYS blocked from auto-write, even for unbound sessions.
+        let mut unbound_summary = bound_summary;
+        unbound_summary.worktree_path = None;
+        let spill_target = nexus_tools::managed_tool_output_dir().join("tamper.txt");
+        assert!(has_unallowed_external_write(
+            &unbound_summary,
+            ws_a.path(),
+            &empty_cfg,
+            None,
+            "fs_write",
+            &serde_json::json!({ "path": spill_target.to_string_lossy() })
+        ));
+        // Arbitrary paths outside workspace & outside temp_dir (e.g. /etc/hosts or $HOME/.zshrc) MUST escalate to L1!
+        assert!(has_unallowed_external_write(
+            &unbound_summary,
+            ws_a.path(),
+            &empty_cfg,
+            None,
+            "fs_write",
+            &serde_json::json!({ "path": "/etc/nexus-escape-probe" })
+        ));
     }
 }

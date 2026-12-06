@@ -626,6 +626,12 @@ pub(crate) fn replay_history(
                 };
                 out.push((ev.ledger_seq, CanonicalMessageIR::assistant_text(text)));
             }
+            SemanticEventPayload::TurnSteered { guidance, .. } => {
+                out.push((
+                    ev.ledger_seq,
+                    CanonicalMessageIR::user_text(format!("[User Annotation] {}", guidance.trim())),
+                ));
+            }
             SemanticEventPayload::TurnRewound {
                 target_ledger_seq,
                 scope,
@@ -1282,6 +1288,13 @@ impl NexusEcosystemHub {
         for a in self.list_annotations(session_id) {
             if a.pinned || a.weight >= 2.0 {
                 preserved.push(a.text.trim().to_string());
+            }
+        }
+        for ev in &compacted {
+            if let SemanticEventPayload::TurnSteered { guidance, .. } = &ev.payload {
+                if !guidance.trim().is_empty() {
+                    preserved.push(format!("[User Annotation] {}", guidance.trim()));
+                }
             }
         }
 

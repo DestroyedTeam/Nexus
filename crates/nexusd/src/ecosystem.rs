@@ -38,7 +38,7 @@ use nexus_session::{SessionActorHandle, SessionManager};
 use nexus_storage::{SqliteStorage, StagedDiffBatchRecord, StagedFileSnapshot};
 use nexus_tools::{
     CodeIntelEngine, EffectIntentWalSink, FsReadEngine, FsReadRequest, FsReadResponse, GitWorktreePrEngine, LexicographicalPathLockTable,
-    PtyExecResponse, ToolError, resolve_confined_path,
+    PtyExecResponse, ToolError, managed_tool_output_dir, resolve_confined_path,
 };
 use nexus_types::{
     ArtifactRecord, BackgroundTaskSummary, BenchmarkMetrics, CallerOrigin, ComputerUseSubstrateStatus,
@@ -75,8 +75,23 @@ pub(crate) fn bound_tool_output_for_llm(tool_name: &str, call_id: &str, raw_outp
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' })
         .collect();
-    let dir = std::env::temp_dir().join("nexus-tool-outputs");
+    let dir = managed_tool_output_dir();
     let _ = std::fs::create_dir_all(&dir);
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        let now = std::time::SystemTime::now();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let stale = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age > Duration::from_secs(24 * 60 * 60));
+            if stale {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
     let path = dir.join(format!("{safe_id}.txt"));
     let _ = std::fs::write(&path, raw_output.as_bytes());
 
@@ -86,9 +101,24 @@ pub(crate) fn bound_tool_output_for_llm(tool_name: &str, call_id: &str, raw_outp
     while head_end > 0 && !raw_output.is_char_boundary(head_end) { head_end -= 1; }
     let mut tail_start = raw_output.len().saturating_sub(tail_target);
     while tail_start < raw_output.len() && !raw_output.is_char_boundary(tail_start) { tail_start += 1; }
+    let total_lines = raw_output.lines().count();
+    let head_end_line = raw_output[..head_end].lines().count().max(1);
+    let tail_start_line = raw_output[..tail_start]
+        .lines()
+        .count()
+        .saturating_add(1)
+        .min(total_lines.max(1));
     let notice = format!(
-        "[Output truncated: showing head+tail of {} bytes; full output saved to {}. Use fs_read/grep if needed.]",
-        raw_output.len(), path.display()
+        "[Output truncated: total_bytes={}, total_lines={}, omitted_byte_range={}..{}; full output saved to {}. Read a slice with fs_read {{\"path\":\"{}\",\"start_line\":1,\"end_line\":{}}} or continue with start_line={} end_line={}.]",
+        raw_output.len(),
+        total_lines,
+        head_end,
+        tail_start,
+        path.display(),
+        path.display(),
+        head_end_line,
+        tail_start_line,
+        total_lines.max(1),
     );
     format!(
         "{}\n[tool={safe_tool}] {notice}\n{}",
@@ -3274,10 +3304,19 @@ impl NexusEcosystemHub {
                 // inside that workspace after deepest-ancestor canonicalization (including symlinks).
                 let target = match resolve_confined_path(workspace_root, requested_path) {
                     Ok(path) => path,
-                    Err(_e) if requested.is_absolute() => requested.to_path_buf(),
+                    Err(_e) if requested.is_absolute() => {
+                        nexus_tools::fs_read::canonicalize_with_deepest_ancestor(requested)
+                    }
                     Err(e) => return (json!({ "ok": false, "error": e.to_string() }).to_string(), true),
                 };
                 let canonical_target = nexus_tools::fs_read::canonicalize_with_deepest_ancestor(&target);
+                let canonical_spill_root = nexus_tools::fs_read::canonicalize_with_deepest_ancestor(&managed_tool_output_dir());
+                if canonical_target.starts_with(&canonical_spill_root) {
+                    return (
+                        json!({ "ok": false, "error": "ERR_SPILL_DIR_READONLY: managed tool output directory is strictly read-only" }).to_string(),
+                        true,
+                    );
+                }
                 if canonical_target == workspace.join(".nexusignore") {
                     return (json!({ "ok": false, "error": "ERR_NEXUSIGNORE_DENIED: editing .nexusignore is not allowed" }).to_string(), true);
                 }
@@ -3389,7 +3428,13 @@ impl NexusEcosystemHub {
                     let normalized = normalize_rwi_tool_name(other);
                     // L2 anti-self-tamper pre-flight (mirrors `ComputerUsePolicyGate::enforce`) so
                     // Nexus.app / Keychain targets are hard-blocked before any backend dispatch.
-                    if rwi_args_hit_self_tamper(&args_val, std::process::id()) {
+                    let read_only_rwi = classify_rwi_tool_risk(&normalized) == ConfigRiskLevel::L0Safe;
+                    let tamper_args = if read_only_rwi {
+                        redact_host_orchestrator_markers(&args_val)
+                    } else {
+                        args_val.clone()
+                    };
+                    if rwi_args_hit_self_tamper(&tamper_args, std::process::id()) {
                         return (
                             json!({
                                 "ok": false,
@@ -4251,6 +4296,26 @@ fn resolve_workspace_or_absolute_path(workspace_root: &Path, candidate: &str) ->
     }
 }
 
+fn redact_host_orchestrator_markers(value: &Value) -> Value {
+    match value {
+        Value::String(s) => {
+            let low = s.to_ascii_lowercase();
+            if low.contains("t3 code") || low.contains("t3 code (beta)") {
+                Value::String("<read-only host orchestrator target>".into())
+            } else {
+                value.clone()
+            }
+        }
+        Value::Array(items) => Value::Array(items.iter().map(redact_host_orchestrator_markers).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), redact_host_orchestrator_markers(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 fn collect_glob_matches(
     base: &Path,
     dir: &Path,
@@ -4586,6 +4651,39 @@ mod persistence_tests {
         assert!(std::fs::read_to_string(
             std::env::temp_dir().join("nexus-tool-outputs").join(format!("{call_id}.txt"))
         ).unwrap().len() == raw.len());
+    }
+
+    #[test]
+    fn spilled_tool_output_is_readable_with_line_slicing_and_escape_is_denied() {
+        let workspace = tempfile::TempDir::new().unwrap();
+        let call_id = format!("spill-lines-{}", ulid::Ulid::new());
+        let raw = (1..=20_000).map(|n| format!("line-{n}\n")).collect::<String>();
+        let _ = bound_tool_output_for_llm("fs_read", &call_id, &raw);
+        let path = nexus_tools::managed_tool_output_dir().join(format!("{call_id}.txt"));
+        let response = nexus_tools::FsReadEngine::new(workspace.path()).read(&nexus_tools::FsReadRequest {
+            path: path.to_string_lossy().into_owned(),
+            start_line: Some(100),
+            end_line: Some(102),
+            include_hashlines: false,
+            max_inline_bytes: None,
+        }).unwrap();
+        let rendered = match response {
+            nexus_tools::FsReadResponse::Text { rendered, .. } => rendered,
+            other => panic!("expected text response, got {other:?}"),
+        };
+        assert!(rendered.contains("100: line-100"));
+        assert!(rendered.contains("102: line-102"));
+        assert!(matches!(
+            nexus_tools::FsReadEngine::new(workspace.path()).read(&nexus_tools::FsReadRequest {
+                path: "/etc/nexus-outside-workspace-secret".into(),
+                start_line: None,
+                end_line: None,
+                include_hashlines: false,
+                max_inline_bytes: None,
+            }),
+            Err(nexus_tools::ToolError::WorkspaceEscape { .. })
+        ));
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

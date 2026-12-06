@@ -1220,10 +1220,12 @@ impl AnthropicMessagesProvider {
                             _ => {}
                         }
                     }
-                    wire_messages.push(json!({
-                        "role": "user",
-                        "content": content,
-                    }));
+                    if !content.is_empty() {
+                        wire_messages.push(json!({
+                            "role": "user",
+                            "content": content,
+                        }));
+                    }
                 }
                 CanonicalRole::Assistant => {
                     let mut content = Vec::new();
@@ -1283,10 +1285,12 @@ impl AnthropicMessagesProvider {
                             _ => {}
                         }
                     }
-                    wire_messages.push(json!({
-                        "role": "assistant",
-                        "content": content,
-                    }));
+                    if !content.is_empty() {
+                        wire_messages.push(json!({
+                            "role": "assistant",
+                            "content": content,
+                        }));
+                    }
                 }
             }
         }
@@ -1749,10 +1753,12 @@ impl GeminiProvider {
                             _ => {}
                         }
                     }
-                    contents.push(json!({
-                        "role": "user",
-                        "parts": parts,
-                    }));
+                    if !parts.is_empty() {
+                        contents.push(json!({
+                            "role": "user",
+                            "parts": parts,
+                        }));
+                    }
                 }
                 CanonicalRole::Assistant => {
                     let mut parts = Vec::new();
@@ -1790,10 +1796,12 @@ impl GeminiProvider {
                             _ => {}
                         }
                     }
-                    contents.push(json!({
-                        "role": "model",
-                        "parts": parts,
-                    }));
+                    if !parts.is_empty() {
+                        contents.push(json!({
+                            "role": "model",
+                            "parts": parts,
+                        }));
+                    }
                 }
             }
         }
@@ -2267,5 +2275,48 @@ impl ModelProvider for LocalInferenceProvider {
             return Err(map_non_success_response(resp).await);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod wire_regression_tests {
+    use super::*;
+    use nexus_types::ModelRole;
+
+    #[test]
+    fn continuation_nudge_never_serializes_empty_anthropic_content() {
+        let provider = AnthropicMessagesProvider::new(AnthropicMessagesConfig {
+            id: "test".into(),
+            model_id: "claude-test".into(),
+            model_family: "anthropic".into(),
+            base_url: "http://127.0.0.1:1".into(),
+            cred_id: None,
+            secret_resolver: None,
+            thinking_budget_tokens: None,
+        })
+        .unwrap();
+        let payload = provider.build_wire_payload(&CanonicalRequest::new(
+            ModelRole::SessionPrimary,
+            vec![CanonicalMessageIR::new(CanonicalRole::Tool, Vec::new())],
+        ));
+        assert!(payload["messages"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn continuation_nudge_never_serializes_empty_gemini_parts() {
+        let provider = GeminiProvider::new(GeminiConfig {
+            id: "test".into(),
+            model_id: "gemini-test".into(),
+            model_family: "gemini".into(),
+            base_url: "http://127.0.0.1:1".into(),
+            cred_id: None,
+            secret_resolver: None,
+        })
+        .unwrap();
+        let payload = provider.build_wire_payload(&CanonicalRequest::new(
+            ModelRole::SessionPrimary,
+            vec![CanonicalMessageIR::new(CanonicalRole::Tool, Vec::new())],
+        ));
+        assert!(payload["contents"].as_array().unwrap().is_empty());
     }
 }

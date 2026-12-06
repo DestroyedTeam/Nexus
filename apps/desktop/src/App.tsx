@@ -4242,17 +4242,6 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSaveMessageAsArtifact = (content: string) => {
-    const isHtml = /<html|<body|<div|<style/i.test(content);
-    const isMermaid = /```mermaid/i.test(content);
-    const kind: ArtifactKind = isHtml ? "html" : isMermaid ? "mermaid" : "markdown";
-    const title = `Artifact · ${new Date().toLocaleTimeString()}`;
-    void handleCreateArtifact(title, kind, kind, content).then(() => {
-      setInspectorTab("artifacts");
-      setInspectorOpen(true);
-    });
-  };
-
   const handleRollbackDiffBatch = async (batchId: string) => {
     if (!activeSession) return;
     const resp = await nexusBridge.rollbackDiffBatch(activeSession.session_id, batchId);
@@ -5412,7 +5401,6 @@ export const App: React.FC = () => {
                   onForkAtMessage={(seq) => {
                     if (activeSession) void handleForkSession(activeSession, seq);
                   }}
-                  onSaveMessageAsArtifact={handleSaveMessageAsArtifact}
                   onCopyCliRelay={() => {
                     if (sid) handleCopyCliRelay(sid);
                   }}

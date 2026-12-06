@@ -186,7 +186,8 @@ export interface ConversationCanvasProps {
   onDismissInlineAnnotation?: (annotationId: string) => void;
   onUndoLastTurn: () => Promise<void>;
   onForkAtMessage: (ledgerSeq?: number) => void;
-  onSaveMessageAsArtifact: (content: string) => void;
+  /** @deprecated Kept optional solely for frozen parity test compatibility; no longer used. */
+  onSaveMessageAsArtifact?: (content: string) => void;
   onCopyCliRelay: () => void;
   onInspectDiffBatch: (batchId: string) => void;
   onRollbackDiffBatch: (batchId: string) => Promise<void>;
@@ -942,7 +943,6 @@ interface AssistantMessageBlockProps {
   onToggleThinking: (msgId: string) => void;
   onCopyMessage: (msgId: string, content: string) => void;
   onForkAtMessage: (ledgerSeq?: number) => void;
-  onSaveMessageAsArtifact: (content: string) => void;
   onPinMessage: (msgId: string, content: string) => void;
   onUndoLastTurn: () => Promise<void>;
   onCopyCliRelay: () => void;
@@ -1610,7 +1610,6 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   onDismissInlineAnnotation,
   onUndoLastTurn,
   onForkAtMessage,
-  onSaveMessageAsArtifact,
   onCopyCliRelay,
   onInspectDiffBatch,
   onRollbackDiffBatch,
@@ -1655,6 +1654,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const [editingQueueDraft, setEditingQueueDraft] = useState("");
   const [planRejecting, setPlanRejecting] = useState(false);
   const [planFeedback, setPlanFeedback] = useState("");
+  const [planFullAutoConfirmOpen, setPlanFullAutoConfirmOpen] = useState(false);
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
   const [dragOverComposer, setDragOverComposer] = useState(false);
   const filePickerRef = useRef<HTMLInputElement | null>(null);
@@ -1699,6 +1699,10 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     ? activeModelCapabilities.service_tiers
     : ["default", "priority"];
   const verbosityOptions = activeModelCapabilities?.verbosities ?? [];
+
+  useEffect(() => {
+    setPlanFullAutoConfirmOpen(false);
+  }, [activePlan?.plan_id, activePlan?.status, permissionMode]);
 
   useEffect(() => {
     setPromptXRay(null);
@@ -3524,7 +3528,6 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                         onToggleThinking={handleToggleThinking}
                         onCopyMessage={handleCopyMessage}
                         onForkAtMessage={onForkAtMessage}
-                        onSaveMessageAsArtifact={onSaveMessageAsArtifact}
                         onPinMessage={handlePinMessage}
                         onUndoLastTurn={onUndoLastTurn}
                         onCopyCliRelay={onCopyCliRelay}
@@ -3558,7 +3561,10 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                         <button
                           type="button"
                           className="nx-primary-btn"
-                          onClick={() => void onApprovePlan(activePlan.plan_id, "auto_edit")}
+                          onClick={() => {
+                            setPlanFullAutoConfirmOpen(false);
+                            void onApprovePlan(activePlan.plan_id, "auto_edit");
+                          }}
                           {...axProps("nx-plan-btn-approve-autoedit", dict.v3.planApproveAutoEdit)}
                         >
                           {dict.v3.planApproveAutoEdit}
@@ -3566,7 +3572,14 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                         <button
                           type="button"
                           className="nx-secondary-btn"
-                          onClick={() => void onApprovePlan(activePlan.plan_id, "full_access")}
+                          onClick={() => {
+                            if (permissionMode !== "full_access") {
+                              setPlanRejecting(false);
+                              setPlanFullAutoConfirmOpen(true);
+                              return;
+                            }
+                            void onApprovePlan(activePlan.plan_id, "full_access");
+                          }}
                           {...axProps("nx-plan-btn-approve-fullauto", dict.v3.planApproveFullAuto)}
                         >
                           {dict.v3.planApproveFullAuto}
@@ -3574,13 +3587,66 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                         <button
                           type="button"
                           className="nx-mini-btn is-danger"
-                          onClick={() => setPlanRejecting((v) => !v)}
+                          onClick={() => {
+                            setPlanFullAutoConfirmOpen(false);
+                            setPlanRejecting((v) => !v);
+                          }}
                           {...axProps("nx-plan-btn-request-changes", dict.v3.planRequestChanges)}
                         >
                           {dict.v3.planRequestChanges}
                         </button>
                       </div>
                     ) : null}
+
+                    {planFullAutoConfirmOpen &&
+                      (activePlan.status === "awaiting_approval" || activePlan.status === "draft") && (
+                        <div
+                          className="nx-perm-confirm-panel is-inline"
+                          role="alertdialog"
+                          {...axProps(
+                            "nx-plan-perm-confirm-dialog",
+                            isEn ? "Approve & Enable Full Access?" : "确认批准并开启「完全访问」？"
+                          )}
+                        >
+                          <div className="nx-perm-confirm-head">
+                            <ShieldAlert size={14} strokeWidth={2} aria-hidden="true" />
+                            <span>
+                              {isEn
+                                ? "Approve & Enable Full Access?"
+                                : "确认批准并开启「完全访问」？"}
+                            </span>
+                          </div>
+                          <p className="nx-perm-confirm-body">
+                            {isEn
+                              ? "Approving with Full Auto escalates this session to Full Access: file edits and shell commands will execute automatically within sandbox and L2 safety baselines without per-step prompts. L2 hard guards stay enforced."
+                              : "以完全自动批准会将当前会话提升为「完全访问」模式：智能体将在沙箱与 L2 安全基线内自动执行文件修改与终端命令，不再逐次弹窗询问。钥匙串、系统鉴权与防自篡改等 L2 硬护栏仍强制生效。"}
+                          </p>
+                          <div className="nx-perm-confirm-actions">
+                            <button
+                              type="button"
+                              className="nx-perm-confirm-cancel"
+                              onClick={() => setPlanFullAutoConfirmOpen(false)}
+                              {...axProps("nx-plan-perm-confirm-cancel", isEn ? "Cancel" : "取消")}
+                            >
+                              {isEn ? "Cancel" : "取消"}
+                            </button>
+                            <button
+                              type="button"
+                              className="nx-perm-confirm-accept"
+                              onClick={() => {
+                                setPlanFullAutoConfirmOpen(false);
+                                void onApprovePlan(activePlan.plan_id, "full_access");
+                              }}
+                              {...axProps(
+                                "nx-plan-perm-confirm-full-access",
+                                isEn ? "Confirm Full Access" : "确认开启完全访问"
+                              )}
+                            >
+                              {isEn ? "Confirm Full Access" : "确认开启完全访问"}
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                     {planRejecting && (
                       <form

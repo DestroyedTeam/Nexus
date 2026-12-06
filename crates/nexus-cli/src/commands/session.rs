@@ -11,6 +11,10 @@ use crate::transport::{NexusClient, TransportError};
 
 pub const MAX_CLEAN_ROOM_SLICE_TOKENS: u32 = 4_000;
 
+fn format_btw_guidance(guidance: &str) -> String {
+    format!("[User Annotation] {guidance}")
+}
+
 pub async fn execute_session_command(
     client: &NexusClient,
     cmd: &SessionCommand,
@@ -266,7 +270,7 @@ pub async fn execute_session_command(
         } => {
             let (guidance, effective_weight) = if *btw {
                 (
-                    format!("[用户划词批注] 针对当前会话的批注：{guidance}"),
+                    format_btw_guidance(guidance),
                     Some(weight.unwrap_or(1.8)),
                 )
             } else {
@@ -461,6 +465,18 @@ pub async fn execute_session_command(
                 other => Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_btw_guidance;
+
+    #[test]
+    fn btw_guidance_uses_clean_english_annotation_framing() {
+        let formatted = format_btw_guidance("tighten the answer");
+        assert_eq!(formatted, "[User Annotation] tighten the answer");
+        assert!(!formatted.contains('用'));
     }
 }
 

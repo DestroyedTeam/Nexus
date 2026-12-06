@@ -102,6 +102,10 @@ fn diagnostic_fingerprint_input(tool_name: &str, arguments_json: &str, output: &
     format!("{tool_name}:args={args_hash}:tail={}", &output[start..])
 }
 
+fn append_continuation_text(accumulated: &mut String, continued: &str) {
+    accumulated.push_str(continued);
+}
+
 struct TurnCtx {
     messages: Vec<CanonicalMessageIR>,
     pending_calls: Vec<PendingCall>,
@@ -119,6 +123,9 @@ struct TurnCtx {
     repeated_calls: HashMap<String, u32>,
     loop_recovery_strikes: u8,
     auto_continuations: u8,
+    turn_had_tool_calls: bool,
+    mid_turn_compacted: bool,
+    active_todos_context: String,
     observer_notified: bool,
     shadow_manifest_captured: bool,
     usage: nexus_types::TurnUsageSummary,
@@ -140,6 +147,9 @@ impl TurnCtx {
             repeated_calls: HashMap::new(),
             loop_recovery_strikes: 0,
             auto_continuations: 0,
+            turn_had_tool_calls: false,
+            mid_turn_compacted: false,
+            active_todos_context: String::new(),
             observer_notified: false,
             shadow_manifest_captured: false,
             usage: nexus_types::TurnUsageSummary::default(),
@@ -576,6 +586,7 @@ impl NexusEcosystemHub {
                             &ctx,
                             actor,
                             &session_id,
+                            sessions,
                             &project_id,
                             summary.state_rev,
                             superstep,
@@ -760,6 +771,7 @@ impl NexusEcosystemHub {
         ctx: &Arc<AsyncMutex<TurnCtx>>,
         actor: &SessionActorHandle,
         session_id: &nexus_types::SessionId,
+        sessions: &SessionManager,
         project_id: &nexus_types::ProjectId,
         turn_anchor_rev: u64,
         superstep: u64,
@@ -780,6 +792,7 @@ impl NexusEcosystemHub {
                 let mut g = ctx.lock().await;
                 for s in &steers {
                     let is_inline_annotation = s.guidance.starts_with("[用户划词批注]")
+                        || s.guidance.starts_with("[User Annotation]")
                         || s.guidance.starts_with("[Selection Annotation]");
                     let framed = if is_inline_annotation {
                         format!(
@@ -814,19 +827,19 @@ impl NexusEcosystemHub {
         let model_override = self.model_override(session_id);
         let (_, active_family, window) = self.session_model(session_id);
 
-        let (messages, tripped) = {
+        let (messages, tripped, needs_mid_turn_compaction) = {
             let mut g = ctx.lock().await;
             g.partial_text.clear();
             g.tools = tools.clone();
             if model_override.is_some() {
                 strip_foreign_reasoning(&mut g.messages, &active_family);
             }
-            if superstep == (MAX_AGENT_TOOL_ITERATIONS as u64).saturating_sub(1) {
+            if superstep >= (MAX_AGENT_TOOL_ITERATIONS as u64).saturating_sub(1) {
                 g.messages.push(CanonicalMessageIR::user_text(
                     "[Final step of this turn] Do not call more tools. Summarize all completed work, exact evidence, and any remaining next steps directly in your final response.",
                 ));
             }
-            // Stage 1: observation masking (zero LLM calls) above 65% utilization.
+            // Stage 1: observation masking (zero LLM calls) above 75% utilization.
             let headroom = reserved_output_headroom(window);
             let used = estimate_messages_tokens(&g.messages) + estimate_tools_tokens(&tools);
             if (used + headroom) as f64 / window.max(1) as f64 * 100.0
@@ -834,13 +847,40 @@ impl NexusEcosystemHub {
             {
                 mask_stale_observations(&mut g.messages);
             }
+            let todo_context = self
+                .session_todos(session_id)
+                .into_iter()
+                .filter(|todo| matches!(todo.status, TodoStepStatus::InProgress | TodoStepStatus::Pending))
+                .map(|todo| format!("- {:?}: {}", todo.status, todo.title))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !todo_context.is_empty() && todo_context != g.active_todos_context {
+                g.messages.push(CanonicalMessageIR::user_text(format!(
+                    "[Active todos — keep these current during this turn]\n{todo_context}"
+                )));
+                g.active_todos_context = todo_context;
+            }
+            let post_mask_pressure = (estimate_messages_tokens(&g.messages)
+                + estimate_tools_tokens(&tools)
+                + headroom) as f64
+                / window.max(1) as f64
+                * 100.0;
+            let needs_mid_turn_compaction = post_mask_pressure >= 80.0 && !g.mid_turn_compacted;
+            if needs_mid_turn_compaction {
+                g.mid_turn_compacted = true;
+            }
             // Stage 3: pre-flight overflow guard.
             let usable = window
                 .saturating_sub(headroom)
                 .saturating_sub(estimate_tools_tokens(&tools));
             enforce_overflow_guard(&mut g.messages, usable);
-            (g.messages.clone(), g.breaker_tripped.clone())
+            (g.messages.clone(), g.breaker_tripped.clone(), needs_mid_turn_compaction)
         };
+        if needs_mid_turn_compaction {
+            // The durable compaction call is guarded by the per-turn flag above; this branch is
+            // intentionally best-effort so a provider request is never blocked by storage.
+            let _ = self.compact_session(sessions, session_id, None, 2, "mid_turn_stage_2").await;
+        }
         if let Some(reason) = tripped {
             let text = if is_en {
                 format!(
@@ -1107,7 +1147,7 @@ impl NexusEcosystemHub {
                 .chars()
                 .last()
                 .is_some_and(|c| c == '?' || c == '？');
-            let unfinished_todos: Vec<String> = if superstep > 0 && !ends_with_question {
+            let unfinished_todos: Vec<String> = if (g.turn_had_tool_calls || superstep > 1) && !ends_with_question {
                 self.session_todos(session_id)
                     .into_iter()
                     .filter(|todo| todo.status == TodoStepStatus::InProgress)
@@ -1129,6 +1169,9 @@ impl NexusEcosystemHub {
                 None
             };
             if let Some(nudge) = nudge {
+                if matches!(finish_reason, Some(FinishReason::MaxTokens)) {
+                    append_continuation_text(&mut g.final_text, &text);
+                }
                 g.auto_continuations = g.auto_continuations.saturating_add(1);
                 let nudge = if !todo_nudge {
                     nudge.to_string()
@@ -1145,8 +1188,16 @@ impl NexusEcosystemHub {
                     action_plan: "continuation_nudge".to_string(),
                 });
             }
-            g.final_text = text.clone();
-            return Ok(ReasonStepDecision::Complete { response: text });
+            let response = if g.final_text.is_empty() {
+                text.clone()
+            } else {
+                append_continuation_text(&mut g.final_text, &text);
+                g.final_text.clone()
+            };
+            if g.final_text.is_empty() {
+                g.final_text = response.clone();
+            }
+            return Ok(ReasonStepDecision::Complete { response });
         }
         let plan = calls
             .iter()
@@ -1172,6 +1223,9 @@ impl NexusEcosystemHub {
         let attempt = superstep as u32;
         let calls: Vec<PendingCall> = std::mem::take(&mut ctx.lock().await.pending_calls);
         let total = calls.len();
+        if total > 0 {
+            ctx.lock().await.turn_had_tool_calls = true;
+        }
         let mut results: Vec<Option<(String, bool)>> = (0..total).map(|_| None).collect();
         ctx.lock().await.inflight_calls = calls
             .iter()
@@ -1531,8 +1585,10 @@ impl NexusEcosystemHub {
             });
             parts.extend(extra_images);
         }
-        g.messages
-            .push(CanonicalMessageIR::new(CanonicalRole::Tool, parts));
+        if !parts.is_empty() && !calls.is_empty() {
+            g.messages
+                .push(CanonicalMessageIR::new(CanonicalRole::Tool, parts));
+        }
         if let Some(steer) = pending_observer_steer {
             g.messages.push(CanonicalMessageIR::user_text(steer));
         }
@@ -1543,6 +1599,8 @@ impl NexusEcosystemHub {
             g.breaker.reset();
             g.breaker_tripped = None;
             g.loop_recovery_strikes = 0;
+            g.repeated_calls.clear();
+            g.observer_notified = false;
         }
         drop(g);
 
@@ -1682,5 +1740,18 @@ fn verify_edit_targets(root: &Path, targets: &[EditVerifyTarget]) -> Verificatio
         executed_assertions: targets.len() as u64,
         skipped_all_checks: targets.is_empty(),
         raw_diagnostics: problems.join("\n"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::append_continuation_text;
+
+    #[test]
+    fn max_tokens_continuation_accumulates_without_overwriting() {
+        let mut text = String::from("partial-");
+        append_continuation_text(&mut text, "continued");
+        append_continuation_text(&mut text, "-final");
+        assert_eq!(text, "partial-continued-final");
     }
 }

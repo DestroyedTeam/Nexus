@@ -9,6 +9,12 @@ use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 pub const DEFAULT_MAX_INLINE_BYTES: usize = 40 * 1024; // 40 KiB inline cap before spillover notice
+pub const MANAGED_SPILL_DIR_NAME: &str = "nexus-tool-outputs";
+
+/// The only daemon-managed directory that read-only tools may access outside a workspace.
+pub fn managed_tool_output_dir() -> PathBuf {
+    std::env::temp_dir().join(MANAGED_SPILL_DIR_NAME)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FsReadRequest {
@@ -146,6 +152,40 @@ pub fn resolve_confined_path(workspace_root: &Path, candidate: &str) -> Result<P
         });
     }
     Ok(resolved)
+}
+
+/// Resolves a read-only path in either the workspace or the daemon's managed spill directory.
+/// The spill directory is deliberately separate from `resolve_confined_path`: mutation engines
+/// must never inherit this read-only escape hatch.
+pub fn resolve_readonly_path(workspace_root: &Path, candidate: &str) -> Result<PathBuf, ToolError> {
+    if let Ok(path) = resolve_confined_path(workspace_root, candidate) {
+        return Ok(path);
+    }
+
+    let spill_root = std::fs::canonicalize(managed_tool_output_dir()).map_err(|_| {
+        ToolError::WorkspaceEscape {
+            path: candidate.to_string(),
+            workspace_root: workspace_root.to_path_buf(),
+        }
+    })?;
+    let raw = Path::new(candidate);
+    if !raw.is_absolute() {
+        return Err(ToolError::WorkspaceEscape {
+            path: candidate.to_string(),
+            workspace_root: workspace_root.to_path_buf(),
+        });
+    }
+    let target = std::fs::canonicalize(raw).map_err(|_| ToolError::WorkspaceEscape {
+        path: candidate.to_string(),
+        workspace_root: spill_root.clone(),
+    })?;
+    if !target.starts_with(&spill_root) || !target.is_file() {
+        return Err(ToolError::WorkspaceEscape {
+            path: candidate.to_string(),
+            workspace_root: spill_root,
+        });
+    }
+    Ok(target)
 }
 
 /// Canonicalize `path` by resolving its deepest existing ancestor (including symlinks and
@@ -330,8 +370,14 @@ impl FsReadEngine {
     }
 
     pub fn read(&self, req: &FsReadRequest) -> Result<FsReadResponse, ToolError> {
-        let target = resolve_confined_path(&self.workspace_root, &req.path)?;
-        check_nexusignore(&self.workspace_root, &target)?;
+        let target = resolve_readonly_path(&self.workspace_root, &req.path)?;
+        if let Ok(spill_root) = std::fs::canonicalize(managed_tool_output_dir())
+            && target.starts_with(spill_root)
+        {
+            // Managed spill files are daemon-owned and do not inherit workspace ignore rules.
+        } else {
+            check_nexusignore(&self.workspace_root, &target)?;
+        }
         if !target.exists() {
             return Err(ToolError::FileNotFound(target));
         }
