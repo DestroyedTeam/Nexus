@@ -155,9 +155,16 @@ const SLASH_CATALOG: &[SlashSpec] = &[
     },
     SlashSpec {
         cmd: "/btw",
-        usage: "/btw <question>",
-        desc_zh: "旁路快问当前上下文（零账本污染、不打断运行中回合）",
-        desc_en: "Ephemeral side-question on active context (0 ledger mutation)",
+        usage: "/btw <note>",
+        desc_zh: "向下一次模型请求注入非打断式会话批注（权重 1.8）",
+        desc_en: "Inject a non-interrupting session note into the next LLM request (weight 1.8)",
+        needs_arg: true,
+    },
+    SlashSpec {
+        cmd: "/note",
+        usage: "/note <note>",
+        desc_zh: "BTW 会话批注别名（不打断当前回合）",
+        desc_en: "Alias for a non-interrupting BTW session note",
         needs_arg: true,
     },
     SlashSpec {

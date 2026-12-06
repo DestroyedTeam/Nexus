@@ -185,6 +185,26 @@ pub enum SessionCommand {
         #[arg(long, default_value_t = 4_000)]
         max_tokens: u32,
     },
+    /// Inject non-interrupting guidance into the next LLM request (`SteerTurn`).
+    Steer {
+        /// Target session ID (`ses_...`).
+        session_id: String,
+        /// Guidance text to inject.
+        guidance: String,
+        /// Wrap guidance as a Desktop-compatible BTW annotation.
+        #[arg(long)]
+        btw: bool,
+        /// Optional steering weight (BTW defaults to 1.8).
+        #[arg(long)]
+        weight: Option<f32>,
+    },
+    /// Add a prompt to the session's FIFO queue (`QueuePrompt`).
+    Queue {
+        /// Target session ID (`ses_...`).
+        session_id: String,
+        /// Prompt to enqueue.
+        prompt: String,
+    },
     /// Search historic session transcripts via SQLite FTS5 (`SearchSessions`).
     Search {
         query: String,
@@ -342,4 +362,49 @@ pub enum PluginCommand {
     Search { query: String },
     /// List installed plugins, skills, and lifecycle hooks.
     List,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cli, Commands, SessionCommand};
+    use clap::Parser;
+
+    #[test]
+    fn parses_session_steer_btw_and_queue_without_changing_existing_shape() {
+        let cli = Cli::try_parse_from([
+            "nexus",
+            "session",
+            "steer",
+            "ses_test",
+            "tighten the answer",
+            "--btw",
+        ])
+        .expect("session steer args parse");
+        match cli.command {
+            Some(Commands::Session {
+                action:
+                    SessionCommand::Steer {
+                        session_id,
+                        guidance,
+                        btw,
+                        weight,
+                    },
+            }) => {
+                assert_eq!(session_id, "ses_test");
+                assert_eq!(guidance, "tighten the answer");
+                assert!(btw);
+                assert_eq!(weight, None);
+            }
+            other => panic!("unexpected parsed command: {other:?}"),
+        }
+
+        let cli = Cli::try_parse_from(["nexus", "session", "queue", "ses_test", "next prompt"])
+            .expect("session queue args parse");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Session {
+                action: SessionCommand::Queue { session_id, prompt }
+            }) if session_id == "ses_test" && prompt == "next prompt"
+        ));
+    }
 }

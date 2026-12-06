@@ -386,6 +386,66 @@ impl ActiveQuestionCard {
         }
     }
 
+    /// Select/toggle an option by its visible 1-based keycap shortcut.
+    pub fn select_option_shortcut(&mut self, one_based: usize) -> bool {
+        let Some(q) = self.request.questions.get(self.active_tab) else {
+            return false;
+        };
+        let idx = one_based.saturating_sub(1);
+        if idx >= q.options.len() {
+            return false;
+        }
+        if let Some(d) = self.drafts.get_mut(self.active_tab) {
+            d.cursor = idx;
+            if q.multi_select {
+                if !d.selected.remove(&idx) {
+                    d.selected.insert(idx);
+                }
+            } else {
+                d.selected.clear();
+                d.selected.insert(idx);
+            }
+        }
+        true
+    }
+
+    /// Produce a complete answer set, filling unanswered items with the model-decide escape hatch.
+    pub fn auto_decide_answers(&self) -> Vec<UserQuestionAnswer> {
+        const FALLBACK_ZH: &str = "请按你的推荐方案自行决定并继续。";
+        self.request
+            .questions
+            .iter()
+            .enumerate()
+            .map(|(idx, q)| {
+                let draft = self.drafts.get(idx);
+                let selected_labels = draft
+                    .map(|d| {
+                        d.selected
+                            .iter()
+                            .filter_map(|&i| q.options.get(i).map(|opt| opt.label.clone()))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let freeform_text = draft
+                    .map(|d| d.freeform_text.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                if selected_labels.is_empty() && freeform_text.is_none() {
+                    UserQuestionAnswer {
+                        question_item_id: q.id.clone(),
+                        selected_labels: Vec::new(),
+                        freeform_text: Some(FALLBACK_ZH.to_string()),
+                    }
+                } else {
+                    UserQuestionAnswer {
+                        question_item_id: q.id.clone(),
+                        selected_labels,
+                        freeform_text,
+                    }
+                }
+            })
+            .collect()
+    }
+
     pub fn push_freeform_char(&mut self, c: char) {
         let Some(q) = self.request.questions.get(self.active_tab) else {
             return;
@@ -575,6 +635,8 @@ pub struct TuiState {
     pub focus: PaneFocus,
     pub active_approval: Option<ApprovalRequest>,
     pub active_question: Option<ActiveQuestionCard>,
+    /// Set by `/mode full-access` until the human confirms the high-risk mode.
+    pub pending_full_access_confirm: bool,
     pub modal_diff_scroll: u16,
     pub max_modal_diff_scroll: Cell<u16>,
     pub modal_guard_ticks: u8,
@@ -632,6 +694,7 @@ impl Default for TuiState {
             focus: PaneFocus::Input,
             active_approval: None,
             active_question: None,
+            pending_full_access_confirm: false,
             modal_diff_scroll: 0,
             max_modal_diff_scroll: Cell::new(0),
             modal_guard_ticks: 0,
@@ -2741,4 +2804,61 @@ fn synthesize_approval_diff(req: &ApprovalRequest) -> String {
         "--- a/nexus.policy.json\n+++ b/nexus.policy.json\n@@ -4,3 +4,5 @@\n   \"risk_tier\": \"{:?}\",\n-  \"pending_gate\": null\n+  \"approval_id\": \"{}\",\n+  \"summary\": \"{}\"\n",
         req.risk_level, req.approval_id, req.summary
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ActiveQuestionCard, QuestionTabDraft};
+    use nexus_types::{
+        QuestionId, SessionId, UserQuestionItem, UserQuestionOption, UserQuestionRequest,
+    };
+
+    fn card() -> ActiveQuestionCard {
+        ActiveQuestionCard::new(UserQuestionRequest {
+            question_id: QuestionId("q_shortcuts".into()),
+            session_id: SessionId("ses_shortcuts".into()),
+            title: "Choose".into(),
+            questions: vec![UserQuestionItem {
+                id: "item".into(),
+                header: "Option".into(),
+                question: "Pick one".into(),
+                options: (1..=3)
+                    .map(|i| UserQuestionOption {
+                        label: format!("Option {i}"),
+                        description: String::new(),
+                    })
+                    .collect(),
+                multi_select: false,
+            }],
+            created_at_ms: 0,
+        })
+    }
+
+    #[test]
+    fn number_shortcut_selects_visible_option_and_auto_decide_fills_unanswered() {
+        let mut q = card();
+        assert!(q.select_option_shortcut(2));
+        assert_eq!(q.drafts[0].cursor, 1);
+        assert_eq!(q.auto_decide_answers()[0].selected_labels, vec!["Option 2"]);
+
+        let mut q = card();
+        assert!(!q.select_option_shortcut(9));
+        assert_eq!(
+            q.auto_decide_answers()[0].freeform_text.as_deref(),
+            Some("请按你的推荐方案自行决定并继续。")
+        );
+    }
+
+    #[test]
+    fn question_draft_shape_remains_stable_for_shortcut_state() {
+        let q = card();
+        assert_eq!(
+            q.drafts,
+            vec![QuestionTabDraft {
+                cursor: 0,
+                selected: Default::default(),
+                freeform_text: String::new(),
+            }]
+        );
+    }
 }

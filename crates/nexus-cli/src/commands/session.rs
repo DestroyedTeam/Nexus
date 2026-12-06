@@ -258,6 +258,91 @@ pub async fn execute_session_command(
             }
             Ok(None)
         }
+        SessionCommand::Steer {
+            session_id,
+            guidance,
+            btw,
+            weight,
+        } => {
+            let (guidance, effective_weight) = if *btw {
+                (
+                    format!("[用户划词批注] 针对当前会话的批注：{guidance}"),
+                    Some(weight.unwrap_or(1.8)),
+                )
+            } else {
+                (guidance.clone(), *weight)
+            };
+            let sid = SessionId(session_id.clone());
+            let resp = client
+                .request(ClientRequest::SteerTurn {
+                    command_id: CommandId::new(),
+                    session_id: sid.clone(),
+                    guidance: guidance.clone(),
+                    weight: effective_weight,
+                })
+                .await?;
+            match resp {
+                ServerResponse::CommandApplied { new_state_rev, .. } => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({
+                                "status": "steered",
+                                "session_id": sid,
+                                "guidance": guidance,
+                                "weight": effective_weight,
+                                "new_state_rev": new_state_rev,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        println!(
+                            "Steered {} (weight={:?}, rev#{new_state_rev}): {}",
+                            sid, effective_weight, guidance
+                        );
+                    }
+                    Ok(None)
+                }
+                ServerResponse::Error { code, message } => {
+                    Err(TransportError::ServerError { code, message })
+                }
+                other => Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+            }
+        }
+        SessionCommand::Queue { session_id, prompt } => {
+            let sid = SessionId(session_id.clone());
+            let resp = client
+                .request(ClientRequest::QueuePrompt {
+                    command_id: CommandId::new(),
+                    session_id: sid.clone(),
+                    prompt: prompt.clone(),
+                    attachments: Vec::new(),
+                })
+                .await?;
+            match resp {
+                ServerResponse::CommandApplied { new_state_rev, .. } => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({
+                                "status": "queued",
+                                "session_id": sid,
+                                "prompt": prompt,
+                                "new_state_rev": new_state_rev,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        println!("Queued prompt for {} (rev#{new_state_rev})", sid);
+                    }
+                    Ok(None)
+                }
+                ServerResponse::Error { code, message } => {
+                    Err(TransportError::ServerError { code, message })
+                }
+                other => Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+            }
+        }
         SessionCommand::Search { query, limit } => {
             let resp = client
                 .request(ClientRequest::SearchSessions {

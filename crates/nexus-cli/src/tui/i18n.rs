@@ -145,6 +145,20 @@ impl TuiLocale {
         }
     }
 
+    pub const fn full_access_confirmation(self) -> &'static str {
+        match self {
+            Self::ZhCn => "确认开启 Full Access 完全访问？按 y/Enter 确认，Esc/n 取消；或输入 /mode full-access confirm",
+            Self::EnUs => "Enable Full Access? Press y/Enter to confirm, Esc/n to cancel; or type /mode full-access confirm",
+        }
+    }
+
+    pub const fn full_access_cancelled(self) -> &'static str {
+        match self {
+            Self::ZhCn => "已取消开启 Full Access",
+            Self::EnUs => "Full Access activation cancelled",
+        }
+    }
+
     // ── Empty Conversation Welcome Guide ─────────────────────────────────────
 
     pub const fn welcome_title(self) -> &'static str {
@@ -167,14 +181,14 @@ impl TuiLocale {
                 "• 引用与命令：输入 @ 模糊搜索工作区文件，输入 / 打开命令补全菜单，/status 查看状态",
                 "• 运行态控制：Esc 中断运行回合 · Enter 排队 · Alt+Enter 实时纠偏 · Ctrl+X 急停 RWI",
                 "• 会话与终端：Ctrl+K / Ctrl+S 切换会话 · Ctrl+P 交互终端 · Ctrl+D 变更视图",
-                "• 智能与工作流：/btw 旁路问答 · /context 7桶预算 · /plan · /goal · /skill · /undo",
+                "• 智能与工作流：/btw 批注（/note） · /context 7桶预算 · /plan · /goal · /skill · /undo",
                 "• 快捷操作：Ctrl+O 切换输出披露 · Ctrl+D 变更分栏",
             ],
             Self::EnUs => [
                 "• Context & commands: Type @ for fuzzy file picker, / for slash commands",
                 "• Mid-turn control: Esc interrupt · Enter queue · Alt+Enter steer · Ctrl+X RWI stop",
                 "• Sessions & shell: Ctrl+K / Ctrl+S sessions · Ctrl+P live PTY · Ctrl+D Diff",
-                "• V3 workflows: /btw side-ask · /context 7-bucket bar · /plan · /goal · /skill · /undo",
+                "• V3 workflows: /btw note (/note) · /context 7-bucket bar · /plan · /goal · /skill · /undo",
                 "• Quick actions: Ctrl+O disclosure · Ctrl+D Diff split",
             ],
         }
@@ -270,14 +284,14 @@ impl TuiLocale {
 
     pub const fn question_card_hints(self, multi_select: bool, multi_tabs: bool) -> &'static str {
         match (self, multi_select, multi_tabs) {
-            (Self::ZhCn, true, true) => "↑/↓ 移动 · Space 多选 · Tab 切题 · Enter 提交 · Esc 取消输入",
-            (Self::ZhCn, true, false) => "↑/↓ 移动 · Space 多选 · Enter 确认提交 · 直接打字输入自定义项",
-            (Self::ZhCn, false, true) => "↑/↓ 选择 · Tab 切换问题 · Enter 确认 · 选中 Other 可直接输入",
-            (Self::ZhCn, false, false) => "↑/↓ 选择 · Enter 确认提交 · 选中 Other 可直接输入自定义内容",
-            (Self::EnUs, true, true) => "↑/↓ move · Space toggle · Tab next tab · Enter submit",
-            (Self::EnUs, true, false) => "↑/↓ move · Space toggle · Enter confirm · Type on Other...",
-            (Self::EnUs, false, true) => "↑/↓ select · Tab switch question · Enter confirm",
-            (Self::EnUs, false, false) => "↑/↓ select · Enter confirm · Type custom reply on Other...",
+            (Self::ZhCn, true, true) => "↑/↓ 移动 · 1-9 选择 · Space 多选 · Tab 切题 · Enter 提交 · [s] 模型自行决定",
+            (Self::ZhCn, true, false) => "↑/↓ 移动 · 1-9 选择 · Space 多选 · Enter 确认 · [s] 模型自行决定",
+            (Self::ZhCn, false, true) => "↑/↓ 选择 · 1-9 直选 · Tab 切题 · Enter 确认 · [s] 模型自行决定",
+            (Self::ZhCn, false, false) => "↑/↓ 选择 · 1-9 直选 · Enter 确认 · [s] 模型自行决定",
+            (Self::EnUs, true, true) => "↑/↓ move · 1-9 select · Space toggle · Tab next tab · Enter submit · [s] decide",
+            (Self::EnUs, true, false) => "↑/↓ move · 1-9 select · Space toggle · Enter confirm · [s] decide",
+            (Self::EnUs, false, true) => "↑/↓ select · 1-9 direct · Tab switch · Enter confirm · [s] decide",
+            (Self::EnUs, false, false) => "↑/↓ select · 1-9 direct · Enter confirm · [s] decide",
         }
     }
 

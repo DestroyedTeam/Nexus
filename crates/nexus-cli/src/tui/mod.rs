@@ -424,8 +424,23 @@ pub fn try_handle_local_slash_command(state: &mut TuiState, trimmed: &str) -> Op
             let next_mode = match arg {
                 None => Some(state.cycle_permission_mode()),
                 Some(raw) => {
-                    let parsed = parse_permission_mode_str(raw);
+                    let mut parts = raw.split_whitespace();
+                    let mode_raw = parts.next().unwrap_or_default();
+                    let confirmed = parts.any(|part| {
+                        part.eq_ignore_ascii_case("confirm")
+                            || part.eq_ignore_ascii_case("--confirm")
+                    });
+                    let parsed = parse_permission_mode_str(mode_raw);
+                    if parsed == Some(PermissionMode::FullAccess) && !confirmed {
+                        state.pending_full_access_confirm = true;
+                        state.set_toast(
+                            state.locale.full_access_confirmation(),
+                            ToastTone::Danger,
+                        );
+                        return Some(TuiAction::None);
+                    }
                     if let Some(pm) = parsed {
+                        state.pending_full_access_confirm = false;
                         state.set_permission_mode_local(pm);
                     }
                     parsed
@@ -521,17 +536,19 @@ pub fn try_handle_local_slash_command(state: &mut TuiState, trimmed: &str) -> Op
                 reasoning_effort: effort,
             })
         }
-        "/btw" => {
+        "/btw" | "/note" => {
             let Some(q) = arg else {
                 let msg = match state.locale {
-                    TuiLocale::ZhCn => "用法：/btw <旁路问题>",
-                    TuiLocale::EnUs => "Usage: /btw <side-question>",
+                    TuiLocale::ZhCn => "用法：/btw <批注>（别名：/note）",
+                    TuiLocale::EnUs => "Usage: /btw <note> (alias: /note)",
                 };
                 state.set_toast(msg, ToastTone::Neutral);
                 return Some(TuiAction::None);
             };
-            Some(TuiAction::AskSideQuestion {
-                question: q.to_string(),
+            Some(TuiAction::SteerTurn {
+                session_id: state.active_session_id.clone(),
+                guidance: format!("[用户划词批注] 针对当前会话的批注：{q}"),
+                weight: Some(1.8),
             })
         }
         "/compact" => Some(TuiAction::CompactSession {
@@ -1072,12 +1089,30 @@ pub async fn dispatch_tui_action(
             let resp = client
                 .request(ClientRequest::SteerTurn {
                     command_id: CommandId::new(),
-                    session_id: sid,
-                    guidance,
+                    session_id: sid.clone(),
+                    guidance: guidance.clone(),
                     weight,
                 })
                 .await?;
             state.apply_server_response(resp);
+            // Keep the pre-V3 idle `/btw` side-question projection available for old
+            // clients, while a running turn receives only the non-interrupting steer.
+            if guidance.starts_with("[用户划词批注] 针对当前会话的批注：")
+                && !state.is_active_session_running()
+            {
+                let note = guidance
+                    .strip_prefix("[用户划词批注] 针对当前会话的批注：")
+                    .unwrap_or(&guidance)
+                    .to_string();
+                let resp = client
+                    .request(ClientRequest::AskSideQuestion {
+                        command_id: CommandId::new(),
+                        session_id: sid,
+                        question: note,
+                    })
+                    .await?;
+                state.apply_server_response(resp);
+            }
         }
         TuiAction::QueuePrompt { session_id, prompt } => {
             let sid = match session_id {
@@ -2077,4 +2112,42 @@ pub async fn run_interactive_tui_with_mode(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TuiAction, TuiState, try_handle_local_slash_command};
+    use nexus_types::SessionId;
+
+    #[test]
+    fn btw_and_note_emit_weighted_non_interrupting_steer_payload() {
+        let mut state = TuiState::new();
+        state.active_session_id = Some(SessionId("ses_btw".into()));
+        for command in ["/btw keep the API concise", "/note check the error path"] {
+            let action = try_handle_local_slash_command(&mut state, command);
+            match (command, action) {
+                (
+                    "/btw keep the API concise",
+                    Some(TuiAction::SteerTurn {
+                        session_id,
+                        guidance,
+                        weight,
+                    }),
+                )
+                | (
+                    "/note check the error path",
+                    Some(TuiAction::SteerTurn {
+                        session_id,
+                        guidance,
+                        weight,
+                    }),
+                ) => {
+                    assert_eq!(session_id, Some(SessionId("ses_btw".into())));
+                    assert!(guidance.starts_with("[用户划词批注] 针对当前会话的批注："));
+                    assert_eq!(weight, Some(1.8));
+                }
+                other => panic!("unexpected slash action: {other:?}"),
+            }
+        }
+    }
 }

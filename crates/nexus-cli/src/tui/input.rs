@@ -3,7 +3,7 @@
 //! mid-turn prompt queueing & live steering).
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use nexus_types::ApprovalDecision;
+use nexus_types::{ApprovalDecision, PermissionMode};
 
 use super::TuiAction;
 use super::autocomplete::AutocompleteKind;
@@ -152,6 +152,35 @@ pub fn handle_key_event(state: &mut TuiState, key: KeyEvent) -> TuiAction {
         }
     }
 
+    // Full Access is the only permission mode with an explicit secondary
+    // confirmation when entered by slash command. Shift+Tab intentionally keeps
+    // its established immediate cycle semantics for backwards compatibility.
+    if state.pending_full_access_confirm {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                state.pending_full_access_confirm = false;
+                state.set_permission_mode_local(PermissionMode::FullAccess);
+                state.set_toast(
+                    state.locale.toast_mode_switched(PermissionMode::FullAccess),
+                    ToastTone::Positive,
+                );
+                return TuiAction::SetPermissionMode(PermissionMode::FullAccess);
+            }
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                state.pending_full_access_confirm = false;
+                state.set_toast(state.locale.full_access_cancelled(), ToastTone::Neutral);
+                return TuiAction::None;
+            }
+            // Let the operator choose the explicit slash form from the composer.
+            // The leading slash dismisses this transient prompt and is then handled
+            // by the normal input path below.
+            KeyCode::Char('/') if state.focus == PaneFocus::Input => {
+                state.pending_full_access_confirm = false;
+            }
+            _ => return TuiAction::None,
+        }
+    }
+
     // Strict ALT chord handling:
     // - When session is Running & composer has text: `Alt+Enter` injects live mid-turn Steer!
     // - Otherwise: `Alt+Enter` inserts composer newline & `Alt+T` cycles 5-preset TrueColor themes!
@@ -260,6 +289,7 @@ pub fn handle_key_event(state: &mut TuiState, key: KeyEvent) -> TuiAction {
     if state.active_question.is_some() {
         let mut submit_payload = None;
         if let Some(qcard) = &mut state.active_question {
+            let option_shortcut_ready = !qcard.is_on_other_row();
             match key.code {
                 KeyCode::Up => qcard.move_up(),
                 KeyCode::Down => qcard.move_down(),
@@ -279,6 +309,16 @@ pub fn handle_key_event(state: &mut TuiState, key: KeyEvent) -> TuiAction {
                             answers,
                         ));
                     }
+                }
+                KeyCode::Char(c) if option_shortcut_ready && ('1'..='9').contains(&c) => {
+                    let _ = qcard.select_option_shortcut(c.to_digit(10).unwrap_or_default() as usize);
+                }
+                KeyCode::Char('s') | KeyCode::Char('S') if option_shortcut_ready => {
+                    submit_payload = Some((
+                        qcard.request.session_id.clone(),
+                        qcard.request.question_id.clone(),
+                        qcard.auto_decide_answers(),
+                    ));
                 }
                 KeyCode::Char(c) => {
                     qcard.push_freeform_char(c);
@@ -573,5 +613,92 @@ pub fn handle_key_event(state: &mut TuiState, key: KeyEvent) -> TuiAction {
             _ => TuiAction::None,
         },
         _ => TuiAction::None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::handle_key_event;
+    use crate::tui::state::ActiveQuestionCard;
+    use crate::tui::{TuiAction, TuiState, try_handle_local_slash_command};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use nexus_types::{
+        QuestionId, SessionId, UserQuestionItem, UserQuestionOption, UserQuestionRequest,
+    };
+
+    fn question_card() -> ActiveQuestionCard {
+        ActiveQuestionCard::new(UserQuestionRequest {
+            question_id: QuestionId("q_input_shortcuts".into()),
+            session_id: SessionId("ses_input_shortcuts".into()),
+            title: "Shortcuts".into(),
+            questions: vec![UserQuestionItem {
+                id: "item".into(),
+                header: "Choice".into(),
+                question: "Pick".into(),
+                options: vec![
+                    UserQuestionOption {
+                        label: "One".into(),
+                        description: String::new(),
+                    },
+                    UserQuestionOption {
+                        label: "Two".into(),
+                        description: String::new(),
+                    },
+                ],
+                multi_select: false,
+            }],
+            created_at_ms: 0,
+        })
+    }
+
+    #[test]
+    fn number_key_and_s_submit_question_without_entering_freeform() {
+        let mut state = TuiState::new();
+        state.active_question = Some(question_card());
+        let action = handle_key_event(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE),
+        );
+        assert!(matches!(action, TuiAction::None));
+        assert_eq!(state.active_question.as_ref().unwrap().drafts[0].cursor, 1);
+
+        let action = handle_key_event(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+        );
+        match action {
+            TuiAction::AnswerUserQuestion { answers, .. } => {
+                assert_eq!(answers[0].selected_labels, vec!["Two"]);
+            }
+            other => panic!("expected shortcut answer, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn full_access_slash_requires_confirmation_but_shift_tab_stays_immediate() {
+        let mut state = TuiState::new();
+        let action = try_handle_local_slash_command(&mut state, "/mode full-access");
+        assert!(matches!(action, Some(TuiAction::None)));
+        assert!(state.pending_full_access_confirm);
+
+        let action = handle_key_event(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            action,
+            TuiAction::SetPermissionMode(nexus_types::PermissionMode::FullAccess)
+        ));
+        assert!(!state.pending_full_access_confirm);
+
+        state.permission_mode = nexus_types::PermissionMode::AutoEdit;
+        let action = handle_key_event(
+            &mut state,
+            KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+        );
+        assert!(matches!(
+            action,
+            TuiAction::SetPermissionMode(nexus_types::PermissionMode::FullAccess)
+        ));
     }
 }

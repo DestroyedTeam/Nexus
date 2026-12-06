@@ -1185,7 +1185,7 @@ fn render_user_question_card(
                 } else {
                     "○ "
                 };
-                let label_part = format!("{ptr}{mark}{}", opt.label);
+                let label_part = format!("{ptr}[{}] {mark}{}", row_idx + 1, opt.label);
                 let desc_budget = max_w
                     .saturating_sub(display_width(&label_part) + 6)
                     .min(48);
