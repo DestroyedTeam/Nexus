@@ -1291,12 +1291,23 @@ impl AnthropicMessagesProvider {
             }
         }
 
+        let effort_budget = req.reasoning_effort.as_deref().and_then(|effort| {
+            Some(match effort.to_ascii_lowercase().as_str() {
+                "low" => 4_096,
+                "medium" => 8_192,
+                "high" => 16_384,
+                "xhigh" => 24_576,
+                "max" => 32_768,
+                _ => return None,
+            })
+        });
         let thinking_budget = req
             .thinking_budget_tokens
+            .or(effort_budget)
             .or(self.cfg.thinking_budget_tokens);
-        let max_tokens = req.max_output_tokens.unwrap_or(8192).max(
+        let max_tokens = req.max_output_tokens.unwrap_or(16_384).max(
             thinking_budget
-                .map(|budget| budget.saturating_add(1024))
+                .map(|budget| budget.saturating_add(4_096))
                 .unwrap_or(0),
         );
         let mut payload = json!({

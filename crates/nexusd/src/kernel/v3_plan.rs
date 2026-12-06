@@ -342,7 +342,7 @@ impl NexusEcosystemHub {
         .await
     }
 
-    fn session_todos(&self, session_id: &SessionId) -> Vec<TodoStepItem> {
+    pub(crate) fn session_todos(&self, session_id: &SessionId) -> Vec<TodoStepItem> {
         self.load_doc(SessionDocKind::Todos, session_id, TODOS_KEY)
             .unwrap_or_default()
     }

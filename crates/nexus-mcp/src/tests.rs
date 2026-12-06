@@ -1761,7 +1761,7 @@ async fn regression_tier0_schemas_match_nexus_tools_and_polish_guards() {
     assert_eq!(t0[2].input_schema["required"], json!(["action", "path"]));
     assert_eq!(
         t0[2].input_schema["properties"]["action"]["enum"],
-        json!(["symbols", "goto_definition", "hover"])
+        json!(["symbols", "goto_definition", "hover", "diagnostics"])
     );
     assert_eq!(
         props_of(2).keys().map(String::as_str).collect::<Vec<_>>(),

@@ -88,7 +88,9 @@ import { TopHeaderBar } from "./components/TopHeaderBar";
 import type { InspectorTab } from "./lib/types";
 import {
   type ConversationMessage,
+  type PendingInlineAnnotation,
   ConversationCanvas,
+  formatInlineAnnotationGuidance,
 } from "./components/ConversationCanvas";
 import { type FilePreviewState, InspectorDrawer } from "./components/InspectorDrawer";
 import { type BtwExchange, BtwSideDrawer } from "./components/BtwSideDrawer";
@@ -778,6 +780,10 @@ export const App: React.FC = () => {
   const [annotationsBySession, setAnnotationsBySession] = useState<
     Record<string, SessionAnnotation[]>
   >({});
+  const [pendingAnnotationsBySession, setPendingAnnotationsBySession] = useState<
+    Record<string, PendingInlineAnnotation[]>
+  >({});
+  const injectedAnnotTimersRef = useRef<Map<string, number>>(new Map());
   const [contextBudgetBySession, setContextBudgetBySession] = useState<
     Record<string, ContextWindowBreakdown>
   >({});
@@ -1705,6 +1711,41 @@ export const App: React.FC = () => {
           break;
         }
         case "turn_steered": {
+          const steeredGuidance = ev.payload.guidance?.trim() ?? "";
+          setPendingAnnotationsBySession((prev) => {
+            const list = prev[ev.session_id];
+            if (!list || list.length === 0) return prev;
+            const matchedIds: string[] = [];
+            const nextList = list.map((item) => {
+              if (
+                item.status === "pending" &&
+                (!steeredGuidance ||
+                  item.guidance === steeredGuidance ||
+                  steeredGuidance.includes(item.note))
+              ) {
+                matchedIds.push(item.id);
+                return { ...item, status: "injected" as const };
+              }
+              return item;
+            });
+            if (matchedIds.length === 0) return prev;
+            for (const id of matchedIds) {
+              const prevTimer = injectedAnnotTimersRef.current.get(id);
+              if (prevTimer) window.clearTimeout(prevTimer);
+              const timerId = window.setTimeout(() => {
+                injectedAnnotTimersRef.current.delete(id);
+                setPendingAnnotationsBySession((curr) => {
+                  const curList = curr[ev.session_id];
+                  if (!curList) return curr;
+                  const filtered = curList.filter((x) => x.id !== id);
+                  if (filtered.length === curList.length) return curr;
+                  return { ...curr, [ev.session_id]: filtered };
+                });
+              }, 4000);
+              injectedAnnotTimersRef.current.set(id, timerId);
+            }
+            return { ...prev, [ev.session_id]: nextList };
+          });
           showToast(dictRef.current.v3.toastTurnSteered);
           break;
         }
@@ -3875,6 +3916,65 @@ export const App: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    const timers = injectedAnnotTimersRef.current;
+    return () => {
+      for (const timerId of timers.values()) {
+        window.clearTimeout(timerId);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const handleAddInlineAnnotation = async (quote: string, note: string) => {
+    const cleanQuote = quote.replace(/\s+/g, " ").trim();
+    const cleanNote = note.trim();
+    if (!cleanQuote || !cleanNote) return;
+    const target = await ensureActiveSession(cleanNote);
+    if (!target) return;
+    const guidance = formatInlineAnnotationGuidance(cleanQuote, cleanNote, locale === "en-US");
+    const entryId = `annot_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const entry: PendingInlineAnnotation = {
+      id: entryId,
+      quote: cleanQuote.slice(0, 180),
+      note: cleanNote,
+      guidance,
+      status: "pending",
+      createdAt: Date.now(),
+    };
+    setPendingAnnotationsBySession((prev) => ({
+      ...prev,
+      [target.session_id]: [...(prev[target.session_id] ?? []), entry],
+    }));
+    const resp = await nexusBridge.steerTurn(target.session_id, guidance, 1.8);
+    if (resp.kind === "error") {
+      setPendingAnnotationsBySession((prev) => ({
+        ...prev,
+        [target.session_id]: (prev[target.session_id] ?? []).filter((x) => x.id !== entryId),
+      }));
+      showToast(`${resp.code}: ${resp.message}`);
+    } else {
+      showToast(dictRef.current.canvas.selectionAnnotQueuedToast);
+    }
+  };
+
+  const handleDismissInlineAnnotation = (annotationId: string) => {
+    if (!activeSession) return;
+    const timer = injectedAnnotTimersRef.current.get(annotationId);
+    if (timer) {
+      window.clearTimeout(timer);
+      injectedAnnotTimersRef.current.delete(annotationId);
+    }
+    setPendingAnnotationsBySession((prev) => {
+      const list = prev[activeSession.session_id];
+      if (!list) return prev;
+      return {
+        ...prev,
+        [activeSession.session_id]: list.filter((x) => x.id !== annotationId),
+      };
+    });
+  };
+
   const handleQueuePrompt = async (prompt: string, attachments?: PromptAttachment[]) => {
     const target = await ensureActiveSession(prompt);
     if (!target) return;
@@ -4917,6 +5017,7 @@ export const App: React.FC = () => {
   );
   const activeQueuedPrompts = sid ? (queuedBySession[sid] ?? []) : [];
   const activeAnnotations = sid ? (annotationsBySession[sid] ?? []) : [];
+  const activePendingInlineAnnotations = sid ? (pendingAnnotationsBySession[sid] ?? []) : [];
   const activeContextBreakdown = contextBudgetBySession[sid || "default"] ?? null;
   const activeSessionCost = sessionCostBySession[sid || "default"] ?? null;
   const activePlan = sid ? (planBySession[sid] ?? null) : null;
@@ -5304,6 +5405,9 @@ export const App: React.FC = () => {
                   onApprovePlan={handleApprovePlan}
                   onRejectPlan={handleRejectPlan}
                   onPinAnnotation={(text) => handleUpsertAnnotation(text, 2.5, true, null)}
+                  pendingInlineAnnotations={activePendingInlineAnnotations}
+                  onAddInlineAnnotation={handleAddInlineAnnotation}
+                  onDismissInlineAnnotation={handleDismissInlineAnnotation}
                   onUndoLastTurn={handleUndoLastTurn}
                   onForkAtMessage={(seq) => {
                     if (activeSession) void handleForkSession(activeSession, seq);

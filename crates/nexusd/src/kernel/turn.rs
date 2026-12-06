@@ -21,7 +21,7 @@ use crate::ecosystem::{
 use crate::kernel::bounded_preview;
 use crate::kernel::tools::{TOOL_ASK_USER_QUESTION, TOOL_DISPATCH_SUBAGENT, ToolExecCtx};
 use crate::kernel::v3_context::{
-    PromptSections, STAGE1_MASK_THRESHOLD_PCT, base64_encode, enforce_overflow_guard,
+    PromptSections, STAGE1_MASK_THRESHOLD_PCT, base64_encode, build_environment_context, enforce_overflow_guard,
     estimate_messages_tokens, estimate_tools_tokens, mask_stale_observations,
     repair_dangling_tool_calls, reserved_output_headroom, strip_foreign_reasoning,
 };
@@ -39,7 +39,7 @@ use nexus_policy::{ToolMutationClass, classify_tool};
 use nexus_protocol::SemanticEventPayload;
 use nexus_providers::{
     CacheControl, CanonicalContentPart, CanonicalMessageIR, CanonicalRequest, CanonicalRole,
-    CanonicalStreamChunk, CanonicalToolSpec, StreamAccumulator,
+    CanonicalStreamChunk, CanonicalToolSpec, FinishReason, StreamAccumulator,
 };
 use nexus_session::{SessionActorHandle, SessionManager};
 use nexus_tools::resolve_confined_path;
@@ -47,13 +47,14 @@ use nexus_types::{
     ComputerUseRouteDecision, ComputerUseSubstrateStatus, GraphNodeStatus, ModelRole,
     ObserverAction, ObserverInterventionEvent, PromptAttachment, SessionId, SessionStatus,
     SessionSummary, StuckClass, ToolCallStatus, ToolCallTrace,
+    TodoStepStatus,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex as AsyncMutex;
 
 /// Maximum structured-output repair turns after an invalid `output_schema` reply.
@@ -93,6 +94,14 @@ struct PendingCall {
     arguments_json: String,
 }
 
+fn diagnostic_fingerprint_input(tool_name: &str, arguments_json: &str, output: &str) -> String {
+    let args_hash = blake3::hash(arguments_json.as_bytes()).to_hex().to_string();
+    let tail_start = output.len().saturating_sub(600);
+    let mut start = tail_start;
+    while start < output.len() && !output.is_char_boundary(start) { start += 1; }
+    format!("{tool_name}:args={args_hash}:tail={}", &output[start..])
+}
+
 struct TurnCtx {
     messages: Vec<CanonicalMessageIR>,
     pending_calls: Vec<PendingCall>,
@@ -108,6 +117,8 @@ struct TurnCtx {
     /// Tool specs offered on the latest superstep (for transparent accounting).
     tools: Vec<CanonicalToolSpec>,
     repeated_calls: HashMap<String, u32>,
+    loop_recovery_strikes: u8,
+    auto_continuations: u8,
     observer_notified: bool,
     shadow_manifest_captured: bool,
     usage: nexus_types::TurnUsageSummary,
@@ -127,6 +138,8 @@ impl TurnCtx {
             inflight_calls: Vec::new(),
             tools: Vec::new(),
             repeated_calls: HashMap::new(),
+            loop_recovery_strikes: 0,
+            auto_continuations: 0,
             observer_notified: false,
             shadow_manifest_captured: false,
             usage: nexus_types::TurnUsageSummary::default(),
@@ -504,8 +517,9 @@ impl NexusEcosystemHub {
         }
         messages.push(system_message);
         messages.extend(history);
+        let turn_zero_prompt = format!("{}\n\n{}", build_environment_context(workspace_root), prompt);
         messages.push(build_user_message(
-            prompt,
+            &turn_zero_prompt,
             &options.attachments,
             workspace_root,
         ));
@@ -759,16 +773,26 @@ impl NexusEcosystemHub {
                 .supersteps
                 .max(superstep.saturating_add(1).min(u64::from(u32::MAX)) as u32);
         }
-        // --- live mid-turn steering: injected before this superstep's LLM call ---
+        // --- live mid-turn steering & inline selection annotations: injected before this superstep's LLM call ---
         let steers = self.drain_steers(session_id);
         if !steers.is_empty() {
             {
                 let mut g = ctx.lock().await;
                 for s in &steers {
-                    g.messages.push(CanonicalMessageIR::user_text(format!(
-                        "[Live steering from the user — priority weight {:.1}; follow it immediately and adjust your current plan]\n{}",
-                        s.weight, s.guidance
-                    )));
+                    let is_inline_annotation = s.guidance.starts_with("[用户划词批注]")
+                        || s.guidance.starts_with("[Selection Annotation]");
+                    let framed = if is_inline_annotation {
+                        format!(
+                            "[User inline annotation — non-interrupting BTW note for this next model request; do NOT cancel or restart your task, simply incorporate this adjustment into your upcoming steps and response]\n{}",
+                            s.guidance
+                        )
+                    } else {
+                        format!(
+                            "[Live steering from the user — priority weight {:.1}; follow it immediately and adjust your current plan]\n{}",
+                            s.weight, s.guidance
+                        )
+                    };
+                    g.messages.push(CanonicalMessageIR::user_text(framed));
                 }
             }
             for s in steers {
@@ -796,6 +820,11 @@ impl NexusEcosystemHub {
             g.tools = tools.clone();
             if model_override.is_some() {
                 strip_foreign_reasoning(&mut g.messages, &active_family);
+            }
+            if superstep == (MAX_AGENT_TOOL_ITERATIONS as u64).saturating_sub(1) {
+                g.messages.push(CanonicalMessageIR::user_text(
+                    "[Final step of this turn] Do not call more tools. Summarize all completed work, exact evidence, and any remaining next steps directly in your final response.",
+                ));
             }
             // Stage 1: observation masking (zero LLM calls) above 65% utilization.
             let headroom = reserved_output_headroom(window);
@@ -898,7 +927,8 @@ impl NexusEcosystemHub {
         let router = self.router();
         let stall_policy = self.kernel.v3.sse_policies.lock().get(session_id).cloned();
         let mut retry_count = 0u32;
-        let assistant_msg = loop {
+        let mut stream_retry_count = 0u8;
+        let (assistant_msg, finish_reason) = loop {
             let model_started = Instant::now();
             let mut first_chunk_ms = None;
             let mut routed = match router.route_stream(req.clone()).await {
@@ -919,6 +949,7 @@ impl NexusEcosystemHub {
             let mut acc = StreamAccumulator::new();
             let mut stream_err = None;
             let mut stalled = false;
+            let mut saw_text_or_tool = false;
             loop {
                 let next = match stall_policy.as_ref().filter(|p| p.idle_timeout_ms > 0) {
                     Some(p) => match tokio::time::timeout(
@@ -955,6 +986,16 @@ impl NexusEcosystemHub {
                             CanonicalStreamChunk::ToolCallArgumentsDelta { arguments_delta, .. } => !arguments_delta.is_empty(),
                             _ => false,
                         };
+                        saw_text_or_tool |= matches!(
+                            &chunk,
+                            CanonicalStreamChunk::TextDelta { text, .. } if !text.is_empty()
+                        ) || matches!(&chunk, CanonicalStreamChunk::ToolCallStart { .. })
+                            || matches!(
+                                &chunk,
+                                CanonicalStreamChunk::ToolCallArgumentsDelta {
+                                    arguments_delta, ..
+                                } if !arguments_delta.is_empty()
+                            );
                         if first_chunk_ms.is_none() && carries_output {
                             first_chunk_ms = Some((model_started.elapsed().as_millis() as u64).max(1));
                         }
@@ -995,6 +1036,13 @@ impl NexusEcosystemHub {
                 ctx.lock().await.partial_text.clear();
                 continue;
             }
+            if stream_err.is_some() && !saw_text_or_tool && stream_retry_count < 2 {
+                let delay_ms = if stream_retry_count == 0 { 300 } else { 800 };
+                stream_retry_count += 1;
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                ctx.lock().await.partial_text.clear();
+                continue;
+            }
             if stalled || stream_err.is_some() {
                 let detail = stream_err.unwrap_or_else(|| {
                     format!(
@@ -1014,7 +1062,7 @@ impl NexusEcosystemHub {
                 g.final_text = text.clone();
                 return Ok(ReasonStepDecision::Complete { response: text });
             }
-            let (assistant_msg, usage, _) = acc.finish();
+            let (assistant_msg, usage, finish_reason) = acc.finish();
             self.record_provider_usage(session_id, &routed.model_id, &routed.model_family, &usage)
                 .await;
             let (pi, po, pc) = super::v3_context::model_price_per_mtok(&routed.model_id);
@@ -1031,7 +1079,7 @@ impl NexusEcosystemHub {
                 + usage.cache_write_tokens as f64 * pi * 1.25) / 1_000_000.0;
             g.usage.model_id = routed.model_id.clone();
             drop(g);
-            break assistant_msg;
+            break (assistant_msg, finish_reason);
         };
         let reasoning = assistant_msg.display_reasoning_blocks().join("\n");
         let calls: Vec<PendingCall> = assistant_msg
@@ -1054,6 +1102,49 @@ impl NexusEcosystemHub {
         let mut g = ctx.lock().await;
         if calls.is_empty() {
             let text = assistant_msg.plain_text();
+            let ends_with_question = text
+                .trim_end()
+                .chars()
+                .last()
+                .is_some_and(|c| c == '?' || c == '？');
+            let unfinished_todos: Vec<String> = if superstep > 0 && !ends_with_question {
+                self.session_todos(session_id)
+                    .into_iter()
+                    .filter(|todo| todo.status == TodoStepStatus::InProgress)
+                    .map(|todo| todo.title)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let todo_nudge = !unfinished_todos.is_empty() && g.auto_continuations < 1;
+            let nudge = if matches!(finish_reason, Some(FinishReason::MaxTokens))
+                && g.auto_continuations < 2
+            {
+                Some("Your last response hit the output token limit. Continue directly from where you stopped without apologizing or repeating.")
+            } else if text.trim().is_empty() && g.auto_continuations < 2 {
+                Some("You finished tool calls without outputting a final response. Please continue and either take the next required tool action or provide your complete answer.")
+            } else if todo_nudge {
+                Some("Unfinished in_progress todos remain: ")
+            } else {
+                None
+            };
+            if let Some(nudge) = nudge {
+                g.auto_continuations = g.auto_continuations.saturating_add(1);
+                let nudge = if !todo_nudge {
+                    nudge.to_string()
+                } else {
+                    format!(
+                        "{nudge}{}. Finish them or update todo_write before concluding.",
+                        unfinished_todos.join(", ")
+                    )
+                };
+                g.messages.push(assistant_msg);
+                g.messages.push(CanonicalMessageIR::user_text(nudge));
+                return Ok(ReasonStepDecision::Act {
+                    thought: String::new(),
+                    action_plan: "continuation_nudge".to_string(),
+                });
+            }
             g.final_text = text.clone();
             return Ok(ReasonStepDecision::Complete { response: text });
         }
@@ -1097,6 +1188,9 @@ impl NexusEcosystemHub {
             let mut g = ctx.lock().await;
             let mut found = false;
             for c in &calls {
+                if matches!(c.name.as_str(), "pty_poll" | "pty_list") {
+                    continue;
+                }
                 let key = format!("{}:{}", c.name, c.arguments_json);
                 let n = g.repeated_calls.entry(key).or_default();
                 *n += 1;
@@ -1351,6 +1445,16 @@ impl NexusEcosystemHub {
         // --- merge results back into the transcript in original call order ---
         let mut parts = Vec::with_capacity(total);
         let mut failures = 0usize;
+        let mut successful_mutating_edit = false;
+        for (i, call) in calls.iter().enumerate() {
+            if let Some((content, _)) = results[i].as_mut() {
+                *content = crate::ecosystem::bound_tool_output_for_llm(
+                    &call.name,
+                    &call.call_id,
+                    content,
+                );
+            }
+        }
         let mut g = ctx.lock().await;
         g.inflight_calls.clear();
         for message in &mut g.messages {
@@ -1360,6 +1464,7 @@ impl NexusEcosystemHub {
                 }
             }
         }
+        let mut pending_recovery_steer: Option<String> = None;
         for (i, call) in calls.iter().enumerate() {
             let (mut content, is_error) = results[i].take().unwrap_or_else(|| {
                 (
@@ -1370,14 +1475,26 @@ impl NexusEcosystemHub {
             if is_error {
                 failures += 1;
                 if g.breaker_tripped.is_none()
-                    && let Err(e) = g.breaker.record_failure(&format!(
-                        "{}:{}",
-                        call.name,
-                        bounded_preview(&content, 400)
+                    && let Err(e) = g.breaker.record_failure(&diagnostic_fingerprint_input(
+                        &call.name,
+                        &call.arguments_json,
+                        &content,
                     ))
                 {
-                    g.breaker_tripped = Some(e.to_string());
+                    if g.loop_recovery_strikes == 0 {
+                        g.loop_recovery_strikes = 1;
+                        g.breaker.reset();
+                        pending_recovery_steer = Some(
+                            "[Strategic Re-evaluation] Stop repeating the failing call. Re-read the original goal, inspect which assumption was wrong, and pivot to a genuinely different tool or strategy before continuing."
+                                .to_string(),
+                        );
+                    } else {
+                        g.loop_recovery_strikes = g.loop_recovery_strikes.saturating_add(1);
+                        g.breaker_tripped = Some(e.to_string());
+                    }
                 }
+            } else if classify_tool(&call.name) == ToolMutationClass::FileWrite {
+                successful_mutating_edit = true;
             }
             if i + 1 == total
                 && let Some(note) = &verify_note
@@ -1418,6 +1535,14 @@ impl NexusEcosystemHub {
             .push(CanonicalMessageIR::new(CanonicalRole::Tool, parts));
         if let Some(steer) = pending_observer_steer {
             g.messages.push(CanonicalMessageIR::user_text(steer));
+        }
+        if let Some(steer) = pending_recovery_steer {
+            g.messages.push(CanonicalMessageIR::user_text(steer));
+        }
+        if failures == 0 || successful_mutating_edit {
+            g.breaker.reset();
+            g.breaker_tripped = None;
+            g.loop_recovery_strikes = 0;
         }
         drop(g);
 

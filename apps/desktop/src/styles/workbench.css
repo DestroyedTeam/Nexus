@@ -1437,13 +1437,14 @@ select:focus-visible {
   color: var(--nx-fg-muted);
 }
 
-/* Message Hover Action Bar */
+/* Quiet Flagship Icon-Only Message Action Bar + Floating Hover Micro-Tooltips */
 .nx-msg-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
-  opacity: 0.45;
-  transition: opacity 140ms ease;
+  gap: 3px;
+  margin-top: 2px;
+  opacity: 0.42;
+  transition: opacity 150ms ease;
 }
 
 .nx-msg-row.is-assistant:hover .nx-msg-actions,
@@ -1452,20 +1453,71 @@ select:focus-visible {
 }
 
 .nx-msg-action-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  border: none;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
   background: transparent;
-  padding: 3px 7px;
-  border-radius: 6px;
-  font-size: 11px;
+  border-radius: 7px;
   color: var(--nx-fg-muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, transform 90ms ease;
 }
 
-.nx-msg-action-btn:hover {
+.nx-msg-action-btn:hover,
+.nx-msg-action-btn:focus-visible {
   background: var(--nx-surface-hover);
+  border-color: var(--nx-border);
   color: var(--nx-fg-primary);
+}
+
+.nx-msg-action-btn:active {
+  transform: scale(0.95);
+}
+
+.nx-msg-action-btn.is-active {
+  color: var(--nx-accent);
+}
+
+.nx-msg-action-btn[data-tooltip]::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%) translateY(2px);
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
+  transition: opacity 120ms ease 180ms, transform 120ms ease 180ms, visibility 0s linear 300ms;
+  z-index: 30;
+}
+
+.nx-msg-action-btn[data-tooltip]:hover::after,
+.nx-msg-action-btn[data-tooltip]:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+  transition-delay: 180ms, 180ms, 0s;
+}
+
+[data-theme="light"] .nx-msg-action-btn[data-tooltip]::after {
+  background: rgba(15, 23, 42, 0.92);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #ffffff;
 }
 
 /* Inline Collapsible Tool Step Chains */
@@ -1644,27 +1696,199 @@ select:focus-visible {
   font-weight: 600;
 }
 
-/* First-Class Interactive AskUserQuestion Card */
+/* First-Class Interactive AskUserQuestion Card (Flagship Decision Dock) */
 .nx-question-card {
-  border-radius: 12px;
+  border-radius: 14px;
   border: 1px solid var(--nx-border-strong);
   background: var(--nx-surface-elevated);
-  padding: 14px;
+  padding: 15px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
-}
-
-.nx-question-card.is-answered {
-  opacity: 0.78;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
 .nx-question-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.nx-question-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nx-question-step-pill {
+  font-family: var(--nx-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--nx-surface-subtle);
+  border: 1px solid var(--nx-border);
+  color: var(--nx-fg-secondary);
+}
+
+.nx-question-multi-hint {
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--nx-surface-subtle);
+  color: var(--nx-fg-muted);
+}
+
+.nx-question-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  flex-shrink: 0;
+  border-radius: 5px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-subtle);
+  font-family: var(--nx-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--nx-fg-muted);
+}
+
+.nx-question-option-row.is-selected .nx-question-keycap {
+  border-color: var(--nx-accent);
+  color: var(--nx-accent);
+}
+
+.nx-question-opt-label-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nx-question-rec-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--nx-accent-soft);
+  color: var(--nx-accent);
+}
+
+.nx-question-skip-btn,
+.nx-question-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--nx-fg-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.nx-question-skip-btn:hover,
+.nx-question-nav-btn:hover {
+  background: var(--nx-surface-hover);
+  border-color: var(--nx-border);
+  color: var(--nx-fg-primary);
+}
+
+.nx-question-footer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Answered Question Compact Receipt Pill */
+.nx-question-receipt {
+  border-radius: 10px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-subtle);
+  overflow: hidden;
+}
+
+.nx-question-receipt-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border: none;
+  background: transparent;
+  color: var(--nx-fg-secondary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nx-question-receipt-toggle:hover {
+  background: var(--nx-surface-hover);
+}
+
+.nx-question-receipt-icon {
+  color: #34d399;
+  flex-shrink: 0;
+}
+
+.nx-question-receipt-label {
+  font-weight: 600;
+  color: var(--nx-fg-primary);
+  flex-shrink: 0;
+}
+
+.nx-question-receipt-title {
+  color: var(--nx-fg-secondary);
+  flex-shrink: 0;
+}
+
+.nx-question-receipt-summary {
+  color: var(--nx-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.nx-question-receipt-chevron {
+  display: inline-flex;
+  color: var(--nx-fg-muted);
+  flex-shrink: 0;
+}
+
+.nx-question-receipt-detail {
+  border-top: 1px solid var(--nx-border);
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+.nx-question-receipt-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.nx-question-receipt-q {
+  color: var(--nx-fg-muted);
+}
+
+.nx-question-receipt-a {
+  color: var(--nx-fg-primary);
+  font-weight: 500;
 }
 
 .nx-question-badge {
@@ -1797,7 +2021,9 @@ select:focus-visible {
 
 .nx-question-footer {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .nx-question-submit-btn {
@@ -10808,7 +11034,476 @@ select:disabled {
     opacity: 0.9;
   }
   .nx-turn-activity-header,
-  .nx-scroll-bottom-btn {
+  .nx-scroll-bottom-btn,
+  .nx-composer-send-btn,
+  .nx-composer-kbd-steer-link,
+  .nx-selection-annot-bar,
+  .nx-selection-annot-popover,
+  .nx-selection-annot-action,
+  .nx-inline-annot-chip {
+    transition: none;
+    animation: none;
+  }
+}
+
+/* ============================================================================
+ * 12. Flagship Morphing Send/Stop Button & Inline Selection BTW Annotation UX
+ * ============================================================================ */
+
+.nx-composer-controls-right {
+  gap: 8px;
+}
+
+.nx-composer-kbd-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--nx-fg-muted);
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+
+.nx-composer-kbd-sep {
+  opacity: 0.55;
+}
+
+.nx-composer-kbd-steer-link {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 2px 3px;
+  margin: 0;
+  border-radius: 5px;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.nx-composer-kbd-steer-link:hover:not(:disabled) {
+  color: var(--nx-accent);
+  background: var(--nx-accent-soft);
+}
+
+.nx-composer-kbd-steer-link:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.nx-composer-send-btn {
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition:
+    background-color 150ms var(--nx-ease-out),
+    color 150ms var(--nx-ease-out),
+    border-color 150ms var(--nx-ease-out),
+    box-shadow 150ms var(--nx-ease-out),
+    opacity 120ms ease,
+    transform 120ms var(--nx-ease-out);
+}
+
+.nx-composer-send-btn:not(:disabled):hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+}
+
+.nx-composer-send-btn:not(:disabled):active {
+  transform: translateY(0) scale(0.96);
+}
+
+.nx-composer-send-btn.is-stop {
+  background: color-mix(in srgb, var(--nx-danger) 18%, var(--nx-surface-elevated));
+  color: var(--nx-danger);
+  border-color: color-mix(in srgb, var(--nx-danger) 42%, transparent);
+  box-shadow: inset 0 1px 0 var(--nx-specular-rim);
+}
+
+.nx-composer-send-btn.is-stop:hover {
+  background: var(--nx-danger);
+  color: #ffffff;
+  border-color: var(--nx-danger);
+}
+
+.nx-composer-send-btn.is-midturn-send {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--nx-accent) 24%, transparent);
+}
+
+/* Floating Liquid-Glass Text-Selection Pill */
+.nx-selection-annot-bar {
+  position: absolute;
+  z-index: 44;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--nx-border-strong);
+  background: color-mix(in srgb, var(--nx-surface-elevated) 94%, transparent);
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 var(--nx-specular-rim);
+  transform: translate(-50%, -100%);
+  animation: nx-annot-pop-in 130ms var(--nx-ease-out);
+}
+
+.nx-selection-annot-bar.is-below {
+  transform: translate(-50%, 0);
+}
+
+.nx-selection-annot-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--nx-fg-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.nx-selection-annot-action:hover {
+  background: var(--nx-surface-hover);
+}
+
+.nx-selection-annot-action.is-primary {
+  color: var(--nx-accent);
+  background: color-mix(in srgb, var(--nx-accent) 12%, transparent);
+}
+
+.nx-selection-annot-action.is-primary:hover {
+  background: color-mix(in srgb, var(--nx-accent) 20%, transparent);
+}
+
+.nx-selection-annot-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--nx-border);
+  margin: 0 1px;
+}
+
+/* Inline Annotation Mini-Composer Popover */
+.nx-selection-annot-popover {
+  position: absolute;
+  z-index: 46;
+  width: min(352px, calc(100% - 24px));
+  padding: 10px 11px;
+  border-radius: 13px;
+  border: 1px solid var(--nx-border-strong);
+  background: color-mix(in srgb, var(--nx-surface-elevated) 96%, transparent);
+  box-shadow:
+    0 18px 42px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 var(--nx-specular-rim);
+  transform: translate(-50%, 0);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  animation: nx-annot-pop-in 140ms var(--nx-ease-out);
+}
+
+.nx-selection-annot-quote {
+  margin: 0;
+  padding: 5px 9px;
+  border-left: 2px solid var(--nx-accent);
+  border-radius: 0 7px 7px 0;
+  background: var(--nx-surface-subtle);
+  color: var(--nx-fg-secondary);
+  font-size: 11.5px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.nx-selection-annot-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  min-height: 52px;
+  max-height: 120px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-canvas-bg);
+  color: var(--nx-fg-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.52;
+  outline: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.nx-selection-annot-input:focus {
+  border-color: var(--nx-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--nx-accent) 20%, transparent);
+}
+
+.nx-selection-annot-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nx-selection-annot-whisper {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--nx-fg-muted);
+  min-width: 0;
+}
+
+.nx-selection-annot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.nx-selection-annot-cancel {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--nx-border);
+  background: transparent;
+  color: var(--nx-fg-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.nx-selection-annot-cancel:hover {
+  background: var(--nx-surface-hover);
+  color: var(--nx-fg-primary);
+}
+
+.nx-selection-annot-submit {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: var(--nx-accent);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nx-selection-annot-submit:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.nx-selection-annot-submit:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+/* Live BTW Inline Annotation Strip above Composer */
+.nx-inline-annot-strip {
+  margin-bottom: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--nx-accent) 24%, var(--nx-border));
+  background: color-mix(in srgb, var(--nx-accent) 6%, var(--nx-surface-elevated));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.nx-inline-annot-strip-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--nx-accent);
+}
+
+.nx-inline-annot-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.nx-inline-annot-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 6px 3px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-elevated);
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--nx-fg-primary);
+  transition: border-color 160ms ease, background-color 160ms ease, opacity 160ms ease;
+}
+
+.nx-inline-annot-chip.is-injected {
+  border-color: color-mix(in srgb, var(--nx-ok) 35%, transparent);
+  background: color-mix(in srgb, var(--nx-ok) 10%, var(--nx-surface-elevated));
+}
+
+.nx-inline-annot-icon {
+  flex-shrink: 0;
+  color: var(--nx-accent);
+}
+
+.nx-inline-annot-chip.is-injected .nx-inline-annot-icon {
+  color: var(--nx-ok);
+}
+
+.nx-inline-annot-quote-tag {
+  color: var(--nx-fg-muted);
+  font-size: 11px;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-inline-annot-note-text {
+  color: var(--nx-fg-primary);
+  font-weight: 500;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-inline-annot-injected-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--nx-ok);
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--nx-ok-soft);
+  white-space: nowrap;
+}
+
+.nx-inline-annot-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--nx-fg-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.nx-inline-annot-dismiss:hover {
+  background: var(--nx-surface-hover);
+  color: var(--nx-fg-primary);
+}
+
+/* Liquid Glass Material Enhancement */
+:root[data-material="liquid-glass"] .nx-selection-annot-bar,
+:root[data-material="liquid-glass"] .nx-selection-annot-popover {
+  background: var(--nx-glass-tint-2);
+  backdrop-filter: var(--nx-glass-blur-md);
+  -webkit-backdrop-filter: var(--nx-glass-blur-md);
+  border-color: var(--nx-glass-border-strong);
+  box-shadow: var(--nx-glass-shadow-panel);
+}
+
+:root[data-material="liquid-glass"] .nx-inline-annot-strip {
+  background: color-mix(in srgb, var(--nx-glass-tint-1) 88%, var(--nx-accent-soft));
+  backdrop-filter: var(--nx-glass-blur-sm);
+  -webkit-backdrop-filter: var(--nx-glass-blur-sm);
+  border-color: var(--nx-glass-border);
+}
+
+/* Light Theme High-Contrast Parity */
+:root[data-theme="light"] .nx-composer-send-btn.is-stop {
+  background: rgba(220, 38, 38, 0.1);
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.28);
+}
+
+:root[data-theme="light"] .nx-composer-send-btn.is-stop:hover {
+  background: #dc2626;
+  color: #ffffff;
+  border-color: #dc2626;
+}
+
+:root[data-theme="light"] .nx-composer-kbd-hint {
+  color: #64748b;
+}
+
+:root[data-theme="light"] .nx-selection-annot-bar,
+:root[data-theme="light"] .nx-selection-annot-popover {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow:
+    0 14px 34px rgba(15, 23, 42, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+:root[data-theme="light"] .nx-selection-annot-quote {
+  background: #f8fafc;
+  color: #334155;
+}
+
+:root[data-theme="light"] .nx-selection-annot-input {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+}
+
+:root[data-theme="light"] .nx-inline-annot-strip {
+  background: rgba(37, 99, 235, 0.055);
+  border-color: rgba(37, 99, 235, 0.18);
+}
+
+:root[data-theme="light"] .nx-inline-annot-chip {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.11);
+  color: #0f172a;
+}
+
+:root[data-theme="light"] .nx-inline-annot-chip.is-injected {
+  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(16, 185, 129, 0.28);
+}
+
+@keyframes nx-annot-pop-in {
+  from {
+    opacity: 0;
+    filter: blur(2px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nx-selection-annot-bar,
+  .nx-selection-annot-popover {
+    animation: none;
+  }
+  .nx-composer-send-btn,
+  .nx-composer-kbd-steer-link,
+  .nx-selection-annot-action,
+  .nx-selection-annot-input,
+  .nx-inline-annot-chip {
     transition: none;
   }
 }

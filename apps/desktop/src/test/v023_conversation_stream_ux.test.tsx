@@ -775,4 +775,360 @@ describe("Nexus v0.2.3 Conversation Canvas Redesign & Smooth Streaming Engine", 
 
     expect(document.querySelector('[data-automation-id="nx-topbar-btn-rwi-stop"]')).not.toBeNull();
   });
+
+  it("7. morphs single composer Send/Stop button cleanly with zero .nx-midturn-btn clutter and full keyboard shortcuts", async () => {
+    const onSubmitPrompt = vi.fn(async () => {});
+    const onCancelTurn = vi.fn(async () => {});
+    const onQueuePrompt = vi.fn(async () => {});
+    const onSteerTurn = vi.fn(async () => {});
+
+    const { container, rerender } = render(
+      <ConversationCanvas
+        {...buildCanvasProps({
+          sessionStatus: "idle",
+          messages: [{ id: "u1", role: "user", content: "初始问题", stateRev: 1 }],
+          onSubmitPrompt,
+          onCancelTurn,
+          onQueuePrompt,
+          onSteerTurn,
+        })}
+      />
+    );
+
+    // 1) Idle -> shows Send button, zero .nx-midturn-btn clutter, zero stop button
+    expect(container.querySelectorAll(".nx-midturn-btn")).toHaveLength(0);
+    expect(container.querySelector('[data-automation-id="nx-composer-btn-stop-turn"]')).toBeNull();
+    const idleSendBtn = container.querySelector(
+      '[data-automation-id="nx-composer-btn-send"]'
+    ) as HTMLButtonElement | null;
+    expect(idleSendBtn).not.toBeNull();
+    expect(idleSendBtn).toBeDisabled();
+
+    // 2) Running + empty input -> morphs into enabled Stop button, zero separate steer/queue buttons
+    rerender(
+      <ConversationCanvas
+        {...buildCanvasProps({
+          sessionStatus: "running",
+          messages: [{ id: "u1", role: "user", content: "执行中任务", stateRev: 1 }],
+          onSubmitPrompt,
+          onCancelTurn,
+          onQueuePrompt,
+          onSteerTurn,
+        })}
+      />
+    );
+
+    expect(container.querySelectorAll(".nx-midturn-btn")).toHaveLength(0);
+    expect(container.querySelector('[data-automation-id="nx-composer-btn-steer-turn"]')).toBeNull();
+    expect(container.querySelector('[data-automation-id="nx-composer-btn-queue-prompt"]')).toBeNull();
+    expect(container.querySelector('[data-automation-id="nx-composer-btn-send"]')).toBeNull();
+
+    const stopBtn = container.querySelector(
+      '[data-automation-id="nx-composer-btn-stop-turn"]'
+    ) as HTMLButtonElement | null;
+    expect(stopBtn).not.toBeNull();
+    expect(stopBtn).toBeEnabled();
+    expect(stopBtn).toHaveClass("nx-composer-send-btn", "is-stop");
+
+    fireEvent.click(stopBtn!);
+    await waitFor(() => {
+      expect(onCancelTurn).toHaveBeenCalledTimes(1);
+    });
+
+    // Pressing Escape inside empty composer while running cancels turn cleanly
+    const textarea = container.querySelector(
+      '[data-automation-id="nx-composer-input-prompt"]'
+    ) as HTMLTextAreaElement;
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    await waitFor(() => {
+      expect(onCancelTurn).toHaveBeenCalledTimes(2);
+    });
+
+    // 3) Running + typed text -> morphs back into Send button + subtle shortcut hint
+    fireEvent.change(textarea, { target: { value: "下一轮补充要求" } });
+    expect(container.querySelector('[data-automation-id="nx-composer-btn-stop-turn"]')).toBeNull();
+    const midturnSendBtn = container.querySelector(
+      '[data-automation-id="nx-composer-btn-send"]'
+    ) as HTMLButtonElement | null;
+    expect(midturnSendBtn).not.toBeNull();
+    expect(midturnSendBtn).toBeEnabled();
+    expect(midturnSendBtn).toHaveClass("nx-composer-send-btn", "is-midturn-send");
+    expect(container.querySelector(".nx-composer-kbd-hint")?.textContent).toContain("⏎ 排队");
+    expect(container.querySelector(".nx-composer-kbd-hint")?.textContent).toContain("⌥⏎ 纠偏");
+
+    // Shift+Enter inserts newline and calls NEITHER queue nor steer
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
+    expect(onQueuePrompt).not.toHaveBeenCalled();
+    expect(onSteerTurn).not.toHaveBeenCalled();
+
+    // Plain Enter calls onQueuePrompt
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => {
+      expect(onQueuePrompt).toHaveBeenCalledWith("下一轮补充要求", []);
+    });
+    expect(onSteerTurn).not.toHaveBeenCalled();
+
+    // Typing again + Alt+Enter calls onSteerTurn (real-time mid-turn steer)
+    fireEvent.change(textarea, { target: { value: "请改用更简洁的方案" } });
+    fireEvent.keyDown(textarea, { key: "Enter", altKey: true });
+    await waitFor(() => {
+      expect(onSteerTurn).toHaveBeenCalledWith("请改用更简洁的方案");
+    });
+
+    // Typing again + clicking morphing Send button calls onQueuePrompt
+    fireEvent.change(textarea, { target: { value: "点击按钮排队发送" } });
+    const clickSendBtn = container.querySelector(
+      '[data-automation-id="nx-composer-btn-send"]'
+    ) as HTMLButtonElement;
+    fireEvent.click(clickSendBtn);
+    await waitFor(() => {
+      expect(onQueuePrompt).toHaveBeenCalledWith("点击按钮排队发送", []);
+    });
+    expect(onSubmitPrompt).not.toHaveBeenCalled();
+  });
+
+  it("8. supports inline text-selection annotation pill, popover composer, and non-interrupting BTW steer queue", async () => {
+    const onSteerTurn = vi.fn(async () => {});
+    const onCancelTurn = vi.fn(async () => {});
+
+    const { container } = render(
+      <ConversationCanvas
+        {...buildCanvasProps({
+          sessionStatus: "running",
+          messages: [
+            { id: "u1", role: "user", content: "帮我设计缓存策略", stateRev: 1 },
+            {
+              id: "a1",
+              role: "assistant",
+              content: "建议优先采用两级缓存并配置 60 秒过期时间。",
+              stateRev: 2,
+              streaming: true,
+            },
+          ],
+          onSteerTurn,
+          onCancelTurn,
+        })}
+      />
+    );
+
+    const stream = container.querySelector(".nx-message-stream") as HTMLElement;
+    const replyEl = screen.getByText(/建议优先采用两级缓存并配置 60 秒过期时间/);
+    const textNode = replyEl.firstChild ?? replyEl;
+
+    const mockRange = {
+      startContainer: textNode,
+      endContainer: textNode,
+      commonAncestorContainer: textNode,
+      getBoundingClientRect: () =>
+        ({
+          left: 120,
+          top: 140,
+          right: 280,
+          bottom: 162,
+          width: 160,
+          height: 22,
+          x: 120,
+          y: 140,
+          toJSON: () => {},
+        }) as DOMRect,
+    };
+
+    const removeAllRanges = vi.fn();
+    vi.spyOn(window, "getSelection").mockReturnValue({
+      isCollapsed: false,
+      rangeCount: 1,
+      toString: () => "两级缓存并配置 60 秒过期时间",
+      getRangeAt: () => mockRange as unknown as Range,
+      removeAllRanges,
+    } as unknown as Selection);
+
+    fireEvent.mouseUp(stream);
+
+    // Floating Liquid Glass pill appears with [批注] and [复制]
+    const toolbar = await screen.findByRole("toolbar", { name: "划词操作" });
+    expect(toolbar).toBeInTheDocument();
+    const annotateBtn = container.querySelector(
+      '[data-automation-id="nx-selection-btn-annotate"]'
+    ) as HTMLButtonElement | null;
+    expect(annotateBtn).not.toBeNull();
+    expect(container.querySelector('[data-automation-id="nx-selection-btn-copy"]')).not.toBeNull();
+
+    // Open inline annotation mini-composer popover
+    fireEvent.click(annotateBtn!);
+    const dialog = await screen.findByRole("dialog", { name: "添加划词批注" });
+    expect(dialog).toBeInTheDocument();
+    expect(dialog.textContent).toContain("两级缓存并配置 60 秒过期时间");
+
+    const noteInput = container.querySelector(
+      '[data-automation-id="nx-selection-annot-input"]'
+    ) as HTMLTextAreaElement;
+    fireEvent.change(noteInput, { target: { value: "TTL 改成 15 秒并保留降级开关" } });
+
+    // Submit via Enter (non-interrupting BTW steer, NEVER calls onCancelTurn!)
+    fireEvent.keyDown(noteInput, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(onSteerTurn).toHaveBeenCalledTimes(1);
+    });
+    expect(onSteerTurn).toHaveBeenCalledWith(
+      "[用户划词批注] 针对内容「两级缓存并配置 60 秒过期时间」的批注：TTL 改成 15 秒并保留降级开关"
+    );
+    expect(onCancelTurn).not.toHaveBeenCalled();
+
+    // Live BTW Annotation Strip renders cleanly above composer
+    const strip = container.querySelector('[data-automation-id="nx-inline-annot-strip"]');
+    expect(strip).not.toBeNull();
+    expect(strip?.textContent).toContain("1 条批注待注入");
+    expect(strip?.textContent).toContain("TTL 改成 15 秒并保留降级开关");
+  });
+
+  it("9. wires App.tsx inline selection annotation through steerTurn(weight=1.8) and marks injected on turn_steered", async () => {
+    let wireHandler: ((frame: DecodedWireFrame) => void) | null = null;
+    const origSubWire = nexusBridge.subscribeWireFrames.bind(nexusBridge);
+    vi.spyOn(nexusBridge, "subscribeWireFrames").mockImplementation(async (cb) => {
+      wireHandler = cb;
+      return origSubWire(cb);
+    });
+
+    vi.spyOn(nexusBridge, "listSessions").mockResolvedValue({
+      kind: "session_list",
+      sessions: [
+        {
+          session_id: "ses_annot_e2e",
+          project_id: "prj_default",
+          title: "划词批注端到端会话",
+          worktree_path: null,
+          branch: "main",
+          status: "running",
+          state_rev: 2,
+          last_ledger_seq: 2,
+          last_stream_seq: 0,
+          updated_at_ms: Date.now(),
+        },
+      ],
+    });
+
+    vi.spyOn(nexusBridge, "attachSession").mockResolvedValue({
+      kind: "attached",
+      summary: {
+        session_id: "ses_annot_e2e",
+        project_id: "prj_default",
+        title: "划词批注端到端会话",
+        worktree_path: null,
+        branch: "main",
+        status: "running",
+        state_rev: 2,
+        last_ledger_seq: 2,
+        last_stream_seq: 0,
+        updated_at_ms: Date.now(),
+      },
+      missed_events: [
+        {
+          session_id: "ses_annot_e2e",
+          ledger_seq: 1,
+          state_rev: 1,
+          payload: { event: "user_prompt_committed", prompt: "分析并发模型" },
+        },
+        {
+          session_id: "ses_annot_e2e",
+          ledger_seq: 2,
+          state_rev: 2,
+          payload: {
+            event: "turn_completed",
+            summary: "当前通道使用无界队列处理突发请求。",
+          },
+        },
+      ],
+    });
+
+    // Return command_applied without auto-emitting turn_steered so we can assert pending -> injected transition
+    const steerSpy = vi.spyOn(nexusBridge, "steerTurn").mockResolvedValue({
+      kind: "command_applied",
+      command_id: "cmd_steer_annot",
+      new_state_rev: 3,
+    });
+    const cancelSpy = vi.spyOn(nexusBridge, "cancelTurn");
+
+    const { container } = render(<App />);
+
+    const replyEl = await screen.findByText("当前通道使用无界队列处理突发请求。");
+    const stream = container.querySelector(".nx-message-stream") as HTMLElement;
+    const textNode = replyEl.firstChild ?? replyEl;
+
+    const mockRange = {
+      startContainer: textNode,
+      endContainer: textNode,
+      commonAncestorContainer: textNode,
+      getBoundingClientRect: () =>
+        ({
+          left: 100,
+          top: 120,
+          right: 260,
+          bottom: 142,
+          width: 160,
+          height: 22,
+          x: 100,
+          y: 120,
+          toJSON: () => {},
+        }) as DOMRect,
+    };
+
+    vi.spyOn(window, "getSelection").mockReturnValue({
+      isCollapsed: false,
+      rangeCount: 1,
+      toString: () => "无界队列处理突发请求",
+      getRangeAt: () => mockRange as unknown as Range,
+      removeAllRanges: vi.fn(),
+    } as unknown as Selection);
+
+    fireEvent.mouseUp(stream);
+    const annotateBtn = await screen.findByRole("button", { name: "批注" });
+    fireEvent.click(annotateBtn);
+
+    const noteInput = container.querySelector(
+      '[data-automation-id="nx-selection-annot-input"]'
+    ) as HTMLTextAreaElement;
+    fireEvent.change(noteInput, { target: { value: "改成有界背压队列" } });
+    const submitBtn = container.querySelector(
+      '[data-automation-id="nx-selection-annot-submit"]'
+    ) as HTMLButtonElement;
+    fireEvent.click(submitBtn);
+
+    const expectedGuidance = "[用户划词批注] 针对内容「无界队列处理突发请求」的批注：改成有界背压队列";
+    await waitFor(() => {
+      expect(steerSpy).toHaveBeenCalledWith("ses_annot_e2e", expectedGuidance, 1.8);
+    });
+    expect(cancelSpy).not.toHaveBeenCalled();
+
+    // Pending badge visible above composer
+    const strip = container.querySelector('[data-automation-id="nx-inline-annot-strip"]');
+    expect(strip?.textContent).toContain("1 条批注待注入");
+
+    // Emit SemanticEvent turn_steered -> flips to ✓ 已注入本轮请求
+    act(() => {
+      wireHandler?.({
+        tag: FrameTag.SemanticEvent,
+        channelId: 0,
+        payload: utf8Encoder.encode(
+          JSON.stringify({
+            session_id: "ses_annot_e2e",
+            ledger_seq: 3,
+            state_rev: 3,
+            payload: {
+              event: "turn_steered",
+              guidance: expectedGuidance,
+              weight: 1.8,
+              steered_by: "Nexus.app",
+            },
+          } satisfies SemanticEvent)
+        ),
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-automation-id="nx-inline-annot-strip"]')?.textContent
+      ).toContain("✓ 已注入本轮请求");
+    });
+  });
 });

@@ -26,14 +26,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) const RUNTIME_MODEL_KEY: &str = "model";
 pub(crate) const RUNTIME_COST_KEY: &str = "cost";
 pub(crate) const COMPACTION_KEY: &str = "current";
 const DEFAULT_SESSION_MODEL: &str = "auto/deepseek-v4-pro";
 const DEFAULT_COMPACTION_THRESHOLD_PCT: u8 = 80;
-pub(crate) const STAGE1_MASK_THRESHOLD_PCT: f32 = 65.0;
-const STAGE1_KEEP_RECENT_TOOL_MESSAGES: usize = 2;
+pub(crate) const STAGE1_MASK_THRESHOLD_PCT: f32 = 75.0;
+const STAGE1_KEEP_RECENT_TOOL_MESSAGES: usize = 6;
 const STAGE1_MIN_MASK_CHARS: usize = 512;
 const MAX_INSTRUCTION_FILE_BYTES: usize = 16 * 1024;
 const MAX_COMPACTION_TRANSCRIPT_CHARS: usize = 64 * 1024;
@@ -119,14 +120,92 @@ pub(crate) fn context_window_for_model(model_id: &str) -> u64 {
     if lower.starts_with("ollama/") || lower.starts_with("mlx/") {
         return 32_768;
     }
+    if lower.contains("gemini-4") || lower.contains("gemini-2.5") {
+        return 1_000_000;
+    }
+    if lower.contains("claude") || lower.contains("gemini") {
+        return 200_000;
+    }
     match model_family_of(model_id).as_str() {
-        "deepseek" => 128_000,
+        "deepseek" => 1_000_000,
         "kimi" => 256_000,
         "glm" => 200_000,
         "minimax" => 1_000_000,
         "gpt" => 400_000,
         _ => 128_000,
     }
+}
+
+fn civil_date_from_days(mut days: i64) -> (i64, i64, i64) {
+    days += 719_468;
+    let era = (if days >= 0 { days } else { days - 146_096 }) / 146_097;
+    let doe = days - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    if month <= 2 { year += 1; }
+    (year, month, day)
+}
+
+/// Deterministic, compact turn-0 workspace context. This is intentionally a user-message prefix,
+/// not part of the static system prompt, so the cacheable system prefix stays byte-stable.
+pub(crate) fn build_environment_context(workspace_root: &Path) -> String {
+    let today = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| civil_date_from_days((d.as_secs() / 86_400) as i64))
+        .unwrap_or((1970, 1, 1));
+    let git_path = workspace_root.join(".git");
+    let git_repo = if git_path.exists() {
+        let head_path = if git_path.is_dir() {
+            git_path.join("HEAD")
+        } else {
+            std::fs::read_to_string(&git_path)
+                .ok()
+                .and_then(|s| s.strip_prefix("gitdir: ").map(str::trim).map(PathBuf::from))
+                .map(|p| if p.is_absolute() { p } else { workspace_root.join(p) })
+                .map(|p| p.join("HEAD"))
+                .unwrap_or_else(|| git_path.join("HEAD"))
+        };
+        let branch = std::fs::read_to_string(head_path)
+            .ok()
+            .and_then(|head| head.trim().strip_prefix("ref: refs/heads/").map(str::to_string))
+            .unwrap_or_else(|| "detached/unknown".to_string());
+        format!("present, branch={branch}")
+    } else {
+        "absent".to_string()
+    };
+    let mut entries = std::fs::read_dir(workspace_root)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| !matches!(name.as_str(), ".git" | "node_modules" | "target"))
+        .collect::<Vec<_>>();
+    entries.sort();
+    entries.truncate(24);
+    let mut block = format!(
+        "<environment_context>\nworkspace_root: {}\nplatform: {}-{}\ntoday_date: {:04}-{:02}-{:02}\ngit_repo: {}\ntop_level_entries: {}\nruntime_notes: macOS Seatbelt may deny setuid /bin/ps; use process_list for processes and RWI computer.discover for desktop windows.\n</environment_context>",
+        workspace_root.display(),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        today.0,
+        today.1,
+        today.2,
+        git_repo,
+        if entries.is_empty() { "(empty)".to_string() } else { entries.join(", ") },
+    );
+    if block.len() > 1_500 {
+        let suffix = "\n</environment_context>";
+        let mut end = 1_500usize.saturating_sub(suffix.len());
+        while end > 0 && !block.is_char_boundary(end) { end -= 1; }
+        block.truncate(end);
+        block.push_str(suffix);
+    }
+    block
 }
 
 /// Safety reserve preventing hard API overflow.
@@ -945,7 +1024,7 @@ impl NexusEcosystemHub {
         if let Some(skill) = self.active_skill_prompt_for_session(session_id)
             && !skill.trim().is_empty()
         {
-            skills_and_memory.push_str(&format!("[Active Skill]\n{}", skill.trim()));
+            skills_and_memory.push_str(skill.trim());
         }
         if !memory_block.trim().is_empty() {
             if !skills_and_memory.is_empty() {
@@ -1685,7 +1764,15 @@ mod tests {
                 }],
             )
         };
-        let mut msgs = vec![tool_msg("a"), tool_msg("b"), tool_msg("c")];
+        let mut msgs = vec![
+            tool_msg("a"),
+            tool_msg("b"),
+            tool_msg("c"),
+            tool_msg("d"),
+            tool_msg("e"),
+            tool_msg("f"),
+            tool_msg("g"),
+        ];
         assert_eq!(mask_stale_observations(&mut msgs), 1);
         assert!(msgs[0].parts.iter().any(|p| matches!(p, CanonicalContentPart::ToolResult { content, .. } if content.starts_with("[Stage-1"))));
 

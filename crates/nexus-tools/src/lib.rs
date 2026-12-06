@@ -179,6 +179,35 @@ mod tests {
         assert!(matches!(bad, ToolError::CorruptOrTruncatedMedia { .. }));
     }
 
+    #[test]
+    fn fs_read_reports_last_emitted_line_when_byte_truncated() {
+        let dir = TempDir::new().unwrap();
+        let body = (1..=40)
+            .map(|n| format!("line-{n}-abcdefgh\n"))
+            .collect::<String>();
+        std::fs::write(dir.path().join("lines.txt"), body).unwrap();
+        let response = FsReadEngine::new(dir.path())
+            .read(&FsReadRequest {
+                path: "lines.txt".into(),
+                start_line: None,
+                end_line: None,
+                include_hashlines: false,
+                max_inline_bytes: Some(96),
+            })
+            .unwrap();
+        let FsReadResponse::Text {
+            total_lines,
+            shown_end_line,
+            truncated_by_byte_cap,
+            ..
+        } = response else {
+            panic!("expected text response");
+        };
+        assert!(truncated_by_byte_cap);
+        assert!(shown_end_line < total_lines);
+        assert_eq!(shown_end_line, 5);
+    }
+
     struct SixthFileHotfixInjector {
         sixth_file: std::path::PathBuf,
     }

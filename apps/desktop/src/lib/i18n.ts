@@ -251,6 +251,22 @@ export interface Dictionary {
       failed: number,
       durationLabel: string
     ) => string;
+    selectionToolbarAria: string;
+    selectionAnnotateBtn: string;
+    selectionCopyBtn: string;
+    selectionAnnotDialogAria: string;
+    selectionAnnotPlaceholder: string;
+    selectionAnnotWhisper: string;
+    selectionAnnotCancelBtn: string;
+    selectionAnnotSubmitBtn: string;
+    selectionAnnotStripPending: (count: number) => string;
+    selectionAnnotInjectedBadge: string;
+    selectionAnnotDismissAria: string;
+    selectionAnnotQueuedToast: string;
+    stopTurnTooltip: string;
+    midturnSendTooltip: string;
+    midturnHintQueue: string;
+    midturnHintSteer: string;
   };
   inspector: {
     regionAria: string;
@@ -1178,6 +1194,23 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
         failed > 0
           ? `已执行 ${total} 步工具调用（${succeeded} 成功 · ${failed} 失败）${durationLabel ? ` · ${durationLabel}` : ""}`
           : `已执行 ${total} 步工具调用${durationLabel ? ` · ${durationLabel}` : ""}`,
+      selectionToolbarAria: "划词操作",
+      selectionAnnotateBtn: "批注",
+      selectionCopyBtn: "复制",
+      selectionAnnotDialogAria: "添加划词批注",
+      selectionAnnotPlaceholder: "输入批注内容，回车加入下次模型请求…",
+      selectionAnnotWhisper: "不中断当前执行 · 自动附带到下次模型请求",
+      selectionAnnotCancelBtn: "取消",
+      selectionAnnotSubmitBtn: "加入批注",
+      selectionAnnotStripPending: (count) =>
+        `${count} 条批注待注入 · 下次模型请求自动附带`,
+      selectionAnnotInjectedBadge: "✓ 已注入本轮请求",
+      selectionAnnotDismissAria: "移除此条批注提示",
+      selectionAnnotQueuedToast: "已添加划词批注，将在下次模型请求自动附带",
+      stopTurnTooltip: "停止当前轮次 (Esc)",
+      midturnSendTooltip: "Enter 排队发送 · Alt+Enter 实时纠偏 · Shift+Enter 换行",
+      midturnHintQueue: "⏎ 排队",
+      midturnHintSteer: "⌥⏎ 纠偏",
     },
     inspector: {
       regionAria: "右侧工作台检查器",
@@ -2142,6 +2175,23 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
         failed > 0
           ? `Ran ${total} tool step${total === 1 ? "" : "s"} (${succeeded} ok · ${failed} failed)${durationLabel ? ` · ${durationLabel}` : ""}`
           : `Ran ${total} tool step${total === 1 ? "" : "s"}${durationLabel ? ` · ${durationLabel}` : ""}`,
+      selectionToolbarAria: "Selection actions",
+      selectionAnnotateBtn: "Annotate",
+      selectionCopyBtn: "Copy",
+      selectionAnnotDialogAria: "Add inline annotation",
+      selectionAnnotPlaceholder: "Add annotation note, press Enter to include in next model request…",
+      selectionAnnotWhisper: "Non-interrupting · Auto-attached to next model request",
+      selectionAnnotCancelBtn: "Cancel",
+      selectionAnnotSubmitBtn: "Add Note",
+      selectionAnnotStripPending: (count) =>
+        `${count} annotation${count === 1 ? "" : "s"} queued · Auto-attached to next model request`,
+      selectionAnnotInjectedBadge: "✓ Injected into next request",
+      selectionAnnotDismissAria: "Dismiss inline annotation",
+      selectionAnnotQueuedToast: "Inline annotation queued for next model request",
+      stopTurnTooltip: "Stop active turn (Esc)",
+      midturnSendTooltip: "Enter to queue · Alt+Enter to steer · Shift+Enter for newline",
+      midturnHintQueue: "⏎ Queue",
+      midturnHintSteer: "⌥⏎ Steer",
     },
     inspector: {
       regionAria: "Right workbench inspector",

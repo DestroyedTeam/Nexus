@@ -58,7 +58,44 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ulid::Ulid;
 
-pub(crate) const MAX_AGENT_TOOL_ITERATIONS: usize = 32;
+pub(crate) const MAX_AGENT_TOOL_ITERATIONS: usize = 80;
+pub(crate) const MAX_TOOL_OUTPUT_BYTES: usize = 48 * 1024;
+
+/// Bounds one tool result for the next LLM request while preserving diagnostic tails and saving
+/// the complete result for an explicit follow-up `fs_read`.
+pub(crate) fn bound_tool_output_for_llm(tool_name: &str, call_id: &str, raw_output: &str) -> String {
+    if raw_output.len() <= MAX_TOOL_OUTPUT_BYTES {
+        return raw_output.to_string();
+    }
+    let safe_id: String = call_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' })
+        .collect();
+    let safe_tool: String = tool_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' })
+        .collect();
+    let dir = std::env::temp_dir().join("nexus-tool-outputs");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(format!("{safe_id}.txt"));
+    let _ = std::fs::write(&path, raw_output.as_bytes());
+
+    let head_target = MAX_TOOL_OUTPUT_BYTES * 20 / 100;
+    let tail_target = MAX_TOOL_OUTPUT_BYTES.saturating_sub(head_target);
+    let mut head_end = head_target.min(raw_output.len());
+    while head_end > 0 && !raw_output.is_char_boundary(head_end) { head_end -= 1; }
+    let mut tail_start = raw_output.len().saturating_sub(tail_target);
+    while tail_start < raw_output.len() && !raw_output.is_char_boundary(tail_start) { tail_start += 1; }
+    let notice = format!(
+        "[Output truncated: showing head+tail of {} bytes; full output saved to {}. Use fs_read/grep if needed.]",
+        raw_output.len(), path.display()
+    );
+    format!(
+        "{}\n[tool={safe_tool}] {notice}\n{}",
+        &raw_output[..head_end],
+        &raw_output[tail_start..]
+    )
+}
 
 /// Returns `true` when a qualified MCP tool name is one of the `nexus-artifacts` publish tools that
 /// produce an `ArtifactRecord` (and therefore warrant an `ArtifactPublished` semantic event).
@@ -2124,7 +2161,7 @@ impl NexusEcosystemHub {
         sessions: SessionManager,
         memory: MemoryEngine,
         session_id: SessionId,
-        mut prompt: String,
+        prompt: String,
     ) {
         let Ok(actor) = sessions.get_actor(&session_id) else {
             return;
@@ -2187,10 +2224,6 @@ impl NexusEcosystemHub {
                     None,
                 )
                 .await;
-            if let Some(block) = self.active_skill_prompt_for_session(&session_id) {
-                prompt.push_str("\n\n");
-                prompt.push_str(&block);
-            }
         }
 
         // 2. Refresh the PERSISTENT `RoleModelRouter` role pools from Vault + Env (the router itself,
@@ -2936,7 +2969,8 @@ impl NexusEcosystemHub {
                 let yield_time_ms = args_val
                     .get("yield_time_ms")
                     .and_then(Value::as_u64)
-                    .unwrap_or(2_000);
+                    .unwrap_or(15_000)
+                    .min(60_000);
                 let (program, args_vec): (String, Vec<String>) = match args_val.get("command") {
                     Some(Value::Array(argv)) => {
                         let argv: Vec<String> = argv
@@ -3869,7 +3903,7 @@ pub(crate) fn build_agent_system_prompt(
 ) -> String {
     let mut parts = vec![
         format!(
-            "You are Nexus, a local-first zero-trust AI engineering runtime.\nActive workspace root: {}",
+            "You are Nexus, a local-first zero-trust AI engineering runtime.\nActive workspace root: {}\n\nAutonomy and persistence: persist until the user's request is handled end-to-end within this turn whenever feasible. Do not stop at partial analysis, unfinished edits, or hand-waving narration. For ambiguity, make reasonable assumptions, inspect the workspace/environment, and take concrete action; ask only when a missing user decision materially changes the outcome.\n\nExploration and tools: read files before editing; parallelize independent read-only fs_read/glob/grep/process_list calls; prefer dedicated tools over shell commands; use tool_search proactively to hydrate nexus-web, nexus-rag, nexus-git-pr, nexus-memory, nexus-computer-use, and mounted external MCP tools.\n\nFailure recovery: never give up after one or two tool errors. Inspect the error, diagnose the wrong assumption, backtrack when needed, and pivot to a genuinely different tool or strategy. If macOS Seatbelt blocks setuid process inspection (for example /bin/ps), use process_list or RWI computer.discover.\n\nValidation: verify edits with relevant tests, builds, or checks before claiming completion. Never return an empty response after tool execution and never fabricate file contents, line numbers, or command output.",
             workspace_root.display()
         ),
         tier1_directory.to_string(),
@@ -4160,6 +4194,39 @@ struct WalkMatches {
     truncated: bool,
 }
 
+#[derive(Debug, serde::Serialize)]
+struct GrepMatch {
+    path: String,
+    line: usize,
+    text: String,
+}
+
+#[derive(Debug)]
+struct GrepWalkMatches {
+    matches: Vec<GrepMatch>,
+    truncated: bool,
+}
+
+struct GrepMatcher {
+    regex: Option<regex::Regex>,
+    literal: String,
+}
+
+impl GrepMatcher {
+    fn new(pattern: &str) -> Self {
+        Self {
+            regex: regex::Regex::new(pattern).ok(),
+            literal: pattern.to_string(),
+        }
+    }
+
+    fn is_match(&self, line: &str) -> bool {
+        self.regex
+            .as_ref()
+            .map_or_else(|| line.contains(&self.literal), |re| re.is_match(line))
+    }
+}
+
 fn check_forbidden_scan_root(raw: &str, path: &Path) -> Result<(), String> {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let is_forbidden = |p: &Path| -> bool {
@@ -4284,8 +4351,8 @@ fn run_glob(root: &str, pattern: &str, workspace_root: &Path) -> Result<WalkMatc
 fn grep_file(
     base: &Path,
     file: &Path,
-    pattern: &str,
-    out: &mut Vec<String>,
+    matcher: &GrepMatcher,
+    out: &mut Vec<GrepMatch>,
     limit: usize,
     budget: &mut WalkBudget,
 ) {
@@ -4302,13 +4369,17 @@ fn grep_file(
     };
     let rel = file.strip_prefix(base).unwrap_or(file);
     let rel_str = rel.to_string_lossy().replace('\\', "/");
-    for line in content.lines() {
+    for (line_number, line) in content.lines().enumerate() {
         if out.len() >= limit {
             budget.truncated = true;
             return;
         }
-        if line.contains(pattern) {
-            out.push(format!("{rel_str}: {line}"));
+        if matcher.is_match(line) {
+            out.push(GrepMatch {
+                path: rel_str.clone(),
+                line: line_number + 1,
+                text: line.to_string(),
+            });
         }
     }
 }
@@ -4316,9 +4387,9 @@ fn grep_file(
 fn collect_grep_matches(
     base: &Path,
     dir: &Path,
-    pattern: &str,
-    matcher: Option<&nexus_tools::fs_read::NexusIgnoreMatcher>,
-    out: &mut Vec<String>,
+    searcher: &GrepMatcher,
+    ignore: Option<&nexus_tools::fs_read::NexusIgnoreMatcher>,
+    out: &mut Vec<GrepMatch>,
     limit: usize,
     budget: &mut WalkBudget,
 ) {
@@ -4352,16 +4423,16 @@ fn collect_grep_matches(
         let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        if matcher.is_some_and(|m| m.is_ignored(&p)) {
+        if ignore.is_some_and(|m| m.is_ignored(&p)) {
             continue;
         }
         if ft.is_dir() {
             if SKIP_GLOB_DIRS.contains(&name) {
                 continue;
             }
-            collect_grep_matches(base, &p, pattern, matcher, out, limit, budget);
+            collect_grep_matches(base, &p, searcher, ignore, out, limit, budget);
         } else if ft.is_file() {
-            grep_file(base, &p, pattern, out, limit, budget);
+            grep_file(base, &p, searcher, out, limit, budget);
         }
     }
 }
@@ -4371,24 +4442,25 @@ fn run_grep_with_budget(
     pattern: &str,
     workspace_root: &Path,
     budget: &mut WalkBudget,
-) -> Result<WalkMatches, String> {
+) -> Result<GrepWalkMatches, String> {
     let p = Path::new(path);
     check_forbidden_scan_root(path, p)?;
-    let matcher = nexus_tools::fs_read::NexusIgnoreMatcher::load(workspace_root);
+    let ignore = nexus_tools::fs_read::NexusIgnoreMatcher::load(workspace_root);
     let mut out = Vec::new();
+    let searcher = GrepMatcher::new(pattern);
     if p.is_file() {
-        if !matcher.as_ref().is_some_and(|m| m.is_ignored(p)) {
-            grep_file(p.parent().unwrap_or(p), p, pattern, &mut out, 10_000, budget);
+        if !ignore.as_ref().is_some_and(|m| m.is_ignored(p)) {
+            grep_file(p.parent().unwrap_or(p), p, &searcher, &mut out, 10_000, budget);
         }
-        Ok(WalkMatches {
+        Ok(GrepWalkMatches {
             matches: out,
             truncated: budget.truncated,
         })
     } else if p.is_dir() {
-        if !matcher.as_ref().is_some_and(|m| m.is_ignored(p)) {
-            collect_grep_matches(p, p, pattern, matcher.as_ref(), &mut out, 10_000, budget);
+        if !ignore.as_ref().is_some_and(|m| m.is_ignored(p)) {
+            collect_grep_matches(p, p, &searcher, ignore.as_ref(), &mut out, 10_000, budget);
         }
-        Ok(WalkMatches {
+        Ok(GrepWalkMatches {
             matches: out,
             truncated: budget.truncated,
         })
@@ -4397,7 +4469,7 @@ fn run_grep_with_budget(
     }
 }
 
-fn run_grep(path: &str, pattern: &str, workspace_root: &Path) -> Result<WalkMatches, String> {
+fn run_grep(path: &str, pattern: &str, workspace_root: &Path) -> Result<GrepWalkMatches, String> {
     let mut budget = WalkBudget::default_budget();
     run_grep_with_budget(path, pattern, workspace_root, &mut budget)
 }
@@ -4474,6 +4546,58 @@ mod persistence_tests {
     use crate::NexusDaemon;
     use nexus_vault::InMemoryKeyProvider;
     use tempfile::TempDir;
+
+    #[test]
+    fn flagship_prompt_and_environment_context_are_explicit_and_bounded() {
+        let ws = TempDir::new().unwrap();
+        std::fs::write(ws.path().join("README.md"), "nexus").unwrap();
+        std::fs::create_dir(ws.path().join(".git")).unwrap();
+        std::fs::write(ws.path().join(".git/HEAD"), "ref: refs/heads/test-branch\n").unwrap();
+        let route = nexus_types::ComputerUseRouteDecision {
+            computer_use_required: false,
+            preferred_substrate: "none".into(),
+            server_id: String::new(),
+            matched_signals: Vec::new(),
+            recommended_tools: Vec::new(),
+            deprioritized_fallbacks: Vec::new(),
+            policy_summary: String::new(),
+        };
+        let prompt = build_agent_system_prompt(ws.path(), "tier1", "", &[], &route, None);
+        assert!(prompt.contains("end-to-end"));
+        assert!(prompt.contains("parallelize"));
+        assert!(prompt.contains("pivot"));
+        assert!(prompt.contains("verify"));
+        let env = crate::kernel::v3_context::build_environment_context(ws.path());
+        assert!(env.len() <= 1_500);
+        assert!(env.contains(std::env::consts::OS));
+        assert!(env.contains("today_date:"));
+        assert!(env.contains("README.md"));
+        assert!(env.contains("branch=test-branch"));
+    }
+
+    #[test]
+    fn oversized_tool_output_spills_and_keeps_head_and_tail() {
+        let raw = format!("HEAD{}TAIL", "x".repeat(MAX_TOOL_OUTPUT_BYTES));
+        let call_id = format!("test-output-{}", ulid::Ulid::new());
+        let bounded = bound_tool_output_for_llm("fs_read", &call_id, &raw);
+        assert!(bounded.starts_with("HEAD"));
+        assert!(bounded.contains("TAIL"));
+        assert!(bounded.contains("Output truncated"));
+        assert!(std::fs::read_to_string(
+            std::env::temp_dir().join("nexus-tool-outputs").join(format!("{call_id}.txt"))
+        ).unwrap().len() == raw.len());
+    }
+
+    #[test]
+    fn grep_supports_regex_and_reports_line_numbers() {
+        let ws = TempDir::new().unwrap();
+        let file = ws.path().join("sample.txt");
+        std::fs::write(&file, "zero\nitem-17\nitem-42\n").unwrap();
+        let out = run_grep(&file.to_string_lossy(), r"item-\d+", ws.path()).unwrap();
+        assert_eq!(out.matches.len(), 2);
+        assert_eq!(out.matches[0].line, 2);
+        assert_eq!(out.matches[0].path, "sample.txt");
+    }
 
     async fn boot_daemon(
         data: &TempDir,

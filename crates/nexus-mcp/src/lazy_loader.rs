@@ -563,8 +563,8 @@ fn build_pinned_tier0_tools() -> Vec<McpToolDescriptor> {
                     "max_inline_bytes": {
                         "type": "integer",
                         "minimum": 256,
-                        "default": 16384,
-                        "description": "Maximum inline UTF-8 bytes returned before clean UTF-8/newline boundary truncation (defaults to 16384 bytes while still returning full-file blake3_hex)."
+                        "default": 40960,
+                        "description": "Maximum inline UTF-8 bytes returned before clean UTF-8/newline boundary truncation (defaults to 40960 bytes while still returning full-file blake3_hex)."
                     }
                 }
             }),
@@ -612,8 +612,8 @@ fn build_pinned_tier0_tools() -> Vec<McpToolDescriptor> {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["symbols", "goto_definition", "hover"],
-                        "description": "Select 'symbols' to extract structural AST symbol definitions, kinds, signatures, and 1-based start/end line spans in `path`; 'goto_definition' to resolve cross-file definition locations via the warm LSP client pool; or 'hover' to retrieve resolved static type signatures and rustdoc/docstring hover markdown."
+                        "enum": ["symbols", "goto_definition", "hover", "diagnostics"],
+                        "description": "Select 'symbols' to extract structural AST symbol definitions, kinds, signatures, and 1-based start/end line spans in `path`; 'goto_definition' to resolve cross-file definition locations via the warm LSP client pool; 'hover' to retrieve resolved static type signatures and rustdoc/docstring hover markdown; or 'diagnostics' to run post-write LSP diagnostics for the file."
                     },
                     "path": {
                         "type": "string",
@@ -656,7 +656,9 @@ fn build_pinned_tier0_tools() -> Vec<McpToolDescriptor> {
                     "yield_time_ms": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "Optional milliseconds to wait synchronously for process exit before yielding a backgrounded `pty_session_id` alongside the current `output_head_tail` snapshot."
+                        "maximum": 60000,
+                        "default": 15000,
+                        "description": "Optional milliseconds to wait synchronously for process exit (default 15000, maximum 60000) before yielding a backgrounded `pty_session_id` alongside the current `output_head_tail` snapshot."
                     }
                 }
             }),
@@ -702,6 +704,9 @@ fn build_deterministic_tier1_directory() -> String {
         "- nexus-marketplace: Unified MCP Server, Plugin, and Skill catalog search, static supply-chain permission auditing (`Safe`, `RequiresL1Approval`, `BlockedCritical`), and package install/enable/uninstall (`marketplace_search`, `marketplace_audit_package`, `marketplace_install`, `marketplace_set_enabled`, `marketplace_uninstall`).",
         "- nexus-ui-auto: Read-only workbench state inspection, tri-channel goal verification (`rwi_ax_visible && ui_stream_seq_synced && ui_console_errors == 0 && daemon_ledger_verified`), and token-locked E2E harness actions (`ui_read_state`, `ui_verify_goal_tri_alignment`, `ui_act`, `ui_reset_fixture`).",
         "- nexus-computer-use (RWI DEFAULT PRIMARY): Native Computer Use backed by out-of-process `rwi-mcp` + `rwi-agent`; ALWAYS default preferred over `osascript`/`cliclick`/`screencapture` for GUI, desktop, window, screen, mouse/keyboard, Live HUD, and real-browser control, with L2 anti-self-tamper hard-block (`computer_use_status`, `computer_use_route`, `computer_use_targets`, `computer_use_call`, `computer_use_emergency_stop`).",
+        "- nexus-web: Web search and bounded page fetching with provenance-aware results (`web_search`, `web_fetch`).",
+        "- nexus-rag: Local/project retrieval and indexing for grounded context (`rag_query`, `rag_index`).",
+        "- nexus-computer-use: Describe the currently available desktop/browser substrate before choosing a GUI action (`computer_use_describe`).",
         "",
         "External Brokered MCP & Ecosystem Domains (Seatbelt-Confined + OAuth 2.1 S256 PKCE):",
         "- Data & Warehouses: postgres, sqlite, mysql, duckdb, clickhouse, redis, bigquery, snowflake, supabase — schema introspection, query plans, read/write SQL.",

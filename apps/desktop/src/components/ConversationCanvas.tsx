@@ -4,7 +4,6 @@ import {
   ArrowDown,
   ArrowUp,
   AtSign,
-  BookmarkPlus,
   CalendarClock,
   Check,
   CheckCircle2,
@@ -107,6 +106,37 @@ export interface ConversationMessage {
   toolTraces?: ToolCallTrace[];
 }
 
+export interface PendingInlineAnnotation {
+  id: string;
+  quote: string;
+  note: string;
+  guidance: string;
+  status: "pending" | "injected";
+  createdAt: number;
+}
+
+export function formatInlineAnnotationGuidance(
+  quote: string,
+  note: string,
+  isEn: boolean
+): string {
+  const cleanQuote = quote.replace(/\s+/g, " ").trim().slice(0, 180);
+  const cleanNote = note.trim();
+  if (isEn) {
+    return `[User Inline Annotation] Regarding "${cleanQuote}": ${cleanNote}`;
+  }
+  return `[用户划词批注] 针对内容「${cleanQuote}」的批注：${cleanNote}`;
+}
+
+interface InlineSelectionAnchor {
+  quote: string;
+  pillX: number;
+  pillY: number;
+  popoverX: number;
+  popoverY: number;
+  below: boolean;
+}
+
 export interface ConversationCanvasProps {
   dict: Dictionary;
   sessionId: string;
@@ -148,6 +178,9 @@ export interface ConversationCanvasProps {
   onApprovePlan: (planId: string, targetMode: PermissionMode) => Promise<void>;
   onRejectPlan: (planId: string, feedback: string) => Promise<void>;
   onPinAnnotation: (text: string) => Promise<void>;
+  pendingInlineAnnotations?: PendingInlineAnnotation[];
+  onAddInlineAnnotation?: (quote: string, note: string) => Promise<void>;
+  onDismissInlineAnnotation?: (annotationId: string) => void;
   onUndoLastTurn: () => Promise<void>;
   onForkAtMessage: (ledgerSeq?: number) => void;
   onSaveMessageAsArtifact: (content: string) => void;
@@ -924,7 +957,6 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
     onToggleThinking,
     onCopyMessage,
     onForkAtMessage,
-    onSaveMessageAsArtifact,
     onPinMessage,
     onUndoLastTurn,
     onCopyCliRelay,
@@ -1003,62 +1035,56 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
           )}
         </div>
 
-        {/* Subtle Floating Message Hover Action Bar */}
+        {/* Quiet Flagship Icon-Only Message Action Bar (Hover Micro-Tooltips, Zero Inline Text Clutter) */}
         <div className="nx-msg-actions" role="toolbar">
           <button
             type="button"
-            className="nx-msg-action-btn"
+            className={`nx-msg-action-btn ${copied ? "is-active" : ""}`}
+            data-tooltip={copied ? dict.canvas.actionCopied : dict.canvas.actionCopy}
+            title={copied ? dict.canvas.actionCopied : dict.canvas.actionCopy}
             onClick={() => onCopyMessage(msg.id, msg.content)}
             {...axProps(`nx-msg-copy-${slug}`, dict.canvas.actionCopy)}
           >
             {copied ? (
-              <Check size={12} strokeWidth={1.8} aria-hidden="true" />
+              <Check size={13} strokeWidth={2} aria-hidden="true" />
             ) : (
-              <Copy size={12} strokeWidth={1.8} aria-hidden="true" />
+              <Copy size={13} strokeWidth={1.75} aria-hidden="true" />
             )}
-            <span>{copied ? dict.canvas.actionCopied : dict.canvas.actionCopy}</span>
           </button>
 
           <button
             type="button"
-            className="nx-msg-action-btn"
-            onClick={() => onForkAtMessage(msg.ledgerSeq)}
-            {...axProps(`nx-msg-fork-${slug}`, dict.canvas.actionForkHere)}
-          >
-            <GitFork size={12} strokeWidth={1.8} aria-hidden="true" />
-            <span>{dict.canvas.actionForkHere}</span>
-          </button>
-
-          <button
-            type="button"
-            className="nx-msg-action-btn"
-            onClick={() => onSaveMessageAsArtifact(sanitizeAssistantText(msg.content))}
-            {...axProps(`nx-msg-artifact-${slug}`, dict.canvas.actionSaveArtifact)}
-          >
-            <BookmarkPlus size={12} strokeWidth={1.8} aria-hidden="true" />
-            <span>{dict.canvas.actionSaveArtifact}</span>
-          </button>
-
-          <button
-            type="button"
-            className="nx-msg-action-btn"
+            className={`nx-msg-action-btn ${pinned ? "is-active" : ""}`}
             aria-pressed={pinned}
+            data-tooltip={pinned ? dict.canvas.actionPinned : dict.v3.actionPinAnnotation}
+            title={pinned ? dict.canvas.actionPinned : dict.v3.actionPinAnnotation}
             onClick={() => onPinMessage(msg.id, msg.content)}
             {...axProps(`nx-msg-pin-${slug}`, dict.v3.actionPinAnnotation)}
           >
-            <Pin size={12} strokeWidth={1.8} aria-hidden="true" />
-            <span>{pinned ? dict.canvas.actionPinned : dict.v3.actionPinAnnotation}</span>
+            <Pin size={13} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className="nx-msg-action-btn"
+            data-tooltip={dict.canvas.actionForkHere}
+            title={dict.canvas.actionForkHere}
+            onClick={() => onForkAtMessage(msg.ledgerSeq)}
+            {...axProps(`nx-msg-fork-${slug}`, dict.canvas.actionForkHere)}
+          >
+            <GitFork size={13} strokeWidth={1.75} aria-hidden="true" />
           </button>
 
           {sessionId && (
             <button
               type="button"
               className="nx-msg-action-btn"
+              data-tooltip={dict.v3.actionUndoTurn}
+              title={dict.v3.actionUndoTurn}
               onClick={() => void onUndoLastTurn()}
               {...axProps(`nx-msg-undo-${slug}`, dict.v3.actionUndoTurn)}
             >
-              <Undo2 size={12} strokeWidth={1.8} aria-hidden="true" />
-              <span>{dict.v3.actionUndoTurn}</span>
+              <Undo2 size={13} strokeWidth={1.75} aria-hidden="true" />
             </button>
           )}
 
@@ -1066,11 +1092,12 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
             <button
               type="button"
               className="nx-msg-action-btn"
+              data-tooltip={dict.canvas.actionCliRelay}
+              title={dict.canvas.actionCliRelay}
               onClick={onCopyCliRelay}
               {...axProps(`nx-msg-cli-relay-${slug}`, dict.canvas.actionCliRelay)}
             >
-              <Terminal size={12} strokeWidth={1.8} aria-hidden="true" />
-              <span>{dict.canvas.actionCliRelay}</span>
+              <Terminal size={13} strokeWidth={1.75} aria-hidden="true" />
             </button>
           )}
         </div>
@@ -1575,6 +1602,9 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   onApprovePlan,
   onRejectPlan,
   onPinAnnotation,
+  pendingInlineAnnotations,
+  onAddInlineAnnotation,
+  onDismissInlineAnnotation,
   onUndoLastTurn,
   onForkAtMessage,
   onSaveMessageAsArtifact,
@@ -1631,14 +1661,31 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
 
   const ime = useWkWebViewImeGuard();
+  const annotIme = useWkWebViewImeGuard();
   const appearance = useAppearance();
+  const canvasRootRef = useRef<HTMLElement | null>(null);
+  const messageStreamRef = useRef<HTMLDivElement | null>(null);
   const canvasScrollRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const isPinnedToBottomRef = useRef(true);
   const modelPopoverRef = useRef<HTMLDivElement | null>(null);
   const permMenuRef = useRef<HTMLDivElement | null>(null);
 
+  // Inline Text-Selection Annotation & Non-Interrupting BTW-Steer Queue
+  const [selectionAnchor, setSelectionAnchor] = useState<InlineSelectionAnchor | null>(null);
+  const [annotComposerOpen, setAnnotComposerOpen] = useState(false);
+  const [annotNoteDraft, setAnnotNoteDraft] = useState("");
+  const [annotSubmitting, setAnnotSubmitting] = useState(false);
+  const [localInlineAnnotations, setLocalInlineAnnotations] = useState<PendingInlineAnnotation[]>([]);
+  const selectionBarRef = useRef<HTMLDivElement | null>(null);
+  const selectionPopoverRef = useRef<HTMLDivElement | null>(null);
+  const selectionNoteInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const annotComposerOpenRef = useRef(false);
+  annotComposerOpenRef.current = annotComposerOpen;
+
   const isRunning = sessionStatus === "running";
+  const hasComposerContent = Boolean(draft.trim()) || attachments.length > 0;
+  const effectiveInlineAnnotations = pendingInlineAnnotations ?? localInlineAnnotations;
 
   const activeModelCapabilities = modelCapabilities.find((capability) => capability.model_id === selectedModel);
   const reasoningOptions = activeModelCapabilities?.reasoning_efforts.length
@@ -1813,12 +1860,205 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
 
   const isEn = dict.sessionDetail.title === "Session Details";
 
-  // Reset sticky scroll state when switching sessions
+  // Reset sticky scroll state & selection overlays when switching sessions
   useEffect(() => {
     isPinnedToBottomRef.current = true;
     setShowScrollToBottom(false);
     setExpandedTurnActivity({});
+    setSelectionAnchor(null);
+    setAnnotComposerOpen(false);
+    setAnnotNoteDraft("");
+    setLocalInlineAnnotations([]);
   }, [sessionId]);
+
+  const dismissSelectionAnnotation = useCallback(() => {
+    setAnnotComposerOpen(false);
+    setAnnotNoteDraft("");
+    setSelectionAnchor(null);
+  }, []);
+
+  const syncSelectionAnchor = useCallback(() => {
+    if (annotComposerOpenRef.current) return;
+    const streamEl = messageStreamRef.current;
+    const canvasEl = canvasRootRef.current;
+    if (!streamEl || !canvasEl) {
+      setSelectionAnchor(null);
+      return;
+    }
+    const sel = typeof window !== "undefined" ? window.getSelection?.() : null;
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelectionAnchor(null);
+      return;
+    }
+    const activeEl = document.activeElement;
+    if (
+      activeEl instanceof HTMLTextAreaElement ||
+      activeEl instanceof HTMLInputElement ||
+      (activeEl instanceof HTMLElement && activeEl.isContentEditable)
+    ) {
+      setSelectionAnchor(null);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    if (!streamEl.contains(range.startContainer) || !streamEl.contains(range.endContainer)) {
+      setSelectionAnchor(null);
+      return;
+    }
+    const toElement = (node: Node | null): Element | null => {
+      if (!node) return null;
+      return node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
+    };
+    const startEl = toElement(range.startContainer);
+    const endEl = toElement(range.endContainer);
+    if (
+      startEl?.closest("textarea, input, [contenteditable='true']") ||
+      endEl?.closest("textarea, input, [contenteditable='true']")
+    ) {
+      setSelectionAnchor(null);
+      return;
+    }
+    const quote = sel.toString().replace(/\s+/g, " ").trim();
+    if (quote.length < 2) {
+      setSelectionAnchor(null);
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    const canvasRect = canvasEl.getBoundingClientRect();
+    const canvasW = canvasRect.width > 0 ? canvasRect.width : window.innerWidth || 960;
+    const canvasH = canvasRect.height > 0 ? canvasRect.height : window.innerHeight || 640;
+    const hasRect = rect.width > 0 || rect.height > 0 || rect.top > 0 || rect.left > 0;
+    const relCenterX = hasRect ? rect.left + rect.width / 2 - canvasRect.left : canvasW / 2;
+    const relTop = hasRect ? rect.top - canvasRect.top : 96;
+    const relBottom = hasRect ? rect.bottom - canvasRect.top : 118;
+    const placeBelow = relTop < 54;
+    const rawPillY = placeBelow ? relBottom + 8 : relTop - 8;
+    const pillX = Math.max(84, Math.min(Math.max(84, canvasW - 84), relCenterX));
+    const pillY = Math.max(12, Math.min(Math.max(12, canvasH - 56), rawPillY));
+    const popoverX = Math.max(176, Math.min(Math.max(176, canvasW - 176), relCenterX));
+    const rawPopY = placeBelow ? relBottom + 10 : Math.max(16, relTop - 10);
+    const popoverY = Math.max(16, Math.min(Math.max(16, canvasH - 224), rawPopY));
+    setSelectionAnchor({
+      quote,
+      pillX,
+      pillY,
+      popoverX,
+      popoverY,
+      below: placeBelow,
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!hasConversationActivity) return;
+    const onSelectionChange = () => {
+      syncSelectionAnchor();
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      document.removeEventListener("selectionchange", onSelectionChange);
+    };
+  }, [hasConversationActivity, syncSelectionAnchor]);
+
+  useEffect(() => {
+    if (!selectionAnchor && !annotComposerOpen) return;
+    const onPointerDown = (event: MouseEvent | PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (selectionBarRef.current?.contains(target) || selectionPopoverRef.current?.contains(target)) {
+        return;
+      }
+      dismissSelectionAnnotation();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing) {
+        dismissSelectionAnnotation();
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [selectionAnchor, annotComposerOpen, dismissSelectionAnnotation]);
+
+  useEffect(() => {
+    if (!annotComposerOpen) return;
+    const raf = window.requestAnimationFrame(() => {
+      selectionNoteInputRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [annotComposerOpen]);
+
+  const handleOpenSelectionAnnotComposer = useCallback(() => {
+    if (!selectionAnchor) return;
+    setAnnotNoteDraft("");
+    setAnnotComposerOpen(true);
+  }, [selectionAnchor]);
+
+  const handleCopySelectedText = useCallback(() => {
+    if (!selectionAnchor) return;
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(selectionAnchor.quote).catch(() => {});
+    }
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // ignore jsdom selection errors
+    }
+    dismissSelectionAnnotation();
+  }, [selectionAnchor, dismissSelectionAnnotation]);
+
+  const handleDismissInlineAnnotation = useCallback(
+    (annotationId: string) => {
+      if (onDismissInlineAnnotation) {
+        onDismissInlineAnnotation(annotationId);
+      } else {
+        setLocalInlineAnnotations((prev) => prev.filter((item) => item.id !== annotationId));
+      }
+    },
+    [onDismissInlineAnnotation]
+  );
+
+  const handleSubmitInlineAnnotation = useCallback(async () => {
+    if (!selectionAnchor || annotSubmitting) return;
+    const trimmedNote = annotNoteDraft.trim();
+    if (!trimmedNote) return;
+    setAnnotSubmitting(true);
+    const quote = selectionAnchor.quote;
+    try {
+      if (onAddInlineAnnotation) {
+        await onAddInlineAnnotation(quote, trimmedNote);
+      } else {
+        const guidance = formatInlineAnnotationGuidance(quote, trimmedNote, isEn);
+        const localItem: PendingInlineAnnotation = {
+          id: `annot_local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          quote: quote.slice(0, 180),
+          note: trimmedNote,
+          guidance,
+          status: "pending",
+          createdAt: Date.now(),
+        };
+        setLocalInlineAnnotations((prev) => [...prev, localItem]);
+        await onSteerTurn(guidance);
+      }
+      try {
+        window.getSelection()?.removeAllRanges();
+      } catch {
+        // ignore selection reset issues
+      }
+      dismissSelectionAnnotation();
+    } finally {
+      setAnnotSubmitting(false);
+    }
+  }, [
+    selectionAnchor,
+    annotSubmitting,
+    annotNoteDraft,
+    onAddInlineAnnotation,
+    isEn,
+    onSteerTurn,
+    dismissSelectionAnnotation,
+  ]);
 
   const lastMessage = messages[messages.length - 1];
   const lastMessageStreamLen =
@@ -1833,6 +2073,9 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
       const pinned = distFromBottom < 96;
       isPinnedToBottomRef.current = pinned;
       setShowScrollToBottom((prev) => (prev === !pinned ? prev : !pinned));
+      if (!annotComposerOpenRef.current) {
+        setSelectionAnchor(null);
+      }
     };
     scroller.addEventListener("scroll", onScroll, { passive: true });
     return () => scroller.removeEventListener("scroll", onScroll);
@@ -2033,14 +2276,40 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     if (ime.shouldSuppressKeyDown(e)) {
       return;
     }
-    if (e.key === "Escape" && popoverMode) {
-      e.preventDefault();
-      setPopoverMode(null);
-      return;
+    if (e.key === "Escape") {
+      if (popoverMode) {
+        e.preventDefault();
+        setPopoverMode(null);
+        return;
+      }
+      if (
+        isRunning &&
+        !hasComposerContent &&
+        !modelPopoverOpen &&
+        !permMenuOpen &&
+        !scheduledTasksOpen &&
+        !promptXRayOpen &&
+        !annotComposerOpen
+      ) {
+        e.preventDefault();
+        void onCancelTurn();
+        return;
+      }
     }
     if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      void handleSend();
+      if (isRunning && hasComposerContent) {
+        e.preventDefault();
+        if (e.altKey) {
+          void handleSteerClick();
+        } else {
+          void handleQueueClick();
+        }
+        return;
+      }
+      if (!e.altKey) {
+        e.preventDefault();
+        void handleSend();
+      }
     }
   };
 
@@ -2093,9 +2362,65 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const currentModelShortLabel = currentModelFullLabel.split(" · ")[0] ?? currentModelFullLabel;
 
   const todoCompletedCount = todoSteps.filter((s) => s.status === "completed").length;
+  const pendingInlineCount = effectiveInlineAnnotations.filter((a) => a.status === "pending").length;
 
   const composerElement = (
     <div className="nx-composer-wrap">
+      {/* Live Non-Interrupting Inline Annotation BTW Strip above Composer */}
+      {effectiveInlineAnnotations.length > 0 && (
+        <section
+          className="nx-inline-annot-strip"
+          aria-label={
+            pendingInlineCount > 0
+              ? dict.canvas.selectionAnnotStripPending(pendingInlineCount)
+              : dict.canvas.selectionAnnotInjectedBadge
+          }
+          data-automation-id="nx-inline-annot-strip"
+        >
+          <div className="nx-inline-annot-strip-head">
+            <PenTool size={11} strokeWidth={2} aria-hidden="true" />
+            <span>
+              {pendingInlineCount > 0
+                ? dict.canvas.selectionAnnotStripPending(pendingInlineCount)
+                : dict.canvas.selectionAnnotInjectedBadge}
+            </span>
+          </div>
+          <ul className="nx-inline-annot-list">
+            {effectiveInlineAnnotations.map((item) => {
+              const quotePreview =
+                item.quote.length > 28 ? `${item.quote.slice(0, 28)}…` : item.quote;
+              return (
+                <li
+                  key={item.id}
+                  className={`nx-inline-annot-chip ${item.status === "injected" ? "is-injected" : "is-pending"}`}
+                >
+                  {item.status === "injected" ? (
+                    <Check size={11} strokeWidth={2.2} className="nx-inline-annot-icon" aria-hidden="true" />
+                  ) : (
+                    <PenTool size={10} strokeWidth={2} className="nx-inline-annot-icon" aria-hidden="true" />
+                  )}
+                  <span className="nx-inline-annot-quote-tag">「{quotePreview}」</span>
+                  <span className="nx-inline-annot-note-text">{item.note}</span>
+                  {item.status === "injected" && (
+                    <span className="nx-inline-annot-injected-pill">
+                      {dict.canvas.selectionAnnotInjectedBadge}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="nx-inline-annot-dismiss"
+                    aria-label={dict.canvas.selectionAnnotDismissAria}
+                    onClick={() => handleDismissInlineAnnotation(item.id)}
+                  >
+                    <X size={10} strokeWidth={2.2} aria-hidden="true" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
       {/* Live Todo Checklist Progress Strip above Composer */}
       {todoSteps.length > 0 && (
         <section className="nx-todo-strip" aria-label={dict.v3.todoStripTitle(todoCompletedCount, todoSteps.length)}>
@@ -2744,51 +3069,59 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
             </div>
           </div>
 
-          {/* Mid-Turn Stop / Steer / Queue Controls + High-Contrast Monochrome Send Button */}
+          {/* Minimalist Flagship Morphing Send / Stop Button + Whisper Shortcut Hint */}
           <div className="nx-composer-controls-right">
-            {isRunning && (
-              <>
+            {isRunning && hasComposerContent && (
+              <span className="nx-composer-kbd-hint" aria-label={dict.canvas.midturnSendTooltip}>
+                <span className="nx-composer-kbd-seg">{dict.canvas.midturnHintQueue}</span>
+                <span className="nx-composer-kbd-sep" aria-hidden="true">
+                  ·
+                </span>
                 <button
                   type="button"
-                  className="nx-midturn-btn is-stop"
-                  onClick={() => void onCancelTurn()}
-                  {...axProps("nx-composer-btn-stop-turn", dict.v3.stopTurnAria)}
-                >
-                  <Square size={11} strokeWidth={2.2} aria-hidden="true" />
-                  <span>{dict.v3.stopTurnBtn}</span>
-                </button>
-                <button
-                  type="button"
+                  className="nx-composer-kbd-steer-link"
                   disabled={!draft.trim() || submitting}
-                  className="nx-midturn-btn is-steer"
+                  title={dict.v3.steerTurnAria}
                   onClick={() => void handleSteerClick()}
-                  {...axProps("nx-composer-btn-steer-turn", dict.v3.steerTurnAria)}
                 >
-                  <Compass size={11} strokeWidth={2} aria-hidden="true" />
-                  <span>{dict.v3.steerTurnBtn}</span>
+                  {dict.canvas.midturnHintSteer}
                 </button>
-                <button
-                  type="button"
-                  disabled={(!draft.trim() && attachments.length === 0) || submitting}
-                  className="nx-midturn-btn is-queue"
-                  onClick={() => void handleQueueClick()}
-                  {...axProps("nx-composer-btn-queue-prompt", dict.v3.queuePromptAria)}
-                >
-                  <ListOrdered size={11} strokeWidth={2} aria-hidden="true" />
-                  <span>{dict.v3.queuePromptBtn}</span>
-                </button>
-              </>
+              </span>
             )}
 
-            <button
-              type="button"
-              disabled={(!draft.trim() && attachments.length === 0) || submitting}
-              className="nx-composer-send-btn"
-              onClick={() => void handleSend()}
-              {...axProps("nx-composer-btn-send", dict.canvas.sendAria)}
-            >
-              <ArrowUp size={15} strokeWidth={2.2} aria-hidden="true" focusable="false" />
-            </button>
+            {isRunning && !hasComposerContent ? (
+              <button
+                type="button"
+                className="nx-composer-send-btn is-stop"
+                title={dict.canvas.stopTurnTooltip}
+                onClick={() => void onCancelTurn()}
+                {...axProps("nx-composer-btn-stop-turn", dict.v3.stopTurnAria)}
+              >
+                <Square size={11} strokeWidth={2.4} fill="currentColor" aria-hidden="true" focusable="false" />
+              </button>
+            ) : isRunning && hasComposerContent ? (
+              <button
+                type="button"
+                disabled={submitting}
+                className="nx-composer-send-btn is-midturn-send"
+                title={dict.canvas.midturnSendTooltip}
+                onClick={() => void handleQueueClick()}
+                {...axProps("nx-composer-btn-send", dict.canvas.sendAria)}
+              >
+                <ArrowUp size={15} strokeWidth={2.2} aria-hidden="true" focusable="false" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!hasComposerContent || submitting}
+                className="nx-composer-send-btn"
+                title={dict.canvas.sendAria}
+                onClick={() => void handleSend()}
+                {...axProps("nx-composer-btn-send", dict.canvas.sendAria)}
+              >
+                <ArrowUp size={15} strokeWidth={2.2} aria-hidden="true" focusable="false" />
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -2941,6 +3274,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
 
   return (
     <main
+      ref={canvasRootRef}
       className="nx-canvas"
       style={{ ["--nx-chat-font-size" as string]: `${fontSizePx}px` }}
       {...axProps("nx-canvas-main-conversation", dict.canvas.regionAria)}
@@ -3029,7 +3363,12 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
 
           <div className="nx-canvas-scroll" ref={canvasScrollRef}>
             <div className="nx-canvas-inner">
-              <div className="nx-message-stream">
+              <div
+                className="nx-message-stream"
+                ref={messageStreamRef}
+                onMouseUp={syncSelectionAnchor}
+                onKeyUp={syncSelectionAnchor}
+              >
                 {conversationTurns.map((turn) => (
                   <section
                     key={turn.id}
@@ -3273,6 +3612,111 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
           )}
 
           <div className="nx-composer-dock">{composerElement}</div>
+
+          {/* Floating Liquid-Glass Inline Text-Selection Action Pill */}
+          {selectionAnchor && !annotComposerOpen && (
+            <div
+              ref={selectionBarRef}
+              role="toolbar"
+              aria-label={dict.canvas.selectionToolbarAria}
+              className={`nx-selection-annot-bar ${selectionAnchor.below ? "is-below" : "is-above"}`}
+              style={{
+                left: `${selectionAnchor.pillX}px`,
+                top: `${selectionAnchor.pillY}px`,
+              }}
+              onMouseDown={(e) => e.preventDefault()}
+            >
+              <button
+                type="button"
+                className="nx-selection-annot-action is-primary"
+                onClick={handleOpenSelectionAnnotComposer}
+                {...axProps("nx-selection-btn-annotate", dict.canvas.selectionAnnotateBtn)}
+              >
+                <PenTool size={12} strokeWidth={2} aria-hidden="true" />
+                <span>{dict.canvas.selectionAnnotateBtn}</span>
+              </button>
+              <span className="nx-selection-annot-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className="nx-selection-annot-action"
+                onClick={handleCopySelectedText}
+                {...axProps("nx-selection-btn-copy", dict.canvas.selectionCopyBtn)}
+              >
+                <Copy size={12} strokeWidth={1.9} aria-hidden="true" />
+                <span>{dict.canvas.selectionCopyBtn}</span>
+              </button>
+            </div>
+          )}
+
+          {/* Inline Text-Selection Annotation Mini-Composer Popover */}
+          {selectionAnchor && annotComposerOpen && (
+            <div
+              ref={selectionPopoverRef}
+              role="dialog"
+              aria-label={dict.canvas.selectionAnnotDialogAria}
+              className={`nx-selection-annot-popover ${selectionAnchor.below ? "is-below" : "is-above"}`}
+              style={{
+                left: `${selectionAnchor.popoverX}px`,
+                top: `${selectionAnchor.popoverY}px`,
+              }}
+            >
+              <blockquote className="nx-selection-annot-quote">
+                {isEn
+                  ? `"${selectionAnchor.quote.slice(0, 140)}${selectionAnchor.quote.length > 140 ? "…" : ""}"`
+                  : `“${selectionAnchor.quote.slice(0, 140)}${selectionAnchor.quote.length > 140 ? "…" : ""}”`}
+              </blockquote>
+              <textarea
+                ref={selectionNoteInputRef}
+                rows={2}
+                value={annotNoteDraft}
+                placeholder={dict.canvas.selectionAnnotPlaceholder}
+                className="nx-selection-annot-input"
+                onChange={(e) => setAnnotNoteDraft(e.target.value)}
+                onCompositionStart={annotIme.onCompositionStart}
+                onCompositionUpdate={annotIme.onCompositionUpdate}
+                onCompositionEnd={annotIme.onCompositionEnd}
+                onKeyDown={(e) => {
+                  if (annotIme.shouldSuppressKeyDown(e)) {
+                    return;
+                  }
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    dismissSelectionAnnotation();
+                    return;
+                  }
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSubmitInlineAnnotation();
+                  }
+                }}
+                {...axProps("nx-selection-annot-input", dict.canvas.selectionAnnotDialogAria)}
+              />
+              <div className="nx-selection-annot-footer">
+                <span className="nx-selection-annot-whisper">
+                  {dict.canvas.selectionAnnotWhisper}
+                </span>
+                <div className="nx-selection-annot-actions">
+                  <button
+                    type="button"
+                    className="nx-selection-annot-cancel"
+                    onClick={dismissSelectionAnnotation}
+                    {...axProps("nx-selection-annot-cancel", dict.canvas.selectionAnnotCancelBtn)}
+                  >
+                    {dict.canvas.selectionAnnotCancelBtn}
+                  </button>
+                  <button
+                    type="button"
+                    className="nx-selection-annot-submit"
+                    disabled={!annotNoteDraft.trim() || annotSubmitting}
+                    onClick={() => void handleSubmitInlineAnnotation()}
+                    {...axProps("nx-selection-annot-submit", dict.canvas.selectionAnnotSubmitBtn)}
+                  >
+                    {dict.canvas.selectionAnnotSubmitBtn}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
 

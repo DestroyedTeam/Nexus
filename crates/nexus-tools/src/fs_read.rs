@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
-pub const DEFAULT_MAX_INLINE_BYTES: usize = 16 * 1024; // 16 KiB inline cap before spillover notice
+pub const DEFAULT_MAX_INLINE_BYTES: usize = 40 * 1024; // 40 KiB inline cap before spillover notice
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FsReadRequest {
@@ -395,12 +395,30 @@ impl FsReadEngine {
             truncated = true;
         }
 
+        let shown_end_line = if total_lines == 0 {
+            0
+        } else if truncated {
+            rendered
+                .lines()
+                .filter_map(|line| {
+                    let digits: String = line
+                        .chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect();
+                    digits.parse::<usize>().ok()
+                })
+                .last()
+                .unwrap_or_else(|| s.saturating_sub(1))
+        } else {
+            e
+        };
+
         Ok(FsReadResponse::Text {
             path: req.path.clone(),
             blake3_hex,
             total_lines,
             shown_start_line: if total_lines == 0 { 0 } else { s },
-            shown_end_line: if total_lines == 0 { 0 } else { e },
+            shown_end_line,
             truncated_by_byte_cap: truncated,
             rendered,
         })
