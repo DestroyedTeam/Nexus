@@ -317,7 +317,54 @@ const RWI_APP_PATTERNS: ReadonlyArray<{
   { pattern: /\b(notes|备忘录|notion|obsidian|preview|预览|pages)\b/i, label: "Docs", tone: "doc", icon: FileText },
 ];
 
+function isRwiMetaOrDiscoveryTrace(trace: ToolCallTrace): boolean {
+  const bare = trace.tool_name
+    .trim()
+    .toLowerCase()
+    .replace(/^mcp__nexus-computer-use__/, "");
+  if (
+    [
+      "computer_use_status",
+      "computer_use_route",
+      "computer_use_targets",
+      "computer_use_describe",
+      "computer_use_emergency_stop",
+      "computer.targets",
+      "computer.discover",
+      "computer.live",
+      "computer.operation",
+      "computer.cancel",
+      "computer.result",
+      "computer.resolve",
+    ].includes(bare)
+  ) {
+    return true;
+  }
+  if (bare === "computer_use_call" && trace.arguments_preview) {
+    try {
+      const parsed = JSON.parse(trace.arguments_preview) as { tool_name?: string };
+      const inner = (parsed.tool_name ?? "").trim().toLowerCase().replace(/_/g, ".");
+      return [
+        "computer.targets",
+        "computer.discover",
+        "computer.live",
+        "computer.operation",
+        "computer.cancel",
+        "computer.result",
+        "computer.resolve",
+        "computer.pointer.feedback",
+      ].includes(inner);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 function extractRwiAppInfo(trace: ToolCallTrace): { appName?: string; iconUrl?: string } {
+  if (isRwiMetaOrDiscoveryTrace(trace)) {
+    return {};
+  }
   const extra = trace as ToolCallTrace & { icon_url?: string | null; app_name?: string | null };
   let iconUrl = typeof extra.icon_url === "string" && extra.icon_url.trim() ? extra.icon_url.trim() : undefined;
   let appName = typeof extra.app_name === "string" && extra.app_name.trim() ? extra.app_name.trim() : undefined;
@@ -338,17 +385,6 @@ function extractRwiAppInfo(trace: ToolCallTrace): { appName?: string; iconUrl?: 
       if (bundleMatch?.[1]) {
         const seg = bundleMatch[1].split(".").pop();
         if (seg) appName = seg;
-      }
-    }
-  }
-
-  if (!appName) {
-    const combined = `${args} ${trace.summary}`;
-    for (const candidate of RWI_APP_PATTERNS) {
-      const m = candidate.pattern.exec(combined);
-      if (m) {
-        appName = m[1];
-        break;
       }
     }
   }

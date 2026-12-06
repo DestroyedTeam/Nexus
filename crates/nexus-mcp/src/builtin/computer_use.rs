@@ -213,13 +213,15 @@ const NEXUS_SELF_TARGETS: &[&str] = &[
     "l2 security center",
     "nexus security center",
     "nexus [e2e",
-    "t3 code",
-    "t3 code (beta)",
 ];
 
-/// Scans RWI args for any self-tamper target (macOS security dialogs / Nexus's own surface / own
-/// PID). Shared by the pre-flight L2 classification and `ComputerUsePolicyGate::enforce`.
-pub fn rwi_args_hit_self_tamper(args: &Value, own_pid: u32) -> bool {
+/// Host orchestrator apps that MUST be L2-blocked for any mutating RWI action (`click`, `type`,
+/// `hotkey`, `act`, etc.) to prevent privilege/self-tamper escalation, while allowing strictly
+/// read-only observation/discovery (`computer.discover`, `computer.observe`, `computer.capture_visual`)
+/// when the user asks Nexus to inspect what the host orchestrator is doing.
+const HOST_ORCHESTRATOR_TARGETS: &[&str] = &["t3 code", "t3 code (beta)"];
+
+fn rwi_args_hit_markers(args: &Value, own_pid: u32, include_host_orchestrators: bool) -> bool {
     let mut strings = Vec::new();
     let mut pids = Vec::new();
     collect_inspectable_fields(args, &mut strings, &mut pids);
@@ -238,8 +240,21 @@ pub fn rwi_args_hit_self_tamper(args: &Value, own_pid: u32) -> bool {
                 return true;
             }
         }
+        if include_host_orchestrators {
+            for orch in HOST_ORCHESTRATOR_TARGETS {
+                if low.contains(orch) {
+                    return true;
+                }
+            }
+        }
     }
     false
+}
+
+/// Scans RWI args for any self-tamper target (macOS security dialogs / Nexus's own surface / host
+/// orchestrators / own PID). Shared by the pre-flight L2 classification and `ComputerUsePolicyGate::enforce`.
+pub fn rwi_args_hit_self_tamper(args: &Value, own_pid: u32) -> bool {
+    rwi_args_hit_markers(args, own_pid, true)
 }
 
 /// Classifies a full RWI tool call (wrapper `mcp__nexus-computer-use__*` or bare `computer.*` /
@@ -250,19 +265,24 @@ pub fn classify_rwi_tool_call(tool_name: &str, args: &Value, own_pid: u32) -> Co
         .trim()
         .strip_prefix("mcp__nexus-computer-use__")
         .unwrap_or_else(|| tool_name.trim());
-    // L2 anti-self-tamper: the recursive scan catches Nexus.app / Keychain / own PID in both bare
-    // tools and the wrapper's nested inner `arguments`.
-    if rwi_args_hit_self_tamper(args, own_pid) {
-        return ConfigRiskLevel::L2Forbidden;
-    }
-    if bare == "computer_use_call" {
+    let base_risk = if bare == "computer_use_call" {
         let inner_tool = args.get("tool_name").and_then(Value::as_str).unwrap_or("");
         if inner_tool.trim().is_empty() {
-            return ConfigRiskLevel::L1Sensitive;
+            ConfigRiskLevel::L1Sensitive
+        } else {
+            classify_rwi_tool_risk(inner_tool)
         }
-        return classify_rwi_tool_risk(inner_tool);
+    } else {
+        classify_rwi_tool_risk(bare)
+    };
+    // L2 anti-self-tamper: Nexus.app / Keychain / own PID are ALWAYS blocked; host orchestrators
+    // (`T3 Code`) are L2-blocked for any mutating/non-read-only call, while read-only discovery/observation
+    // remains allowed so users can inspect T3 Code's desktop state.
+    let block_host_orchestrators = base_risk != ConfigRiskLevel::L0Safe;
+    if rwi_args_hit_markers(args, own_pid, block_host_orchestrators) {
+        return ConfigRiskLevel::L2Forbidden;
     }
-    classify_rwi_tool_risk(bare)
+    base_risk
 }
 
 /// Default-preferred Computer Use intent classifier ("涉及 Computer Use 默认首选 RWI").
@@ -463,6 +483,22 @@ impl ComputerUsePolicyGate {
                                 "L2 hard block: Computer Use tool cannot mutate Nexus's own UI surface (`{self_marker}`) to prevent self-approval bypass"
                             ),
                         });
+                    }
+                }
+                if risk != ConfigRiskLevel::L0Safe {
+                    for orch in HOST_ORCHESTRATOR_TARGETS {
+                        if low.contains(orch) {
+                            if let Some(m) = metrics {
+                                m.lock().policy_intercept_l2_count += 1;
+                            }
+                            return Err(McpError::L2ForbiddenHardIntercept {
+                                code: ERR_L2_COMPUTER_USE_SELF_TAMPER,
+                                field_path: canonical,
+                                message: format!(
+                                    "L2 hard block: Computer Use tool cannot mutate host orchestrator UI (`{orch}`)"
+                                ),
+                            });
+                        }
                     }
                 }
             }

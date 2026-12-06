@@ -93,7 +93,22 @@ unsafe extern "C" {
 /// Native, read-only process inventory used instead of `ps` inside Seatbelt. The macOS path calls
 /// libproc directly; Linux uses `/proc` and other platforms return an empty, explicit inventory.
 pub(crate) fn process_list_payload(filter: Option<&str>, limit: Option<u64>) -> Value {
-    let filter = filter.unwrap_or("").trim().to_ascii_lowercase();
+    let filter_terms: Vec<String> = filter
+        .unwrap_or("")
+        .split('|')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let matches_filter = |name: &str, path: &str| -> bool {
+        if filter_terms.is_empty() {
+            return true;
+        }
+        let name_low = name.to_ascii_lowercase();
+        let path_low = path.to_ascii_lowercase();
+        filter_terms
+            .iter()
+            .any(|term| name_low.contains(term) || path_low.contains(term))
+    };
     let limit = limit.unwrap_or(50).clamp(1, 200) as usize;
     let mut processes = Vec::new();
 
@@ -121,10 +136,7 @@ pub(crate) fn process_list_payload(filter: Option<&str>, limit: Option<u64>) -> 
                 } else {
                     path.rsplit('/').next().unwrap_or("").to_string()
                 };
-                if filter.is_empty()
-                    || name.to_ascii_lowercase().contains(&filter)
-                    || path.to_ascii_lowercase().contains(&filter)
-                {
+                if matches_filter(&name, &path) {
                     processes.push(json!({ "pid": pid, "name": name, "path": path }));
                 }
             }
@@ -146,16 +158,28 @@ pub(crate) fn process_list_payload(filter: Option<&str>, limit: Option<u64>) -> 
                 .unwrap_or_default()
                 .trim()
                 .to_string();
-            if filter.is_empty()
-                || name.to_ascii_lowercase().contains(&filter)
-                || path.to_ascii_lowercase().contains(&filter)
-            {
+            if matches_filter(&name, &path) {
                 processes.push(json!({ "pid": pid, "name": name, "path": path }));
             }
         }
     }
 
-    processes.sort_by_key(|process| process.get("pid").and_then(Value::as_u64).unwrap_or(0));
+    // Prioritize user desktop `.app` bundles ahead of background OS daemons when truncating to `limit`,
+    // so unfiltered queries always include running GUI apps (e.g., high-PID apps under /Applications/).
+    processes.sort_by_key(|process| {
+        let path = process.get("path").and_then(Value::as_str).unwrap_or("");
+        let tier: u8 = if path.starts_with("/Applications/")
+            || path.contains("/Users/") && path.contains(".app/Contents/MacOS/")
+        {
+            0
+        } else if path.contains(".app/Contents/MacOS/") {
+            1
+        } else {
+            2
+        };
+        let pid = process.get("pid").and_then(Value::as_u64).unwrap_or(0);
+        (tier, pid)
+    });
     processes.truncate(limit);
     json!({
         "ok": true,

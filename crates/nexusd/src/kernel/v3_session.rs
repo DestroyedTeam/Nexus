@@ -1097,11 +1097,30 @@ impl NexusEcosystemHub {
         let trimmed = tool_name.trim();
         let lower = trimmed.to_ascii_lowercase();
 
-        // 1. RWI Computer Use -> dynamic target macOS App / browser icon
+        // 1. RWI Computer Use -> dynamic target macOS App / browser icon ONLY when bound to a real app/window
         if is_rwi_tool_name(&lower) {
-            let target_app = extract_rwi_target_app(arguments_preview, output_preview);
-            let target_domain = extract_url_host(arguments_preview)
-                .or_else(|| extract_url_host(output_preview));
+            let is_meta_or_discovery = is_rwi_meta_or_discovery_call(&lower, arguments_preview);
+            let target_app = if is_meta_or_discovery {
+                None
+            } else {
+                extract_rwi_target_app(arguments_preview, output_preview)
+            };
+            let target_domain = if is_meta_or_discovery {
+                None
+            } else {
+                extract_url_host(arguments_preview)
+                    .or_else(|| extract_url_host(output_preview))
+            };
+            if target_app.is_none() && target_domain.is_none() {
+                return ToolIconRuntimeMeta {
+                    tool_name: trimmed.to_string(),
+                    source: ToolIconSource::RwiDynamicApp,
+                    icon_url: None,
+                    semantic_icon: "monitor".into(),
+                    target_label: Some("macOS Desktop".into()),
+                    accent_color: Some("#38bdf8".into()),
+                };
+            }
             let display_label = target_app
                 .clone()
                 .or_else(|| target_domain.clone())
@@ -1628,64 +1647,95 @@ fn is_rwi_tool_name(lower: &str) -> bool {
         || lower.contains("real_world_interaction")
 }
 
+fn is_rwi_meta_or_discovery_call(tool_name_lower: &str, arguments_preview: Option<&str>) -> bool {
+    let bare = tool_name_lower
+        .strip_prefix("mcp__nexus-computer-use__")
+        .unwrap_or(tool_name_lower);
+    if matches!(
+        bare,
+        "computer_use_status"
+            | "computer_use_route"
+            | "computer_use_targets"
+            | "computer_use_describe"
+            | "computer_use_emergency_stop"
+            | "computer.targets"
+            | "computer.discover"
+            | "computer.live"
+            | "computer.operation"
+            | "computer.cancel"
+            | "computer.result"
+            | "computer.resolve"
+            | "computer.pointer_feedback"
+    ) {
+        return true;
+    }
+    if bare == "computer_use_call"
+        && let Some(raw) = arguments_preview
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(raw)
+        && let Some(inner) = val.get("tool_name").and_then(|v| v.as_str())
+    {
+        let norm = inner.trim().to_ascii_lowercase().replace('_', ".");
+        return matches!(
+            norm.as_str(),
+            "computer.targets"
+                | "computer.discover"
+                | "computer.live"
+                | "computer.operation"
+                | "computer.cancel"
+                | "computer.result"
+                | "computer.resolve"
+                | "computer.pointer.feedback"
+        );
+    }
+    false
+}
+
+fn extract_structured_rwi_app(val: &serde_json::Value, depth: usize) -> Option<String> {
+    if depth > 4 {
+        return None;
+    }
+    let obj = val.as_object()?;
+    for key in [
+        "app_name",
+        "owner_name",
+        "app",
+        "application",
+        "target_app",
+        "bundle_name",
+        "process_name",
+    ] {
+        if let Some(s) = obj.get(key).and_then(|v| v.as_str()).map(str::trim)
+            && !s.is_empty()
+        {
+            return Some(normalize_macos_app_name(s));
+        }
+    }
+    if let Some(bundle) = obj.get("bundle_id").and_then(|v| v.as_str()).map(str::trim)
+        && !bundle.is_empty()
+    {
+        return Some(bundle_id_to_app_name(bundle));
+    }
+    // Check nested structured containers (e.g., computer_use_call { arguments: {...} } or bound window payload),
+    // but NEVER scan arbitrary arrays/keys like `notes`, `cursor`, or `terminal`.
+    for container_key in ["arguments", "output", "window", "target_window", "bound_window"] {
+        if let Some(child) = obj.get(container_key)
+            && let Some(found) = extract_structured_rwi_app(child, depth + 1)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
 pub(crate) fn extract_rwi_target_app(
     arguments_preview: Option<&str>,
     output_preview: Option<&str>,
 ) -> Option<String> {
     for raw in [arguments_preview, output_preview].into_iter().flatten() {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) {
-            for key in [
-                "app_name",
-                "app",
-                "application",
-                "target_app",
-                "bundle_name",
-                "process_name",
-            ] {
-                if let Some(s) = val.get(key).and_then(|v| v.as_str()).map(str::trim)
-                    && !s.is_empty()
-                {
-                    return Some(normalize_macos_app_name(s));
-                }
-            }
-            if let Some(bundle) = val.get("bundle_id").and_then(|v| v.as_str()).map(str::trim)
-                && !bundle.is_empty()
-            {
-                return Some(bundle_id_to_app_name(bundle));
-            }
-        }
-    }
-    let combined = format!(
-        "{} {}",
-        arguments_preview.unwrap_or(""),
-        output_preview.unwrap_or("")
-    );
-    let combined_low = combined.to_ascii_lowercase();
-    for (needle, canonical) in [
-        ("safari", "Safari"),
-        ("google chrome", "Google Chrome"),
-        ("chrome", "Google Chrome"),
-        ("arc", "Arc"),
-        ("finder", "Finder"),
-        ("xcode", "Xcode"),
-        ("iterm", "iTerm2"),
-        ("terminal", "Terminal"),
-        ("slack", "Slack"),
-        ("wechat", "WeChat"),
-        ("微信", "WeChat"),
-        ("visual studio code", "Visual Studio Code"),
-        ("vscode", "Visual Studio Code"),
-        ("cursor", "Cursor"),
-        ("figma", "Figma"),
-        ("linear", "Linear"),
-        ("notion", "Notion"),
-        ("notes", "Notes"),
-        ("mail", "Mail"),
-        ("calendar", "Calendar"),
-        ("system settings", "System Settings"),
-    ] {
-        if combined_low.contains(needle) {
-            return Some(canonical.to_string());
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw)
+            && let Some(app) = extract_structured_rwi_app(&val, 0)
+        {
+            return Some(app);
         }
     }
     None
@@ -2474,6 +2524,27 @@ mod preview_and_icon_tests {
     async fn auto_icon_helpers_resolve_rwi_app_and_skill_dir_svg() {
         let app = extract_rwi_target_app(Some("{\"app_name\":\"Safari\"}"), None);
         assert_eq!(app.as_deref(), Some("Safari"));
+        // Meta/discovery RWI outputs containing JSON keys like `"notes":[]`, `"cursor":"..."`,
+        // `"terminal":true`, or `"search"` MUST NEVER falsely resolve Apple Notes / Cursor / Terminal / Arc!
+        assert_eq!(
+            extract_rwi_target_app(
+                Some("{}"),
+                Some("{\"notes\":[],\"cursor\":\"abc/8\",\"operation\":{\"terminal\":true},\"query\":\"search\"}")
+            ),
+            None
+        );
+        assert!(is_rwi_meta_or_discovery_call(
+            "mcp__nexus-computer-use__computer_use_status",
+            Some("{}")
+        ));
+        assert!(is_rwi_meta_or_discovery_call(
+            "mcp__nexus-computer-use__computer_use_call",
+            Some("{\"tool_name\":\"computer.discover\",\"arguments\":{\"target\":\"mac-host\"}}")
+        ));
+        assert!(!is_rwi_meta_or_discovery_call(
+            "mcp__nexus-computer-use__computer_use_call",
+            Some("{\"tool_name\":\"computer.observe\",\"arguments\":{\"app_name\":\"Safari\"}}")
+        ));
         let (uri, semantic, _) = resolve_rwi_app_visual(app.as_deref(), None).await;
         assert!(uri.as_deref().is_some_and(|u| u.starts_with("data:image/")));
         assert!(!semantic.is_empty());
