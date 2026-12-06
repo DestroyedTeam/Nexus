@@ -2419,12 +2419,53 @@ pub async fn rpc_export_session(
     .await
 }
 
-const IGNORED_WORKSPACE_DIRS: &[&str] = &[".git", "target", "node_modules", "dist"];
+const IGNORED_WORKSPACE_DIRS: &[&str] = &[
+    ".git",
+    "target",
+    "node_modules",
+    "dist",
+    ".next",
+    ".turbo",
+    "Library",
+    "Applications",
+    ".Trash",
+    "Caches",
+    ".cache",
+    "System",
+    "Volumes",
+    ".Spotlight-V100",
+];
 const MAX_WORKSPACE_FILE_MATCHES: usize = 200;
+const MAX_WORKSPACE_FILE_VISITED: usize = 50_000;
+
+fn safe_default_tauri_workspace_root() -> PathBuf {
+    if let Ok(cwd) = std::env::current_dir()
+        && cwd.parent().is_some()
+        && cwd.is_dir()
+    {
+        return cwd;
+    }
+    if let Some(home) = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        && home.parent().is_some()
+        && home.is_dir()
+    {
+        return home;
+    }
+    std::env::temp_dir()
+}
 
 /// Walks `root` breadth-first skipping `.git`, `target`, `node_modules`, `dist`
 /// and returns up to 200 relative file paths matching `query` (case-insensitive).
 pub fn scan_workspace_files(root: &Path, query: Option<&str>) -> Result<Vec<String>, String> {
+    let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    if root.parent().is_none() || canonical.parent().is_none() {
+        return Err(format!(
+            "Refusing to recursively scan filesystem root '{}'. Please select a concrete project directory.",
+            root.display()
+        ));
+    }
     if !root.exists() {
         return Err(format!("Workspace path does not exist: {}", root.display()));
     }
@@ -2433,11 +2474,12 @@ pub fn scan_workspace_files(root: &Path, query: Option<&str>) -> Result<Vec<Stri
         .filter(|q| !q.is_empty());
 
     let mut matches: Vec<String> = Vec::new();
+    let mut visited: usize = 0;
     let mut queue: VecDeque<PathBuf> = VecDeque::new();
     queue.push_back(root.to_path_buf());
 
     while let Some(dir) = queue.pop_front() {
-        if matches.len() >= MAX_WORKSPACE_FILE_MATCHES {
+        if matches.len() >= MAX_WORKSPACE_FILE_MATCHES || visited >= MAX_WORKSPACE_FILE_VISITED {
             break;
         }
         let Ok(read_dir) = std::fs::read_dir(&dir) else {
@@ -2447,9 +2489,11 @@ pub fn scan_workspace_files(root: &Path, query: Option<&str>) -> Result<Vec<Stri
         entries.sort_by_key(|e| e.file_name());
 
         for entry in entries {
-            if matches.len() >= MAX_WORKSPACE_FILE_MATCHES {
+            if matches.len() >= MAX_WORKSPACE_FILE_MATCHES || visited >= MAX_WORKSPACE_FILE_VISITED
+            {
                 break;
             }
+            visited += 1;
             let file_name = entry.file_name();
             let name_str = file_name.to_string_lossy();
             let path = entry.path();
@@ -2492,7 +2536,7 @@ pub async fn list_workspace_files(
 ) -> Result<Vec<String>, String> {
     let root = match root_path.filter(|p| !p.trim().is_empty()) {
         Some(p) => PathBuf::from(p),
-        None => std::env::current_dir().map_err(|e| e.to_string())?,
+        None => safe_default_tauri_workspace_root(),
     };
     tokio::task::spawn_blocking(move || scan_workspace_files(&root, query.as_deref()))
         .await

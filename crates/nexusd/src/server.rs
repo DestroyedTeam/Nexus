@@ -131,11 +131,22 @@ impl Drop for EmbeddedPtyShimGuard {
     }
 }
 
+struct ExternalMcpAutostartGuard {
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for ExternalMcpAutostartGuard {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 pub struct NexusDaemon {
     config: DaemonConfig,
     cold_config: DaemonColdConfig,
     lock: Option<SingleInstanceLock>,
     embedded_pty_shim: Option<EmbeddedPtyShimGuard>,
+    external_mcp_autostart: Option<ExternalMcpAutostartGuard>,
     ui_listener: UnixListener,
     agent_listener: UnixListener,
     vault: Arc<NexusVault>,
@@ -378,6 +389,11 @@ impl NexusDaemon {
         );
         // V2: the project list is never empty — register the daemon workspace root on boot.
         let _ = ecosystem.register_boot_workspace_project().await;
+        // Auto-start all persisted enabled external MCP servers in the background so their tools
+        // (e.g. Magpie's memory/web-search tools) are immediately live after daemon restart.
+        let external_mcp_autostart = Some(ExternalMcpAutostartGuard {
+            task: ecosystem.spawn_external_mcp_autostart(),
+        });
 
         let (ui_listener, agent_listener) = match inherited {
             Some(fds) => {
@@ -416,6 +432,7 @@ impl NexusDaemon {
             cold_config,
             lock: Some(lock),
             embedded_pty_shim,
+            external_mcp_autostart,
             ui_listener,
             agent_listener,
             vault,
@@ -473,6 +490,7 @@ impl NexusDaemon {
         ];
         send_fds_with_payload(control_sock_fd, b"NEXUSD_HOT_UPGRADE_V1", &fds)?;
         let _ = self.shutdown_tx.send(true);
+        let _ = self.external_mcp_autostart.take();
         let _ = self.embedded_pty_shim.take();
         if let Some(lock) = self.lock.take() {
             lock.release_for_hot_upgrade()?;

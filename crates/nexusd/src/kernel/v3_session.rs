@@ -484,7 +484,7 @@ impl NexusEcosystemHub {
                     Err(e) => return Some(err("ERR_PTY_ID_STORAGE", e)),
                 };
                 let shim_id = format!("pty_{numeric_id}");
-                let cwd = self.memory.as_ref().map(|m| crate::ecosystem::resolve_session_workspace_root(&summary, m)).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                let cwd = self.memory.as_ref().map(|m| crate::ecosystem::resolve_session_workspace_root(&summary, m)).unwrap_or_else(crate::ecosystem::safe_default_workspace_root);
                 let shell = std::env::var("SHELL").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "/bin/sh".into());
                 let client = PtyShimClient::new(socket);
                 let result = client.call(&ShimRpcRequest::Spawn { spec: Box::new(PtySpawnSpec {

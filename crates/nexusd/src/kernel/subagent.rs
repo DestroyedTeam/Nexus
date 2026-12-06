@@ -258,7 +258,7 @@ impl NexusEcosystemHub {
             .unwrap_or_else(|_| json!({}));
         let workspace_root = match self.memory.as_ref() {
             Some(mem) => crate::ecosystem::resolve_session_workspace_root(&summary, mem),
-            None => std::env::current_dir().unwrap_or_default(),
+            None => crate::ecosystem::safe_default_workspace_root(),
         };
         let _ = self.refresh_router_pools(&cfg_view);
 

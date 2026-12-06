@@ -363,7 +363,9 @@ impl ExternalMcpRegistry {
         had
     }
 
-    /// Hot-restart an external MCP server: teardown then re-mount from the persisted config.
+    /// Hot-restart an external MCP server: teardown live runtime state then re-mount from the
+    /// persisted config without erasing the persisted configuration if startup fails or if the
+    /// server was concurrently removed.
     pub(crate) async fn restart(
         &self,
         server_id: &str,
@@ -374,8 +376,37 @@ impl ExternalMcpRegistry {
             .get(server_id)
             .cloned()
             .ok_or_else(|| format!("external MCP server '{server_id}' not found"))?;
-        let _ = self.remove(server_id).await;
-        self.upsert(config).await
+        if matches!(config.transport, ExternalMcpTransport::Stdio { .. }) {
+            let _ = self.stdio.uninstall(server_id).await;
+        }
+        self.http_sessions.lock().remove(server_id);
+        self.tools.lock().remove(server_id);
+
+        let tools = match &config.transport {
+            ExternalMcpTransport::Stdio { command, args, env } => {
+                self.upsert_stdio(&config, command, args, env).await?
+            }
+            ExternalMcpTransport::StreamableHttp { url, headers } => {
+                self.upsert_http(&config, url, headers).await?
+            }
+        };
+
+        // Guard against concurrent `remove()` while startup was in flight so a removed server
+        // never leaves an orphan child or resurrects in `self.tools`.
+        if !self.configs.lock().contains_key(server_id) {
+            if matches!(config.transport, ExternalMcpTransport::Stdio { .. }) {
+                let _ = self.stdio.uninstall(server_id).await;
+            }
+            self.http_sessions.lock().remove(server_id);
+            return Err(format!(
+                "external MCP server '{server_id}' was removed during restart"
+            ));
+        }
+
+        self.tools
+            .lock()
+            .insert(config.server_id.clone(), tools.clone());
+        Ok(tools)
     }
 
     fn config_for(&self, server_id: &str) -> Result<ExternalMcpServerConfig, String> {

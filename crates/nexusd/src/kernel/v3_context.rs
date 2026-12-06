@@ -1051,7 +1051,7 @@ impl NexusEcosystemHub {
     pub(crate) fn session_workspace_root(&self, summary: &SessionSummary) -> PathBuf {
         match self.memory.as_ref() {
             Some(m) => crate::ecosystem::resolve_session_workspace_root(summary, m),
-            None => std::env::current_dir().unwrap_or_default(),
+            None => crate::ecosystem::safe_default_workspace_root(),
         }
     }
 

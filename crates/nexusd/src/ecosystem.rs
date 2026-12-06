@@ -55,7 +55,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ulid::Ulid;
 
 pub(crate) const MAX_AGENT_TOOL_ITERATIONS: usize = 32;
@@ -181,11 +181,15 @@ fn discover_skills(storage: Option<&SqliteStorage>) -> Vec<SkillSummary> {
     if let Some(s) = storage
         && let Ok(projects) = s.list_workspace_projects()
     {
-        project_roots.extend(projects.into_iter().map(|p| PathBuf::from(p.root_path)));
+        project_roots.extend(
+            projects
+                .into_iter()
+                .map(|p| PathBuf::from(p.root_path))
+                .filter(|p| !is_filesystem_root(p)),
+        );
     }
-    if let Ok(cwd) = std::env::current_dir()
-        && !project_roots.iter().any(|r| r == &cwd)
-    {
+    let cwd = safe_default_workspace_root();
+    if !project_roots.iter().any(|r| r == &cwd) {
         project_roots.push(cwd);
     }
 
@@ -480,9 +484,8 @@ impl LiveGitPrMcpAdapter {
     fn resolve_workspace_dir(&self, ctx: &McpCallContext) -> PathBuf {
         ctx.workspace_root
             .clone()
-            .filter(|p| p.exists())
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."))
+            .filter(|p| p.exists() && !is_filesystem_root(p))
+            .unwrap_or_else(safe_default_workspace_root)
     }
 }
 
@@ -1189,6 +1192,70 @@ impl NexusEcosystemHub {
         }
     }
 
+    /// Spawns a background task that connects all persisted, enabled external MCP servers so their
+    /// tools (e.g. `magpie`, `ui-quality-os`, `codegraph`) become live in `lazy_tools` and every
+    /// per-session assembler immediately after `nexusd` boots. Individual server failures log a
+    /// warning and never block daemon startup or other servers.
+    pub fn spawn_external_mcp_autostart(&self) -> tokio::task::JoinHandle<()> {
+        let hub = self.clone();
+        tokio::spawn(async move {
+            let server_ids: Vec<String> = hub
+                .external_mcp
+                .server_ids()
+                .into_iter()
+                .filter(|id| {
+                    hub.external_mcp
+                        .config(id)
+                        .is_some_and(|cfg| cfg.enabled)
+                })
+                .collect();
+            if server_ids.is_empty() {
+                return;
+            }
+            let mut join_set = tokio::task::JoinSet::new();
+            for server_id in server_ids {
+                let hub_clone = hub.clone();
+                join_set.spawn(async move {
+                    let res = tokio::time::timeout(
+                        Duration::from_secs(30),
+                        hub_clone.external_mcp.restart(&server_id),
+                    )
+                    .await;
+                    match res {
+                        Ok(Ok(tools)) => {
+                            let tools = hub_clone
+                                .add_external_resource_reader(&server_id, tools)
+                                .await;
+                            if hub_clone.external_mcp.has(&server_id) {
+                                let count = tools.len();
+                                hub_clone.register_external_tools(&tools);
+                                tracing::info!(
+                                    server_id = %server_id,
+                                    tool_count = count,
+                                    "external MCP server auto-started on boot"
+                                );
+                            }
+                        }
+                        Ok(Err(err)) => {
+                            tracing::warn!(
+                                server_id = %server_id,
+                                error = %err,
+                                "external MCP server auto-start failed; leaving configured"
+                            );
+                        }
+                        Err(_) => {
+                            tracing::warn!(
+                                server_id = %server_id,
+                                "external MCP server auto-start timed out after 30s; leaving configured"
+                            );
+                        }
+                    }
+                });
+            }
+            while join_set.join_next().await.is_some() {}
+        })
+    }
+
     /// Registers a background PTY task (spawned with a non-zero `yield_time_ms`) so it can be listed,
     /// polled, written to, and killed via the background-task RPCs.
     pub(crate) fn register_background_task(
@@ -1625,7 +1692,7 @@ impl NexusEcosystemHub {
                     }
                 }
                 if let Ok(home_str) = std::env::var("HOME") {
-                    let ws_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                    let ws_root = safe_default_workspace_root();
                     if let Ok(local_entries) =
                         discover_local_ecosystem(Path::new(&home_str), &ws_root)
                     {
@@ -2989,15 +3056,27 @@ impl NexusEcosystemHub {
                 let pattern = args_val
                     .get("pattern")
                     .and_then(Value::as_str)
-                    .unwrap_or("");
+                    .unwrap_or("")
+                    .to_string();
                 let root = args_val.get("root").and_then(Value::as_str).unwrap_or("");
                 let glob_root = match resolve_workspace_or_absolute_path(workspace_root, if root.trim().is_empty() { "." } else { root }) {
                     Ok(path) => path,
                     Err(e) => return (json!({ "ok": false, "error": e.to_string() }).to_string(), true),
                 };
                 let glob_root_s = glob_root.to_string_lossy().to_string();
-                match run_glob(&glob_root_s, pattern, workspace_root) {
-                    Ok(matches) => (json!({ "ok": true, "matches": matches }).to_string(), false),
+                let ws = workspace_root.to_path_buf();
+                let res = tokio::task::spawn_blocking(move || run_glob(&glob_root_s, &pattern, &ws))
+                    .await
+                    .map_err(|e| format!("glob task join error: {e}"))
+                    .and_then(|r| r);
+                match res {
+                    Ok(walk) => {
+                        if walk.truncated {
+                            (json!({ "ok": true, "matches": walk.matches, "truncated": true }).to_string(), false)
+                        } else {
+                            (json!({ "ok": true, "matches": walk.matches }).to_string(), false)
+                        }
+                    }
                     Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
                 }
             }
@@ -3005,15 +3084,27 @@ impl NexusEcosystemHub {
                 let pattern = args_val
                     .get("pattern")
                     .and_then(Value::as_str)
-                    .unwrap_or("");
+                    .unwrap_or("")
+                    .to_string();
                 let path = args_val.get("path").and_then(Value::as_str).unwrap_or("");
                 let search_path = match resolve_workspace_or_absolute_path(workspace_root, if path.trim().is_empty() { "." } else { path }) {
                     Ok(path) => path,
                     Err(e) => return (json!({ "ok": false, "error": e.to_string() }).to_string(), true),
                 };
                 let search_path_s = search_path.to_string_lossy().to_string();
-                match run_grep(&search_path_s, pattern, workspace_root) {
-                    Ok(lines) => (json!({ "ok": true, "matches": lines }).to_string(), false),
+                let ws = workspace_root.to_path_buf();
+                let res = tokio::task::spawn_blocking(move || run_grep(&search_path_s, &pattern, &ws))
+                    .await
+                    .map_err(|e| format!("grep task join error: {e}"))
+                    .and_then(|r| r);
+                match res {
+                    Ok(walk) => {
+                        if walk.truncated {
+                            (json!({ "ok": true, "matches": walk.matches, "truncated": true }).to_string(), false)
+                        } else {
+                            (json!({ "ok": true, "matches": walk.matches }).to_string(), false)
+                        }
+                    }
                     Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
                 }
             }
@@ -3426,9 +3517,47 @@ impl NexusEcosystemHub {
     }
 }
 
+/// Returns `true` if `path` (or its canonicalized target) is a filesystem root (such as `/`),
+/// which macOS `.app` bundles launched via Finder/LaunchServices inherit as `cwd`.
+pub(crate) fn is_filesystem_root(path: &Path) -> bool {
+    if path.as_os_str().is_empty() {
+        return false;
+    }
+    if path.parent().is_none() {
+        return true;
+    }
+    std::fs::canonicalize(path)
+        .ok()
+        .is_some_and(|canon| canon.parent().is_none())
+}
+
+/// Returns a safe non-root default workspace directory. Reads `std::env::current_dir()`; if it is
+/// a filesystem root (`p.parent().is_none()`, e.g. `/` when launched from macOS Finder), falls
+/// back to `$HOME`, and finally `std::env::temp_dir()`.
+pub(crate) fn safe_default_workspace_root() -> PathBuf {
+    if let Ok(cwd) = std::env::current_dir()
+        && cwd.parent().is_some()
+        && cwd.is_dir()
+    {
+        return cwd;
+    }
+    if let Some(home) = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        && home.parent().is_some()
+        && home.is_dir()
+    {
+        return home;
+    }
+    std::env::temp_dir()
+}
+
 pub(crate) fn resolve_session_workspace_root(summary: &SessionSummary, memory: &MemoryEngine) -> PathBuf {
     if let Some(explicit) = summary.worktree_path.as_deref() {
         let path = Path::new(explicit);
+        if is_filesystem_root(path) {
+            return safe_default_workspace_root();
+        }
         // An explicit workspace is a security boundary: invalid roots remain invalid and
         // are never broadened to a project root or the daemon's current working directory.
         if let Ok(canonical) = std::fs::canonicalize(path)
@@ -3440,15 +3569,15 @@ pub(crate) fn resolve_session_workspace_root(summary: &SessionSummary, memory: &
     }
     if let Ok(Some(proj)) = memory.get_project(&summary.project_id) {
         let p = Path::new(&proj.root_path);
-        if p.is_dir() {
+        if p.is_dir() && !is_filesystem_root(p) {
             return p.to_path_buf();
         }
     }
     let raw_pid = Path::new(summary.project_id.as_str());
-    if raw_pid.is_dir() {
+    if raw_pid.is_dir() && !is_filesystem_root(raw_pid) {
         return raw_pid.to_path_buf();
     }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    safe_default_workspace_root()
 }
 
 pub(crate) async fn emit_lane_delta(
@@ -3834,7 +3963,96 @@ fn glob_segment_match(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
-const SKIP_GLOB_DIRS: &[&str] = &[".git", "target", "node_modules", "dist", ".next", ".turbo"];
+const SKIP_GLOB_DIRS: &[&str] = &[
+    ".git",
+    "target",
+    "node_modules",
+    "dist",
+    ".next",
+    ".turbo",
+    "Library",
+    "Applications",
+    ".Trash",
+    "Caches",
+    ".cache",
+    "System",
+    "Volumes",
+    ".Spotlight-V100",
+    ".fseventsd",
+    ".DocumentRevisions-V100",
+];
+
+const FORBIDDEN_SCAN_ROOTS: &[&str] = &[
+    "/System",
+    "/Volumes",
+    "/dev",
+    "/proc",
+    "/sys",
+    "/Library",
+    "/private/var",
+    "/Applications",
+];
+
+const WALK_TIMEOUT: Duration = Duration::from_secs(8);
+const WALK_MAX_VISITED: usize = 50_000;
+
+struct WalkBudget {
+    deadline: Instant,
+    visited: usize,
+    max_visited: usize,
+    truncated: bool,
+}
+
+impl WalkBudget {
+    fn new(timeout: Duration, max_visited: usize) -> Self {
+        Self {
+            deadline: Instant::now() + timeout,
+            visited: 0,
+            max_visited,
+            truncated: false,
+        }
+    }
+
+    fn default_budget() -> Self {
+        Self::new(WALK_TIMEOUT, WALK_MAX_VISITED)
+    }
+
+    /// Consumes one filesystem entry visit. Returns `false` and marks `truncated = true`
+    /// once either `max_visited` or `deadline` has been reached.
+    fn step(&mut self) -> bool {
+        if self.truncated {
+            return false;
+        }
+        if self.visited >= self.max_visited || Instant::now() >= self.deadline {
+            self.truncated = true;
+            return false;
+        }
+        self.visited += 1;
+        true
+    }
+}
+
+#[derive(Debug)]
+struct WalkMatches {
+    matches: Vec<String>,
+    truncated: bool,
+}
+
+fn check_forbidden_scan_root(raw: &str, path: &Path) -> Result<(), String> {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let is_forbidden = |p: &Path| -> bool {
+        (!p.as_os_str().is_empty() && p.parent().is_none())
+            || FORBIDDEN_SCAN_ROOTS
+                .iter()
+                .any(|root| p == Path::new(root))
+    };
+    if is_forbidden(path) || is_forbidden(&canonical) {
+        return Err(format!(
+            "Refusing to recursively scan filesystem/system root '{raw}'. Please specify a concrete project directory, or use memory/web search tools (e.g. tool_search for magpie-memory / web_search)."
+        ));
+    }
+    Ok(())
+}
 
 fn resolve_workspace_or_absolute_path(workspace_root: &Path, candidate: &str) -> Result<PathBuf, String> {
     match resolve_confined_path(workspace_root, candidate) {
@@ -3851,18 +4069,34 @@ fn collect_glob_matches(
     matcher: Option<&nexus_tools::fs_read::NexusIgnoreMatcher>,
     out: &mut Vec<String>,
     limit: usize,
+    budget: &mut WalkBudget,
 ) {
     if out.len() >= limit {
+        budget.truncated = true;
+        return;
+    }
+    if budget.truncated || Instant::now() >= budget.deadline {
+        budget.truncated = true;
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
-    paths.sort();
-    for p in paths {
+    let mut items: Vec<(PathBuf, std::fs::FileType)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_type().ok().map(|ft| (e.path(), ft)))
+        .collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    for (p, ft) in items {
         if out.len() >= limit {
+            budget.truncated = true;
             return;
+        }
+        if !budget.step() {
+            return;
+        }
+        if ft.is_symlink() {
+            continue;
         }
         let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
             continue;
@@ -3870,12 +4104,12 @@ fn collect_glob_matches(
         if matcher.is_some_and(|m| m.is_ignored(&p)) {
             continue;
         }
-        if p.is_dir() {
+        if ft.is_dir() {
             if SKIP_GLOB_DIRS.contains(&name) {
                 continue;
             }
-            collect_glob_matches(base, &p, pattern, matcher, out, limit);
-        } else {
+            collect_glob_matches(base, &p, pattern, matcher, out, limit, budget);
+        } else if ft.is_file() {
             let rel = p.strip_prefix(base).unwrap_or(&p);
             let rel_str = rel.to_string_lossy().replace('\\', "/");
             if glob_path_match(pattern, &rel_str) {
@@ -3885,23 +4119,60 @@ fn collect_glob_matches(
     }
 }
 
-fn run_glob(root: &str, pattern: &str, workspace_root: &Path) -> Result<Vec<String>, String> {
+fn run_glob_with_budget(
+    root: &str,
+    pattern: &str,
+    workspace_root: &Path,
+    budget: &mut WalkBudget,
+) -> Result<WalkMatches, String> {
     let root_path = Path::new(root);
+    check_forbidden_scan_root(root, root_path)?;
     if !root_path.is_dir() {
         return Err(format!("glob root is not a directory: {root}"));
     }
     let matcher = nexus_tools::fs_read::NexusIgnoreMatcher::load(workspace_root);
     if matcher.as_ref().is_some_and(|m| m.is_ignored(root_path)) {
-        return Ok(Vec::new());
+        return Ok(WalkMatches {
+            matches: Vec::new(),
+            truncated: false,
+        });
     }
     let mut out = Vec::new();
-    collect_glob_matches(root_path, root_path, pattern, matcher.as_ref(), &mut out, 10_000);
+    collect_glob_matches(
+        root_path,
+        root_path,
+        pattern,
+        matcher.as_ref(),
+        &mut out,
+        10_000,
+        budget,
+    );
     out.sort();
-    Ok(out)
+    Ok(WalkMatches {
+        matches: out,
+        truncated: budget.truncated,
+    })
 }
 
-fn grep_file(base: &Path, file: &Path, pattern: &str, out: &mut Vec<String>, limit: usize) {
+fn run_glob(root: &str, pattern: &str, workspace_root: &Path) -> Result<WalkMatches, String> {
+    let mut budget = WalkBudget::default_budget();
+    run_glob_with_budget(root, pattern, workspace_root, &mut budget)
+}
+
+fn grep_file(
+    base: &Path,
+    file: &Path,
+    pattern: &str,
+    out: &mut Vec<String>,
+    limit: usize,
+    budget: &mut WalkBudget,
+) {
     if out.len() >= limit {
+        budget.truncated = true;
+        return;
+    }
+    if budget.truncated || Instant::now() >= budget.deadline {
+        budget.truncated = true;
         return;
     }
     let Ok(content) = std::fs::read_to_string(file) else {
@@ -3911,6 +4182,7 @@ fn grep_file(base: &Path, file: &Path, pattern: &str, out: &mut Vec<String>, lim
     let rel_str = rel.to_string_lossy().replace('\\', "/");
     for line in content.lines() {
         if out.len() >= limit {
+            budget.truncated = true;
             return;
         }
         if line.contains(pattern) {
@@ -3926,18 +4198,34 @@ fn collect_grep_matches(
     matcher: Option<&nexus_tools::fs_read::NexusIgnoreMatcher>,
     out: &mut Vec<String>,
     limit: usize,
+    budget: &mut WalkBudget,
 ) {
     if out.len() >= limit {
+        budget.truncated = true;
+        return;
+    }
+    if budget.truncated || Instant::now() >= budget.deadline {
+        budget.truncated = true;
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
-    paths.sort();
-    for p in paths {
+    let mut items: Vec<(PathBuf, std::fs::FileType)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_type().ok().map(|ft| (e.path(), ft)))
+        .collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    for (p, ft) in items {
         if out.len() >= limit {
+            budget.truncated = true;
             return;
+        }
+        if !budget.step() {
+            return;
+        }
+        if ft.is_symlink() {
+            continue;
         }
         let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
             continue;
@@ -3945,34 +4233,51 @@ fn collect_grep_matches(
         if matcher.is_some_and(|m| m.is_ignored(&p)) {
             continue;
         }
-        if p.is_dir() {
+        if ft.is_dir() {
             if SKIP_GLOB_DIRS.contains(&name) {
                 continue;
             }
-            collect_grep_matches(base, &p, pattern, matcher, out, limit);
-        } else if p.is_file() {
-            grep_file(base, &p, pattern, out, limit);
+            collect_grep_matches(base, &p, pattern, matcher, out, limit, budget);
+        } else if ft.is_file() {
+            grep_file(base, &p, pattern, out, limit, budget);
         }
     }
 }
 
-fn run_grep(path: &str, pattern: &str, workspace_root: &Path) -> Result<Vec<String>, String> {
+fn run_grep_with_budget(
+    path: &str,
+    pattern: &str,
+    workspace_root: &Path,
+    budget: &mut WalkBudget,
+) -> Result<WalkMatches, String> {
     let p = Path::new(path);
+    check_forbidden_scan_root(path, p)?;
     let matcher = nexus_tools::fs_read::NexusIgnoreMatcher::load(workspace_root);
     let mut out = Vec::new();
     if p.is_file() {
         if !matcher.as_ref().is_some_and(|m| m.is_ignored(p)) {
-            grep_file(p.parent().unwrap_or(p), p, pattern, &mut out, 10_000);
+            grep_file(p.parent().unwrap_or(p), p, pattern, &mut out, 10_000, budget);
         }
-        Ok(out)
+        Ok(WalkMatches {
+            matches: out,
+            truncated: budget.truncated,
+        })
     } else if p.is_dir() {
         if !matcher.as_ref().is_some_and(|m| m.is_ignored(p)) {
-            collect_grep_matches(p, p, pattern, matcher.as_ref(), &mut out, 10_000);
+            collect_grep_matches(p, p, pattern, matcher.as_ref(), &mut out, 10_000, budget);
         }
-        Ok(out)
+        Ok(WalkMatches {
+            matches: out,
+            truncated: budget.truncated,
+        })
     } else {
         Err(format!("grep path not found: {path}"))
     }
+}
+
+fn run_grep(path: &str, pattern: &str, workspace_root: &Path) -> Result<WalkMatches, String> {
+    let mut budget = WalkBudget::default_budget();
+    run_grep_with_budget(path, pattern, workspace_root, &mut budget)
 }
 
 /// Fail-closed allowlist permitting ONLY verified image media extensions inside this daemon's
@@ -4354,5 +4659,312 @@ mod persistence_tests {
         let alpha = skills.iter().find(|s| s.id == "alpha-magpie").unwrap();
         assert_eq!(alpha.description, "From Magpie Library");
         assert!(alpha.source_path.contains(".config/magpie/library/skills/alpha-magpie/SKILL.md"));
+    }
+
+    #[test]
+    fn run_glob_and_grep_refuse_filesystem_and_system_roots_immediately() {
+        let ws = TempDir::new().unwrap();
+
+        let t0 = Instant::now();
+        let glob_err = run_glob("/", "**/*", ws.path())
+            .expect_err("run_glob on '/' must be refused immediately");
+        let glob_elapsed = t0.elapsed();
+        assert!(
+            glob_elapsed < Duration::from_millis(50),
+            "run_glob('/') took too long: {glob_elapsed:?}"
+        );
+        assert!(
+            glob_err.contains("Refusing to recursively scan filesystem/system root"),
+            "unexpected glob error: {glob_err}"
+        );
+
+        let t1 = Instant::now();
+        let grep_err = run_grep("/", "foo", ws.path())
+            .expect_err("run_grep on '/' must be refused immediately");
+        let grep_elapsed = t1.elapsed();
+        assert!(
+            grep_elapsed < Duration::from_millis(50),
+            "run_grep('/') took too long: {grep_elapsed:?}"
+        );
+        assert!(
+            grep_err.contains("Refusing to recursively scan filesystem/system root"),
+            "unexpected grep error: {grep_err}"
+        );
+
+        for sys_root in [
+            "/System",
+            "/Volumes",
+            "/dev",
+            "/proc",
+            "/sys",
+            "/Library",
+            "/private/var",
+            "/Applications",
+        ] {
+            let err = run_glob(sys_root, "**/*", ws.path())
+                .expect_err(&format!("run_glob on '{sys_root}' must be refused"));
+            assert!(
+                err.contains("Refusing to recursively scan filesystem/system root"),
+                "unexpected error for {sys_root}: {err}"
+            );
+            let err_g = run_grep(sys_root, "foo", ws.path())
+                .expect_err(&format!("run_grep on '{sys_root}' must be refused"));
+            assert!(
+                err_g.contains("Refusing to recursively scan filesystem/system root"),
+                "unexpected grep error for {sys_root}: {err_g}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_glob_and_grep_skip_symlink_directory_loops_without_hanging() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("note.txt"), "T3_CODE_STATUS_OK\n").unwrap();
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("nested.txt"), "T3_CODE_NESTED\n").unwrap();
+        // Create a symlink loop back to root (simulating macOS firmlink / cyclic symlinks).
+        std::os::unix::fs::symlink(root, sub.join("loop_to_root")).unwrap();
+
+        let root_str = root.to_string_lossy().to_string();
+        let glob_res = run_glob(&root_str, "**/*.txt", root).expect("glob must succeed");
+        assert!(!glob_res.truncated, "small tree must not truncate");
+        assert_eq!(glob_res.matches, vec!["note.txt", "sub/nested.txt"]);
+
+        let grep_res = run_grep(&root_str, "T3_CODE_", root).expect("grep must succeed");
+        assert!(!grep_res.truncated, "small tree must not truncate");
+        assert_eq!(grep_res.matches.len(), 2, "got {:?}", grep_res.matches);
+    }
+
+    #[test]
+    fn run_glob_and_grep_truncate_gracefully_at_max_visited() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        for i in 0..25 {
+            std::fs::write(
+                root.join(format!("file_{i:02}.txt")),
+                format!("needle_line_{i}\n"),
+            )
+            .unwrap();
+        }
+        let root_str = root.to_string_lossy().to_string();
+
+        let mut glob_budget = WalkBudget::new(Duration::from_secs(8), 5);
+        let glob_res = run_glob_with_budget(&root_str, "*.txt", root, &mut glob_budget)
+            .expect("glob with small budget must succeed gracefully");
+        assert!(glob_res.truncated, "expected truncated=true when hitting max_visited");
+        assert!(
+            glob_res.matches.len() <= 5,
+            "expected at most 5 matches, got {}",
+            glob_res.matches.len()
+        );
+
+        let mut grep_budget = WalkBudget::new(Duration::from_secs(8), 5);
+        let grep_res = run_grep_with_budget(&root_str, "needle_line_", root, &mut grep_budget)
+            .expect("grep with small budget must succeed gracefully");
+        assert!(grep_res.truncated, "expected truncated=true when hitting max_visited");
+        assert!(
+            grep_res.matches.len() <= 5,
+            "expected at most 5 matches, got {}",
+            grep_res.matches.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_session_workspace_root_never_returns_filesystem_root() {
+        let data = TempDir::new().unwrap();
+        let sock = TempDir::new_in("/tmp").unwrap();
+        let keys: Arc<InMemoryKeyProvider> = Arc::new(InMemoryKeyProvider::new());
+        let daemon = boot_daemon(&data, &sock, keys).await;
+
+        // Seed a legacy broken project whose root_path is "/".
+        let legacy_root_proj = nexus_types::ProjectRecord {
+            project_id: nexus_types::ProjectId::new(),
+            name: "/".into(),
+            root_path: "/".into(),
+            git_branch: None,
+            updated_at_ms: now_epoch_ms(),
+        };
+        daemon
+            .storage()
+            .upsert_workspace_project(&legacy_root_proj)
+            .await
+            .unwrap();
+
+        let summary_proj_root = SessionSummary {
+            session_id: SessionId::new(),
+            project_id: legacy_root_proj.project_id.clone(),
+            title: "Legacy Root Project Session".into(),
+            status: nexus_types::SessionStatus::Idle,
+            state_rev: 1,
+            updated_at_ms: now_epoch_ms(),
+            worktree_path: None,
+            branch: None,
+            last_ledger_seq: 0,
+            last_stream_seq: 0,
+        };
+        let resolved = resolve_session_workspace_root(&summary_proj_root, daemon.memory());
+        assert!(
+            resolved.parent().is_some() && resolved != Path::new("/"),
+            "project.root_path == '/' must fall back to safe_default_workspace_root, got {resolved:?}"
+        );
+
+        let mut summary_wt_root = summary_proj_root.clone();
+        summary_wt_root.worktree_path = Some("/".into());
+        let resolved_wt = resolve_session_workspace_root(&summary_wt_root, daemon.memory());
+        assert!(
+            resolved_wt.parent().is_some() && resolved_wt != Path::new("/"),
+            "worktree_path == '/' must fall back to safe_default_workspace_root, got {resolved_wt:?}"
+        );
+
+        // safe_default_workspace_root itself must never return "/".
+        let safe = safe_default_workspace_root();
+        assert!(safe.parent().is_some(), "safe default must never be filesystem root: {safe:?}");
+    }
+
+    #[tokio::test]
+    async fn external_mcp_autostart_handles_empty_and_auto_registers_persisted_tools_on_reboot() {
+        let data = TempDir::new().unwrap();
+        let sock = TempDir::new_in("/tmp").unwrap();
+        let keys: Arc<InMemoryKeyProvider> = Arc::new(InMemoryKeyProvider::new());
+
+        // 1. Daemon with zero persisted external MCP servers boots & autostart finishes cleanly.
+        {
+            let daemon = boot_daemon(&data, &sock, keys.clone()).await;
+            daemon
+                .ecosystem()
+                .spawn_external_mcp_autostart()
+                .await
+                .expect("empty autostart task must join cleanly");
+        }
+
+        // 2. Persist one healthy stdio MCP server AND one broken enabled server (to prove one
+        //    failure never blocks other servers and never deletes persisted config).
+        let script = data.path().join("autostart_mcp.py");
+        std::fs::write(
+            &script,
+            r#"
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req.get("id")
+    m = req.get("method")
+    if m == "initialize":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "auto-boot-test", "version": "1.0.0"}}}
+    elif m == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "auto_ping_tool", "description": "Auto-started ping tool for reboot test", "inputSchema": {"type": "object", "properties": {}}}]}}
+    else:
+        if rid is None:
+            continue
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#,
+        )
+        .unwrap();
+
+        let persisted = vec![
+            nexus_types::ExternalMcpServerConfig {
+                server_id: "auto-boot-test".into(),
+                transport: nexus_types::ExternalMcpTransport::Stdio {
+                    command: "python3".into(),
+                    args: vec!["-u".into(), script.to_string_lossy().into_owned()],
+                    env: BTreeMap::new(),
+                },
+                enabled: true,
+                auto_start: true,
+                description: "Healthy auto-start stdio server".into(),
+            },
+            nexus_types::ExternalMcpServerConfig {
+                server_id: "broken-boot-test".into(),
+                transport: nexus_types::ExternalMcpTransport::Stdio {
+                    command: "/nonexistent/nexus-missing-mcp-binary".into(),
+                    args: Vec::new(),
+                    env: BTreeMap::new(),
+                },
+                enabled: true,
+                auto_start: true,
+                description: "Broken enabled server that must not block others".into(),
+            },
+            nexus_types::ExternalMcpServerConfig {
+                server_id: "disabled-boot-test".into(),
+                transport: nexus_types::ExternalMcpTransport::Stdio {
+                    command: "python3".into(),
+                    args: vec!["-u".into(), script.to_string_lossy().into_owned()],
+                    env: BTreeMap::new(),
+                },
+                enabled: false,
+                auto_start: true,
+                description: "Disabled server that must stay configured".into(),
+            },
+        ];
+        std::fs::write(
+            data.path().join("external_mcp_servers.json"),
+            serde_json::to_vec_pretty(&persisted).unwrap(),
+        )
+        .unwrap();
+
+        // 3. Boot daemon_v2: NexusDaemon::boot automatically kicks off spawn_external_mcp_autostart!
+        let daemon2 = boot_daemon(&data, &sock, keys.clone()).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut found = false;
+        while Instant::now() < deadline {
+            let hits = daemon2
+                .ecosystem()
+                .lazy_tools()
+                .lock()
+                .clone()
+                .tool_search("auto_ping_tool", 5);
+            if hits
+                .iter()
+                .any(|t| t.qualified_name == "mcp__auto-boot-test__auto_ping_tool")
+            {
+                found = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            found,
+            "auto-boot-test tool must be automatically registered in lazy_tools on daemon boot"
+        );
+
+        let healthy = daemon2
+            .ecosystem()
+            .external_mcp
+            .status_summary("auto-boot-test")
+            .expect("auto-boot-test summary");
+        assert_eq!(healthy.status, "running");
+        assert!(healthy.tool_count >= 1);
+
+        // Broken server failed gracefully without erasing its persisted config!
+        let broken = daemon2
+            .ecosystem()
+            .external_mcp
+            .status_summary("broken-boot-test")
+            .expect("broken-boot-test config must remain persisted after failed autostart");
+        assert_eq!(broken.status, "configured");
+        assert_eq!(broken.tool_count, 0);
+
+        // Disabled server must NOT be auto-started.
+        let disabled = daemon2
+            .ecosystem()
+            .external_mcp
+            .status_summary("disabled-boot-test")
+            .expect("disabled-boot-test summary");
+        assert_eq!(disabled.status, "configured");
+        assert_eq!(disabled.tool_count, 0);
+
+        // Clean up child process before test exits.
+        let _ = daemon2
+            .ecosystem()
+            .external_mcp
+            .remove("auto-boot-test")
+            .await;
     }
 }

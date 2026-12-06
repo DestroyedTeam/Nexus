@@ -161,10 +161,11 @@ impl NexusEcosystemHub {
             .await
     }
 
-    /// Registers the daemon's current working directory as a project on boot so the project
-    /// list is never empty. Idempotent (re-uses the row with the same `root_path`).
+    /// Registers a safe non-root default workspace directory as a project on boot so the project
+    /// list is never empty (never registering `/` when macOS launches `.app` with `cwd == "/"`).
+    /// Idempotent (re-uses the row with the same `root_path`).
     pub async fn register_boot_workspace_project(&self) -> Option<ProjectRecord> {
-        let root = std::env::current_dir().ok()?;
+        let root = crate::ecosystem::safe_default_workspace_root();
         self.register_project_record(None, &root.to_string_lossy())
             .await
             .ok()
@@ -1332,7 +1333,7 @@ impl NexusEcosystemHub {
         };
         let root = match self.memory.as_ref() {
             Some(m) => crate::ecosystem::resolve_session_workspace_root(&summary, m),
-            None => std::env::current_dir().unwrap_or_default(),
+            None => crate::ecosystem::safe_default_workspace_root(),
         };
 
         // Phase 1: CAS validation of every file (no writes yet).

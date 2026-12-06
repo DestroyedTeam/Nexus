@@ -632,7 +632,7 @@ impl NexusEcosystemHub {
                     .memory
                     .as_ref()
                     .map(|m| crate::ecosystem::resolve_session_workspace_root(&summary, m))
-                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                    .unwrap_or_else(crate::ecosystem::safe_default_workspace_root);
                 let full = match nexus_tools::resolve_confined_path(&root, &decision.file_path) {
                     Ok(p) => p,
                     Err(e) => return Some(err("ERR_DIFF_PATH", e.to_string())),
@@ -996,7 +996,7 @@ impl NexusEcosystemHub {
                             .memory
                             .as_ref()
                             .map(|m| crate::ecosystem::resolve_session_workspace_root(&summary, m))
-                            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                            .unwrap_or_else(crate::ecosystem::safe_default_workspace_root);
                         if let Ok(files) = super::turn::restore_shadow_manifest(session_id, &root, &data_dir) {
                             for f in files {
                                 if !restored.contains(&f) {

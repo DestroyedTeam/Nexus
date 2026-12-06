@@ -888,14 +888,15 @@ async fn execute_task(
 fn resolve_scheduler_watch_root(hub: &NexusEcosystemHub) -> PathBuf {
     if let Some(storage) = hub.storage.as_ref()
         && let Ok(projects) = storage.list_workspace_projects()
-        && let Some(first) = projects.first()
     {
-        let p = PathBuf::from(&first.root_path);
-        if p.is_dir() {
-            return p;
+        for proj in projects {
+            let p = PathBuf::from(&proj.root_path);
+            if p.is_dir() && !crate::ecosystem::is_filesystem_root(&p) {
+                return p;
+            }
         }
     }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    crate::ecosystem::safe_default_workspace_root()
 }
 
 /// One scheduler pass: advance due tasks (including `FileEvent` mtime polling) and really execute
