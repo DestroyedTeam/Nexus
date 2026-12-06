@@ -1131,4 +1131,55 @@ describe("Nexus v0.2.3 Conversation Canvas Redesign & Smooth Streaming Engine", 
       ).toContain("✓ 已注入本轮请求");
     });
   });
+
+  it("10. uses icon-only permission trigger with Full Access secondary confirmation guard and clean icon-only message actions", async () => {
+    const onSelectPermissionMode = vi.fn();
+    const { container } = render(
+      <ConversationCanvas
+        {...buildCanvasProps({
+          permissionMode: "ask",
+          onSelectPermissionMode,
+          messages: [
+            { id: "m-u-1", role: "user", content: "测试极简栏", stateRev: 1, ledgerSeq: 1 },
+            { id: "m-a-1", role: "assistant", content: "收到，已处理完毕。", stateRev: 2, ledgerSeq: 2 },
+          ],
+        })}
+      />
+    );
+
+    // 1. Assistant message action bar has NO "保存为制品" button and pure icon-only buttons with tooltips
+    expect(container.querySelector('[data-automation-id^="nx-msg-artifact-"]')).toBeNull();
+    const msgActions = Array.from(container.querySelectorAll(".nx-msg-action-btn"));
+    expect(msgActions.length).toBeGreaterThanOrEqual(4);
+    for (const btn of msgActions) {
+      expect(btn.getAttribute("data-tooltip")).toBeTruthy();
+      expect(btn.textContent?.trim()).toBe("");
+    }
+
+    // 2. Permission trigger is icon-only visually (sr-only label) with tooltip, and selecting Full Access requires secondary confirmation
+    const permBtn = container.querySelector(
+      '[data-automation-id="nx-composer-btn-permission-mode"]'
+    ) as HTMLButtonElement;
+    expect(permBtn).toBeTruthy();
+    expect(permBtn.getAttribute("data-tooltip")).toContain("权限模式");
+    expect(permBtn.querySelector(".nx-sr-only")?.textContent).toBeTruthy();
+
+    fireEvent.click(permBtn);
+    const fullOpt = container.querySelector(
+      '[data-automation-id="nx-composer-perm-opt-full_access"]'
+    ) as HTMLButtonElement;
+    expect(fullOpt).toBeTruthy();
+    fireEvent.click(fullOpt);
+
+    // Must NOT immediately escalate without secondary confirmation
+    expect(onSelectPermissionMode).not.toHaveBeenCalled();
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+
+    const confirmBtn = container.querySelector(
+      '[data-automation-id="nx-composer-perm-confirm-full-access"]'
+    ) as HTMLButtonElement;
+    expect(confirmBtn).toBeTruthy();
+    fireEvent.click(confirmBtn);
+    expect(onSelectPermissionMode).toHaveBeenCalledWith("full_access");
+  });
 });

@@ -2209,36 +2209,161 @@ select:focus-visible {
   position: relative;
 }
 
+/* Minimalist Icon-Only Permission Trigger + Hover Micro-Tooltip + Full Access Confirmation */
+.nx-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .nx-perm-pill {
+  position: relative;
+  width: 26px;
   height: 26px;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 0 8px;
-  border: 1px solid var(--nx-border);
+  justify-content: center;
+  padding: 0;
+  border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--nx-fg-secondary);
+  color: var(--nx-fg-muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 90ms ease;
+}
+
+.nx-perm-pill:hover,
+.nx-perm-pill.is-open {
+  background: var(--nx-surface-hover);
+  border-color: var(--nx-border);
+  color: var(--nx-fg-primary);
+}
+
+.nx-perm-pill:active {
+  transform: scale(0.95);
 }
 
 .nx-perm-pill.is-plan {
   color: var(--nx-accent);
-  border-color: var(--nx-accent-soft);
+}
+
+.nx-perm-pill.is-plan:hover,
+.nx-perm-pill.is-plan.is-open {
   background: var(--nx-accent-soft);
+  border-color: var(--nx-accent-soft);
 }
 
 .nx-perm-pill.is-auto_edit {
   color: var(--nx-ok);
-  border-color: var(--nx-ok-soft);
+}
+
+.nx-perm-pill.is-auto_edit:hover,
+.nx-perm-pill.is-auto_edit.is-open {
   background: var(--nx-ok-soft);
+  border-color: var(--nx-ok-soft);
 }
 
 .nx-perm-pill.is-full_access {
   color: var(--nx-warn);
-  border-color: var(--nx-warn-soft);
+  background: color-mix(in srgb, var(--nx-warn-soft) 65%, transparent);
+}
+
+.nx-perm-pill.is-full_access:hover,
+.nx-perm-pill.is-full_access.is-open {
   background: var(--nx-warn-soft);
+  border-color: var(--nx-warn-soft);
+}
+
+.nx-perm-active-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--nx-warn);
+  box-shadow: 0 0 0 1.5px var(--nx-surface-elevated);
+}
+
+.nx-perm-opt-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nx-perm-popover-item.is-full_access .nx-perm-opt-title-wrap {
+  color: var(--nx-warn);
+}
+
+.nx-perm-confirm-panel {
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nx-perm-confirm-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--nx-warn);
+}
+
+.nx-perm-confirm-body {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-perm-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.nx-perm-confirm-cancel {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--nx-border);
+  background: transparent;
+  color: var(--nx-fg-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.nx-perm-confirm-cancel:hover {
+  background: var(--nx-surface-hover);
+  color: var(--nx-fg-primary);
+}
+
+.nx-perm-confirm-accept {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.18);
+  color: var(--nx-warn);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.nx-perm-confirm-accept:hover {
+  background: rgba(245, 158, 11, 0.28);
 }
 
 .nx-perm-popover {
@@ -5597,28 +5722,45 @@ select:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 2px;
-  border-radius: 10px;
-  background: var(--nx-surface-hover);
-  border: 1px solid var(--nx-border);
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  border: none;
 }
 
 .nx-composer-icon-pill {
-  width: 28px;
-  height: 28px;
-  border: none;
-  border-radius: 8px;
+  position: relative;
+  width: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 7px;
   background: transparent;
-  color: var(--nx-fg-secondary);
+  color: var(--nx-fg-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: background-color 110ms ease, color 110ms ease;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease, transform 90ms ease;
 }
 
-.nx-composer-icon-pill:hover {
-  background: var(--nx-surface-active);
+.nx-composer-icon-pill:hover,
+.nx-composer-icon-pill:focus-visible {
+  background: var(--nx-surface-hover);
+  border-color: var(--nx-border);
   color: var(--nx-fg-primary);
+}
+
+.nx-composer-icon-pill:active {
+  transform: scale(0.95);
+}
+
+.nx-composer-divider {
+  width: 1px;
+  height: 14px;
+  background: var(--nx-border);
+  margin: 0 3px;
+  opacity: 0.7;
+  flex-shrink: 0;
 }
 
 .nx-model-popover-anchor {
@@ -5628,26 +5770,72 @@ select:focus-visible {
 }
 
 .nx-model-trigger {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--nx-border);
-  border-radius: 999px;
-  background: var(--nx-surface-hover);
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
   color: var(--nx-fg-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
+  cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
 .nx-model-trigger:hover,
 .nx-model-trigger.is-active {
-  background: var(--nx-surface-active);
-  border-color: var(--nx-border-strong);
+  background: var(--nx-surface-hover);
+  border-color: var(--nx-border);
   color: var(--nx-fg-primary);
+}
+
+/* Unified Floating Hover Micro-Tooltips for Composer Controls */
+.nx-composer-icon-pill[data-tooltip]::after,
+.nx-model-trigger[data-tooltip]::after,
+.nx-perm-pill[data-tooltip]::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%) translateY(2px);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
+  transition: opacity 120ms ease 200ms, transform 120ms ease 200ms, visibility 0s linear 320ms;
+  z-index: 40;
+}
+
+.nx-composer-icon-pill[data-tooltip]:hover::after,
+.nx-composer-icon-pill[data-tooltip]:focus-visible::after,
+.nx-model-trigger[data-tooltip]:hover:not(.is-active)::after,
+.nx-perm-pill[data-tooltip]:hover:not(.is-open)::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+  transition-delay: 200ms, 200ms, 0s;
+}
+
+[data-theme="light"] .nx-composer-icon-pill[data-tooltip]::after,
+[data-theme="light"] .nx-model-trigger[data-tooltip]::after,
+[data-theme="light"] .nx-perm-pill[data-tooltip]::after {
+  background: rgba(15, 23, 42, 0.92);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #ffffff;
 }
 
 .nx-model-dot {

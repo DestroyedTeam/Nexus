@@ -17,6 +17,7 @@ import {
   Database,
   Edit3,
   ExternalLink,
+  Eye,
   FileCode2,
   FileDiff,
   FilePenLine,
@@ -39,6 +40,8 @@ import {
   RotateCcw,
   ScanEye,
   Shield,
+  ShieldAlert,
+  ShieldCheck,
   Slash,
   SlidersHorizontal,
   Smartphone,
@@ -1629,6 +1632,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [pinnedMessageIds, setPinnedMessageIds] = useState<Record<string, boolean>>({});
   const [permMenuOpen, setPermMenuOpen] = useState(false);
+  const [fullAccessConfirmOpen, setFullAccessConfirmOpen] = useState(false);
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [modelCapabilities, setModelCapabilities] = useState<import("../lib/wireProtocol").ModelOptionSchema[]>([]);
   const [modelOptions, setModelOptions] = useState({ reasoning_effort: "medium", service_tier: "default", verbosity: "medium" });
@@ -2359,7 +2363,27 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const currentPermInfo = dict.permissions[permissionMode];
   const currentModelFullLabel =
     MODEL_OPTIONS.find((item) => item.id === selectedModel)?.label ?? selectedModel;
-  const currentModelShortLabel = currentModelFullLabel.split(" · ")[0] ?? currentModelFullLabel;
+  const currentModelShortLabel = (currentModelFullLabel.split(" · ")[0] ?? currentModelFullLabel).replace(
+    /^(?:group|auto|codex)\//i,
+    ""
+  );
+  const currentReasoningShortLabel = useMemo(() => {
+    const raw = (modelOptions.reasoning_effort ?? "").toLowerCase();
+    if (isEn) return raw || "medium";
+    if (raw === "low") return "低";
+    if (raw === "medium") return "中";
+    if (raw === "high") return "高";
+    if (raw === "xhigh" || raw === "max") return "极高";
+    return raw || "中";
+  }, [modelOptions.reasoning_effort, isEn]);
+  const CurrentPermIcon =
+    permissionMode === "plan"
+      ? Eye
+      : permissionMode === "auto_edit"
+        ? ShieldCheck
+        : permissionMode === "full_access"
+          ? ShieldAlert
+          : Shield;
 
   const todoCompletedCount = todoSteps.filter((s) => s.status === "completed").length;
   const pendingInlineCount = effectiveInlineAnnotations.filter((a) => a.status === "pending").length;
@@ -2741,21 +2765,23 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
 
         <div className="nx-composer-toolbar">
           <div className="nx-composer-controls-left">
-            {/* Group 1: Compact Icon Group (+ Attach, @file, /skill) */}
+            {/* Group 1: Minimalist Borderless-at-Rest Icon Actions (+ Attach, @file, /skill) */}
             <div className="nx-composer-icon-group">
               <button
                 type="button"
                 className="nx-composer-icon-pill"
+                data-tooltip={dict.v3.attachMediaAria}
                 title={dict.v3.attachMediaAria}
                 onClick={() => filePickerRef.current?.click()}
                 {...axProps("nx-composer-btn-attach-media", dict.v3.attachMediaAria)}
               >
-                <Paperclip size={13} strokeWidth={1.8} aria-hidden="true" />
+                <Paperclip size={14} strokeWidth={1.75} aria-hidden="true" />
               </button>
 
               <button
                 type="button"
                 className="nx-composer-icon-pill"
+                data-tooltip={dict.canvas.attachFileAria}
                 title={dict.canvas.attachFileAria}
                 onClick={() => {
                   setDraft((prev) => `${prev}${prev && !prev.endsWith(" ") ? " " : ""}@`);
@@ -2765,12 +2791,13 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                 }}
                 {...axProps("nx-composer-btn-at-file", dict.canvas.attachFileAria)}
               >
-                <AtSign size={13} strokeWidth={1.8} aria-hidden="true" />
+                <AtSign size={14} strokeWidth={1.75} aria-hidden="true" />
               </button>
 
               <button
                 type="button"
                 className="nx-composer-icon-pill"
+                data-tooltip={dict.canvas.insertSkillAria}
                 title={dict.canvas.insertSkillAria}
                 onClick={() => {
                   setDraft((prev) => `${prev}${prev && !prev.endsWith(" ") ? " " : ""}/`);
@@ -2780,25 +2807,30 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                 }}
                 {...axProps("nx-composer-btn-slash-skill", dict.canvas.insertSkillAria)}
               >
-                <Slash size={13} strokeWidth={1.8} aria-hidden="true" />
+                <Slash size={14} strokeWidth={1.75} aria-hidden="true" />
               </button>
             </div>
 
-            {/* Group 2: Unified Model, Reasoning & Workflow Liquid Glass Control Center */}
+            <span className="nx-composer-divider" aria-hidden="true" />
+
+            {/* Group 2: Compact Ghost Model & Reasoning Trigger */}
             <div className="nx-model-popover-anchor" ref={modelPopoverRef}>
               <button
                 type="button"
                 className={`nx-model-trigger ${modelPopoverOpen ? "is-active" : ""}`}
                 aria-expanded={modelPopoverOpen}
+                data-tooltip={dict.canvas.modelPopoverAria}
+                title={dict.canvas.modelPopoverAria}
                 onClick={() => {
                   setPermMenuOpen(false);
+                  setFullAccessConfirmOpen(false);
                   setModelPopoverOpen((open) => !open);
                 }}
                 {...axProps("nx-composer-btn-model-controls", dict.canvas.modelPopoverAria)}
               >
                 <span className={`nx-model-dot ${rwiModeEnabled ? "is-rwi" : ""}`} aria-hidden="true" />
                 <span className="nx-model-trigger-label">
-                  {currentModelShortLabel} · {modelOptions.reasoning_effort}
+                  {currentModelShortLabel} · {currentReasoningShortLabel}
                 </span>
                 <ChevronDown size={11} strokeWidth={1.9} aria-hidden="true" />
               </button>
@@ -3020,50 +3052,118 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
               </div>
             </div>
 
-            {/* Group 3: 4-Mode Permission Pill */}
+            {/* Group 3: Icon-Only Permission Mode Trigger + Full Access Secondary Confirmation */}
             <div className="nx-perm-menu-wrap" ref={permMenuRef}>
               <button
                 type="button"
                 aria-haspopup="menu"
                 aria-expanded={permMenuOpen}
-                className={`nx-perm-pill is-${permissionMode}`}
+                className={`nx-perm-pill is-${permissionMode} ${permMenuOpen ? "is-open" : ""}`}
+                data-tooltip={
+                  isEn
+                    ? `Permissions: ${currentPermInfo.short}`
+                    : `权限模式：${currentPermInfo.short}`
+                }
+                title={
+                  isEn
+                    ? `Permissions: ${currentPermInfo.short}`
+                    : `权限模式：${currentPermInfo.short}`
+                }
                 onClick={() => {
                   setModelPopoverOpen(false);
+                  setFullAccessConfirmOpen(false);
                   setPermMenuOpen((v) => !v);
                 }}
                 {...axProps("nx-composer-btn-permission-mode", dict.canvas.permissionModeAria)}
               >
-                <Shield size={12} strokeWidth={1.8} aria-hidden="true" />
-                <span>{currentPermInfo.short}</span>
-                <ChevronDown size={11} strokeWidth={1.8} aria-hidden="true" />
+                <CurrentPermIcon size={14} strokeWidth={1.85} aria-hidden="true" />
+                <span className="nx-sr-only">{currentPermInfo.short}</span>
+                {permissionMode === "full_access" && (
+                  <span className="nx-perm-active-dot" aria-hidden="true" />
+                )}
               </button>
 
               {permMenuOpen && (
-                <div className="nx-perm-popover" role="menu">
-                  {PERMISSION_MODES.map((m) => {
-                    const info = dict.permissions[m];
-                    const active = m === permissionMode;
-                    return (
-                      <button
-                        key={m}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={active}
-                        className={`nx-perm-popover-item ${active ? "is-selected" : ""}`}
-                        onClick={() => {
-                          onSelectPermissionMode(m);
-                          setPermMenuOpen(false);
-                        }}
-                        {...axProps(`nx-composer-perm-opt-${m}`, info.label)}
-                      >
-                        <div className="nx-perm-opt-top">
-                          <span className="nx-perm-opt-label">{info.short}</span>
-                          {active && <Check size={12} strokeWidth={2} aria-hidden="true" />}
-                        </div>
-                        <div className="nx-perm-opt-desc">{info.desc}</div>
-                      </button>
-                    );
-                  })}
+                <div className="nx-perm-popover" role={fullAccessConfirmOpen ? "alertdialog" : "menu"}>
+                  {fullAccessConfirmOpen ? (
+                    <div className="nx-perm-confirm-panel">
+                      <div className="nx-perm-confirm-head">
+                        <ShieldAlert size={14} strokeWidth={2} aria-hidden="true" />
+                        <span>
+                          {isEn ? "Enable Full Access?" : "确认开启「完全访问」？"}
+                        </span>
+                      </div>
+                      <p className="nx-perm-confirm-body">
+                        {isEn
+                          ? "The agent will automatically run file edits and shell commands within sandbox and L2 safety baselines without per-step prompts. L2 hard guards (Keychain, OS auth, anti-self-tamper) stay enforced."
+                          : "开启后，智能体将在沙箱与 L2 安全基线内自动执行文件修改与终端命令，不再逐次弹窗询问。钥匙串、系统鉴权与防自篡改等 L2 硬护栏仍强制生效。"}
+                      </p>
+                      <div className="nx-perm-confirm-actions">
+                        <button
+                          type="button"
+                          className="nx-perm-confirm-cancel"
+                          onClick={() => setFullAccessConfirmOpen(false)}
+                        >
+                          {isEn ? "Cancel" : "取消"}
+                        </button>
+                        <button
+                          type="button"
+                          className="nx-perm-confirm-accept"
+                          onClick={() => {
+                            onSelectPermissionMode("full_access");
+                            setFullAccessConfirmOpen(false);
+                            setPermMenuOpen(false);
+                          }}
+                          {...axProps(
+                            "nx-composer-perm-confirm-full-access",
+                            isEn ? "Confirm Full Access" : "确认开启完全访问"
+                          )}
+                        >
+                          {isEn ? "Confirm Full Access" : "确认开启完全访问"}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    PERMISSION_MODES.map((m) => {
+                      const info = dict.permissions[m];
+                      const active = m === permissionMode;
+                      const ModeIcon =
+                        m === "plan"
+                          ? Eye
+                          : m === "auto_edit"
+                            ? ShieldCheck
+                            : m === "full_access"
+                              ? ShieldAlert
+                              : Shield;
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          className={`nx-perm-popover-item is-${m} ${active ? "is-selected" : ""}`}
+                          onClick={() => {
+                            if (m === "full_access" && permissionMode !== "full_access") {
+                              setFullAccessConfirmOpen(true);
+                              return;
+                            }
+                            onSelectPermissionMode(m);
+                            setPermMenuOpen(false);
+                          }}
+                          {...axProps(`nx-composer-perm-opt-${m}`, info.label)}
+                        >
+                          <div className="nx-perm-opt-top">
+                            <span className="nx-perm-opt-title-wrap">
+                              <ModeIcon size={13} strokeWidth={1.85} aria-hidden="true" />
+                              <span className="nx-perm-opt-label">{info.short}</span>
+                            </span>
+                            {active && <Check size={12} strokeWidth={2} aria-hidden="true" />}
+                          </div>
+                          <div className="nx-perm-opt-desc">{info.desc}</div>
+                        </button>
+                      );
+                    })
+                  )}
                 </div>
               )}
             </div>
