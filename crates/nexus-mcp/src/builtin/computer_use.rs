@@ -29,7 +29,7 @@ use nexus_types::{
     ConfigRiskLevel,
 };
 use parking_lot::Mutex;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -155,6 +155,7 @@ pub fn classify_rwi_tool_risk(tool_name: &str) -> ConfigRiskLevel {
         "computer_use_status"
         | "computer_use_route"
         | "computer_use_targets"
+        | "computer_use_describe"
         | "computer_use_emergency_stop" => return ConfigRiskLevel::L0Safe,
         "computer_use_call" => return ConfigRiskLevel::L1Sensitive,
         _ => {}
@@ -504,6 +505,15 @@ fn collect_inspectable_fields(val: &Value, strings: &mut Vec<String>, pids: &mut
 pub trait ComputerUseMcpBackend: Send + Sync {
     async fn status(&self) -> Result<ComputerUseSubstrateStatus, McpError>;
     async fn targets(&self, device_id: Option<&str>) -> Result<Value, McpError>;
+    /// Returns the cached RWI `tools/list` descriptors. Live backends boot the sidecar lazily;
+    /// deterministic backends may leave the catalog empty.
+    async fn describe_tools(
+        &self,
+        _tool_name: Option<&str>,
+        _query: Option<&str>,
+    ) -> Result<Value, McpError> {
+        Ok(json!({ "tools": [], "count": 0 }))
+    }
     async fn call_rwi_tool(
         &self,
         ctx: &McpCallContext,
@@ -637,6 +647,7 @@ struct LiveRwiProcess {
     stdout: BufReader<ChildStdout>,
     rwi_version: Option<String>,
     tool_names: Vec<String>,
+    tool_descriptors: Vec<Value>,
 }
 
 /// Real production managed sidecar backend communicating with `rwi-mcp --profile <profile.json>`
@@ -646,6 +657,7 @@ pub struct LiveRwiBackend {
     proc: AsyncMutex<Option<LiveRwiProcess>>,
     next_id: AtomicU64,
     active_leases: Mutex<BTreeSet<String>>,
+    target_handles: Mutex<Vec<Value>>,
     metrics: Arc<Mutex<BenchmarkMetrics>>,
 }
 
@@ -656,6 +668,7 @@ impl LiveRwiBackend {
             proc: AsyncMutex::new(None),
             next_id: AtomicU64::new(1),
             active_leases: Mutex::new(BTreeSet::new()),
+            target_handles: Mutex::new(Vec::new()),
             metrics,
         }
     }
@@ -724,6 +737,7 @@ impl LiveRwiBackend {
             stdout: BufReader::new(stdout),
             rwi_version: None,
             tool_names: Vec::new(),
+            tool_descriptors: Vec::new(),
         };
 
         let init_id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -752,6 +766,17 @@ impl LiveRwiBackend {
         let list_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let list_resp = send_jsonrpc_request(&mut handle, list_id, "tools/list", json!({})).await?;
         if let Some(arr) = list_resp.pointer("/result/tools").and_then(Value::as_array) {
+            handle.tool_descriptors = arr
+                .iter()
+                .filter_map(|tool| {
+                    let name = tool.get("name")?.as_str()?;
+                    Some(json!({
+                        "name": name,
+                        "description": tool.get("description").cloned().unwrap_or(Value::Null),
+                        "inputSchema": tool.get("inputSchema").cloned().unwrap_or_else(|| json!({ "type": "object" })),
+                    }))
+                })
+                .collect();
             handle.tool_names = arr
                 .iter()
                 .filter_map(|t| t.get("name").and_then(Value::as_str).map(ToString::to_string))
@@ -784,15 +809,206 @@ impl LiveRwiBackend {
         }
 
         // Unwrap standard MCP `result.content[0].text` JSON when RWI returns structured JSON text.
-        if let Some(text) = resp
+        let parsed = if let Some(text) = resp
             .pointer("/result/content/0/text")
             .and_then(Value::as_str)
             && let Ok(parsed) = serde_json::from_str::<Value>(text)
         {
-            return Ok(parsed);
+            parsed
+        } else {
+            resp.get("result").cloned().unwrap_or_else(|| resp.clone())
+        };
+
+        let structured_error = parsed.get("ok") == Some(&json!(false))
+            || (parsed.get("goal_verified") == Some(&json!(false))
+                && (parsed.get("code").is_some() || parsed.get("error").is_some()))
+            || parsed.get("error").is_some_and(|value| !value.is_null());
+        let result_error = resp.pointer("/result/isError") == Some(&json!(true));
+        if result_error || structured_error {
+            let code = parsed.get("code").and_then(Value::as_str);
+            let mut enriched = json!({
+                "tool_name": tool_name,
+                "rwi_payload": resp,
+                "structured_payload": parsed,
+            });
+            if code == Some("invalid_arguments") {
+                if let Some(descriptor) = handle
+                    .tool_descriptors
+                    .iter()
+                    .find(|descriptor| descriptor.get("name").and_then(Value::as_str) == Some(tool_name))
+                {
+                    enriched["inputSchema"] = descriptor
+                        .get("inputSchema")
+                        .cloned()
+                        .unwrap_or_else(|| json!({ "type": "object" }));
+                }
+            }
+            if code == Some("resource_unknown") {
+                enriched["target_handles"] = json!(self.target_handles.lock().clone());
+            }
+            return Err(McpError::BackendError(format!(
+                "RWI tool `{tool_name}` failed: {enriched}"
+            )));
         }
 
-        Ok(resp.get("result").cloned().unwrap_or(resp))
+        Ok(parsed)
+    }
+
+    async fn describe_tools_impl(
+        &self,
+        tool_name: Option<&str>,
+        query: Option<&str>,
+    ) -> Result<Value, McpError> {
+        let mut guard = self.proc.lock().await;
+        let handle = self.ensure_process_locked(&mut guard).await?;
+        let query_lower = query.map(str::to_ascii_lowercase);
+        let tools: Vec<Value> = handle
+            .tool_descriptors
+            .iter()
+            .filter(|descriptor| {
+                let name = descriptor.get("name").and_then(Value::as_str).unwrap_or("");
+                let description = descriptor
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                tool_name.is_none_or(|wanted| name == wanted)
+                    && query_lower.as_deref().is_none_or(|needle| {
+                        name.to_ascii_lowercase().contains(needle)
+                            || description.to_ascii_lowercase().contains(needle)
+                    })
+            })
+            .cloned()
+            .collect();
+        Ok(json!({ "tools": tools, "count": tools.len() }))
+    }
+}
+
+fn target_handle_from_entry(entry: &Value) -> Option<Value> {
+    let object = entry.as_object()?;
+    let target = object
+        .get("target")
+        .or_else(|| object.get("handle"))
+        .and_then(Value::as_str)
+        .filter(|target| !target.trim().is_empty())?;
+    let device_id = object
+        .get("device_id")
+        .or_else(|| object.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("mac-host");
+    let platform = object
+        .get("platform")
+        .or_else(|| object.get("identity").and_then(|identity| identity.get("platform")))
+        .or_else(|| object.get("capabilities").and_then(|capabilities| capabilities.get("platform")))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let available = object
+        .get("available")
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            object
+                .get("availability")
+                .and_then(Value::as_str)
+                .map(|status| !matches!(status, "offline" | "unavailable" | "disconnected"))
+        })
+        .unwrap_or(true);
+    Some(json!({
+        "device_id": device_id,
+        "target": target,
+        "platform": platform,
+        "available": available,
+    }))
+}
+
+fn collect_target_handles(value: &Value, out: &mut Vec<Value>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|item| collect_target_handles(item, out)),
+        Value::Object(object) => {
+            if let Some(handle) = target_handle_from_entry(value)
+                && !out.iter().any(|existing| existing == &handle)
+            {
+                out.push(handle);
+            }
+            for key in ["targets", "devices"] {
+                if let Some(nested) = object.get(key) {
+                    collect_target_handles(nested, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_top_windows(value: &Value, out: &mut Vec<Value>) {
+    let Some(items) = value.get("targets").and_then(Value::as_array) else {
+        return;
+    };
+    for target in items {
+        let Some(windows) = target
+            .pointer("/capabilities/foreground_diagnostics/top_on_screen_windows")
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for window in windows {
+            let Some(object) = window.as_object() else {
+                continue;
+            };
+            out.push(json!({
+                "owner_name": object.get("owner_name").cloned().unwrap_or(Value::Null),
+                "pid": object.get("pid").cloned().unwrap_or(Value::Null),
+                "title": object.get("title").cloned().unwrap_or(Value::Null),
+                "window": object.get("window").cloned().unwrap_or(Value::Null),
+            }));
+        }
+    }
+}
+
+fn compact_target_capabilities(payload: &mut Value) {
+    if serde_json::to_vec(payload).map_or(false, |bytes| bytes.len() <= 6 * 1024) {
+        return;
+    }
+    let Some(targets) = payload.get_mut("targets").and_then(Value::as_array_mut) else {
+        return;
+    };
+    const KEEP: [&str; 8] = [
+        "device_id", "availability", "permissions", "window_selected", "target", "identity",
+        "adapter_runtime", "service",
+    ];
+    for target in targets {
+        let Some(capabilities) = target.get_mut("capabilities").and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        capabilities.retain(|key, _| KEEP.contains(&key.as_str()));
+    }
+}
+
+fn hoist_target_summary(payload: Value, cache: &Mutex<Vec<Value>>) -> Value {
+    let mut handles = Vec::new();
+    collect_target_handles(&payload, &mut handles);
+    *cache.lock() = handles.clone();
+    let mut windows = Vec::new();
+    collect_top_windows(&payload, &mut windows);
+    let mut compacted = payload;
+    compact_target_capabilities(&mut compacted);
+    let mut top = Map::new();
+    top.insert("target_handles".into(), json!(handles));
+    top.insert("top_on_screen_windows".into(), json!(windows));
+    top.insert("usage_hint".into(), json!("Pass the exact `target` string from `target_handles` verbatim into `computer_use_call` with tool_name=`computer.discover`, for example arguments={target: <handle>, ...}."));
+    if let Value::Object(object) = compacted {
+        top.extend(object);
+        // Keep the compact summary first even when serde_json uses an insertion-ordered map.
+        let mut ordered = Map::new();
+        for key in ["target_handles", "top_on_screen_windows", "usage_hint"] {
+            if let Some(value) = top.remove(key) {
+                ordered.insert(key.into(), value);
+            }
+        }
+        ordered.extend(top);
+        Value::Object(ordered)
+    } else {
+        top.insert("raw".into(), compacted);
+        Value::Object(top)
     }
 }
 
@@ -916,6 +1132,14 @@ fn read_paired_devices_from_profile(profile_path: &Path) -> Vec<String> {
 
 #[async_trait]
 impl ComputerUseMcpBackend for LiveRwiBackend {
+    async fn describe_tools(
+        &self,
+        tool_name: Option<&str>,
+        query: Option<&str>,
+    ) -> Result<Value, McpError> {
+        self.describe_tools_impl(tool_name, query).await
+    }
+
     async fn status(&self) -> Result<ComputerUseSubstrateStatus, McpError> {
         let bin_found = self.config.binary_path.is_file();
         let prof_found = self.config.profile_path.is_file();
@@ -984,7 +1208,8 @@ impl ComputerUseMcpBackend for LiveRwiBackend {
             Some(id) if !id.trim().is_empty() => json!({ "device_id": id }),
             _ => json!({ "device_id": "mac-host" }),
         };
-        self.raw_tools_call("computer.targets", args).await
+        let payload = self.raw_tools_call("computer.targets", args).await?;
+        Ok(hoist_target_summary(payload, &self.target_handles))
     }
 
     async fn call_rwi_tool(
@@ -1133,7 +1358,7 @@ impl InProcessMcpServer for NexusComputerUseServer {
             McpToolDescriptor::new(
                 SERVER_ID_COMPUTER_USE,
                 "computer_use_call",
-                "Invoke any of RWI's 53 native tools (`computer.*` / `browser.*`) through Nexus's L0/L1/L2 policy & anti-self-tamper gate.",
+                "Invoke any of RWI's native tools (`computer.*` / `browser.*`) through Nexus's L0/L1/L2 policy & anti-self-tamper gate. Inspect exact schemas with `computer_use_describe` first, and pass the exact `target` handle returned by `computer_use_targets`.",
                 json!({
                     "type": "object",
                     "required": ["tool_name"],
@@ -1144,6 +1369,20 @@ impl InProcessMcpServer for NexusComputerUseServer {
                     }
                 }),
                 false,
+            ),
+            McpToolDescriptor::new(
+                SERVER_ID_COMPUTER_USE,
+                "computer_use_describe",
+                "Read the cached RWI tools/list catalog and return exact name, description, and inputSchema descriptors. Use tool_name for one exact tool or query to search names and descriptions; the sidecar is booted lazily.",
+                json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "tool_name": { "type": "string" },
+                        "query": { "type": "string" }
+                    }
+                }),
+                true,
             ),
             McpToolDescriptor::new(
                 SERVER_ID_COMPUTER_USE,
@@ -1186,6 +1425,11 @@ impl InProcessMcpServer for NexusComputerUseServer {
             "computer_use_targets" => {
                 let device_id = args.get("device_id").and_then(Value::as_str);
                 self.backend.targets(device_id).await
+            }
+            "computer_use_describe" => {
+                let tool_name = args.get("tool_name").and_then(Value::as_str);
+                let query = args.get("query").and_then(Value::as_str);
+                self.backend.describe_tools(tool_name, query).await
             }
             "computer_use_call" => {
                 let rwi_tool = args

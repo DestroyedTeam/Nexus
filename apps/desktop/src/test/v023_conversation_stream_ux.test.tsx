@@ -1,0 +1,778 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createRef } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+import { ConversationCanvas, type ConversationCanvasProps } from "../components/ConversationCanvas";
+import { SessionDetailCard } from "../components/SessionDetailCard";
+import { TopHeaderBar } from "../components/TopHeaderBar";
+import { DICTIONARIES } from "../lib/i18n";
+import { __resetPreviewFallbackForTests, nexusBridge } from "../lib/tauriBridge";
+import {
+  FrameTag,
+  type DecodedWireFrame,
+  type SemanticEvent,
+  type ToolCallTrace,
+} from "../lib/wireProtocol";
+
+const utf8Encoder = new TextEncoder();
+
+vi.mock("@xterm/xterm", () => {
+  class MockTerminal {
+    textarea: HTMLTextAreaElement | null = null;
+    options: Record<string, unknown> = {};
+    loadAddon() {}
+    open(container: HTMLElement) {
+      const ta = document.createElement("textarea");
+      ta.className = "xterm-helper-textarea";
+      container.appendChild(ta);
+      this.textarea = ta;
+    }
+    attachCustomKeyEventHandler() {}
+    onData() {
+      return { dispose: () => {} };
+    }
+    write() {}
+    clear() {}
+    reset() {}
+    focus() {}
+    dispose() {}
+  }
+  return { Terminal: MockTerminal };
+});
+
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class {
+    fit() {}
+  },
+}));
+
+vi.mock("@xterm/addon-webgl", () => ({
+  WebglAddon: class {
+    onContextLoss() {}
+    dispose() {}
+  },
+}));
+
+function buildCanvasProps(overrides: Partial<ConversationCanvasProps> = {}): ConversationCanvasProps {
+  return {
+    dict: DICTIONARIES["zh-CN"],
+    sessionId: "ses_v023_ux",
+    sessionStatus: "idle",
+    projectName: "nexus",
+    projectRootPath: "/Users/dev/nexus",
+    branchLabel: "main",
+    messages: [],
+    toolTraces: [],
+    stagedBatches: [],
+    pendingQuestions: [],
+    answeredQuestionIds: [],
+    plugins: [],
+    skills: [],
+    queuedPrompts: [],
+    activePlan: null,
+    todoSteps: [],
+    selectedModel: "group/chatgpt-auto",
+    permissionMode: "ask",
+    fontSizePx: 14,
+    rwiModeEnabled: false,
+    rwiStatus: null,
+    composerInputRef: createRef<HTMLTextAreaElement>(),
+    onSelectModel: () => {},
+    onSelectPermissionMode: () => {},
+    onToggleRwiMode: () => {},
+    onSubmitPrompt: async () => {},
+    onCancelTurn: async () => {},
+    onSteerTurn: async () => {},
+    onQueuePrompt: async () => {},
+    onEditQueuedPrompt: async () => {},
+    onCancelQueuedPrompt: async () => {},
+    onReorderQueuedPrompt: async () => {},
+    onPromoteQueuedPrompt: async () => {},
+    onApprovePlan: async () => {},
+    onRejectPlan: async () => {},
+    onPinAnnotation: async () => {},
+    onUndoLastTurn: async () => {},
+    onForkAtMessage: () => {},
+    onSaveMessageAsArtifact: () => {},
+    onCopyCliRelay: () => {},
+    onInspectDiffBatch: () => {},
+    onRollbackDiffBatch: async () => {},
+    onAnswerUserQuestion: async () => {},
+    ...overrides,
+  };
+}
+
+describe("Nexus v0.2.3 Conversation Canvas Redesign & Smooth Streaming Engine", () => {
+  beforeEach(() => {
+    window.localStorage?.clear?.();
+    __resetPreviewFallbackForTests();
+    vi.restoreAllMocks();
+  });
+
+  it("1. materializes turn_completed.summary on SQLite attachSession replay and avoids duplication with live TokenDelta", async () => {
+    let wireHandler: ((frame: DecodedWireFrame) => void) | null = null;
+    const origSubWire = nexusBridge.subscribeWireFrames.bind(nexusBridge);
+    vi.spyOn(nexusBridge, "subscribeWireFrames").mockImplementation(async (cb) => {
+      wireHandler = cb;
+      return origSubWire(cb);
+    });
+
+    vi.spyOn(nexusBridge, "listSessions").mockResolvedValue({
+      kind: "session_list",
+      sessions: [
+        {
+          session_id: "ses_replay_01",
+          project_id: "prj_default",
+          title: "SQLite 历史回放会话",
+          worktree_path: null,
+          branch: "main",
+          status: "idle",
+          state_rev: 5,
+          last_ledger_seq: 4,
+          last_stream_seq: 0,
+          updated_at_ms: Date.now(),
+        },
+        {
+          session_id: "ses_switch_02",
+          project_id: "prj_default",
+          title: "待切换历史会话",
+          worktree_path: null,
+          branch: "main",
+          status: "idle",
+          state_rev: 2,
+          last_ledger_seq: 2,
+          last_stream_seq: 0,
+          updated_at_ms: Date.now() - 1000,
+        },
+      ],
+    });
+
+    const attachSpy = vi.spyOn(nexusBridge, "attachSession").mockImplementation(async (sid) => {
+      if (sid === "ses_switch_02") {
+        return {
+          kind: "attached",
+          summary: {
+            session_id: sid,
+            project_id: "prj_default",
+            title: "待切换历史会话",
+            worktree_path: null,
+            branch: "main",
+            status: "idle",
+            state_rev: 2,
+            last_ledger_seq: 2,
+            last_stream_seq: 0,
+            updated_at_ms: Date.now() - 1000,
+          },
+          missed_events: [],
+        };
+      }
+      return {
+        kind: "attached",
+        summary: {
+          session_id: sid,
+          project_id: "prj_default",
+          title: "SQLite 历史回放会话",
+          worktree_path: null,
+          branch: "main",
+          status: "idle",
+          state_rev: 5,
+          last_ledger_seq: 4,
+          last_stream_seq: 0,
+          updated_at_ms: Date.now(),
+        },
+        missed_events: [
+          {
+            session_id: sid,
+            ledger_seq: 1,
+            state_rev: 2,
+            payload: { event: "user_prompt_committed", prompt: "帮我检查桌面窗口状态" },
+          },
+          {
+            session_id: sid,
+            ledger_seq: 2,
+            state_rev: 3,
+            payload: {
+              event: "tool_call_observed",
+              trace: {
+                call_id: "call_rwi_1",
+                tool_name: "mcp__nexus-computer-use__computer_use_call",
+                summary: "Discover windows",
+                arguments_preview:
+                  '{"tool_name":"computer.discover","arguments":{"app_name":"T3Go"}}',
+                output_preview: '{"ok":true,"windows":2}',
+                status: "succeeded",
+                duration_ms: 140,
+              },
+            },
+          },
+          {
+            session_id: sid,
+            ledger_seq: 3,
+            state_rev: 4,
+            payload: {
+              event: "turn_completed",
+              summary: "已完成桌面窗口检查，共检测到 2 个活动窗口且状态正常。",
+            },
+          },
+        ],
+      };
+    });
+
+    render(<App />);
+
+    // Replayed assistant answer from turn_completed.summary MUST materialize in canvas
+    await waitFor(() => {
+      expect(screen.getByText("帮我检查桌面窗口状态")).toBeInTheDocument();
+      expect(
+        screen.getByText("已完成桌面窗口检查，共检测到 2 个活动窗口且状态正常。")
+      ).toBeInTheDocument();
+    });
+
+    // Now simulate Turn 2: live TokenDelta streaming followed by turn_completed with the exact same summary
+    expect(wireHandler).not.toBeNull();
+    act(() => {
+      wireHandler?.({
+        tag: FrameTag.SemanticEvent,
+        channelId: 0,
+        payload: utf8Encoder.encode(
+          JSON.stringify({
+            session_id: "ses_replay_01",
+            ledger_seq: 10,
+            state_rev: 6,
+            payload: { event: "user_prompt_committed", prompt: "第二轮流式回答测试" },
+          } satisfies SemanticEvent)
+        ),
+      });
+      // Chunk 1 at superstep 6
+      wireHandler?.({
+        tag: FrameTag.TokenDelta,
+        channelId: 0,
+        payload: utf8Encoder.encode(
+          JSON.stringify({
+            session_id: "ses_replay_01",
+            superstep: 6,
+            lane: "assistant",
+            delta: "第二轮流式结果：",
+          })
+        ),
+      });
+      // Chunk 2 at superstep 7 (stateRev bumped mid-turn by a tool call) -> MUST NOT split bubble!
+      wireHandler?.({
+        tag: FrameTag.TokenDelta,
+        channelId: 0,
+        payload: utf8Encoder.encode(
+          JSON.stringify({
+            session_id: "ses_replay_01",
+            superstep: 7,
+            lane: "assistant",
+            delta: "保持在同一个气泡内且不重复。",
+          })
+        ),
+      });
+      wireHandler?.({
+        tag: FrameTag.SemanticEvent,
+        channelId: 0,
+        payload: utf8Encoder.encode(
+          JSON.stringify({
+            session_id: "ses_replay_01",
+            ledger_seq: 11,
+            state_rev: 8,
+            payload: {
+              event: "turn_completed",
+              summary: "第二轮流式结果：保持在同一个气泡内且不重复。",
+            },
+          } satisfies SemanticEvent)
+        ),
+      });
+    });
+
+    await waitFor(() => {
+      const matches = screen.getAllByText("第二轮流式结果：保持在同一个气泡内且不重复。");
+      expect(matches).toHaveLength(1);
+    });
+
+    // Verify switching to an unhydrated session triggers attachSession
+    attachSpy.mockClear();
+    const secondSessionBtn = screen.getByText("待切换历史会话").closest("button");
+    expect(secondSessionBtn).not.toBeNull();
+    fireEvent.click(secondSessionBtn!);
+    await waitFor(() => {
+      expect(attachSpy).toHaveBeenCalledWith("ses_switch_02", 0, 0);
+    });
+  });
+
+  it("2. renders chronological per-turn layout (User -> Turn Activity Accordion -> Assistant Reply) with assistant below its tools", () => {
+    const { container } = render(
+      <ConversationCanvas
+        {...buildCanvasProps({
+          messages: [
+            { id: "u1", role: "user", content: "第一轮问题", stateRev: 1, ledgerSeq: 1 },
+            { id: "a1", role: "assistant", content: "第一轮完整回复", stateRev: 2, ledgerSeq: 4 },
+            { id: "u2", role: "user", content: "第二轮问题", stateRev: 3, ledgerSeq: 5 },
+            { id: "a2", role: "assistant", content: "第二轮完整回复", stateRev: 4, ledgerSeq: 8 },
+          ],
+          toolTraces: [
+            {
+              call_id: "c1",
+              tool_name: "fs_read",
+              summary: "Read src/App.tsx",
+              arguments_preview: '{"path":"src/App.tsx"}',
+              output_preview: "ok",
+              status: "succeeded",
+              duration_ms: 12,
+              ledgerSeq: 2,
+              turnIndex: 1,
+            },
+            {
+              call_id: "c2",
+              tool_name: "pty_exec",
+              summary: "Run tests",
+              arguments_preview: '{"command":"npm test"}',
+              output_preview: "passed",
+              status: "succeeded",
+              duration_ms: 210,
+              ledgerSeq: 6,
+              turnIndex: 2,
+            },
+          ],
+        })}
+      />
+    );
+
+    // ZERO legacy bottom flat tool chain
+    expect(container.querySelector(".nx-tool-chain")).toBeNull();
+
+    const turns = container.querySelectorAll(".nx-turn-group");
+    expect(turns).toHaveLength(2);
+
+    const u1 = screen.getByText("第一轮问题");
+    const acc1 = turns[0].querySelector(".nx-turn-activity");
+    const a1 = screen.getByText("第一轮完整回复");
+    const u2 = screen.getByText("第二轮问题");
+    const acc2 = turns[1].querySelector(".nx-turn-activity");
+    const a2 = screen.getByText("第二轮完整回复");
+
+    expect(acc1).not.toBeNull();
+    expect(acc2).not.toBeNull();
+
+    // Strict chronological DOM order: u1 < acc1 < a1 < u2 < acc2 < a2
+    expect(u1.compareDocumentPosition(acc1!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(acc1!.compareDocumentPosition(a1) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(a1.compareDocumentPosition(u2) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(u2.compareDocumentPosition(acc2!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(acc2!.compareDocumentPosition(a2) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("3. collapses completed turn tools in balanced mode with zero raw JSON previews, and expands readable steps + pretty JSON on click", () => {
+    const traces: ToolCallTrace[] = [
+      {
+        call_id: "tc_rwi_ok",
+        tool_name: "mcp__nexus-computer-use__computer_use_call",
+        summary: '{"arguments":{"app":"T3Go"}}',
+        arguments_preview: '{"tool_name":"computer.discover","arguments":{"app_name":"T3Go","host":"mac-host"}}',
+        output_preview: '{"ok":true,"count":3}',
+        status: "succeeded",
+        duration_ms: 180,
+        turnIndex: 1,
+      },
+      {
+        call_id: "tc_search_ok",
+        tool_name: "tool_search",
+        summary: "search",
+        arguments_preview: '{"query":"computer.observe"}',
+        output_preview: '{"matches":["computer.observe"]}',
+        status: "succeeded",
+        duration_ms: 45,
+        turnIndex: 1,
+      },
+      {
+        call_id: "tc_rwi_bad",
+        tool_name: "mcp__nexus-computer-use__computer_use_call",
+        summary: "observe failed",
+        arguments_preview: '{"tool_name":"computer.observe","arguments":{"window_id":"bad"}}',
+        output_preview: '{"goal_verified":false,"code":"invalid_arguments","message":"missing target"}',
+        status: "succeeded", // Historical DB trace marked succeeded despite error payload!
+        duration_ms: 175,
+        turnIndex: 1,
+      },
+    ];
+
+    const { container } = render(
+      <ConversationCanvas
+        {...buildCanvasProps({
+          sessionStatus: "idle",
+          messages: [
+            { id: "u1", role: "user", content: "观察 T3Go 窗口", stateRev: 1 },
+            { id: "a1", role: "assistant", content: "已整理窗口状态。", stateRev: 2 },
+          ],
+          toolTraces: traces,
+        })}
+      />
+    );
+
+    // ZERO raw balanced JSON preview <pre> blocks
+    expect(container.querySelector(".nx-tool-balanced-preview")).toBeNull();
+
+    // Collapsed by default in balanced mode when turn is completed
+    const accordionToggle = container.querySelector(
+      ".nx-turn-activity-header"
+    ) as HTMLButtonElement | null;
+    expect(accordionToggle).not.toBeNull();
+    expect(accordionToggle).toHaveAttribute("aria-expanded", "false");
+    expect(accordionToggle?.textContent).toContain("已执行 3 步工具调用（2 成功 · 1 失败）");
+    expect(container.querySelector(".nx-turn-activity-rail")).toBeNull();
+
+    // Expand accordion -> clean human-readable step rows, no raw machine name on step row
+    fireEvent.click(accordionToggle!);
+    expect(accordionToggle).toHaveAttribute("aria-expanded", "true");
+    expect(container.querySelector(".nx-tool-balanced-preview")).toBeNull();
+
+    const stepTitles = Array.from(container.querySelectorAll(".nx-activity-step-title")).map(
+      (el) => el.textContent
+    );
+    expect(stepTitles).toEqual(["桌面窗口发现", "检索可用工具", "桌面界面观察"]);
+
+    // Concise target detail & honest red error pill for historical failed payload
+    expect(container.textContent).toContain("T3Go · mac-host");
+    expect(container.textContent).toContain("参数无效");
+    const failedStep = container.querySelector(".nx-activity-step.is-status-failed");
+    expect(failedStep).not.toBeNull();
+
+    // Click first step -> expands pretty-printed JSON drawer
+    const firstStepRow = container.querySelectorAll(".nx-activity-step-row")[0] as HTMLButtonElement;
+    fireEvent.click(firstStepRow);
+    const drawer = container.querySelector(".nx-activity-step-drawer");
+    expect(drawer).not.toBeNull();
+    const preBlocks = drawer!.querySelectorAll("pre.nx-tool-io-pre");
+    expect(preBlocks.length).toBeGreaterThanOrEqual(2);
+    // Pretty-printed JSON has newlines & 2-space indentation
+    expect(preBlocks[0].textContent).toContain('\n  "tool_name": "computer.discover"');
+    expect(preBlocks[1].textContent).toContain('\n  "ok": true');
+  });
+
+  it("4. emits ZERO per-token reportTelemetry calls during 50 rapid TokenDelta frames", async () => {
+    let wireHandler: ((frame: DecodedWireFrame) => void) | null = null;
+    const origSubWire = nexusBridge.subscribeWireFrames.bind(nexusBridge);
+    vi.spyOn(nexusBridge, "subscribeWireFrames").mockImplementation(async (cb) => {
+      wireHandler = cb;
+      return origSubWire(cb);
+    });
+    vi.spyOn(nexusBridge, "listSessions").mockResolvedValue({
+      kind: "session_list",
+      sessions: [
+        {
+          session_id: "ses_main_001",
+          project_id: "prj_default",
+          title: "流式性能会话",
+          worktree_path: null,
+          branch: "main",
+          status: "idle",
+          state_rev: 1,
+          last_ledger_seq: 0,
+          last_stream_seq: 0,
+          updated_at_ms: Date.now(),
+        },
+      ],
+    });
+    const telemetrySpy = vi.spyOn(nexusBridge, "reportTelemetry");
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText("有什么我可以帮你的？")).toBeInTheDocument();
+      expect(wireHandler).not.toBeNull();
+    });
+
+    // Commit user prompt first so session transitions to active canvas
+    act(() => {
+      wireHandler?.({
+        tag: FrameTag.SemanticEvent,
+        channelId: 0,
+        payload: utf8Encoder.encode(
+          JSON.stringify({
+            session_id: "ses_main_001",
+            ledger_seq: 100,
+            state_rev: 2,
+            payload: { event: "user_prompt_committed", prompt: "流式性能压测" },
+          } satisfies SemanticEvent)
+        ),
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("流式性能压测")).toBeInTheDocument();
+    });
+
+    // Clear initial mount telemetry calls
+    telemetrySpy.mockClear();
+
+    // Stream 50 rapid TokenDelta frames
+    act(() => {
+      for (let i = 1; i <= 50; i += 1) {
+        wireHandler?.({
+          tag: FrameTag.TokenDelta,
+          channelId: 0,
+          payload: utf8Encoder.encode(
+            JSON.stringify({
+              session_id: "ses_main_001",
+              stream_seq: i,
+              superstep: 2,
+              lane: "assistant",
+              delta: `字${i}`,
+            })
+          ),
+        });
+      }
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/字1字2.*字50/)).toBeInTheDocument();
+    });
+
+    // Zero telemetry storm during token streaming!
+    expect(telemetrySpy).toHaveBeenCalledTimes(0);
+  });
+
+  it("5. deduplicates SemanticEvent double delivery across wire frames and semantic bus by ledger_seq", async () => {
+    let wireHandler: ((frame: DecodedWireFrame) => void) | null = null;
+    const semanticHandlers: Array<(ev: SemanticEvent) => void> = [];
+
+    const origSubWire = nexusBridge.subscribeWireFrames.bind(nexusBridge);
+    vi.spyOn(nexusBridge, "subscribeWireFrames").mockImplementation(async (cb) => {
+      wireHandler = cb;
+      return origSubWire(cb);
+    });
+    const origListenSem = nexusBridge.listenSemanticEvents.bind(nexusBridge);
+    vi.spyOn(nexusBridge, "listenSemanticEvents").mockImplementation(async (cb) => {
+      semanticHandlers.push(cb);
+      return origListenSem(cb);
+    });
+    vi.spyOn(nexusBridge, "listSessions").mockResolvedValue({
+      kind: "session_list",
+      sessions: [
+        {
+          session_id: "ses_main_001",
+          project_id: "prj_default",
+          title: "去重验证会话",
+          worktree_path: null,
+          branch: "main",
+          status: "idle",
+          state_rev: 1,
+          last_ledger_seq: 0,
+          last_stream_seq: 0,
+          updated_at_ms: Date.now(),
+        },
+      ],
+    });
+
+    const { container } = render(<App />);
+    await waitFor(() => {
+      expect(wireHandler).not.toBeNull();
+      expect(semanticHandlers.length).toBeGreaterThan(0);
+    });
+
+    const emitDuplicate = (ev: SemanticEvent) => {
+      wireHandler?.({
+        tag: FrameTag.SemanticEvent,
+        channelId: 0,
+        payload: utf8Encoder.encode(JSON.stringify(ev)),
+      });
+      for (const h of semanticHandlers) {
+        h(ev);
+      }
+    };
+
+    act(() => {
+      emitDuplicate({
+        session_id: "ses_main_001",
+        ledger_seq: 201,
+        state_rev: 2,
+        payload: { event: "user_prompt_committed", prompt: "去重测试" },
+      });
+      emitDuplicate({
+        session_id: "ses_main_001",
+        ledger_seq: 202,
+        state_rev: 2,
+        payload: {
+          event: "tool_call_observed",
+          trace: {
+            call_id: "dup_call_1",
+            tool_name: "fs_read",
+            summary: "Read README.md",
+            arguments_preview: '{"path":"README.md"}',
+            output_preview: null,
+            status: "running",
+            duration_ms: null,
+          },
+        },
+      });
+      // Update same call_id at next ledger_seq (running -> succeeded) MUST apply
+      emitDuplicate({
+        session_id: "ses_main_001",
+        ledger_seq: 203,
+        state_rev: 2,
+        payload: {
+          event: "tool_call_observed",
+          trace: {
+            call_id: "dup_call_1",
+            tool_name: "fs_read",
+            summary: "Read README.md",
+            arguments_preview: '{"path":"README.md"}',
+            output_preview: "# Nexus",
+            status: "succeeded",
+            duration_ms: 9,
+          },
+        },
+      });
+      emitDuplicate({
+        session_id: "ses_main_001",
+        ledger_seq: 204,
+        state_rev: 2,
+        payload: {
+          event: "graph_node_transition",
+          node: "planner",
+          status: "completed",
+          attempt: 1,
+          detail: "done",
+        },
+      });
+      emitDuplicate({
+        session_id: "ses_main_001",
+        ledger_seq: 205,
+        state_rev: 3,
+        payload: { event: "turn_completed", summary: "去重完成。" },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByText("去重测试")).toHaveLength(1);
+      expect(screen.getAllByText("去重完成。")).toHaveLength(1);
+    });
+
+    // Accordion summary shows exactly 1 step (not duplicated to 2!)
+    const header = container.querySelector(".nx-turn-activity-header");
+    expect(header?.textContent).toContain("已执行 1 步工具调用");
+  });
+
+  it("6. formats SessionDetailCard compact pill cleanly and keeps TopHeaderBar RWI calm while idle", () => {
+    const { rerender } = render(
+      <SessionDetailCard
+        dict={DICTIONARIES["zh-CN"]}
+        sessionId="ses_pill_01"
+        sessionStatus="idle"
+        selectedModelLabel="group/chatgpt-auto"
+        reasoningEffort="medium"
+        projectName="nexus"
+        branchLabel="main"
+        turnCount={2}
+        toolCallCount={4}
+        totalToolDurationMs={420}
+        estimatedTokens={1800}
+      />
+    );
+
+    const pillModel = document.querySelector(".nx-session-detail-pill-model");
+    expect(pillModel?.textContent).toBe("chatgpt-auto · 中");
+
+    rerender(
+      <TopHeaderBar
+        dict={DICTIONARIES["zh-CN"]}
+        sidebarCollapsed={false}
+        sessionTitle="RWI 静默测试"
+        branchLabel="main"
+        rwiModeEnabled={true}
+        rwiStatus={{
+          enabled: true,
+          preferred_substrate: "rwi",
+          rwi_binary_path: "",
+          rwi_profile_path: "",
+          rwi_binary_found: true,
+          rwi_profile_found: true,
+          rwi_agent_running: true,
+          rwi_version: "1.0",
+          tool_count: 10,
+          paired_devices: [],
+          active_leases: [],
+          self_tamper_lock: true,
+          live_hud_default: true,
+          notes: [],
+        }}
+        rwiTurnActive={false}
+        pendingApprovalCount={0}
+        inspectorOpen={false}
+        inspectorTab="artifacts"
+        diffCount={0}
+        artifactCount={0}
+        contextPopoverOpen={false}
+        contextBreakdown={null}
+        sessionCost={null}
+        selectedModel="group/chatgpt-auto"
+        btwOpen={false}
+        onToggleSidebar={() => {}}
+        onToggleInspector={() => {}}
+        onEmergencyStopRwi={() => {}}
+        onOpenPendingApproval={() => {}}
+        onToggleInspectorTab={() => {}}
+        onToggleContextPopover={() => {}}
+        onCloseContextPopover={() => {}}
+        onCompactSession={async () => {}}
+        onSwitchSessionModel={async () => {}}
+        onToggleBtw={() => {}}
+      />
+    );
+
+    // Calm standby status chip when idle with 0 active leases (NO screaming red stop button)
+    expect(screen.getByText("RWI 就绪")).toBeInTheDocument();
+    expect(document.querySelector('[data-automation-id="nx-topbar-btn-rwi-stop"]')).toBeNull();
+
+    // Active lease -> Emergency Stop button appears immediately
+    rerender(
+      <TopHeaderBar
+        dict={DICTIONARIES["zh-CN"]}
+        sidebarCollapsed={false}
+        sessionTitle="RWI 活动测试"
+        branchLabel="main"
+        rwiModeEnabled={true}
+        rwiStatus={{
+          enabled: true,
+          preferred_substrate: "rwi",
+          rwi_binary_path: "",
+          rwi_profile_path: "",
+          rwi_binary_found: true,
+          rwi_profile_found: true,
+          rwi_agent_running: true,
+          rwi_version: "1.0",
+          tool_count: 10,
+          paired_devices: [],
+          active_leases: ["lease-mac-1"],
+          self_tamper_lock: true,
+          live_hud_default: true,
+          notes: [],
+        }}
+        rwiTurnActive={true}
+        pendingApprovalCount={0}
+        inspectorOpen={false}
+        inspectorTab="artifacts"
+        diffCount={0}
+        artifactCount={0}
+        contextPopoverOpen={false}
+        contextBreakdown={null}
+        sessionCost={null}
+        selectedModel="group/chatgpt-auto"
+        btwOpen={false}
+        onToggleSidebar={() => {}}
+        onToggleInspector={() => {}}
+        onEmergencyStopRwi={() => {}}
+        onOpenPendingApproval={() => {}}
+        onToggleInspectorTab={() => {}}
+        onToggleContextPopover={() => {}}
+        onCloseContextPopover={() => {}}
+        onCompactSession={async () => {}}
+        onSwitchSessionModel={async () => {}}
+        onToggleBtw={() => {}}
+      />
+    );
+
+    expect(document.querySelector('[data-automation-id="nx-topbar-btn-rwi-stop"]')).not.toBeNull();
+  });
+});

@@ -179,6 +179,8 @@ export interface ToolCallTrace {
   output_preview: string | null;
   status: ToolCallStatus;
   duration_ms: number | null;
+  ledgerSeq?: number;
+  turnIndex?: number;
 }
 
 export interface ModelOptionSchema {
@@ -1052,7 +1054,20 @@ export type ServerResponse =
     }
   | { kind: "session_list"; sessions: SessionSummary[] }
   | { kind: "session_created"; summary: SessionSummary }
-  | { kind: "attached"; summary: SessionSummary; missed_events: SemanticEvent[] }
+  | {
+      kind: "attached";
+      summary: SessionSummary;
+      missed_events: SemanticEvent[];
+      hot_catch_up?: Array<{
+        stream_seq?: number;
+        streamSeq?: number;
+        superstep?: number;
+        lane?: string;
+        delta?: string;
+        text?: string;
+        payload?: Uint8Array | number[] | string;
+      }> | null;
+    }
   | { kind: "command_applied"; command_id: string; new_state_rev: number }
   | {
       kind: "already_resolved_idempotent";

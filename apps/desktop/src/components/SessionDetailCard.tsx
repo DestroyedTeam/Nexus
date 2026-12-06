@@ -53,6 +53,32 @@ function formatDurationMs(ms: number): string {
   return `${mins}m ${rem}s`;
 }
 
+function formatCompactModelLabel(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  return trimmed.replace(/^(?:group|auto|codex|ollama|openai|anthropic)\//i, "");
+}
+
+function formatReasoningEffortLabel(raw: string, isEn: boolean): string {
+  const lower = raw.trim().toLowerCase();
+  if (isEn) {
+    if (lower === "xhigh") return "xhigh";
+    return lower || raw;
+  }
+  switch (lower) {
+    case "low":
+      return "低";
+    case "medium":
+      return "中";
+    case "high":
+      return "高";
+    case "xhigh":
+      return "极高";
+    default:
+      return raw;
+  }
+}
+
 function normalizeFsPath(raw: string | null | undefined): string | null {
   const trimmed = raw?.trim();
   if (!trimmed) return null;
@@ -229,6 +255,8 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
   };
 
   const isEn = dict.sessionDetail.title === "Session Details";
+  const compactModelLabel = formatCompactModelLabel(selectedModelLabel);
+  const localizedEffortLabel = formatReasoningEffortLabel(reasoningEffort, isEn);
   const normalizedWorktreePath = normalizeFsPath(worktreePath);
   const normalizedProjectRoot = normalizeFsPath(projectRootPath);
   const displayWorkspacePath = normalizedWorktreePath ?? normalizedProjectRoot;
@@ -256,8 +284,8 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
         {...axProps("nx-session-detail-trigger", dict.sessionDetail.pillAria)}
       >
         <span className={`nx-status-dot ${statusTone}`} aria-hidden="true" />
-        <span className="nx-session-detail-pill-model">
-          {selectedModelLabel} · {reasoningEffort}
+        <span className="nx-session-detail-pill-model" title={`${selectedModelLabel} · ${reasoningEffort}`}>
+          {compactModelLabel} · {localizedEffortLabel}
         </span>
         <span className="nx-session-detail-pill-sep" aria-hidden="true">
           ·
@@ -297,8 +325,8 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
                 <span>{dict.sessionDetail.modelLabel}</span>
               </dt>
               <dd>
-                <span>{selectedModelLabel}</span>
-                <span className="nx-session-detail-tag">{reasoningEffort}</span>
+                <span>{compactModelLabel}</span>
+                <span className="nx-session-detail-tag">{localizedEffortLabel}</span>
                 {serviceTier === "priority" && (
                   <span className="nx-session-detail-tag is-accent">
                     {dict.canvas.serviceTierPriority}

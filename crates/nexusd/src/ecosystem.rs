@@ -83,6 +83,88 @@ pub(crate) fn host_seatbelt_available() -> bool {
     *AVAILABLE.get_or_init(probe_sandbox_exec_available)
 }
 
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn proc_listallpids(buffer: *mut std::ffi::c_void, buffersize: i32) -> i32;
+    fn proc_pidpath(pid: i32, buffer: *mut std::ffi::c_void, buffersize: u32) -> i32;
+    fn proc_name(pid: i32, buffer: *mut std::ffi::c_void, buffersize: u32) -> i32;
+}
+
+/// Native, read-only process inventory used instead of `ps` inside Seatbelt. The macOS path calls
+/// libproc directly; Linux uses `/proc` and other platforms return an empty, explicit inventory.
+pub(crate) fn process_list_payload(filter: Option<&str>, limit: Option<u64>) -> Value {
+    let filter = filter.unwrap_or("").trim().to_ascii_lowercase();
+    let limit = limit.unwrap_or(50).clamp(1, 200) as usize;
+    let mut processes = Vec::new();
+
+    #[cfg(target_os = "macos")]
+    unsafe {
+        let count = proc_listallpids(std::ptr::null_mut(), 0);
+        if count > 0 {
+            let mut pids = vec![0i32; count as usize];
+            let actual = proc_listallpids(
+                pids.as_mut_ptr().cast(),
+                (pids.len() * std::mem::size_of::<i32>()) as i32,
+            );
+            for pid in pids.into_iter().take(actual.max(0) as usize).filter(|pid| *pid > 0) {
+                let mut path = [0u8; 4096];
+                let path_len = proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32);
+                let path = if path_len > 0 {
+                    String::from_utf8_lossy(&path[..path_len as usize]).into_owned()
+                } else {
+                    String::new()
+                };
+                let mut name = [0u8; 256];
+                let name_len = proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32);
+                let name = if name_len > 0 {
+                    String::from_utf8_lossy(&name[..name_len as usize]).into_owned()
+                } else {
+                    path.rsplit('/').next().unwrap_or("").to_string()
+                };
+                if filter.is_empty()
+                    || name.to_ascii_lowercase().contains(&filter)
+                    || path.to_ascii_lowercase().contains(&filter)
+                {
+                    processes.push(json!({ "pid": pid, "name": name, "path": path }));
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(pid) = file_name.to_string_lossy().parse::<u32>().ok() else {
+                continue;
+            };
+            let path = std::fs::read_link(entry.path().join("exe"))
+                .ok()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default();
+            let name = std::fs::read_to_string(entry.path().join("comm"))
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if filter.is_empty()
+                || name.to_ascii_lowercase().contains(&filter)
+                || path.to_ascii_lowercase().contains(&filter)
+            {
+                processes.push(json!({ "pid": pid, "name": name, "path": path }));
+            }
+        }
+    }
+
+    processes.sort_by_key(|process| process.get("pid").and_then(Value::as_u64).unwrap_or(0));
+    processes.truncate(limit);
+    json!({
+        "ok": true,
+        "source": if cfg!(target_os = "macos") { "libproc" } else { "procfs" },
+        "count": processes.len(),
+        "processes": processes,
+    })
+}
+
 /// Path of the durable plugin-enable/disable override map (persists across `nexusd` reboots).
 fn plugin_overrides_file(vault: &NexusVault) -> Option<PathBuf> {
     let dir = vault.vault_path().parent()?.to_path_buf();
@@ -2062,8 +2144,8 @@ impl NexusEcosystemHub {
             .try_execute_slash_command(&prompt, &workspace_root, is_en)
             .await
         {
-            emit_lane_delta(&actor, &session_id, "reasoning", &reasoning_msg).await;
-            emit_lane_delta(&actor, &session_id, "assistant", &reply_msg).await;
+            emit_lane_delta(&actor, &session_id, summary.state_rev, "reasoning", &reasoning_msg).await;
+            emit_lane_delta(&actor, &session_id, summary.state_rev, "assistant", &reply_msg).await;
             let _ = actor.complete_turn(reply_msg).await;
             return;
         }
@@ -2111,6 +2193,7 @@ impl NexusEcosystemHub {
             self.run_offline_fallback_turn(
                 &actor,
                 &session_id,
+                summary.state_rev,
                 &memory,
                 &workspace_root,
                 is_en,
@@ -2818,6 +2901,11 @@ impl NexusEcosystemHub {
                     ),
                 }
             }
+            "process_list" => {
+                let filter = args_val.get("filter").and_then(Value::as_str);
+                let limit = args_val.get("limit").and_then(Value::as_u64);
+                (process_list_payload(filter, limit).to_string(), false)
+            }
             "pty_exec" => {
                 // Accept both the legacy `command: [argv...]` and the V3 `{ command: program, args: [...] }`
                 // shapes so the frozen T4 test's `{ "command": "sh", "args": [...] }` parses cleanly.
@@ -2971,13 +3059,20 @@ impl NexusEcosystemHub {
                             if let Some(ref pol) = self.policy {
                                 let _ = pol.process_registry().register_agent_root_pid(child_pid);
                             }
-                            if !output.is_empty() {
-                                let _ = actor.emit_pty_bytes(0, output.clone()).await;
+                            let mut display_output = String::from_utf8_lossy(&output).into_owned();
+                            if exit_code != 0
+                                && display_output.contains("sandbox-exec: execvp()")
+                                && display_output.contains("Operation not permitted")
+                            {
+                                display_output.push_str("\n[diagnostic] macOS Seatbelt blocks setuid binaries such as /bin/ps or sudo; use process_list to inspect processes, or computer_use_targets / computer.discover for desktop windows.");
+                            }
+                            if !display_output.is_empty() {
+                                let _ = actor.emit_pty_bytes(0, display_output.as_bytes().to_vec()).await;
                             }
                             let resp = PtyExecResponse {
                                 pty_session_id: pty_id,
                                 exit_code: Some(exit_code as i32),
-                                output_head_tail: String::from_utf8_lossy(&output).into_owned(),
+                                output_head_tail: display_output,
                             };
                             (
                                 serde_json::to_string(&resp).unwrap_or_default(),
@@ -3400,6 +3495,7 @@ impl NexusEcosystemHub {
         &self,
         actor: &SessionActorHandle,
         session_id: &SessionId,
+        turn_anchor_rev: u64,
         memory: &MemoryEngine,
         workspace_root: &Path,
         is_en: bool,
@@ -3474,7 +3570,7 @@ impl NexusEcosystemHub {
                 route.computer_use_required,
             )
         };
-        emit_lane_delta(actor, session_id, "reasoning", &reasoning_text).await;
+        emit_lane_delta(actor, session_id, turn_anchor_rev, "reasoning", &reasoning_text).await;
 
         let mut sections = Vec::new();
         if route.computer_use_required {
@@ -3512,7 +3608,7 @@ impl NexusEcosystemHub {
         }
 
         let assistant_text = sections.join("\n\n");
-        emit_lane_delta(actor, session_id, "assistant", &assistant_text).await;
+        emit_lane_delta(actor, session_id, turn_anchor_rev, "assistant", &assistant_text).await;
         let _ = actor.complete_turn(assistant_text).await;
     }
 }
@@ -3583,11 +3679,13 @@ pub(crate) fn resolve_session_workspace_root(summary: &SessionSummary, memory: &
 pub(crate) async fn emit_lane_delta(
     actor: &SessionActorHandle,
     session_id: &SessionId,
+    turn_anchor_rev: u64,
     lane: &str,
     delta: &str,
 ) {
     let payload = json!({
         "session_id": session_id,
+        "superstep": turn_anchor_rev,
         "lane": lane,
         "delta": delta,
     });

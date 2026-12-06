@@ -39,6 +39,7 @@ export interface TopHeaderBarProps {
   branchLabel: string;
   rwiModeEnabled: boolean;
   rwiStatus: ComputerUseSubstrateStatus | null;
+  rwiTurnActive?: boolean;
   pendingApprovalCount: number;
   inspectorOpen: boolean;
   inspectorTab: InspectorTab;
@@ -83,6 +84,7 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
   branchLabel,
   rwiModeEnabled,
   rwiStatus,
+  rwiTurnActive = false,
   pendingApprovalCount,
   inspectorOpen,
   inspectorTab,
@@ -141,6 +143,7 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
 
   const activeLeaseCount = rwiStatus?.active_leases.length ?? 0;
   const showAmbientRwiHud = rwiModeEnabled || activeLeaseCount > 0;
+  const hasLiveRwiActivity = activeLeaseCount > 0 || Boolean(rwiTurnActive);
   const ctxPct = Math.max(0, Math.min(100, Math.round(contextBreakdown?.utilization_pct ?? 9)));
   const ringOffset = RING_CIRCUMFERENCE * (1 - ctxPct / 100);
   const effectiveGitChanges = gitChangedCount ?? diffCount;
@@ -208,24 +211,31 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
         {showAmbientRwiHud && (
           <div
             role="status"
-            className="nx-ambient-rwi-hud"
-            {...axProps("nx-topbar-hud-rwi", dict.topbar.rwiControlActive)}
+            className={`nx-ambient-rwi-hud ${hasLiveRwiActivity ? "is-active" : "is-standby"}`}
+            {...axProps(
+              "nx-topbar-hud-rwi",
+              hasLiveRwiActivity ? dict.topbar.rwiControlActive : dict.topbar.rwiReadyLabel
+            )}
           >
             <span className="nx-ambient-dot" aria-hidden="true" />
             <span className="nx-ambient-label">
               {activeLeaseCount > 0
                 ? dict.topbar.rwiLeaseCount(activeLeaseCount)
-                : dict.topbar.rwiControlActive}
+                : hasLiveRwiActivity
+                  ? dict.topbar.rwiControlActive
+                  : dict.topbar.rwiReadyLabel}
             </span>
-            <button
-              type="button"
-              className="nx-ambient-stop-btn"
-              onClick={onEmergencyStopRwi}
-              {...axProps("nx-topbar-btn-rwi-stop", dict.topbar.rwiEmergencyStopAria)}
-            >
-              <OctagonX size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-              <span>{dict.topbar.rwiEmergencyStop}</span>
-            </button>
+            {hasLiveRwiActivity && (
+              <button
+                type="button"
+                className="nx-ambient-stop-btn"
+                onClick={onEmergencyStopRwi}
+                {...axProps("nx-topbar-btn-rwi-stop", dict.topbar.rwiEmergencyStopAria)}
+              >
+                <OctagonX size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+                <span>{dict.topbar.rwiEmergencyStop}</span>
+              </button>
+            )}
           </div>
         )}
 

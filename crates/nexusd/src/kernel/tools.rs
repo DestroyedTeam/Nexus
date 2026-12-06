@@ -184,6 +184,19 @@ pub(crate) fn tier0_kernel_tool_specs() -> Vec<CanonicalToolSpec> {
             cache_control: None,
         },
         CanonicalToolSpec {
+            name: "process_list".into(),
+            description: "L0 read-only process inventory without invoking shell tools. On macOS this uses libproc directly, avoiding Seatbelt-blocked setuid binaries such as `/bin/ps`. Optional filter matches process names and paths; limit defaults to 50 and is capped at 200.".into(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "filter": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 }
+                }
+            }),
+            cache_control: None,
+        },
+        CanonicalToolSpec {
             name: "fs_write".into(),
             description: "Write UTF-8 `content` to an absolute `path`, creating parent directories as needed.".into(),
             input_schema: json!({

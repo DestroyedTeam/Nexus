@@ -351,6 +351,8 @@ pub async fn execute_run_with_options(
     let mut saw_prompt_commit = false;
     let mut awaiting_approval = false;
     let mut final_usage = serde_json::Value::Null;
+    let mut saw_assistant_delta = false;
+    let mut last_delta_ended_with_newline = false;
 
     loop {
         match tokio::time::timeout(idle_budget, rx.recv()).await {
@@ -442,6 +444,9 @@ pub async fn execute_run_with_options(
                             {
                                 target.extend(source.clone());
                             }
+                            if !opts.json_mode && saw_assistant_delta {
+                                completed_data["summary"] = serde_json::Value::String(String::new());
+                            }
                             emit_event(
                                 &mut out_seq,
                                 &session_id,
@@ -452,6 +457,9 @@ pub async fn execute_run_with_options(
                                 None,
                                 completed_data,
                             );
+                            if !opts.json_mode && saw_assistant_delta && !last_delta_ended_with_newline {
+                                println!();
+                            }
                             let mut settled_data = serde_json::json!({ "status": "ok" });
                             if let (Some(source), Some(target)) =
                                 (final_usage.as_object(), settled_data.as_object_mut())
@@ -523,7 +531,11 @@ pub async fn execute_run_with_options(
                     } else {
                         match tok.lane {
                             TokenLane::Reasoning => eprint!("{}", tok.delta),
-                            TokenLane::Assistant => print!("{}", tok.delta),
+                            TokenLane::Assistant => {
+                                saw_assistant_delta = true;
+                                last_delta_ended_with_newline = tok.delta.ends_with('\n');
+                                print!("{}", tok.delta)
+                            }
                         }
                         let _ = io::stdout().flush();
                     }

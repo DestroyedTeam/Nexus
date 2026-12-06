@@ -141,6 +141,7 @@ export interface Dictionary {
     bannerAria: string;
     untitledThread: string;
     rwiControlActive: string;
+    rwiReadyLabel: string;
     rwiLeaseCount: (count: number) => string;
     rwiEmergencyStop: string;
     rwiEmergencyStopAria: string;
@@ -242,6 +243,14 @@ export interface Dictionary {
     openUrlPreviewAria: (url: string) => string;
     codeLinesCount: (lines: number) => string;
     rwiAppBadgeLabel: (app: string) => string;
+    scrollToBottom: string;
+    turnActivityRunning: (stepTitle: string, completed: number, total: number) => string;
+    turnActivitySummary: (
+      total: number,
+      succeeded: number,
+      failed: number,
+      durationLabel: string
+    ) => string;
   };
   inspector: {
     regionAria: string;
@@ -1031,6 +1040,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       bannerAria: "顶部工作栏",
       untitledThread: "新会话",
       rwiControlActive: "RWI 原生操控",
+      rwiReadyLabel: "RWI 就绪",
       rwiLeaseCount: (count) => `RWI 租约 (${count})`,
       rwiEmergencyStop: "紧急停止",
       rwiEmergencyStopAria: "紧急停止 RWI 桌面操控并释放全部租约",
@@ -1161,6 +1171,13 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       openUrlPreviewAria: (url) => `在右侧预览链接 ${url}`,
       codeLinesCount: (lines) => `${lines} 行`,
       rwiAppBadgeLabel: (app) => `RWI · ${app}`,
+      scrollToBottom: "回到底部",
+      turnActivityRunning: (stepTitle, completed, total) =>
+        `正在执行：${stepTitle} · ${completed}/${total} 步`,
+      turnActivitySummary: (total, succeeded, failed, durationLabel) =>
+        failed > 0
+          ? `已执行 ${total} 步工具调用（${succeeded} 成功 · ${failed} 失败）${durationLabel ? ` · ${durationLabel}` : ""}`
+          : `已执行 ${total} 步工具调用${durationLabel ? ` · ${durationLabel}` : ""}`,
     },
     inspector: {
       regionAria: "右侧工作台检查器",
@@ -1987,6 +2004,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       bannerAria: "Workspace top bar",
       untitledThread: "New Thread",
       rwiControlActive: "RWI Control",
+      rwiReadyLabel: "RWI Ready",
       rwiLeaseCount: (count) => `RWI Leases (${count})`,
       rwiEmergencyStop: "Stop",
       rwiEmergencyStopAria: "Emergency stop RWI Computer Use and release all leases",
@@ -2117,6 +2135,13 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       openUrlPreviewAria: (url) => `Preview link ${url}`,
       codeLinesCount: (lines) => `${lines} lines`,
       rwiAppBadgeLabel: (app) => `RWI · ${app}`,
+      scrollToBottom: "Back to bottom",
+      turnActivityRunning: (stepTitle, completed, total) =>
+        `Running: ${stepTitle} · ${completed}/${total} steps`,
+      turnActivitySummary: (total, succeeded, failed, durationLabel) =>
+        failed > 0
+          ? `Ran ${total} tool step${total === 1 ? "" : "s"} (${succeeded} ok · ${failed} failed)${durationLabel ? ` · ${durationLabel}` : ""}`
+          : `Ran ${total} tool step${total === 1 ? "" : "s"}${durationLabel ? ` · ${durationLabel}` : ""}`,
     },
     inspector: {
       regionAria: "Right workbench inspector",

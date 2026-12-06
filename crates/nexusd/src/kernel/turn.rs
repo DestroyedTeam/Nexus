@@ -563,6 +563,7 @@ impl NexusEcosystemHub {
                             actor,
                             &session_id,
                             &project_id,
+                            summary.state_rev,
                             superstep,
                             offline_local_only,
                             is_en,
@@ -603,7 +604,7 @@ impl NexusEcosystemHub {
                     } else {
                         format!("已达到单轮最大工具执行步数上限（{n} 步）。")
                     };
-                    emit_lane_delta(actor, &session_id, "assistant", &text).await;
+                    emit_lane_delta(actor, &session_id, summary.state_rev, "assistant", &text).await;
                     (text, None)
                 }
                 Err(err) => {
@@ -612,7 +613,7 @@ impl NexusEcosystemHub {
                     } else {
                         format!("智能体执行图失败：{err}")
                     };
-                    emit_lane_delta(actor, &session_id, "assistant", &text).await;
+                    emit_lane_delta(actor, &session_id, summary.state_rev, "assistant", &text).await;
                     (text, None)
                 }
             };
@@ -746,6 +747,7 @@ impl NexusEcosystemHub {
         actor: &SessionActorHandle,
         session_id: &nexus_types::SessionId,
         project_id: &nexus_types::ProjectId,
+        turn_anchor_rev: u64,
         superstep: u64,
         offline_local_only: bool,
         is_en: bool,
@@ -818,7 +820,7 @@ impl NexusEcosystemHub {
             } else {
                 format!("已停止：同一工具错误重复出现，触发熔断（{reason}）。")
             };
-            emit_lane_delta(actor, session_id, "assistant", &text).await;
+            emit_lane_delta(actor, session_id, turn_anchor_rev, "assistant", &text).await;
             let mut g = ctx.lock().await;
             g.failed = true;
             g.final_text = text.clone();
@@ -861,7 +863,7 @@ impl NexusEcosystemHub {
                 let mut g = ctx.lock().await;
                 g.failed = true;
                 g.final_text = text.clone();
-                emit_lane_delta(actor, session_id, "assistant", &text).await;
+                emit_lane_delta(actor, session_id, turn_anchor_rev, "assistant", &text).await;
                 return Ok(ReasonStepDecision::Complete { response: text });
             }
         }
@@ -907,7 +909,7 @@ impl NexusEcosystemHub {
                     } else {
                         format!("第 {superstep} 步模型路由调用失败：{err}")
                     };
-                    emit_lane_delta(actor, session_id, "assistant", &text).await;
+                    emit_lane_delta(actor, session_id, turn_anchor_rev, "assistant", &text).await;
                     let mut g = ctx.lock().await;
                     g.failed = true;
                     g.final_text = text.clone();
@@ -960,11 +962,11 @@ impl NexusEcosystemHub {
                             CanonicalStreamChunk::ReasoningDelta { text, .. }
                                 if !text.is_empty() =>
                             {
-                                emit_lane_delta(actor, session_id, "reasoning", text).await
+                                emit_lane_delta(actor, session_id, turn_anchor_rev, "reasoning", text).await
                             }
                             CanonicalStreamChunk::TextDelta { text, .. } if !text.is_empty() => {
                                 ctx.lock().await.partial_text.push_str(text);
-                                emit_lane_delta(actor, session_id, "assistant", text).await;
+                                emit_lane_delta(actor, session_id, turn_anchor_rev, "assistant", text).await;
                             }
                             _ => {}
                         }
@@ -1006,7 +1008,7 @@ impl NexusEcosystemHub {
                 } else {
                     format!("模型流式响应中断：{detail}")
                 };
-                emit_lane_delta(actor, session_id, "assistant", &text).await;
+                emit_lane_delta(actor, session_id, turn_anchor_rev, "assistant", &text).await;
                 let mut g = ctx.lock().await;
                 g.failed = true;
                 g.final_text = text.clone();

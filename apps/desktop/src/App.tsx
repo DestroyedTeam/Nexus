@@ -61,6 +61,7 @@ import {
   type SecretSidecarSummary,
   type SectionRecord,
   type SemanticEvent,
+  type ServerResponse,
   type SessionAnnotation,
   type SessionCostSummary,
   type SessionOrganizationMeta,
@@ -466,6 +467,90 @@ function appendPtyOutput(chunks: Uint8Array[], next: Uint8Array): Uint8Array[] {
   return joined;
 }
 
+function sliceUtf16Safe(text: string, maxUnits: number): [string, string] {
+  if (text.length <= maxUnits) return [text, ""];
+  let cut = Math.max(1, maxUnits);
+  const lastCode = text.charCodeAt(cut - 1);
+  // Keep UTF-16 surrogate pairs (emoji / rare CJK) intact
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    cut = cut < text.length ? cut + 1 : Math.max(1, cut - 1);
+  }
+  return [text.slice(0, cut), text.slice(cut)];
+}
+
+function shouldFlushStreamImmediately(reduceMotionPref: boolean): boolean {
+  if (reduceMotionPref) return true;
+  if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
+    return true;
+  }
+  if (typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent)) {
+    return true;
+  }
+  if (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function appendStreamChunkToMessageList(
+  list: ConversationMessage[],
+  sessionId: string,
+  assistantDelta: string,
+  thinkingDelta: string,
+  superstep: number
+): ConversationMessage[] {
+  if (!assistantDelta && !thinkingDelta) return list;
+  const next = [...list];
+  let lastUserIdx = -1;
+  for (let i = next.length - 1; i >= 0; i -= 1) {
+    if (next[i].role === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  let targetIdx = -1;
+  for (let i = next.length - 1; i > lastUserIdx; i -= 1) {
+    if (next[i].role === "assistant" && next[i].streaming) {
+      targetIdx = i;
+      break;
+    }
+  }
+  if (targetIdx >= 0) {
+    const existing = next[targetIdx];
+    next[targetIdx] = {
+      ...existing,
+      thinking: thinkingDelta ? `${existing.thinking ?? ""}${thinkingDelta}` : existing.thinking,
+      content: assistantDelta ? `${existing.content}${assistantDelta}` : existing.content,
+    };
+  } else {
+    const turnCount = next.reduce((acc, m) => acc + (m.role === "user" ? 1 : 0), 0);
+    next.push({
+      id: `msg-stream-${sessionId}-t${turnCount}-${superstep}-${next.length}`,
+      role: "assistant",
+      thinking: thinkingDelta ? thinkingDelta : undefined,
+      content: assistantDelta,
+      stateRev: superstep,
+      streaming: true,
+    });
+  }
+  return next;
+}
+
+function isRwiToolName(toolName: string): boolean {
+  const lower = toolName.toLowerCase();
+  return (
+    lower.startsWith("rwi") ||
+    lower.includes("_rwi") ||
+    lower.startsWith("computer_") ||
+    lower.startsWith("desktop_") ||
+    lower.startsWith("window_") ||
+    lower.includes("computer_use")
+  );
+}
+
 export const App: React.FC = () => {
   const {
     themePreference,
@@ -727,12 +812,22 @@ export const App: React.FC = () => {
     keychainAntiRollbackGuard: true,
   });
 
-  const [appliedStreamSeq, setAppliedStreamSeq] = useState(0);
-  const [appliedLedgerSeq, setAppliedLedgerSeq] = useState(0);
+  const appliedStreamSeqRef = useRef(0);
+  const appliedLedgerSeqRef = useRef(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [imeComposing, setImeComposing] = useState(false);
 
   const seenSemanticKeysRef = useRef<Set<string>>(new Set());
+  const seenUserPromptKeysRef = useRef<Set<string>>(new Set());
+  const userTurnCountBySessionRef = useRef<Record<string, number>>({});
+  const messagesBySessionRef = useRef(messagesBySession);
+  messagesBySessionRef.current = messagesBySession;
+  const pendingDeltaQueueRef = useRef<
+    Map<string, { assistant: string; thinking: string; superstep: number }>
+  >(new Map());
+  const streamRafIdRef = useRef<number | null>(null);
+  const reduceMotionRef = useRef(reduceMotion);
+  reduceMotionRef.current = reduceMotion;
   const consoleErrorCountRef = useRef(0);
   const terminalRef = useRef<XtermHandle | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1071,23 +1166,178 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const popPendingStreamForSession = useCallback(
+    (sessionId: string): { assistant: string; thinking: string; superstep: number } | null => {
+      const buffered = pendingDeltaQueueRef.current.get(sessionId);
+      if (!buffered) return null;
+      pendingDeltaQueueRef.current.delete(sessionId);
+      return buffered;
+    },
+    []
+  );
+
+  const flushAllPendingStreamsImmediate = useCallback(() => {
+    if (streamRafIdRef.current !== null && typeof window !== "undefined") {
+      window.cancelAnimationFrame(streamRafIdRef.current);
+      streamRafIdRef.current = null;
+    }
+    if (pendingDeltaQueueRef.current.size === 0) return;
+    const batch = Array.from(pendingDeltaQueueRef.current.entries());
+    pendingDeltaQueueRef.current.clear();
+    setMessagesBySession((prev) => {
+      let changed = false;
+      const nextMap = { ...prev };
+      for (const [sidKey, buf] of batch) {
+        if (!buf.assistant && !buf.thinking) continue;
+        const curList = nextMap[sidKey] ?? [];
+        const updatedList = appendStreamChunkToMessageList(
+          curList,
+          sidKey,
+          buf.assistant,
+          buf.thinking,
+          buf.superstep
+        );
+        if (updatedList !== curList) {
+          nextMap[sidKey] = updatedList;
+          changed = true;
+        }
+      }
+      return changed ? nextMap : prev;
+    });
+  }, []);
+
+  const scheduleStreamFlush = useCallback(() => {
+    if (streamRafIdRef.current !== null) return;
+    if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
+      flushAllPendingStreamsImmediate();
+      return;
+    }
+    const drainFrame = () => {
+      streamRafIdRef.current = null;
+      if (pendingDeltaQueueRef.current.size === 0) return;
+
+      const slices: Array<{
+        sessionId: string;
+        assistant: string;
+        thinking: string;
+        superstep: number;
+      }> = [];
+
+      const paceLane = (queued: string): [string, string] => {
+        const backlog = queued.length;
+        if (backlog === 0) return ["", ""];
+        const step =
+          backlog <= 12
+            ? Math.min(backlog, 3)
+            : Math.min(backlog, Math.max(4, Math.ceil(backlog / 5)));
+        return sliceUtf16Safe(queued, step);
+      };
+
+      for (const [sidKey, buf] of Array.from(pendingDeltaQueueRef.current.entries())) {
+        const [aOut, aRem] = paceLane(buf.assistant);
+        const [tOut, tRem] = paceLane(buf.thinking);
+        if (aOut || tOut) {
+          slices.push({
+            sessionId: sidKey,
+            assistant: aOut,
+            thinking: tOut,
+            superstep: buf.superstep,
+          });
+        }
+        if (!aRem && !tRem) {
+          pendingDeltaQueueRef.current.delete(sidKey);
+        } else {
+          pendingDeltaQueueRef.current.set(sidKey, {
+            assistant: aRem,
+            thinking: tRem,
+            superstep: buf.superstep,
+          });
+        }
+      }
+
+      if (slices.length > 0) {
+        setMessagesBySession((prev) => {
+          let changed = false;
+          const nextMap = { ...prev };
+          for (const item of slices) {
+            const curList = nextMap[item.sessionId] ?? [];
+            const updatedList = appendStreamChunkToMessageList(
+              curList,
+              item.sessionId,
+              item.assistant,
+              item.thinking,
+              item.superstep
+            );
+            if (updatedList !== curList) {
+              nextMap[item.sessionId] = updatedList;
+              changed = true;
+            }
+          }
+          return changed ? nextMap : prev;
+        });
+      }
+
+      if (pendingDeltaQueueRef.current.size > 0) {
+        streamRafIdRef.current = window.requestAnimationFrame(drainFrame);
+      }
+    };
+
+    streamRafIdRef.current = window.requestAnimationFrame(drainFrame);
+  }, [flushAllPendingStreamsImmediate]);
+
+  const enqueueTokenDelta = useCallback(
+    (
+      sessionId: string,
+      lane: "thinking" | "assistant" | "subagent",
+      delta: string,
+      superstep: number
+    ) => {
+      if (!sessionId || !delta) return;
+      const existing = pendingDeltaQueueRef.current.get(sessionId) ?? {
+        assistant: "",
+        thinking: "",
+        superstep,
+      };
+      if (lane === "thinking") {
+        existing.thinking += delta;
+      } else {
+        existing.assistant += delta;
+      }
+      existing.superstep = superstep;
+      pendingDeltaQueueRef.current.set(sessionId, existing);
+
+      if (shouldFlushStreamImmediately(reduceMotionRef.current)) {
+        flushAllPendingStreamsImmediate();
+      } else {
+        scheduleStreamFlush();
+      }
+    },
+    [flushAllPendingStreamsImmediate, scheduleStreamFlush]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (streamRafIdRef.current !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(streamRafIdRef.current);
+        streamRafIdRef.current = null;
+      }
+    };
+  }, []);
+
   const applySemanticEvent = useCallback(
     (ev: SemanticEvent) => {
-      const dedupeKey = `${ev.session_id}:${ev.ledger_seq}:${ev.payload.event}`;
-      if (
-        ev.payload.event !== "tool_call_observed" &&
-        ev.payload.event !== "graph_node_transition" &&
-        ev.payload.event !== "context_budget_updated" &&
-        ev.payload.event !== "computer_use_status_changed" &&
-        ev.payload.event !== "todo_checklist_updated" &&
-        ev.payload.event !== "queue_updated" &&
-        seenSemanticKeysRef.current.has(dedupeKey)
-      ) {
-        return;
+      if (ev.ledger_seq > 0) {
+        const dedupeKey =
+          ev.payload.event === "tool_call_observed"
+            ? `${ev.session_id}:seq:${ev.ledger_seq}:tool_call_observed:${ev.payload.trace.call_id}:${ev.payload.trace.status}`
+            : `${ev.session_id}:seq:${ev.ledger_seq}:${ev.payload.event}`;
+        if (seenSemanticKeysRef.current.has(dedupeKey)) {
+          return;
+        }
+        seenSemanticKeysRef.current.add(dedupeKey);
       }
-      seenSemanticKeysRef.current.add(dedupeKey);
 
-      setAppliedLedgerSeq((prev) => Math.max(prev, ev.ledger_seq));
+      appliedLedgerSeqRef.current = Math.max(appliedLedgerSeqRef.current, ev.ledger_seq);
       setSessions((prev) =>
         prev.map((s) =>
           s.session_id === ev.session_id
@@ -1130,6 +1380,12 @@ export const App: React.FC = () => {
         }
         case "user_prompt_committed": {
           const promptText = ev.payload.prompt;
+          const promptKey = `${ev.session_id}:${ev.state_rev}:${promptText}`;
+          if (!seenUserPromptKeysRef.current.has(promptKey)) {
+            seenUserPromptKeysRef.current.add(promptKey);
+            userTurnCountBySessionRef.current[ev.session_id] =
+              (userTurnCountBySessionRef.current[ev.session_id] ?? 0) + 1;
+          }
           setMessagesBySession((prev) => {
             const list = prev[ev.session_id] ?? [];
             if (
@@ -1156,13 +1412,80 @@ export const App: React.FC = () => {
           break;
         }
         case "turn_completed": {
+          const flushed = popPendingStreamForSession(ev.session_id);
+          const completedSummary = ev.payload.summary ?? "";
+          const rawSummary = completedSummary.trim();
           setMessagesBySession((prev) => {
-            const list = prev[ev.session_id];
-            if (!list) return prev;
-            return {
-              ...prev,
-              [ev.session_id]: list.map((m) => (m.streaming ? { ...m, streaming: false } : m)),
-            };
+            let list = [...(prev[ev.session_id] ?? [])];
+            if (flushed && (flushed.assistant || flushed.thinking)) {
+              list = appendStreamChunkToMessageList(
+                list,
+                ev.session_id,
+                flushed.assistant,
+                flushed.thinking,
+                flushed.superstep
+              );
+            }
+
+            let lastUserIdx = -1;
+            for (let i = list.length - 1; i >= 0; i -= 1) {
+              if (list[i].role === "user") {
+                lastUserIdx = i;
+                break;
+              }
+            }
+
+            let targetIdx = -1;
+            for (let i = list.length - 1; i > lastUserIdx; i -= 1) {
+              if (list[i].role === "assistant" && list[i].streaming) {
+                targetIdx = i;
+                break;
+              }
+            }
+            if (targetIdx < 0) {
+              for (let i = list.length - 1; i > lastUserIdx; i -= 1) {
+                if (list[i].role === "assistant") {
+                  targetIdx = i;
+                  break;
+                }
+              }
+            }
+
+            if (targetIdx >= 0) {
+              const target = list[targetIdx];
+              const existingTrimmed = target.content.trim();
+              const shouldReconcileSummary =
+                rawSummary.length > 0 &&
+                (existingTrimmed.length === 0 ||
+                  (existingTrimmed !== rawSummary &&
+                    rawSummary.length > existingTrimmed.length * 1.25 &&
+                    !/^Turn #\d+ completed$/i.test(rawSummary)));
+              const nextList = list.map((m, idx) => {
+                if (idx === targetIdx) {
+                  return {
+                    ...m,
+                    streaming: false,
+                    ledgerSeq: ev.ledger_seq || m.ledgerSeq,
+                    content: shouldReconcileSummary ? completedSummary : m.content,
+                  };
+                }
+                return m.streaming ? { ...m, streaming: false } : m;
+              });
+              return { ...prev, [ev.session_id]: nextList };
+            }
+
+            const finalized = list.map((m) => (m.streaming ? { ...m, streaming: false } : m));
+            if (rawSummary.length > 0) {
+              finalized.push({
+                id: `msg-a-${ev.ledger_seq}-${ev.state_rev}`,
+                role: "assistant",
+                content: completedSummary,
+                stateRev: ev.state_rev,
+                ledgerSeq: ev.ledger_seq,
+                streaming: false,
+              });
+            }
+            return { ...prev, [ev.session_id]: finalized };
           });
           if (ev.payload.usage) {
             const usage = ev.payload.usage;
@@ -1197,15 +1520,30 @@ export const App: React.FC = () => {
           showToast(`Stream stalled · ${ev.payload.idle_ms}ms idle`);
           break;
         case "tool_call_observed": {
-          const trace = ev.payload.trace;
+          const rawTrace = ev.payload.trace;
+          const observedTurnIndex = userTurnCountBySessionRef.current[ev.session_id] ?? 0;
           setToolTracesBySession((prev) => {
             const existing = prev[ev.session_id] ?? [];
-            const idx = existing.findIndex((t) => t.call_id === trace.call_id);
-            const next =
-              idx >= 0
-                ? existing.map((t, i) => (i === idx ? trace : t))
-                : [...existing, trace];
-            return { ...prev, [ev.session_id]: next };
+            const idx = existing.findIndex((t) => t.call_id === rawTrace.call_id);
+            if (idx >= 0) {
+              const prevTrace = existing[idx];
+              const merged: ToolCallTrace = {
+                ...rawTrace,
+                ledgerSeq: prevTrace.ledgerSeq ?? (ev.ledger_seq > 0 ? ev.ledger_seq : undefined),
+                turnIndex:
+                  prevTrace.turnIndex ?? (observedTurnIndex > 0 ? observedTurnIndex : undefined),
+              };
+              return {
+                ...prev,
+                [ev.session_id]: existing.map((t, i) => (i === idx ? merged : t)),
+              };
+            }
+            const enriched: ToolCallTrace = {
+              ...rawTrace,
+              ledgerSeq: ev.ledger_seq > 0 ? ev.ledger_seq : undefined,
+              turnIndex: observedTurnIndex > 0 ? observedTurnIndex : undefined,
+            };
+            return { ...prev, [ev.session_id]: [...existing, enriched] };
           });
           break;
         }
@@ -1344,9 +1682,19 @@ export const App: React.FC = () => {
           break;
         }
         case "turn_cancelled": {
+          const flushed = popPendingStreamForSession(ev.session_id);
           setMessagesBySession((prev) => {
-            const list = prev[ev.session_id];
-            if (!list) return prev;
+            let list = [...(prev[ev.session_id] ?? [])];
+            if (flushed && (flushed.assistant || flushed.thinking)) {
+              list = appendStreamChunkToMessageList(
+                list,
+                ev.session_id,
+                flushed.assistant,
+                flushed.thinking,
+                flushed.superstep
+              );
+            }
+            if (list.length === 0) return prev;
             return {
               ...prev,
               [ev.session_id]: list.map((m) => (m.streaming ? { ...m, streaming: false } : m)),
@@ -1467,12 +1815,77 @@ export const App: React.FC = () => {
         }
       }
     },
-    [showToast, refreshVaultAndEcosystem, refreshGitStatus, refreshSubAgentTree, refreshScheduledTasks]
+    [
+      popPendingStreamForSession,
+      showToast,
+      refreshVaultAndEcosystem,
+      refreshGitStatus,
+      refreshSubAgentTree,
+      refreshScheduledTasks,
+    ]
+  );
+
+  const applyAttachedSessionResponse = useCallback(
+    (sessionId: string, attached: ServerResponse) => {
+      if (attached.kind !== "attached") return;
+      for (const ev of attached.missed_events) {
+        applySemanticEvent(ev);
+      }
+      if (Array.isArray(attached.hot_catch_up) && attached.hot_catch_up.length > 0) {
+        const fallbackRev = attached.summary?.state_rev ?? activeSessionRef.current.stateRev;
+        for (const chunk of attached.hot_catch_up) {
+          if (!chunk) continue;
+          const textDelta = chunk.delta ?? chunk.text;
+          if (typeof textDelta === "string" && textDelta.length > 0) {
+            const rawLane = (chunk.lane ?? "").toLowerCase();
+            const lane: "thinking" | "assistant" | "subagent" =
+              rawLane === "thinking" || rawLane === "reasoning"
+                ? "thinking"
+                : rawLane === "subagent"
+                  ? "subagent"
+                  : "assistant";
+            enqueueTokenDelta(sessionId, lane, textDelta, chunk.superstep ?? fallbackRev);
+          } else if (chunk.payload instanceof Uint8Array || Array.isArray(chunk.payload)) {
+            const bytes =
+              chunk.payload instanceof Uint8Array ? chunk.payload : new Uint8Array(chunk.payload);
+            const pkt = parseFlexibleTokenDelta(bytes, sessionId, fallbackRev);
+            if (pkt) {
+              enqueueTokenDelta(pkt.sessionId, pkt.lane, pkt.delta, pkt.superstep);
+            }
+          }
+        }
+        flushAllPendingStreamsImmediate();
+      }
+    },
+    [applySemanticEvent, enqueueTokenDelta, flushAllPendingStreamsImmediate]
+  );
+
+  const hydrateSessionIfNeeded = useCallback(
+    async (sessionId: string) => {
+      if (!sessionId) return;
+      if ((messagesBySessionRef.current[sessionId]?.length ?? 0) > 0) return;
+      try {
+        const attached = await nexusBridge.attachSession(sessionId, 0, 0);
+        applyAttachedSessionResponse(sessionId, attached);
+      } catch {
+        // Ignore transient attach errors; live wire events will still populate
+      }
+    },
+    [applyAttachedSessionResponse]
+  );
+
+  const handleSelectSession = useCallback(
+    (id: string) => {
+      setActiveSessionId(id);
+      setActiveMainView("chat");
+      void hydrateSessionIfNeeded(id);
+    },
+    [hydrateSessionIfNeeded]
   );
 
   const handleIncomingWireFrame = useCallback(
     (frame: DecodedWireFrame) => {
-      setAppliedStreamSeq((prev) => prev + 1);
+      appliedStreamSeqRef.current += 1;
       if (frame.tag === FrameTag.PtyStream) {
         const ptyId = frame.channelId === 0 ? activePtyIdRef.current : frame.channelId;
         if (ptyId === null) {
@@ -1511,38 +1924,10 @@ export const App: React.FC = () => {
           activeSessionRef.current.stateRev
         );
         if (!pkt) return;
-        setMessagesBySession((prev) => {
-          const list = [...(prev[pkt.sessionId] ?? [])];
-          const streamId = `msg-stream-${pkt.sessionId}-${pkt.superstep}`;
-          const idx = list.findIndex((m) => m.id === streamId);
-          if (idx >= 0) {
-            const existing = list[idx];
-            list[idx] = {
-              ...existing,
-              thinking:
-                pkt.lane === "thinking"
-                  ? `${existing.thinking ?? ""}${pkt.delta}`
-                  : existing.thinking,
-              content:
-                pkt.lane === "assistant" || pkt.lane === "subagent"
-                  ? `${existing.content}${pkt.delta}`
-                  : existing.content,
-            };
-          } else {
-            list.push({
-              id: streamId,
-              role: "assistant",
-              thinking: pkt.lane === "thinking" ? pkt.delta : undefined,
-              content: pkt.lane === "assistant" || pkt.lane === "subagent" ? pkt.delta : "",
-              stateRev: pkt.superstep,
-              streaming: true,
-            });
-          }
-          return { ...prev, [pkt.sessionId]: list };
-        });
+        enqueueTokenDelta(pkt.sessionId, pkt.lane, pkt.delta, pkt.superstep);
       }
     },
-    [applySemanticEvent]
+    [applySemanticEvent, enqueueTokenDelta]
   );
 
   // Bootstrap daemon connection, wire channel, semantic event bus, V2 organization & configs
@@ -1672,11 +2057,7 @@ export const App: React.FC = () => {
         setActiveSessionId(listResp.sessions[0].session_id);
         for (const ses of [...listResp.sessions].reverse()) {
           const attached = await nexusBridge.attachSession(ses.session_id, 0, 0);
-          if (attached.kind === "attached") {
-            for (const ev of attached.missed_events) {
-              applySemanticEvent(ev);
-            }
-          }
+          applyAttachedSessionResponse(ses.session_id, attached);
         }
       }
 
@@ -1717,6 +2098,7 @@ export const App: React.FC = () => {
     };
   }, [
     applySemanticEvent,
+    applyAttachedSessionResponse,
     handleIncomingWireFrame,
     refreshVaultAndEcosystem,
     refreshScheduledTasks,
@@ -1994,15 +2376,17 @@ export const App: React.FC = () => {
     }
   }, [isAnyModalOpen]);
 
+  const activeSessionKey = activeSession?.session_id ?? null;
+
   useEffect(() => {
     const axCount = document.querySelectorAll(
       'button:not([hidden]), input:not([hidden]), textarea:not([hidden]), select:not([hidden]), [role="tab"], [role="switch"]'
     ).length;
     void nexusBridge.reportTelemetry({
-      appliedStreamSeq,
-      appliedLedgerSeq,
-      activeSessionId: activeSession?.session_id ?? null,
-      stateRev: activeSession?.state_rev ?? 0,
+      appliedStreamSeq: appliedStreamSeqRef.current,
+      appliedLedgerSeq: appliedLedgerSeqRef.current,
+      activeSessionId: activeSessionKey,
+      stateRev: activeSessionRef.current.stateRev,
       consoleErrorCount: consoleErrorCountRef.current,
       axInteractiveCount: axCount,
       pendingApprovalIds: pendingApprovals.map((a) => a.approval_id),
@@ -2017,9 +2401,7 @@ export const App: React.FC = () => {
       xtermScreenReaderMode: true,
     });
   }, [
-    appliedStreamSeq,
-    appliedLedgerSeq,
-    activeSession,
+    activeSessionKey,
     pendingApprovals,
     settingsOpen,
     marketplaceOpen,
@@ -4600,10 +4982,7 @@ export const App: React.FC = () => {
           archivedSessionIds={archivedSessionIds}
           searchInputRef={sidebarSearchInputRef}
           onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
-          onSelectSession={(id) => {
-            setActiveSessionId(id);
-            setActiveMainView("chat");
-          }}
+          onSelectSession={handleSelectSession}
           onCreateSession={(prjId) => {
             setActiveMainView("chat");
             void handleCreateSession(prjId);
@@ -4659,6 +5038,15 @@ export const App: React.FC = () => {
             branchLabel={branchLabel}
             rwiModeEnabled={rwiModeEnabled}
             rwiStatus={rwiStatus}
+            rwiTurnActive={
+              activeSession?.status === "running" &&
+              (rwiModeEnabled ||
+                activeToolTraces.some(
+                  (tr) =>
+                    (tr.status === "running" || tr.status === "pending") &&
+                    isRwiToolName(tr.tool_name)
+                ))
+            }
             pendingApprovalCount={pendingApprovals.length}
             inspectorOpen={inspectorOpen}
             inspectorTab={inspectorTab}
@@ -5262,7 +5650,7 @@ export const App: React.FC = () => {
         sessions={sessions}
         onClose={() => setPaletteOpen(false)}
         onCreateSession={() => void handleCreateSession()}
-        onSelectSession={(id) => setActiveSessionId(id)}
+        onSelectSession={handleSelectSession}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenMarketplace={() => setMarketplaceOpen(true)}
         onOpenRag={() => setRagOpen(true)}

@@ -55,6 +55,13 @@ import {
 import { axProps } from "../lib/axContract";
 import { MODEL_OPTIONS, type Dictionary, type StarterPromptItem } from "../lib/i18n";
 import { useWkWebViewImeGuard } from "../lib/imeGuard";
+import {
+  formatDurationMsCompact,
+  formatPrettyJson,
+  formatToolStepPresentation,
+  formatTurnDurationSummary,
+  resolveEffectiveToolStatus,
+} from "../lib/toolPresentation";
 import { useAppearance } from "../lib/useAppearance";
 import { nexusBridge } from "../lib/tauriBridge";
 import type {
@@ -755,6 +762,745 @@ const CodeBlockView: React.FC<{
   );
 };
 
+interface ConversationTurn {
+  id: string;
+  turnIndex: number;
+  userMessage: ConversationMessage | null;
+  assistantMessages: ConversationMessage[];
+  traces: ToolCallTrace[];
+  isActive: boolean;
+}
+
+function buildConversationTurns(
+  messages: ConversationMessage[],
+  toolTraces: ToolCallTrace[],
+  sessionStatus: SessionStatus
+): ConversationTurn[] {
+  const turns: ConversationTurn[] = [];
+  let userCounter = 0;
+
+  for (const msg of messages) {
+    if (msg.role === "user") {
+      userCounter += 1;
+      turns.push({
+        id: `turn-${userCounter}-${msg.id}`,
+        turnIndex: userCounter,
+        userMessage: msg,
+        assistantMessages: [],
+        traces: [],
+        isActive: false,
+      });
+    } else {
+      if (turns.length === 0) {
+        userCounter = 1;
+        turns.push({
+          id: `turn-1-${msg.id}`,
+          turnIndex: 1,
+          userMessage: null,
+          assistantMessages: [msg],
+          traces: [],
+          isActive: false,
+        });
+      } else {
+        turns[turns.length - 1].assistantMessages.push(msg);
+      }
+    }
+  }
+
+  if (turns.length === 0 && toolTraces.length > 0) {
+    turns.push({
+      id: "turn-1-tools",
+      turnIndex: 1,
+      userMessage: null,
+      assistantMessages: [],
+      traces: [],
+      isActive: false,
+    });
+  }
+
+  if (turns.length > 0 && toolTraces.length > 0) {
+    for (const trace of toolTraces) {
+      let targetTurn: ConversationTurn | undefined;
+
+      // Priority 1: Explicit stable turnIndex recorded when trace was first observed
+      if (typeof trace.turnIndex === "number" && trace.turnIndex > 0) {
+        targetTurn =
+          turns.find((t) => t.turnIndex === trace.turnIndex) ??
+          turns[Math.min(trace.turnIndex - 1, turns.length - 1)];
+      }
+
+      // Priority 2: Ledger sequence ordering between turns
+      if (!targetTurn && typeof trace.ledgerSeq === "number" && trace.ledgerSeq > 0) {
+        for (let i = turns.length - 1; i >= 0; i -= 1) {
+          const uSeq = turns[i].userMessage?.ledgerSeq;
+          if (typeof uSeq === "number" && uSeq > 0 && uSeq <= trace.ledgerSeq) {
+            targetTurn = turns[i];
+            break;
+          }
+        }
+      }
+
+      // Priority 3: Fallback to latest turn (supports synthetic test fixtures)
+      if (!targetTurn) {
+        targetTurn = turns[turns.length - 1];
+      }
+      targetTurn.traces.push(trace);
+    }
+  }
+
+  if (turns.length > 0) {
+    const lastTurn = turns[turns.length - 1];
+    lastTurn.isActive =
+      sessionStatus === "running" ||
+      lastTurn.assistantMessages.some((m) => Boolean(m.streaming)) ||
+      lastTurn.traces.some((tr) => tr.status === "running" || tr.status === "pending");
+  }
+
+  return turns;
+}
+
+interface AssistantMessageBlockProps {
+  msg: ConversationMessage;
+  dict: Dictionary;
+  sessionId: string;
+  inlineCtx: InlineRenderContext;
+  thinkingOpen: boolean;
+  copied: boolean;
+  pinned: boolean;
+  onToggleThinking: (msgId: string) => void;
+  onCopyMessage: (msgId: string, content: string) => void;
+  onForkAtMessage: (ledgerSeq?: number) => void;
+  onSaveMessageAsArtifact: (content: string) => void;
+  onPinMessage: (msgId: string, content: string) => void;
+  onUndoLastTurn: () => Promise<void>;
+  onCopyCliRelay: () => void;
+}
+
+const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
+  ({
+    msg,
+    dict,
+    sessionId,
+    inlineCtx,
+    thinkingOpen,
+    copied,
+    pinned,
+    onToggleThinking,
+    onCopyMessage,
+    onForkAtMessage,
+    onSaveMessageAsArtifact,
+    onPinMessage,
+    onUndoLastTurn,
+    onCopyCliRelay,
+  }) => {
+    const slug = msg.id.toLowerCase().replace(/[^a-z0-9-]/g, "-");
+    const blocks = useMemo(() => parseContentBlocks(msg.content), [msg.content]);
+    const hasText = sanitizeAssistantText(msg.content).trim().length > 0;
+
+    return (
+      <article
+        data-minimap-id={`msg:${msg.id}`}
+        className={`nx-msg-row is-assistant ${msg.streaming ? "is-streaming" : ""}`}
+      >
+        {msg.thinking && (
+          <div className="nx-thinking-block">
+            <button
+              type="button"
+              aria-expanded={thinkingOpen}
+              className="nx-thinking-toggle"
+              onClick={() => onToggleThinking(msg.id)}
+              {...axProps(`nx-msg-btn-thinking-${slug}`, dict.canvas.reasoningDisclosure)}
+            >
+              {thinkingOpen ? (
+                <ChevronDown size={13} strokeWidth={1.75} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />
+              )}
+              <span>
+                {msg.streaming ? dict.canvas.reasoningStreaming : dict.canvas.reasoningDisclosure}
+              </span>
+            </button>
+            {thinkingOpen && <div className="nx-thinking-content">{msg.thinking}</div>}
+          </div>
+        )}
+
+        <div className="nx-assistant-prose">
+          {blocks.map((blk, idx) =>
+            blk.type === "code" ? (
+              <CodeBlockView
+                key={`${msg.id}-code-${idx}`}
+                lang={blk.lang ?? "code"}
+                code={blk.body}
+                blockId={`${slug}-${idx}`}
+                dict={dict}
+              />
+            ) : blk.type === "table" && blk.rows ? (
+              <div key={`${msg.id}-tbl-${idx}`} className="nx-md-table-wrap">
+                <table className="nx-md-table">
+                  <thead>
+                    <tr>
+                      {blk.rows[0].map((cell, ci) => (
+                        <th key={ci}>{renderInlineMarkdown(cell, inlineCtx)}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {blk.rows.slice(1).map((row, ri) => (
+                      <tr key={ri}>
+                        {row.map((cell, ci) => (
+                          <td key={ci}>{renderInlineMarkdown(cell, inlineCtx)}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <ProseTextView key={`${msg.id}-txt-${idx}`} body={blk.body} ctx={inlineCtx} />
+            )
+          )}
+          {msg.streaming && (
+            <span className="nx-stream-tail" aria-live="off">
+              <span className="nx-stream-caret" aria-hidden="true" />
+              {!hasText && <span className="nx-streaming-hint">{dict.canvas.streamingStatus}</span>}
+            </span>
+          )}
+        </div>
+
+        {/* Subtle Floating Message Hover Action Bar */}
+        <div className="nx-msg-actions" role="toolbar">
+          <button
+            type="button"
+            className="nx-msg-action-btn"
+            onClick={() => onCopyMessage(msg.id, msg.content)}
+            {...axProps(`nx-msg-copy-${slug}`, dict.canvas.actionCopy)}
+          >
+            {copied ? (
+              <Check size={12} strokeWidth={1.8} aria-hidden="true" />
+            ) : (
+              <Copy size={12} strokeWidth={1.8} aria-hidden="true" />
+            )}
+            <span>{copied ? dict.canvas.actionCopied : dict.canvas.actionCopy}</span>
+          </button>
+
+          <button
+            type="button"
+            className="nx-msg-action-btn"
+            onClick={() => onForkAtMessage(msg.ledgerSeq)}
+            {...axProps(`nx-msg-fork-${slug}`, dict.canvas.actionForkHere)}
+          >
+            <GitFork size={12} strokeWidth={1.8} aria-hidden="true" />
+            <span>{dict.canvas.actionForkHere}</span>
+          </button>
+
+          <button
+            type="button"
+            className="nx-msg-action-btn"
+            onClick={() => onSaveMessageAsArtifact(sanitizeAssistantText(msg.content))}
+            {...axProps(`nx-msg-artifact-${slug}`, dict.canvas.actionSaveArtifact)}
+          >
+            <BookmarkPlus size={12} strokeWidth={1.8} aria-hidden="true" />
+            <span>{dict.canvas.actionSaveArtifact}</span>
+          </button>
+
+          <button
+            type="button"
+            className="nx-msg-action-btn"
+            aria-pressed={pinned}
+            onClick={() => onPinMessage(msg.id, msg.content)}
+            {...axProps(`nx-msg-pin-${slug}`, dict.v3.actionPinAnnotation)}
+          >
+            <Pin size={12} strokeWidth={1.8} aria-hidden="true" />
+            <span>{pinned ? dict.canvas.actionPinned : dict.v3.actionPinAnnotation}</span>
+          </button>
+
+          {sessionId && (
+            <button
+              type="button"
+              className="nx-msg-action-btn"
+              onClick={() => void onUndoLastTurn()}
+              {...axProps(`nx-msg-undo-${slug}`, dict.v3.actionUndoTurn)}
+            >
+              <Undo2 size={12} strokeWidth={1.8} aria-hidden="true" />
+              <span>{dict.v3.actionUndoTurn}</span>
+            </button>
+          )}
+
+          {sessionId && (
+            <button
+              type="button"
+              className="nx-msg-action-btn"
+              onClick={onCopyCliRelay}
+              {...axProps(`nx-msg-cli-relay-${slug}`, dict.canvas.actionCliRelay)}
+            >
+              <Terminal size={12} strokeWidth={1.8} aria-hidden="true" />
+              <span>{dict.canvas.actionCliRelay}</span>
+            </button>
+          )}
+        </div>
+      </article>
+    );
+  }
+);
+AssistantMessageBlock.displayName = "AssistantMessageBlock";
+
+interface TurnActivityAccordionProps {
+  turnId: string;
+  turnIndex: number;
+  traces: ToolCallTrace[];
+  isActive: boolean;
+  disclosure: "compact" | "balanced" | "verbose";
+  dict: Dictionary;
+  isEn: boolean;
+  projectRootPath: string | null;
+  resolvedToolIcons: Record<string, ToolIconRuntimeMeta>;
+  expandedOverride: boolean | undefined;
+  expandedToolIds: Record<string, boolean>;
+  onToggleAccordion: (turnId: string, nextOpen: boolean) => void;
+  onToggleToolId: (callId: string) => void;
+  onOpenFilePreview?: (filePath: string, line?: number) => void;
+  onOpenUrlPreview?: (url: string) => void;
+}
+
+const TurnActivityAccordion = React.memo<TurnActivityAccordionProps>(
+  ({
+    turnId,
+    turnIndex,
+    traces,
+    isActive,
+    disclosure,
+    dict,
+    isEn,
+    projectRootPath,
+    resolvedToolIcons,
+    expandedOverride,
+    expandedToolIds,
+    onToggleAccordion,
+    onToggleToolId,
+    onOpenFilePreview,
+    onOpenUrlPreview,
+  }) => {
+    const [copiedPayloadKey, setCopiedPayloadKey] = useState<string | null>(null);
+
+    const handleCopyPayload = (key: string, value: string) => {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(value).catch(() => {});
+      }
+      setCopiedPayloadKey(key);
+      window.setTimeout(() => {
+        setCopiedPayloadKey((curr) => (curr === key ? null : curr));
+      }, 1500);
+    };
+
+    const stats = useMemo(() => {
+      let succeeded = 0;
+      let failed = 0;
+      let running = 0;
+      let totalDurationMs = 0;
+      let latestRunningTitle: string | null = null;
+
+      for (const tr of traces) {
+        const eff = resolveEffectiveToolStatus(tr);
+        if (eff === "running" || eff === "pending") {
+          running += 1;
+          latestRunningTitle = formatToolStepPresentation(tr, isEn).title;
+        } else if (eff === "failed" || eff === "denied") {
+          failed += 1;
+        } else {
+          succeeded += 1;
+        }
+        if (typeof tr.duration_ms === "number" && tr.duration_ms > 0) {
+          totalDurationMs += tr.duration_ms;
+        }
+      }
+      return {
+        succeeded,
+        failed,
+        running,
+        completed: succeeded + failed,
+        totalDurationMs,
+        latestRunningTitle,
+      };
+    }, [traces, isEn]);
+
+    const isExpanded =
+      typeof expandedOverride === "boolean"
+        ? expandedOverride
+        : disclosure === "verbose"
+          ? true
+          : isActive;
+
+    const toolGroups = useMemo(() => {
+      const groups: Array<
+        | { type: "single"; trace: ToolCallTrace }
+        | {
+            type: "reads";
+            traces: ToolCallTrace[];
+            items: Array<{ name: string; fullPath: string; line?: number }>;
+          }
+      > = [];
+      const isReadOnly = (trace: ToolCallTrace) =>
+        ["fs_read", "glob", "grep"].includes(trace.tool_name);
+
+      for (let index = 0; index < traces.length; ) {
+        if (disclosure === "compact" && isReadOnly(traces[index])) {
+          const batch: ToolCallTrace[] = [];
+          while (index < traces.length && isReadOnly(traces[index])) {
+            batch.push(traces[index++]);
+          }
+          if (batch.length > 1) {
+            const items = batch.map((trace) => {
+              const parsed = extractToolFileRef(trace);
+              const path = trace.arguments_preview?.match(
+                /(?:"path"\s*:\s*"([^"]+)"|(?:path|file)\s*[=:]\s*([^\s,}]+))/i
+              );
+              const summaryPath = trace.summary.match(/(?:Read|Glob|Grep)\s+(.+)$/i)?.[1];
+              const fullPath =
+                parsed?.path ?? path?.[1] ?? path?.[2] ?? summaryPath ?? trace.summary;
+              const name = fullPath.split(/[\\/]/).filter(Boolean).at(-1) ?? fullPath;
+              return { name, fullPath, line: parsed?.line };
+            });
+            groups.push({ type: "reads", traces: batch, items });
+          } else if (batch[0]) {
+            groups.push({ type: "single", trace: batch[0] });
+          }
+          continue;
+        }
+        groups.push({ type: "single", trace: traces[index++] });
+      }
+      return groups;
+    }, [traces, disclosure]);
+
+    const durationLabel = formatTurnDurationSummary(stats.totalDurationMs);
+    const headerSummary =
+      isActive && stats.running > 0 && stats.latestRunningTitle
+        ? dict.canvas.turnActivityRunning(
+            stats.latestRunningTitle,
+            Math.min(traces.length, stats.completed + 1),
+            traces.length
+          )
+        : dict.canvas.turnActivitySummary(
+            traces.length,
+            stats.succeeded,
+            stats.failed,
+            durationLabel
+          );
+
+    const statusTone =
+      stats.running > 0
+        ? "is-running"
+        : stats.failed > 0 && stats.succeeded === 0
+          ? "is-failed"
+          : stats.failed > 0
+            ? "is-partial"
+            : "is-succeeded";
+
+    return (
+      <section
+        className={`nx-turn-activity ${isExpanded ? "is-expanded" : "is-collapsed"} ${statusTone}`}
+        data-minimap-id={`tools:turn-${turnIndex}`}
+      >
+        <button
+          type="button"
+          className="nx-turn-activity-header"
+          aria-expanded={isExpanded}
+          onClick={() => onToggleAccordion(turnId, !isExpanded)}
+          {...axProps(`nx-turn-activity-toggle-${turnIndex}`, headerSummary)}
+        >
+          <span className={`nx-turn-activity-status-indicator ${statusTone}`} aria-hidden="true">
+            {stats.running > 0 ? (
+              <Loader2 size={12} className="nx-spin" />
+            ) : stats.failed > 0 && stats.succeeded === 0 ? (
+              <XCircle size={12} strokeWidth={2} />
+            ) : (
+              <span className={`nx-turn-activity-dot ${statusTone}`} />
+            )}
+          </span>
+          <span className="nx-turn-activity-summary">{headerSummary}</span>
+          <span className="nx-turn-activity-chevron" aria-hidden="true">
+            {isExpanded ? (
+              <ChevronDown size={13} strokeWidth={1.85} />
+            ) : (
+              <ChevronRight size={13} strokeWidth={1.85} />
+            )}
+          </span>
+        </button>
+
+        {isExpanded && (
+          <div className="nx-turn-activity-rail">
+            {toolGroups.map((group, groupIndex) => {
+              if (group.type === "reads") {
+                return (
+                  <details
+                    key={`reads-${turnId}-${groupIndex}`}
+                    className="nx-activity-step nx-read-capsule"
+                  >
+                    <summary className="nx-read-capsule-summary">
+                      <CheckCircle2
+                        size={12}
+                        strokeWidth={2}
+                        className="nx-activity-step-icon is-succeeded"
+                        aria-hidden="true"
+                      />
+                      <span>{dict.canvas.readOnlySummary(group.traces.length)}</span>
+                      <span className="nx-read-capsule-chips">
+                        {group.items.map((item) => (
+                          <button
+                            key={`${groupIndex}-${item.fullPath}`}
+                            type="button"
+                            className="nx-inline-file-chip is-clickable"
+                            title={dict.canvas.openFilePreviewAria(item.fullPath, item.line)}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              onOpenFilePreview?.(item.fullPath, item.line);
+                            }}
+                          >
+                            <FileCode2 size={11} strokeWidth={1.85} aria-hidden="true" />
+                            <span>{item.name}</span>
+                          </button>
+                        ))}
+                      </span>
+                    </summary>
+                    <div className="nx-activity-step-drawer">
+                      {group.traces.map((trace) => {
+                        const traceFile = extractToolFileRef(trace);
+                        const pres = formatToolStepPresentation(trace, isEn);
+                        return (
+                          <div key={trace.call_id} className="nx-read-capsule-row">
+                            <span className="nx-activity-step-title">{pres.title}</span>
+                            {pres.detail && (
+                              <span className="nx-activity-step-detail">{pres.detail}</span>
+                            )}
+                            {traceFile && (
+                              <button
+                                type="button"
+                                className="nx-file-ref-chip is-compact"
+                                title={dict.canvas.openFilePreviewAria(
+                                  traceFile.path,
+                                  traceFile.line
+                                )}
+                                onClick={() => onOpenFilePreview?.(traceFile.path, traceFile.line)}
+                              >
+                                <FileCode2 size={11} strokeWidth={1.85} aria-hidden="true" />
+                                <span>{traceFile.path}</span>
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </details>
+                );
+              }
+
+              const tr = group.trace;
+              const pres = formatToolStepPresentation(tr, isEn);
+              const stepOpen = disclosure === "verbose" || Boolean(expandedToolIds[tr.call_id]);
+              const visual = resolveToolVisual(tr);
+              const VisualIcon = visual.icon;
+              const fileRef = extractToolFileRef(tr);
+              const urlRef = extractToolUrl(tr);
+              const resolvedMeta =
+                resolvedToolIcons[tr.call_id] ??
+                toolIconMetaCache.get(buildToolIconCacheKey(tr, projectRootPath));
+              const effectiveIconUrl = resolvedMeta?.icon_url ?? visual.rwiIconUrl ?? null;
+              const effectiveTargetLabel =
+                resolvedMeta?.target_label ?? visual.rwiAppName ?? null;
+              const mono = resolveEntityMonogram(effectiveTargetLabel || pres.title);
+              const hasIo = Boolean(tr.arguments_preview || tr.output_preview);
+              const prettyArgs = stepOpen && tr.arguments_preview ? formatPrettyJson(tr.arguments_preview) : "";
+              const prettyOut = stepOpen && tr.output_preview ? formatPrettyJson(tr.output_preview) : "";
+
+              return (
+                <div
+                  key={tr.call_id}
+                  className={`nx-activity-step is-status-${pres.effectiveStatus} ${stepOpen ? "is-open" : ""}`}
+                >
+                  <div className="nx-activity-step-row-wrap">
+                    <button
+                      type="button"
+                      className="nx-activity-step-row"
+                      aria-expanded={stepOpen}
+                      onClick={() => onToggleToolId(tr.call_id)}
+                    >
+                      <span
+                        className={`nx-activity-step-status is-${pres.effectiveStatus}`}
+                        aria-hidden="true"
+                      >
+                        {pres.effectiveStatus === "running" ||
+                        pres.effectiveStatus === "pending" ? (
+                          <Loader2 size={12} className="nx-spin" />
+                        ) : pres.effectiveStatus === "failed" ||
+                          pres.effectiveStatus === "denied" ? (
+                          <XCircle size={12} strokeWidth={2} />
+                        ) : (
+                          <CheckCircle2 size={12} strokeWidth={2} />
+                        )}
+                      </span>
+
+                      {effectiveIconUrl ? (
+                        <EntityMonogramTile
+                          code={mono.code}
+                          tone={mono.tone}
+                          iconUrl={effectiveIconUrl}
+                          fallbackIcon={
+                            <VisualIcon size={11} strokeWidth={1.85} aria-hidden="true" />
+                          }
+                          alt={effectiveTargetLabel ?? pres.title}
+                          size="sm"
+                          className="nx-activity-step-app-icon"
+                        />
+                      ) : null}
+
+                      {pres.serverBadge && (
+                        <span className={`nx-activity-server-badge is-${visual.tone}`}>
+                          {pres.serverBadge}
+                        </span>
+                      )}
+
+                      <span className="nx-activity-step-title">{pres.title}</span>
+
+                      {pres.detail && (
+                        <span className="nx-activity-step-detail" title={pres.detail}>
+                          {pres.detail}
+                        </span>
+                      )}
+
+                      {pres.errorReason && (
+                        <span className="nx-activity-step-err">{pres.errorReason}</span>
+                      )}
+                    </button>
+
+                    <div className="nx-activity-step-extras">
+                      {fileRef && (
+                        <button
+                          type="button"
+                          className="nx-file-ref-chip is-compact"
+                          title={dict.canvas.openFilePreviewAria(fileRef.path, fileRef.line)}
+                          aria-label={dict.canvas.openFilePreviewAria(fileRef.path, fileRef.line)}
+                          onClick={() => onOpenFilePreview?.(fileRef.path, fileRef.line)}
+                        >
+                          <FileCode2 size={11} strokeWidth={1.85} aria-hidden="true" />
+                          <span>
+                            {fileRef.path.split(/[\\/]/).pop() ?? fileRef.path}
+                            {fileRef.line ? `:${fileRef.line}` : ""}
+                          </span>
+                        </button>
+                      )}
+                      {urlRef && (
+                        <a
+                          href={urlRef}
+                          className="nx-inline-link is-compact"
+                          rel="noopener noreferrer"
+                          title={dict.canvas.openUrlPreviewAria(urlRef)}
+                          aria-label={dict.canvas.openUrlPreviewAria(urlRef)}
+                          onClick={(e) => {
+                            if (onOpenUrlPreview) {
+                              e.preventDefault();
+                              onOpenUrlPreview(urlRef);
+                            }
+                          }}
+                        >
+                          <Globe size={11} strokeWidth={1.85} aria-hidden="true" />
+                          <ExternalLink size={10} strokeWidth={1.85} aria-hidden="true" />
+                        </a>
+                      )}
+                      <span className="nx-activity-step-duration">
+                        {tr.duration_ms !== null
+                          ? formatDurationMsCompact(tr.duration_ms)
+                          : dict.canvas.toolStatusLabels[pres.effectiveStatus]}
+                      </span>
+                      {hasIo && (
+                        <button
+                          type="button"
+                          className="nx-activity-step-chevron-btn"
+                          aria-label={stepOpen ? dict.canvas.close : pres.title}
+                          onClick={() => onToggleToolId(tr.call_id)}
+                        >
+                          {stepOpen ? (
+                            <ChevronDown size={12} strokeWidth={1.85} aria-hidden="true" />
+                          ) : (
+                            <ChevronRight size={12} strokeWidth={1.85} aria-hidden="true" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {stepOpen && hasIo && (
+                    <div className="nx-activity-step-drawer">
+                      <div className="nx-activity-drawer-meta">
+                        <code className="nx-activity-raw-tool-name">{tr.tool_name}</code>
+                        {disclosure === "verbose" && (
+                          <code className="nx-activity-raw-call-id">{tr.call_id}</code>
+                        )}
+                      </div>
+
+                      {prettyArgs && (
+                        <div className="nx-activity-io-section">
+                          <div className="nx-activity-io-head">
+                            <span className="nx-tool-io-label">{dict.canvas.toolArgsLabel}</span>
+                            <button
+                              type="button"
+                              className="nx-activity-io-copy"
+                              onClick={() => handleCopyPayload(`${tr.call_id}:args`, prettyArgs)}
+                            >
+                              {copiedPayloadKey === `${tr.call_id}:args` ? (
+                                <>
+                                  <Check size={11} strokeWidth={2} aria-hidden="true" />
+                                  <span>{dict.canvas.copiedCode}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy size={11} strokeWidth={1.85} aria-hidden="true" />
+                                  <span>{dict.canvas.copyCode}</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <pre className="nx-tool-io-pre">{prettyArgs}</pre>
+                        </div>
+                      )}
+
+                      {prettyOut && (
+                        <div className="nx-activity-io-section">
+                          <div className="nx-activity-io-head">
+                            <span className="nx-tool-io-label">{dict.canvas.toolOutputLabel}</span>
+                            <button
+                              type="button"
+                              className="nx-activity-io-copy"
+                              onClick={() => handleCopyPayload(`${tr.call_id}:out`, prettyOut)}
+                            >
+                              {copiedPayloadKey === `${tr.call_id}:out` ? (
+                                <>
+                                  <Check size={11} strokeWidth={2} aria-hidden="true" />
+                                  <span>{dict.canvas.copiedCode}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy size={11} strokeWidth={1.85} aria-hidden="true" />
+                                  <span>{dict.canvas.copyCode}</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <pre className="nx-tool-io-pre">{prettyOut}</pre>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    );
+  }
+);
+TurnActivityAccordion.displayName = "TurnActivityAccordion";
+
 export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   dict,
   sessionId,
@@ -811,8 +1557,9 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const [draft, setDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
-  const [expandedToolChain, setExpandedToolChain] = useState<boolean>(true);
+  const [expandedTurnActivity, setExpandedTurnActivity] = useState<Record<string, boolean>>({});
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [pinnedMessageIds, setPinnedMessageIds] = useState<Record<string, boolean>>({});
   const [permMenuOpen, setPermMenuOpen] = useState(false);
@@ -851,6 +1598,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const appearance = useAppearance();
   const canvasScrollRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const isPinnedToBottomRef = useRef(true);
   const modelPopoverRef = useRef<HTMLDivElement | null>(null);
   const permMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -1027,11 +1775,62 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     todoSteps.length > 0 ||
     queuedPrompts.length > 0;
 
+  const isEn = dict.sessionDetail.title === "Session Details";
+
+  // Reset sticky scroll state when switching sessions
   useEffect(() => {
-    if (hasConversationActivity) {
-      scrollEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    isPinnedToBottomRef.current = true;
+    setShowScrollToBottom(false);
+    setExpandedTurnActivity({});
+  }, [sessionId]);
+
+  const lastMessage = messages[messages.length - 1];
+  const lastMessageStreamLen =
+    (lastMessage?.content.length ?? 0) + (lastMessage?.thinking?.length ?? 0);
+
+  // Track user scroll intent so we never yank them back while reading history
+  useEffect(() => {
+    const scroller = canvasScrollRef.current;
+    if (!scroller || !hasConversationActivity) return;
+    const onScroll = () => {
+      const distFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+      const pinned = distFromBottom < 96;
+      isPinnedToBottomRef.current = pinned;
+      setShowScrollToBottom((prev) => (prev === !pinned ? prev : !pinned));
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => scroller.removeEventListener("scroll", onScroll);
+  }, [hasConversationActivity, sessionId]);
+
+  // Smoothly stick to bottom during streaming text growth & new messages without WKWebView smooth-scroll stutter
+  useEffect(() => {
+    if (!hasConversationActivity || !isPinnedToBottomRef.current) return;
+    const scroller = canvasScrollRef.current;
+    if (scroller && scroller.scrollHeight > 0) {
+      scroller.scrollTop = scroller.scrollHeight;
+    } else {
+      scrollEndRef.current?.scrollIntoView({ block: "end" });
     }
-  }, [messages.length, toolTraces.length, stagedBatches.length, pendingQuestions.length, hasConversationActivity]);
+  }, [
+    messages.length,
+    lastMessageStreamLen,
+    toolTraces.length,
+    stagedBatches.length,
+    pendingQuestions.length,
+    hasConversationActivity,
+  ]);
+
+  const handleScrollToBottom = useCallback(() => {
+    const scroller = canvasScrollRef.current;
+    isPinnedToBottomRef.current = true;
+    setShowScrollToBottom(false);
+    if (!scroller) return;
+    if (typeof scroller.scrollTo === "function") {
+      scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
+    } else {
+      scroller.scrollTop = scroller.scrollHeight;
+    }
+  }, []);
 
   useEffect(() => {
     const el = composerInputRef.current;
@@ -1209,13 +2008,44 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     }
   };
 
-  const handleCopyMessage = (msgId: string, content: string) => {
+  const handleCopyMessage = useCallback((msgId: string, content: string) => {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(sanitizeAssistantText(content)).catch(() => {});
     }
     setCopiedMsgId(msgId);
     window.setTimeout(() => setCopiedMsgId(null), 1600);
-  };
+  }, []);
+
+  const handleToggleThinking = useCallback((msgId: string) => {
+    setExpandedThinking((prev) => ({
+      ...prev,
+      [msgId]: !prev[msgId],
+    }));
+  }, []);
+
+  const handlePinMessage = useCallback(
+    (msgId: string, content: string) => {
+      setPinnedMessageIds((current) => ({ ...current, [msgId]: true }));
+      void onPinAnnotation(sanitizeAssistantText(content).slice(0, 220)).catch(() => {
+        setPinnedMessageIds((current) => ({ ...current, [msgId]: false }));
+      });
+    },
+    [onPinAnnotation]
+  );
+
+  const handleToggleTurnActivity = useCallback((turnId: string, nextOpen: boolean) => {
+    setExpandedTurnActivity((prev) => ({
+      ...prev,
+      [turnId]: nextOpen,
+    }));
+  }, []);
+
+  const handleToggleToolId = useCallback((callId: string) => {
+    setExpandedToolIds((prev) => ({
+      ...prev,
+      [callId]: !prev[callId],
+    }));
+  }, []);
 
   const rwiTooltip = rwiStatus?.rwi_agent_running
     ? dict.canvas.rwiReadyTooltip
@@ -1938,46 +2768,59 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     [dict, onOpenFilePreview, onOpenUrlPreview]
   );
 
+  const conversationTurns = useMemo(
+    () => buildConversationTurns(messages, toolTraces, sessionStatus),
+    [messages, toolTraces, sessionStatus]
+  );
+
   const minimapEntries = useMemo<SessionMinimapEntry[]>(() => {
     const list: SessionMinimapEntry[] = [];
-    let turnCounter = 0;
-    for (const msg of messages) {
-      if (msg.role === "user") {
-        turnCounter += 1;
-      } else if (turnCounter === 0) {
-        turnCounter = 1;
+    for (const turn of conversationTurns) {
+      if (turn.userMessage) {
+        const cleaned = sanitizeAssistantText(turn.userMessage.content).replace(/\s+/g, " ").trim();
+        list.push({
+          id: `msg:${turn.userMessage.id}`,
+          turnIndex: turn.turnIndex,
+          kind: "user",
+          charCount: cleaned.length,
+          toolCount: turn.traces.length,
+          preview: cleaned.slice(0, 72) + (cleaned.length > 72 ? "…" : ""),
+          streaming: false,
+        });
       }
-      const cleaned = sanitizeAssistantText(msg.content).replace(/\s+/g, " ").trim();
-      list.push({
-        id: `msg:${msg.id}`,
-        turnIndex: turnCounter,
-        kind: msg.role,
-        charCount: cleaned.length,
-        toolCount: msg.toolTraces?.length ?? 0,
-        preview: cleaned.slice(0, 72) + (cleaned.length > 72 ? "…" : ""),
-        streaming: msg.streaming,
-      });
-    }
-    if (toolTraces.length > 0) {
-      const toolSummary = toolTraces
-        .slice(0, 3)
-        .map((tr) => tr.tool_name)
-        .join(", ");
-      list.push({
-        id: "tools:chain",
-        turnIndex: Math.max(1, turnCounter),
-        kind: "tools",
-        charCount: toolTraces.reduce(
-          (acc, tr) => acc + tr.summary.length + (tr.arguments_preview?.length ?? 0),
-          0
-        ),
-        toolCount: toolTraces.length,
-        preview: toolSummary,
-        streaming: toolTraces.some((tr) => tr.status === "running" || tr.status === "pending"),
-      });
+      if (turn.traces.length > 0) {
+        const toolSummary = turn.traces
+          .slice(0, 3)
+          .map((tr) => formatToolStepPresentation(tr, isEn).title)
+          .join(" · ");
+        list.push({
+          id: `tools:turn-${turn.turnIndex}`,
+          turnIndex: turn.turnIndex,
+          kind: "tools",
+          charCount: turn.traces.reduce(
+            (acc, tr) => acc + tr.summary.length + (tr.arguments_preview?.length ?? 0),
+            0
+          ),
+          toolCount: turn.traces.length,
+          preview: toolSummary,
+          streaming: turn.traces.some((tr) => tr.status === "running" || tr.status === "pending"),
+        });
+      }
+      for (const msg of turn.assistantMessages) {
+        const cleaned = sanitizeAssistantText(msg.content).replace(/\s+/g, " ").trim();
+        list.push({
+          id: `msg:${msg.id}`,
+          turnIndex: turn.turnIndex,
+          kind: "assistant",
+          charCount: cleaned.length,
+          toolCount: 0,
+          preview: cleaned.slice(0, 72) + (cleaned.length > 72 ? "…" : ""),
+          streaming: msg.streaming,
+        });
+      }
     }
     return list;
-  }, [messages, toolTraces]);
+  }, [conversationTurns, isEn]);
 
   const sessionMetrics = useMemo(() => {
     const userTurns = messages.filter((m) => m.role === "user").length;
@@ -2059,31 +2902,6 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
       target.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   }, []);
-
-  const toolGroups: Array<
-    | { type: "single"; trace: ToolCallTrace }
-    | { type: "reads"; traces: ToolCallTrace[]; items: Array<{ name: string; fullPath: string; line?: number }> }
-  > = [];
-  for (let index = 0; index < toolTraces.length;) {
-    const isReadOnly = (trace: ToolCallTrace) => ["fs_read", "glob", "grep"].includes(trace.tool_name);
-    if (disclosure === "compact" && isReadOnly(toolTraces[index])) {
-      const traces: ToolCallTrace[] = [];
-      while (index < toolTraces.length && isReadOnly(toolTraces[index])) traces.push(toolTraces[index++]);
-      if (traces.length > 1) {
-        const items = traces.map((trace) => {
-          const parsed = extractToolFileRef(trace);
-          const path = trace.arguments_preview?.match(/(?:"path"\s*:\s*"([^"]+)"|(?:path|file)\s*[=:]\s*([^\s,}]+))/i);
-          const summaryPath = trace.summary.match(/(?:Read|Glob|Grep)\s+(.+)$/i)?.[1];
-          const fullPath = parsed?.path ?? path?.[1] ?? path?.[2] ?? summaryPath ?? trace.summary;
-          const name = fullPath.split(/[\\/]/).filter(Boolean).at(-1) ?? fullPath;
-          return { name, fullPath, line: parsed?.line };
-        });
-        toolGroups.push({ type: "reads", traces, items });
-      } else if (traces[0]) toolGroups.push({ type: "single", trace: traces[0] });
-      continue;
-    }
-    toolGroups.push({ type: "single", trace: toolTraces[index++] });
-  }
 
   return (
     <main
@@ -2176,193 +2994,69 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
           <div className="nx-canvas-scroll" ref={canvasScrollRef}>
             <div className="nx-canvas-inner">
               <div className="nx-message-stream">
-                {messages.map((msg) => {
-                  const isUser = msg.role === "user";
-                  const slug = msg.id.toLowerCase().replace(/[^a-z0-9-]/g, "-");
-                  const thinkingOpen = Boolean(expandedThinking[msg.id]);
-
-                  if (isUser) {
-                    return (
+                {conversationTurns.map((turn) => (
+                  <section
+                    key={turn.id}
+                    className={`nx-turn-group ${turn.isActive ? "is-active" : ""}`}
+                    data-turn-index={turn.turnIndex}
+                  >
+                    {turn.userMessage && (
                       <article
-                        key={msg.id}
-                        data-minimap-id={`msg:${msg.id}`}
+                        data-minimap-id={`msg:${turn.userMessage.id}`}
                         className="nx-msg-row is-user"
                       >
                         <div className="nx-user-bubble">
-                          {renderInlineMarkdown(msg.content, inlineCtx)}
+                          {conversationTurns.length > 1 && (
+                            <span className="nx-turn-index-badge" aria-hidden="true">
+                              #{turn.turnIndex}
+                            </span>
+                          )}
+                          <span>{renderInlineMarkdown(turn.userMessage.content, inlineCtx)}</span>
                         </div>
                       </article>
-                    );
-                  }
+                    )}
 
-                  const blocks = parseContentBlocks(msg.content);
-                  return (
-                    <article
-                      key={msg.id}
-                      data-minimap-id={`msg:${msg.id}`}
-                      className="nx-msg-row is-assistant"
-                    >
-                      {msg.thinking && (
-                        <div className="nx-thinking-block">
-                          <button
-                            type="button"
-                            aria-expanded={thinkingOpen}
-                            className="nx-thinking-toggle"
-                            onClick={() =>
-                              setExpandedThinking((prev) => ({
-                                ...prev,
-                                [msg.id]: !prev[msg.id],
-                              }))
-                            }
-                            {...axProps(
-                              `nx-msg-btn-thinking-${slug}`,
-                              dict.canvas.reasoningDisclosure
-                            )}
-                          >
-                            {thinkingOpen ? (
-                              <ChevronDown size={13} strokeWidth={1.75} aria-hidden="true" />
-                            ) : (
-                              <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />
-                            )}
-                            <span>
-                              {msg.streaming
-                                ? dict.canvas.reasoningStreaming
-                                : dict.canvas.reasoningDisclosure}
-                            </span>
-                          </button>
-                          {thinkingOpen && (
-                            <div className="nx-thinking-content">{msg.thinking}</div>
-                          )}
-                        </div>
-                      )}
+                    {turn.traces.length > 0 && (
+                      <TurnActivityAccordion
+                        turnId={turn.id}
+                        turnIndex={turn.turnIndex}
+                        traces={turn.traces}
+                        isActive={turn.isActive}
+                        disclosure={disclosure}
+                        dict={dict}
+                        isEn={isEn}
+                        projectRootPath={projectRootPath}
+                        resolvedToolIcons={resolvedToolIcons}
+                        expandedOverride={expandedTurnActivity[turn.id]}
+                        expandedToolIds={expandedToolIds}
+                        onToggleAccordion={handleToggleTurnActivity}
+                        onToggleToolId={handleToggleToolId}
+                        onOpenFilePreview={onOpenFilePreview}
+                        onOpenUrlPreview={onOpenUrlPreview}
+                      />
+                    )}
 
-                      <div className="nx-assistant-prose">
-                        {blocks.map((blk, idx) =>
-                          blk.type === "code" ? (
-                            <CodeBlockView
-                              key={`${msg.id}-code-${idx}`}
-                              lang={blk.lang ?? "code"}
-                              code={blk.body}
-                              blockId={`${slug}-${idx}`}
-                              dict={dict}
-                            />
-                          ) : blk.type === "table" && blk.rows ? (
-                            <div key={`${msg.id}-tbl-${idx}`} className="nx-md-table-wrap">
-                              <table className="nx-md-table">
-                                <thead>
-                                  <tr>
-                                    {blk.rows[0].map((cell, ci) => (
-                                      <th key={ci}>{renderInlineMarkdown(cell, inlineCtx)}</th>
-                                    ))}
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {blk.rows.slice(1).map((row, ri) => (
-                                    <tr key={ri}>
-                                      {row.map((cell, ci) => (
-                                        <td key={ci}>{renderInlineMarkdown(cell, inlineCtx)}</td>
-                                      ))}
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            </div>
-                          ) : (
-                            <ProseTextView
-                              key={`${msg.id}-txt-${idx}`}
-                              body={blk.body}
-                              ctx={inlineCtx}
-                            />
-                          )
-                        )}
-                        {msg.streaming && (
-                          <span className="nx-streaming-hint">{dict.canvas.streamingStatus}</span>
-                        )}
-                      </div>
-
-                      {/* Subtle Floating Message Hover Action Bar */}
-      <div className="nx-msg-actions" role="toolbar">
-                          <button
-                            type="button"
-                            className="nx-msg-action-btn"
-                            onClick={() => handleCopyMessage(msg.id, msg.content)}
-                            {...axProps(`nx-msg-copy-${slug}`, dict.canvas.actionCopy)}
-                          >
-                            {copiedMsgId === msg.id ? (
-                              <Check size={12} strokeWidth={1.8} aria-hidden="true" />
-                            ) : (
-                              <Copy size={12} strokeWidth={1.8} aria-hidden="true" />
-                            )}
-                            <span>
-                              {copiedMsgId === msg.id
-                                ? dict.canvas.actionCopied
-                                : dict.canvas.actionCopy}
-                            </span>
-                          </button>
-
-                          <button
-                            type="button"
-                            className="nx-msg-action-btn"
-                            onClick={() => onForkAtMessage(msg.ledgerSeq)}
-                            {...axProps(`nx-msg-fork-${slug}`, dict.canvas.actionForkHere)}
-                          >
-                            <GitFork size={12} strokeWidth={1.8} aria-hidden="true" />
-                            <span>{dict.canvas.actionForkHere}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            className="nx-msg-action-btn"
-                            onClick={() => onSaveMessageAsArtifact(sanitizeAssistantText(msg.content))}
-                            {...axProps(`nx-msg-artifact-${slug}`, dict.canvas.actionSaveArtifact)}
-                          >
-                            <BookmarkPlus size={12} strokeWidth={1.8} aria-hidden="true" />
-                            <span>{dict.canvas.actionSaveArtifact}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            className="nx-msg-action-btn"
-                            aria-pressed={Boolean(pinnedMessageIds[msg.id])}
-                            onClick={() => {
-                              setPinnedMessageIds((current) => ({ ...current, [msg.id]: true }));
-                              void onPinAnnotation(sanitizeAssistantText(msg.content).slice(0, 220)).catch(() => {
-                                setPinnedMessageIds((current) => ({ ...current, [msg.id]: false }));
-                              });
-                            }}
-                            {...axProps(`nx-msg-pin-${slug}`, dict.v3.actionPinAnnotation)}
-                          >
-                            <Pin size={12} strokeWidth={1.8} aria-hidden="true" />
-                            <span>{pinnedMessageIds[msg.id] ? dict.canvas.actionPinned : dict.v3.actionPinAnnotation}</span>
-                          </button>
-
-                          {sessionId && (
-                            <button
-                              type="button"
-                              className="nx-msg-action-btn"
-                              onClick={() => void onUndoLastTurn()}
-                              {...axProps(`nx-msg-undo-${slug}`, dict.v3.actionUndoTurn)}
-                            >
-                              <Undo2 size={12} strokeWidth={1.8} aria-hidden="true" />
-                              <span>{dict.v3.actionUndoTurn}</span>
-                            </button>
-                          )}
-
-                          {sessionId && (
-                            <button
-                              type="button"
-                              className="nx-msg-action-btn"
-                              onClick={onCopyCliRelay}
-                              {...axProps(`nx-msg-cli-relay-${slug}`, dict.canvas.actionCliRelay)}
-                            >
-                              <Terminal size={12} strokeWidth={1.8} aria-hidden="true" />
-                              <span>{dict.canvas.actionCliRelay}</span>
-                            </button>
-                          )}
-      </div>
-                    </article>
-                  );
-                })}
+                    {turn.assistantMessages.map((msg) => (
+                      <AssistantMessageBlock
+                        key={msg.id}
+                        msg={msg}
+                        dict={dict}
+                        sessionId={sessionId}
+                        inlineCtx={inlineCtx}
+                        thinkingOpen={Boolean(expandedThinking[msg.id])}
+                        copied={copiedMsgId === msg.id}
+                        pinned={Boolean(pinnedMessageIds[msg.id])}
+                        onToggleThinking={handleToggleThinking}
+                        onCopyMessage={handleCopyMessage}
+                        onForkAtMessage={onForkAtMessage}
+                        onSaveMessageAsArtifact={onSaveMessageAsArtifact}
+                        onPinMessage={handlePinMessage}
+                        onUndoLastTurn={onUndoLastTurn}
+                        onCopyCliRelay={onCopyCliRelay}
+                      />
+                    ))}
+                  </section>
+                ))}
 
                 {/* Interactive Plan Approval Card (`PlanProposed`) */}
                 {activePlan && (
@@ -2436,208 +3130,6 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                           {dict.v3.planSendFeedback}
                         </button>
                       </form>
-                    )}
-                  </section>
-                )}
-
-                {/* Inline Collapsible Tool Step Chains */}
-                {toolTraces.length > 0 && (
-                  <section className="nx-tool-chain" data-minimap-id="tools:chain">
-                    <button
-                      type="button"
-                      className="nx-tool-chain-toggle"
-                      aria-expanded={expandedToolChain}
-                      onClick={() => setExpandedToolChain((v) => !v)}
-                    >
-                      {expandedToolChain ? (
-                        <ChevronDown size={13} strokeWidth={1.75} aria-hidden="true" />
-                      ) : (
-                        <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />
-                      )}
-                      <Wrench size={12} strokeWidth={1.75} aria-hidden="true" />
-                      <span>{dict.canvas.toolChainLabel(toolTraces.length)}</span>
-                    </button>
-
-                    {expandedToolChain && (
-                      <div className="nx-tool-chain-list">
-                        {toolGroups.map((group, groupIndex) => {
-                          if (group.type === "reads") {
-                            return (
-                              <details key={`reads-${groupIndex}`} className="nx-tool-step nx-read-capsule">
-                                <summary>
-                                  <span>{dict.canvas.readOnlySummary(group.traces.length)}</span>{" "}
-                                  {group.items.map((item) => (
-                                    <button
-                                      key={`${groupIndex}-${item.fullPath}`}
-                                      type="button"
-                                      className="nx-inline-file-chip is-clickable"
-                                      title={dict.canvas.openFilePreviewAria(item.fullPath, item.line)}
-                                      onClick={(e) => {
-                                        e.preventDefault();
-                                        e.stopPropagation();
-                                        onOpenFilePreview?.(item.fullPath, item.line);
-                                      }}
-                                    >
-                                      <FileCode2 size={11} strokeWidth={1.85} aria-hidden="true" />
-                                      <span>{item.name}</span>
-                                    </button>
-                                  ))}
-                                </summary>
-                                <div className="nx-tool-step-body">
-                                  {group.traces.map((trace) => {
-                                    const traceFile = extractToolFileRef(trace);
-                                    return (
-                                      <div key={trace.call_id} className="nx-read-capsule-row">
-                                        <strong>{trace.tool_name}</strong>
-                                        <span>{trace.summary}</span>
-                                        {traceFile && (
-                                          <button
-                                            type="button"
-                                            className="nx-file-ref-chip is-compact"
-                                            title={dict.canvas.openFilePreviewAria(traceFile.path, traceFile.line)}
-                                            onClick={() => onOpenFilePreview?.(traceFile.path, traceFile.line)}
-                                          >
-                                            <FileCode2 size={11} strokeWidth={1.85} aria-hidden="true" />
-                                            <span>{traceFile.path}</span>
-                                          </button>
-                                        )}
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              </details>
-                            );
-                          }
-                          const tr = group.trace;
-                          const open = disclosure === "verbose" || Boolean(expandedToolIds[tr.call_id]);
-                          const visual = resolveToolVisual(tr);
-                          const VisualIcon = visual.icon;
-                          const fileRef = extractToolFileRef(tr);
-                          const urlRef = extractToolUrl(tr);
-                          const resolvedMeta =
-                            resolvedToolIcons[tr.call_id] ??
-                            toolIconMetaCache.get(buildToolIconCacheKey(tr, projectRootPath));
-                          const effectiveIconUrl = resolvedMeta?.icon_url ?? visual.rwiIconUrl ?? null;
-                          const effectiveTargetLabel =
-                            resolvedMeta?.target_label ?? visual.rwiAppName ?? null;
-                          const isRwiTarget =
-                            resolvedMeta?.source === "rwi_dynamic_app" || Boolean(visual.rwiAppName);
-                          const mono = resolveEntityMonogram(effectiveTargetLabel || tr.tool_name);
-
-                          return (
-                            <div key={tr.call_id} className="nx-tool-step">
-                              <div className="nx-tool-step-head-row">
-                                <button
-                                  type="button"
-                                  className="nx-tool-step-head"
-                                  aria-expanded={open}
-                                  onClick={() =>
-                                    setExpandedToolIds((prev) => ({
-                                      ...prev,
-                                      [tr.call_id]: !prev[tr.call_id],
-                                    }))
-                                  }
-                                >
-                                  <span
-                                    className={`nx-tool-source-badge is-${visual.tone} is-status-${tr.status}`}
-                                    aria-hidden="true"
-                                  >
-                                    {tr.status === "running" || tr.status === "pending" ? (
-                                      <Loader2 size={12} className="nx-spin" aria-hidden="true" />
-                                    ) : effectiveIconUrl ? (
-                                      <EntityMonogramTile
-                                        code={mono.code}
-                                        tone={mono.tone}
-                                        iconUrl={effectiveIconUrl}
-                                        fallbackIcon={
-                                          <VisualIcon size={12} strokeWidth={1.85} aria-hidden="true" />
-                                        }
-                                        alt={effectiveTargetLabel ?? tr.tool_name}
-                                        size="sm"
-                                        className="nx-tool-icon-tile"
-                                      />
-                                    ) : (
-                                      <VisualIcon size={12} strokeWidth={1.85} aria-hidden="true" />
-                                    )}
-                                    <span className={`nx-tool-status-dot is-${tr.status}`} />
-                                  </span>
-
-                                  {effectiveTargetLabel && (
-                                    <span className={`nx-rwi-app-badge is-${visual.tone}`}>
-                                      <VisualIcon size={11} strokeWidth={1.9} aria-hidden="true" />
-                                      <span>
-                                        {isRwiTarget
-                                          ? dict.canvas.rwiAppBadgeLabel(effectiveTargetLabel)
-                                          : effectiveTargetLabel}
-                                      </span>
-                                    </span>
-                                  )}
-
-                                  <code className="nx-tool-name">{tr.tool_name}</code>
-                                  <span className="nx-tool-summary">{tr.summary}</span>
-                                </button>
-
-                                <div className="nx-tool-head-extras">
-                                  {fileRef && (
-                                    <button
-                                      type="button"
-                                      className="nx-file-ref-chip is-compact"
-                                      title={dict.canvas.openFilePreviewAria(fileRef.path, fileRef.line)}
-                                      aria-label={dict.canvas.openFilePreviewAria(fileRef.path, fileRef.line)}
-                                      onClick={() => onOpenFilePreview?.(fileRef.path, fileRef.line)}
-                                    >
-                                      <FileCode2 size={11} strokeWidth={1.85} aria-hidden="true" />
-                                      <span>
-                                        {fileRef.path.split(/[\\/]/).pop() ?? fileRef.path}
-                                        {fileRef.line ? `:${fileRef.line}` : ""}
-                                      </span>
-                                    </button>
-                                  )}
-                                  {urlRef && (
-                                    <a
-                                      href={urlRef}
-                                      className="nx-inline-link is-compact"
-                                      rel="noopener noreferrer"
-                                      title={dict.canvas.openUrlPreviewAria(urlRef)}
-                                      aria-label={dict.canvas.openUrlPreviewAria(urlRef)}
-                                      onClick={(e) => {
-                                        if (onOpenUrlPreview) {
-                                          e.preventDefault();
-                                          onOpenUrlPreview(urlRef);
-                                        }
-                                      }}
-                                    >
-                                      <Globe size={11} strokeWidth={1.85} aria-hidden="true" />
-                                      <ExternalLink size={10} strokeWidth={1.85} aria-hidden="true" />
-                                    </a>
-                                  )}
-                                  <span className="nx-tool-meta">
-                                    {disclosure === "verbose" && <code>{tr.call_id}</code>}
-                                    {tr.duration_ms !== null ? `${tr.duration_ms}ms` : dict.canvas.toolStatusLabels[tr.status]}
-                                  </span>
-                                </div>
-                              </div>
-                              {disclosure === "balanced" && (tr.arguments_preview || tr.output_preview) && <pre className="nx-tool-balanced-preview">{(tr.arguments_preview || tr.output_preview || "").split("\n").slice(0, 4).join("\n")}</pre>}
-                              {open && (tr.arguments_preview || tr.output_preview) && (
-                                <div className="nx-tool-step-body">
-                                  {tr.arguments_preview && (
-                                    <div>
-                                      <div className="nx-tool-io-label">{dict.canvas.toolArgsLabel}</div>
-                                      <pre className="nx-tool-io-pre">{tr.arguments_preview}</pre>
-                                    </div>
-                                  )}
-                                  {tr.output_preview && (
-                                    <div>
-                                      <div className="nx-tool-io-label">{dict.canvas.toolOutputLabel}</div>
-                                      <pre className="nx-tool-io-pre">{tr.output_preview}</pre>
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
                     )}
                   </section>
                 )}
@@ -2729,6 +3221,20 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
               </div>
             </div>
           </div>
+
+          {showScrollToBottom && (
+            <div className="nx-scroll-bottom-slot">
+              <button
+                type="button"
+                className="nx-scroll-bottom-btn"
+                onClick={handleScrollToBottom}
+                {...axProps("nx-canvas-btn-scroll-bottom", dict.canvas.scrollToBottom)}
+              >
+                <ArrowDown size={13} strokeWidth={2} aria-hidden="true" />
+                <span>{dict.canvas.scrollToBottom}</span>
+              </button>
+            </div>
+          )}
 
           <div className="nx-composer-dock">{composerElement}</div>
         </>
