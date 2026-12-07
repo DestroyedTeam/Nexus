@@ -632,6 +632,7 @@ async fn serve_connection(
         nexus_types::SessionId,
         Vec<tokio::task::JoinHandle<()>>,
     > = std::collections::HashMap::new();
+    let mut is_desktop_client = false;
     let mut desktop_lifecycle_forwarder: Option<tokio::task::JoinHandle<()>> = None;
 
     loop {
@@ -669,39 +670,8 @@ async fn serve_connection(
 
                 if let ClientRequest::Hello { client_kind, .. } = &req {
                     client_label = format!("{client_kind:?}#{peer_pid}");
-                    if *client_kind == nexus_protocol::ClientKind::MacOsDesktop
-                        && effective_origin != CallerOrigin::Untrusted
-                        && desktop_lifecycle_forwarder.is_none()
-                    {
-                        let mut all_sem = sessions.subscribe_all_semantic_events();
-                        let tx_life = tx_sem.clone();
-                        desktop_lifecycle_forwarder = Some(tokio::spawn(async move {
-                            loop {
-                                match all_sem.recv().await {
-                                    Ok(ev) => {
-                                        if matches!(
-                                            ev.payload,
-                                            nexus_protocol::SemanticEventPayload::SessionCreated { .. }
-                                        ) && let Ok(bytes) = serde_json::to_vec(&ev)
-                                            && tx_life
-                                                .send(WireFrame {
-                                                    tag: FrameTag::SemanticEvent,
-                                                    channel_id: 0,
-                                                    payload: Bytes::from(bytes),
-                                                })
-                                                .await
-                                                .is_err()
-                                        {
-                                            break;
-                                        }
-                                    }
-                                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                                        continue;
-                                    }
-                                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                                }
-                            }
-                        }));
+                    if *client_kind == nexus_protocol::ClientKind::MacOsDesktop {
+                        is_desktop_client = true;
                     }
                     if *client_kind == nexus_protocol::ClientKind::ExternalMcp
                         && effective_origin != CallerOrigin::Untrusted
@@ -710,6 +680,42 @@ async fn serve_connection(
                         // `AgentSubprocess` unless explicitly launched with `--privileged-ui-socket`.
                         effective_origin = CallerOrigin::AgentSubprocess;
                     }
+                }
+
+                if matches!(&req, ClientRequest::ListSessions)
+                    && is_desktop_client
+                    && effective_origin != CallerOrigin::Untrusted
+                    && desktop_lifecycle_forwarder.is_none()
+                {
+                    let mut all_sem = sessions.subscribe_all_semantic_events();
+                    let tx_life = tx_sem.clone();
+                    desktop_lifecycle_forwarder = Some(tokio::spawn(async move {
+                        loop {
+                            match all_sem.recv().await {
+                                Ok(ev) => {
+                                    if matches!(
+                                        ev.payload,
+                                        nexus_protocol::SemanticEventPayload::SessionCreated { .. }
+                                    ) && let Ok(bytes) = serde_json::to_vec(&ev)
+                                        && tx_life
+                                            .send(WireFrame {
+                                                tag: FrameTag::SemanticEvent,
+                                                channel_id: 0,
+                                                payload: Bytes::from(bytes),
+                                            })
+                                            .await
+                                            .is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                    continue;
+                                }
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                            }
+                        }
+                    }));
                 }
 
                 // If attaching to a session, wire live SemanticEvent + HotStream subscriptions!
