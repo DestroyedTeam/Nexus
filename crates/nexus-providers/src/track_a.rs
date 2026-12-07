@@ -1060,7 +1060,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
             let secret = resolver.resolve_secret(cred_id).await?;
             request_builder = request_builder.header(
                 reqwest::header::AUTHORIZATION,
-                format!("Bearer {}", &*secret),
+                format!("Bearer {}", *secret),
             );
         }
 
@@ -1099,7 +1099,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
             let secret = resolver.resolve_secret(cred_id).await?;
             rb = rb.header(
                 reqwest::header::AUTHORIZATION,
-                format!("Bearer {}", &*secret),
+                format!("Bearer {}", *secret),
             );
         }
         let resp = rb
