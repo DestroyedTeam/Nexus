@@ -12,7 +12,7 @@ use axum::{
     routing::post,
 };
 use futures_util::StreamExt;
-use nexus_types::ModelRole;
+use nexus_types::{ModelRole, SessionId};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -157,6 +157,33 @@ async fn drain_text(mut routed: RoutedStream) -> String {
         }
     }
     text
+}
+
+#[tokio::test]
+async fn preferred_session_route_clears_sticky_without_reordering_shared_pool() {
+    let router = RoleModelRouter::new(fast_config(), Arc::new(BillingLedger::new()));
+    let old = ScriptedProvider::new("old", vec![]);
+    let new = ScriptedProvider::new("new", vec![]);
+    router.set_role_pool(ModelRole::SessionPrimary, vec![old, new]);
+
+    let session_a = SessionId::new();
+    let session_b = SessionId::new();
+    let mut req_a = req();
+    req_a.session_id = Some(session_a.clone());
+    assert_eq!(router.route_stream(req_a.clone()).await.unwrap().provider_id, "old");
+    router.clear_sticky(&session_a, ModelRole::SessionPrimary);
+    assert_eq!(
+        router
+            .route_stream_with_preferred_provider(req_a, Some("new"))
+            .await
+            .unwrap()
+            .provider_id,
+        "new"
+    );
+
+    let mut req_b = req();
+    req_b.session_id = Some(session_b);
+    assert_eq!(router.route_stream(req_b).await.unwrap().provider_id, "old");
 }
 
 #[test]

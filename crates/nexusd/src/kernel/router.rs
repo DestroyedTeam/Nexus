@@ -7,7 +7,7 @@
 use crate::ecosystem::NexusEcosystemHub;
 use nexus_providers::{
     InMemorySecretResolver, LocalEngineKind, LocalInferenceProvider, MAGPIE_CRED_ID, MagpieGatewayConfig, ModelProvider,
-    RoleModelRouter, RoutingPolicy, build_magpie_provider, is_magpie_model_slot,
+    RoleModelRouter, RoutingPolicy, build_magpie_provider, is_discovered_magpie_model, is_magpie_model_slot,
     magpie_provider_id, resolve_magpie_base_url,
 };
 use nexus_types::ModelRole;
@@ -124,7 +124,14 @@ impl NexusEcosystemHub {
                 .and_then(Value::as_str);
             let has_explicit_gateway = cfg_url.is_some_and(|v| !v.trim().is_empty())
                 || std::env::var(nexus_providers::MAGPIE_BASE_URL_ENV).ok().is_some_and(|v| !v.trim().is_empty());
-            if !has_explicit_gateway && resolver.probe_secret(MAGPIE_CRED_ID).is_none() {
+            let configured_primary = cfg_view.pointer("/routing/session_primary").and_then(Value::as_str);
+            let implicit_default_without_catalog = configured_primary.is_none_or(|model| {
+                model == "auto/deepseek-v4-pro" && !is_discovered_magpie_model(model)
+            });
+            if !has_explicit_gateway
+                && resolver.probe_secret(MAGPIE_CRED_ID).is_none()
+                && implicit_default_without_catalog
+            {
                 None
             } else {
             let base_url = resolve_magpie_base_url(cfg_url)
@@ -132,7 +139,7 @@ impl NexusEcosystemHub {
             let secret_resolver: Arc<dyn nexus_providers::SecretEnvelopeResolver> =
                 if resolver.probe_secret(MAGPIE_CRED_ID).is_some() {
                     resolver.clone()
-                } else if base_url.starts_with("http://127.0.0.1:") {
+                } else if nexus_providers::validate_loopback_endpoint(&base_url).is_ok() {
                     let local = Arc::new(InMemorySecretResolver::new());
                     local.insert(MAGPIE_CRED_ID, "magpie");
                     local
@@ -224,5 +231,42 @@ impl NexusEcosystemHub {
 
         *self.kernel.pool_fingerprint.lock() = Some(fingerprint);
         router.role_pool_ids(ModelRole::SessionPrimary).len()
+    }
+
+    /// Registers a session-only Magpie provider without changing the shared role-pool ordering.
+    pub(crate) fn register_session_magpie_provider(
+        &self,
+        cfg_view: &Value,
+        model_id: &str,
+    ) -> Option<String> {
+        if !is_magpie_model_slot(model_id) {
+            return None;
+        }
+        let resolver = self.build_secret_resolver(cfg_view);
+        let cfg_url = cfg_view.pointer("/providers/magpie/base_url").and_then(Value::as_str);
+        let base_url = resolve_magpie_base_url(cfg_url)
+            .unwrap_or_else(|| nexus_providers::DEFAULT_MAGPIE_BASE_URL.to_string());
+        if nexus_providers::validate_loopback_endpoint(&base_url).is_err()
+            && resolver.probe_secret(MAGPIE_CRED_ID).is_none()
+        {
+            return None;
+        }
+        let secret_resolver: Arc<dyn nexus_providers::SecretEnvelopeResolver> =
+            if resolver.probe_secret(MAGPIE_CRED_ID).is_some() {
+                resolver
+            } else {
+                let local = Arc::new(InMemorySecretResolver::new());
+                local.insert(MAGPIE_CRED_ID, "magpie");
+                local
+            };
+        let cfg = MagpieGatewayConfig {
+            base_url,
+            cred_id: MAGPIE_CRED_ID.to_string(),
+            secret_resolver: Some(secret_resolver),
+        };
+        let provider = Arc::new(build_magpie_provider(&cfg, model_id).ok()?);
+        let id = provider.id().to_string();
+        self.kernel.router.register_provider(provider);
+        Some(id)
     }
 }

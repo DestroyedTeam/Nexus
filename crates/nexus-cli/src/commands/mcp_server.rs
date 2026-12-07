@@ -165,6 +165,7 @@ pub async fn execute_mcp_server_stdio(client: Option<&NexusClient>) -> Result<()
                     {"uri": "nexus://config/catalog", "name": "Explainable configuration catalog", "mimeType": "application/json"},
                     {"uri": "nexus://daemon/restart-status", "name": "Daemon restart status", "mimeType": "application/json"},
                     {"uri": "nexus://capabilities/models", "name": "Model capabilities", "mimeType": "application/json"},
+                    {"uri": "nexus://models", "name": "Available models", "mimeType": "application/json"},
                     {"uri": "nexus://sessions", "name": "Sessions", "mimeType": "application/json"},
                     {"uri": "nexus://projects", "name": "Projects", "mimeType": "application/json"}
                 ]

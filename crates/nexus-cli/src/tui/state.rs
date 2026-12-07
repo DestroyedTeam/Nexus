@@ -16,7 +16,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use super::autocomplete::{AutocompletePopup, compute_autocomplete, scan_workspace_files};
+use super::autocomplete::{AutocompletePopup, compute_autocomplete_with_models, scan_workspace_files};
 use super::i18n::TuiLocale;
 use super::text_width::{next_grapheme_boundary, prev_grapheme_boundary};
 use super::theme::{TuiPalette, TuiThemeMode};
@@ -798,11 +798,12 @@ impl TuiState {
         {
             return None;
         }
-        let pop = compute_autocomplete(
+        let pop = compute_autocomplete_with_models(
             &self.input,
             self.input_cursor,
             &self.workspace_files,
             self.locale,
+            &self.available_models,
         )?;
         if self.autocomplete_dismissed_query.as_deref() == Some(pop.query.as_str()) {
             return None;

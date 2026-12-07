@@ -1,7 +1,7 @@
 //! Live Magpie model discovery with a short-lived, ETag-aware cache.
 
 use crate::ecosystem::NexusEcosystemHub;
-use nexus_providers::{MAGPIE_CRED_ID, DEFAULT_MAGPIE_BASE_URL, is_magpie_model_slot, magpie_model_family, resolve_magpie_base_url};
+use nexus_providers::{MAGPIE_CRED_ID, DEFAULT_MAGPIE_BASE_URL, is_magpie_model_slot, magpie_model_family, register_discovered_magpie_models, resolve_magpie_base_url};
 use nexus_types::ModelOptionSchema;
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -19,6 +19,7 @@ struct CachedCatalog {
 }
 
 static CACHE: OnceLock<Mutex<BTreeMap<String, CachedCatalog>>> = OnceLock::new();
+static ACTIVE_CATALOG: OnceLock<Mutex<(Option<String>, bool)>> = OnceLock::new();
 
 #[derive(Clone)]
 pub(crate) struct CatalogResult {
@@ -31,16 +32,34 @@ pub(crate) struct CatalogResult {
 
 /// Looks up a model already fetched by the live catalog without performing network I/O.
 pub(crate) fn cached_limits(model_id: &str) -> Option<(u64, u64)> {
+    let active = ACTIVE_CATALOG
+        .get()
+        .map(|state| state.lock().clone())
+        .filter(|(_, offline)| !*offline)
+        .and_then(|(url, _)| url.clone())?;
     let cache = CACHE.get()?.lock();
-    cache.values().find_map(|catalog| catalog.items.iter().find(|item| item.model_id == model_id).map(|item| (item.context_window, item.max_output_tokens)))
+    cache.get(&active)?.items.iter().find(|item| item.model_id == model_id && item.context_window > 0 && item.max_output_tokens > 0).map(|item| (item.context_window, item.max_output_tokens))
 }
 
 fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64
 }
 
+fn models_endpoint(gateway_url: &str) -> String {
+    let gateway_url = gateway_url.trim_end_matches('/');
+    if gateway_url.ends_with("/v1") {
+        format!("{gateway_url}/models")
+    } else {
+        format!("{gateway_url}/v1/models")
+    }
+}
+
+fn positive_u64(value: Option<&Value>) -> Option<u64> {
+    value.and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok())).filter(|n| *n > 0)
+}
+
 fn number(value: Option<&Value>, fallback: u64) -> u64 {
-    value.and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok())).unwrap_or(fallback)
+    positive_u64(value).unwrap_or(fallback)
 }
 
 fn text(value: Option<&Value>) -> Option<String> {
@@ -55,7 +74,8 @@ fn is_forbidden(id: &str) -> bool { !is_magpie_model_slot(id) }
 
 fn from_live(raw: &Value) -> Vec<ModelOptionSchema> {
     let Some(data) = raw.get("data").and_then(Value::as_array) else { return Vec::new(); };
-    data.iter().filter_map(|entry| {
+    register_discovered_magpie_models(data.iter().filter_map(|entry| entry.get("id").and_then(Value::as_str)));
+    let items: Vec<_> = data.iter().filter_map(|entry| {
         let id = entry.get("id").and_then(Value::as_str)?.trim().to_string();
         if id.is_empty() || is_forbidden(&id) { return None; }
         let owner = entry.get("owned_by").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or("magpie").to_string();
@@ -68,7 +88,7 @@ fn from_live(raw: &Value) -> Vec<ModelOptionSchema> {
         if efforts.is_empty() && reasoning { efforts = ["low", "medium", "high"].iter().map(|s| (*s).to_string()).collect(); }
         Some(ModelOptionSchema {
             model_id: id.clone(), provider: owner.clone(),
-            context_window: number(entry.get("context_window").or_else(|| entry.get("max_input_tokens")).or_else(|| entry.get("context_length")), 128_000),
+            context_window: positive_u64(entry.get("context_window")).or_else(|| positive_u64(entry.get("max_input_tokens"))).or_else(|| positive_u64(entry.get("context_length"))).unwrap_or(128_000),
             max_output_tokens: number(entry.get("max_output_tokens"), 16_384),
             reasoning_efforts: efforts.clone(), service_tiers: Vec::new(), verbosities: Vec::new(),
             supports_thinking_budget: reasoning, supports_vision: input.iter().any(|m| m == "image"), supports_pdf: input.iter().any(|m| m == "pdf"), supports_prompt_caching: false,
@@ -76,7 +96,9 @@ fn from_live(raw: &Value) -> Vec<ModelOptionSchema> {
             supports_reasoning: Some(reasoning), supports_tool_call: entry.get("tool_call").and_then(Value::as_bool),
             pricing_prompt: text(entry.pointer("/pricing/prompt")), pricing_completion: text(entry.pointer("/pricing/completion")), pricing_cache_read: text(entry.pointer("/pricing/input_cache_read")), catalog_source: Some("live".into()),
         })
-    }).collect()
+    }).collect();
+    register_discovered_magpie_models(items.iter().map(|item| item.model_id.as_str()));
+    items
 }
 
 fn fallback_items(h: &NexusEcosystemHub) -> Vec<ModelOptionSchema> {
@@ -102,6 +124,9 @@ pub(crate) async fn list(h: &NexusEcosystemHub, force_refresh: bool) -> CatalogR
     let view = h.vault.redacted_config_view().unwrap_or_else(|_| serde_json::json!({}));
     let configured = view.pointer("/providers/magpie/base_url").and_then(Value::as_str);
     let gateway_url = resolve_magpie_base_url(configured).unwrap_or_else(|| DEFAULT_MAGPIE_BASE_URL.to_string()).trim_end_matches('/').to_string();
+    let offline_local_only = view.pointer("/security/offline_local_only").and_then(Value::as_bool).unwrap_or(false);
+    *ACTIVE_CATALOG.get_or_init(|| Mutex::new((None, false))).lock() = (Some(gateway_url.clone()), offline_local_only);
+    let models_url = models_endpoint(&gateway_url);
     let now = now_ms();
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
     let previous = cache.lock().get(&gateway_url).cloned();
@@ -112,8 +137,8 @@ pub(crate) async fn list(h: &NexusEcosystemHub, force_refresh: bool) -> CatalogR
     let resolver = h.build_secret_resolver(&view);
     let key = resolver.probe_secret(MAGPIE_CRED_ID).map(|s| s.to_string()).unwrap_or_else(|| "magpie".into());
     let client = match reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).timeout(Duration::from_secs(3)).build() { Ok(c) => c, Err(_) => return fallback(h, gateway_url, previous), };
-    let mut request = client.get(format!("{gateway_url}/models")).bearer_auth(key);
-    if let Some(etag) = previous.as_ref().and_then(|c| c.etag.as_deref()) { request = request.header(reqwest::header::IF_NONE_MATCH, etag); }
+    let mut request = client.get(models_url).bearer_auth(key);
+    if !force_refresh && let Some(etag) = previous.as_ref().and_then(|c| c.etag.as_deref()) { request = request.header(reqwest::header::IF_NONE_MATCH, etag); }
     match request.send().await {
         Ok(resp) if resp.status() == reqwest::StatusCode::NOT_MODIFIED => {
             if let Some(mut c) = previous { c.fetched_at_ms = now; cache.lock().insert(gateway_url.clone(), c.clone()); return CatalogResult { items: c.items, source: "live".into(), gateway_url: Some(gateway_url), etag: c.etag, fetched_at_ms: now }; }
@@ -133,4 +158,15 @@ pub(crate) async fn list(h: &NexusEcosystemHub, force_refresh: bool) -> CatalogR
 fn fallback(h: &NexusEcosystemHub, gateway_url: String, previous: Option<CachedCatalog>) -> CatalogResult {
     let items = previous.map(|c| c.items).unwrap_or_else(|| fallback_items(h));
     CatalogResult { items, source: "fallback".into(), gateway_url: Some(gateway_url), etag: None, fetched_at_ms: now_ms() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::models_endpoint;
+
+    #[test]
+    fn models_endpoint_normalizes_v1() {
+        assert_eq!(models_endpoint("http://127.0.0.1:3333"), "http://127.0.0.1:3333/v1/models");
+        assert_eq!(models_endpoint("http://127.0.0.1:3333/v1"), "http://127.0.0.1:3333/v1/models");
+    }
 }

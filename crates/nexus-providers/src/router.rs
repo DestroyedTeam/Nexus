@@ -173,6 +173,7 @@ impl std::fmt::Debug for RoutedStream {
 struct RouterRuntimeState {
     config: RouterConfig,
     role_pools: BTreeMap<ModelRole, Vec<Arc<dyn ModelProvider>>>,
+    providers: HashMap<String, Arc<dyn ModelProvider>>,
     sticky_bindings: HashMap<(SessionId, ModelRole), String>,
     sinks: HashMap<String, SinkState>,
     health: HashMap<String, ProviderHealthCounters>,
@@ -197,6 +198,7 @@ impl RoleModelRouter {
             state: RwLock::new(RouterRuntimeState {
                 config,
                 role_pools: BTreeMap::new(),
+                providers: HashMap::new(),
                 sticky_bindings: HashMap::new(),
                 sinks: HashMap::new(),
                 health: HashMap::new(),
@@ -210,7 +212,21 @@ impl RoleModelRouter {
     }
 
     pub fn set_role_pool(&self, role: ModelRole, providers: Vec<Arc<dyn ModelProvider>>) {
-        self.state.write().role_pools.insert(role, providers);
+        let mut state = self.state.write();
+        for provider in &providers {
+            state.providers.insert(provider.id().to_string(), Arc::clone(provider));
+        }
+        state.role_pools.insert(role, providers);
+    }
+
+    /// Registers a provider for a single-session preferred route without changing any role pool.
+    pub fn register_provider(&self, provider: Arc<dyn ModelProvider>) {
+        self.state.write().providers.insert(provider.id().to_string(), provider);
+    }
+
+    /// Removes a session's sticky binding so a model switch cannot be overridden by fallback affinity.
+    pub fn clear_sticky(&self, session_id: &SessionId, role: ModelRole) {
+        self.state.write().sticky_bindings.remove(&(session_id.clone(), role));
     }
 
     pub fn push_role_candidate(&self, role: ModelRole, provider: Arc<dyn ModelProvider>) {
@@ -347,7 +363,16 @@ impl RoleModelRouter {
     /// (fail over); if its consecutive failures reached `circuit_breaker_threshold`, its breaker
     /// opens (`SinkState` cooldown + sticky eviction). Non-transient errors return immediately.
     pub async fn route_stream(&self, req: CanonicalRequest) -> Result<RoutedStream, ProviderError> {
-        let (candidates, first_token_timeout) = self.select_ordered_candidates(&req)?;
+        self.route_stream_with_preferred_provider(req, None).await
+    }
+
+    /// Routes one call with an optional provider preference, without mutating shared role-pool order.
+    pub async fn route_stream_with_preferred_provider(
+        &self,
+        req: CanonicalRequest,
+        preferred_provider_id: Option<&str>,
+    ) -> Result<RoutedStream, ProviderError> {
+        let (candidates, first_token_timeout) = self.select_ordered_candidates(&req, preferred_provider_id)?;
 
         if candidates.is_empty() {
             return Err(ProviderError::NoHealthyProviderForRole { role: req.role });
@@ -438,6 +463,7 @@ impl RoleModelRouter {
     fn select_ordered_candidates(
         &self,
         req: &CanonicalRequest,
+        preferred_provider_id: Option<&str>,
     ) -> Result<(Vec<Arc<dyn ModelProvider>>, Duration), ProviderError> {
         let now = Instant::now();
         let mut guard = self.state.write();
@@ -447,11 +473,19 @@ impl RoleModelRouter {
         let first_token_timeout = guard.config.first_token_timeout;
         let heterogeneous_review = guard.config.heterogeneous_review;
 
-        let raw_pool = guard
+        let mut raw_pool = guard
             .role_pools
             .get(&req.role)
             .cloned()
             .unwrap_or_default();
+        if let Some(id) = preferred_provider_id {
+            if let Some(pos) = raw_pool.iter().position(|candidate| candidate.id() == id) {
+                let preferred = raw_pool.remove(pos);
+                raw_pool.insert(0, preferred);
+            } else if let Some(provider) = guard.providers.get(id).cloned() {
+                raw_pool.insert(0, provider);
+            }
+        }
 
         if raw_pool.is_empty() {
             return Err(ProviderError::NoHealthyProviderForRole { role: req.role });

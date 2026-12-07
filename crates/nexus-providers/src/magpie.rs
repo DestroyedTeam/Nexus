@@ -6,7 +6,9 @@ use crate::track_a::{OpenAiCompatibleConfig, OpenAiCompatibleProvider, OpenAiVen
 use crate::traits::{InMemorySecretResolver, ProviderError, SecretEnvelopeResolver};
 use nexus_types::ModelRole;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::{OnceLock, RwLock};
 
 /// Vault credential id holding the Magpie gateway API key (env fallback: `MAGPIE_API_KEY`).
 pub const MAGPIE_CRED_ID: &str = "magpie.api_key";
@@ -15,6 +17,30 @@ pub const MAGPIE_BASE_URL_ENV: &str = "MAGPIE_BASE_URL";
 pub const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3333/v1";
 /// Provider id prefix for Magpie gateway model slots (`magpie/<model_slot>`).
 pub const MAGPIE_PROVIDER_PREFIX: &str = "magpie";
+
+static DISCOVERED_MAGPIE_MODELS: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
+
+/// Adds model ids advertised by the live Magpie catalog to the routing registry.
+pub fn register_discovered_magpie_models<I, S>(ids: I)
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let registry = DISCOVERED_MAGPIE_MODELS.get_or_init(|| RwLock::new(HashSet::new()));
+    let mut guard = registry.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.extend(
+        ids.into_iter()
+            .map(|id| id.as_ref().trim().to_string())
+            .filter(|id| !id.is_empty()),
+    );
+}
+
+pub fn is_discovered_magpie_model(id: &str) -> bool {
+    DISCOVERED_MAGPIE_MODELS
+        .get()
+        .and_then(|registry| registry.read().ok())
+        .is_some_and(|guard| guard.contains(id.trim()))
+}
 
 const DEFAULT_SESSION_PRIMARY: &str = "auto/deepseek-v4-pro";
 const DEFAULT_SUBAGENT_EXPLORE: &str = "auto/deepseek-v4.1-flash";
@@ -50,8 +76,9 @@ pub fn resolve_magpie_base_url_from(
 pub fn is_magpie_model_slot(model_id: &str) -> bool {
     let id = model_id.trim();
     let Some((vendor, model)) = id.split_once('/') else { return false; };
-    if vendor.trim().is_empty() || model.trim().is_empty() { return false; }
-    let lower = id.to_ascii_lowercase();
+    let vendor = vendor.trim();
+    let model = model.trim();
+    if vendor.is_empty() || model.is_empty() { return false; }
     let local = ["ollama", "mlx", "local-ollama", "lmstudio"];
     if local.iter().any(|prefix| vendor.eq_ignore_ascii_case(prefix)) { return false; }
     let anti = ["anti", "gravity"].concat();
@@ -60,8 +87,20 @@ pub fn is_magpie_model_slot(model_id: &str) -> bool {
         ["gemini", "-4", "-hydrogen"].concat(), ["claude", "-opus", "-5", "-5"].concat(),
         ["claude", "-sonnet", "-5", "-5"].concat(),
     ];
-    let suffix = model.to_ascii_lowercase();
-    !lower.starts_with(&format!("{anti}/")) && !forbidden_models.contains(&suffix)
+    let base_model = model
+        .split_once('[')
+        .map_or(model, |(base, _)| base)
+        .trim()
+        .to_ascii_lowercase();
+    let vendor_lower = vendor.to_ascii_lowercase();
+    let known_vendor = ["auto", "group", "codex", "opencode-zen-free", "pollinations"]
+        .iter()
+        .any(|prefix| vendor_lower == *prefix);
+    let direct_vendor = ["openai", "anthropic"].iter().any(|prefix| vendor_lower == *prefix);
+    !vendor.eq_ignore_ascii_case(&anti)
+        && !direct_vendor
+        && !forbidden_models.contains(&base_model)
+        && (known_vendor || is_discovered_magpie_model(id))
 }
 
 /// Maps a gateway model slot onto its upstream model family (used for heterogeneous review).
@@ -143,7 +182,9 @@ pub fn build_magpie_provider(
         ));
     }
     let cred_id = cfg.cred_id.trim();
-    let secret_resolver = if cfg.secret_resolver.is_none() && base_url.starts_with("http://127.0.0.1:") {
+    let secret_resolver = if cfg.secret_resolver.is_none()
+        && crate::track_a::validate_loopback_endpoint(base_url).is_ok()
+    {
         let local = Arc::new(InMemorySecretResolver::new());
         local.insert(MAGPIE_CRED_ID, "magpie");
         Some(local as Arc<dyn SecretEnvelopeResolver>)
@@ -291,10 +332,15 @@ mod tests {
     fn accepts_future_namespaced_slots_but_not_local_or_bare_ids() {
         assert!(is_magpie_model_slot("opencode-zen-free/example"));
         assert!(is_magpie_model_slot("pollinations/openai-fast"));
+        register_discovered_magpie_models(["vendor/future-model"]);
         assert!(is_magpie_model_slot("vendor/future-model"));
         assert!(!is_magpie_model_slot("deepseek-chat"));
+        assert!(!is_magpie_model_slot("openai/gpt-4.1"));
+        assert!(!is_magpie_model_slot("anthropic/claude-sonnet-4"));
         assert!(!is_magpie_model_slot("ollama/llama3"));
         assert!(!is_magpie_model_slot(&format!("{}/model", ["anti", "gravity"].concat())));
+        assert!(!is_magpie_model_slot(" ollama/llama3"));
+        assert!(!is_magpie_model_slot(&format!("group/{}[1m]", ["gemini", "-4", "-neon"].concat())));
     }
 
     #[test]
@@ -304,5 +350,12 @@ mod tests {
         assert_eq!(magpie_model_family("pollinations/openai-fast"), "pollinations");
         assert_eq!(magpie_model_family("group/hy4"), "tencent-hy4");
         assert_eq!(magpie_model_family("group/mimo"), "xiaomi-mimo");
+    }
+
+    #[test]
+    fn validates_loopback_gateway_urls_without_prefix_spoofing() {
+        assert!(crate::track_a::validate_loopback_endpoint("http://localhost:3333/v1").is_ok());
+        assert!(crate::track_a::validate_loopback_endpoint("http://[::1]:3333/v1").is_ok());
+        assert!(crate::track_a::validate_loopback_endpoint("http://127.0.0.1:@evil.com/v1").is_err());
     }
 }

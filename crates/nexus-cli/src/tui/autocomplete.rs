@@ -4,6 +4,7 @@ use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::ops::Range;
 use std::path::Path;
+use nexus_types::ModelOptionSchema;
 
 use super::i18n::TuiLocale;
 
@@ -365,6 +366,16 @@ pub fn compute_autocomplete(
     workspace_files: &[String],
     locale: TuiLocale,
 ) -> Option<AutocompletePopup> {
+    compute_autocomplete_with_models(input, byte_cursor, workspace_files, locale, &[])
+}
+
+pub fn compute_autocomplete_with_models(
+    input: &str,
+    byte_cursor: usize,
+    workspace_files: &[String],
+    locale: TuiLocale,
+    available_models: &[ModelOptionSchema],
+) -> Option<AutocompletePopup> {
     let cursor = byte_cursor.min(input.len());
     let before = &input[..cursor];
 
@@ -383,7 +394,7 @@ pub fn compute_autocomplete(
 
     // 2. Check `/` slash command at start of single-line input
     if !input.contains('\n') && input.starts_with('/') {
-        let items = rank_slash_commands(before, 0..input.len(), locale);
+        let items = rank_slash_commands(before, 0..input.len(), locale, available_models);
         if !items.is_empty() {
             return Some(AutocompletePopup {
                 kind: AutocompleteKind::SlashCommand,
@@ -481,6 +492,7 @@ fn rank_slash_commands(
     before_cursor: &str,
     _range: Range<usize>,
     locale: TuiLocale,
+    available_models: &[ModelOptionSchema],
 ) -> Vec<AutocompleteItem> {
     let lower = before_cursor.to_ascii_lowercase();
 
@@ -545,16 +557,34 @@ fn rank_slash_commands(
 
     if let Some(arg_q) = lower.strip_prefix("/model ") {
         let q = arg_q.trim();
-        return COMPLIANT_MODEL_SLOTS
-            .iter()
-            .filter(|(slot, _, _)| slot.to_ascii_lowercase().contains(q) && *slot != q)
-            .map(|(slot, zh, en)| AutocompleteItem {
-                display: format!("/model {slot}"),
-                description: if locale == TuiLocale::ZhCn { *zh } else { *en }.to_string(),
-                replacement: format!("/model {slot}"),
+        let mut items = vec![
+            AutocompleteItem { display: "/model list".into(), description: "List available models".into(), replacement: "/model list".into(), execute_on_enter: true },
+            AutocompleteItem { display: "/model refresh".into(), description: "Refresh the live model catalog".into(), replacement: "/model refresh".into(), execute_on_enter: true },
+        ];
+        if q == "list" || q == "refresh" {
+            return items.into_iter().filter(|item| item.display.ends_with(q)).collect();
+        }
+        if !q.is_empty() {
+            items.retain(|item| item.display.to_ascii_lowercase().contains(q));
+        }
+        let dynamic = available_models.iter().map(|model| {
+            let description = model.display_name.as_deref().or(model.owned_by.as_deref()).unwrap_or("Available model");
+            AutocompleteItem {
+                display: format!("/model {}", model.model_id),
+                description: description.to_string(),
+                replacement: format!("/model {}", model.model_id),
                 execute_on_enter: true,
-            })
-            .collect();
+            }
+        });
+        let fallback = COMPLIANT_MODEL_SLOTS.iter().map(|(slot, zh, en)| AutocompleteItem {
+            display: format!("/model {slot}"),
+            description: if locale == TuiLocale::ZhCn { *zh } else { *en }.to_string(),
+            replacement: format!("/model {slot}"),
+            execute_on_enter: true,
+        });
+        items.extend(if available_models.is_empty() { fallback.collect::<Vec<_>>() } else { dynamic.collect::<Vec<_>>() });
+        items.retain(|item| item.display.to_ascii_lowercase().contains(q) && item.display.to_ascii_lowercase() != format!("/model {q}"));
+        return items;
     }
 
     if let Some(arg_q) = lower.strip_prefix("/plan ") {

@@ -1045,13 +1045,10 @@ impl NexusEcosystemHub {
             primary_model_family: model_override.as_ref().map(|o| o.provider_family.clone()),
         };
 
-        // A per-session model override is promoted into the routing snapshot for this turn so
-        // every discovered Magpie vendor/model slot can be constructed on demand.
-        let mut routing_view = self.vault.redacted_config_view().unwrap_or_else(|_| serde_json::json!({}));
-        if let Some(override_model) = model_override.as_ref() {
-            routing_view["routing"]["session_primary"] = serde_json::Value::String(override_model.model_id.clone());
-        }
-        let _ = self.refresh_router_pools(&routing_view);
+        let routing_view = self.vault.redacted_config_view().unwrap_or_else(|_| serde_json::json!({}));
+        let preferred_provider_id = model_override.as_ref().and_then(|override_model| {
+            self.register_session_magpie_provider(&routing_view, &override_model.model_id)
+        });
         let router = self.router();
         let stall_policy = self.kernel.v3.sse_policies.lock().get(session_id).cloned();
         let mut retry_count = 0u32;
@@ -1059,7 +1056,10 @@ impl NexusEcosystemHub {
         let (assistant_msg, finish_reason) = loop {
             let model_started = Instant::now();
             let mut first_chunk_ms = None;
-            let mut routed = match router.route_stream(req.clone()).await {
+            let mut routed = match router
+                .route_stream_with_preferred_provider(req.clone(), preferred_provider_id.as_deref())
+                .await
+            {
                 Ok(r) => r,
                 Err(err) => {
                     let text = if is_en {

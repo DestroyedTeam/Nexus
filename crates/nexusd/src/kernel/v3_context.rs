@@ -1640,10 +1640,13 @@ impl NexusEcosystemHub {
                 }
                 let _ = caller_origin;
                 let (previous, _, _) = self.session_model(session_id);
+                let catalog_limits = super::model_catalog::cached_limits(model);
                 let ov = ModelOverride {
                     model_id: model.to_string(),
                     provider_family: model_family_of(model),
-                    context_window_limit: context_window_for_model(model),
+                    context_window_limit: catalog_limits
+                        .filter(|(window, output)| *window > 0 && *output > 0)
+                        .map_or_else(|| context_window_for_model(model), |(window, _)| window),
                     reasoning_effort: reasoning_effort
                         .clone()
                         .filter(|e| !e.trim().is_empty()),
@@ -1654,6 +1657,7 @@ impl NexusEcosystemHub {
                 {
                     return Some(err("ERR_STORAGE", "failed to persist model override"));
                 }
+                self.router().clear_sticky(session_id, ModelRole::SessionPrimary);
                 let summary = match actor.summary().await {
                     Ok(s) => s,
                     Err(e) => return Some(e.to_server_error_response()),
