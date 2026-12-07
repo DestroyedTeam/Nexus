@@ -3151,7 +3151,13 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                 onClick={() => {
                   setPermMenuOpen(false);
                   setFullAccessConfirmOpen(false);
-                  setModelPopoverOpen((open) => !open);
+                  setModelPopoverOpen((open) => {
+                    const next = !open;
+                    if (next && modelCatalogSource === "fallback" && !modelCatalogLoading) {
+                      void onRefreshModels?.();
+                    }
+                    return next;
+                  });
                 }}
                 {...axProps("nx-composer-btn-model-controls", dict.canvas.modelPopoverAria)}
               >
@@ -3176,11 +3182,15 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                     <span>{dict.canvas.modelPopoverGroupModel}</span>
                   </div>
 
-                  <label className="nx-model-option-control">
+                  <div className="nx-model-option-control is-model-catalog">
                     <span className="nx-model-picker-label">
-                      {dict.canvas.modelPopoverModelLabel}
+                      <span>{dict.canvas.modelPopoverModelLabel}</span>
                       <span className={`nx-model-catalog-badge is-${modelCatalogSource}`}>
-                        {modelCatalogSource === "live" ? `Magpie · ${catalogModels.length}` : "离线兜底"}
+                        {modelCatalogSource === "live"
+                          ? `Magpie · ${catalogModels.length}`
+                          : isEn
+                            ? "Offline fallback"
+                            : "离线兜底"}
                       </span>
                     </span>
                     <div className="nx-model-picker-tools">
@@ -3205,12 +3215,21 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                     </div>
                     <div className="nx-model-catalog-groups" aria-live="polite">
                       {[...new Set(filteredCatalogModels.map((model) => model.owned_by ?? model.provider))].map((owner) => (
-                        <div key={owner} className="nx-model-catalog-group">
+                        <button
+                          key={owner}
+                          type="button"
+                          className={`nx-model-catalog-group ${modelSearch.trim().toLowerCase() === owner.toLowerCase() ? "is-active" : ""}`}
+                          onClick={() =>
+                            setModelSearch((prev) =>
+                              prev.trim().toLowerCase() === owner.toLowerCase() ? "" : owner
+                            )
+                          }
+                        >
                           <span className="nx-model-catalog-owner">{owner}</span>
                           <span className="nx-model-catalog-count">
                             {filteredCatalogModels.filter((model) => (model.owned_by ?? model.provider) === owner).length}
                           </span>
-                        </div>
+                        </button>
                       ))}
                     </div>
                     <GlassSelect
@@ -3221,7 +3240,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                       size="sm"
                       {...axProps("nx-composer-select-model", dict.canvas.modelSelectAria)}
                     />
-                  </label>
+                  </div>
 
                   <label className="nx-model-option-control">
                     <span>{dict.canvas.reasoningEffort}</span>

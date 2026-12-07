@@ -536,24 +536,58 @@ impl NexusDaemon {
                     }
                 }
                 ui_accept = self.ui_listener.accept() => {
-                    let (stream, _) = ui_accept?;
+                    let (stream, _) = match ui_accept {
+                        Ok(pair) => pair,
+                        Err(err)
+                            if matches!(
+                                err.kind(),
+                                std::io::ErrorKind::Interrupted
+                                    | std::io::ErrorKind::WouldBlock
+                                    | std::io::ErrorKind::ConnectionAborted
+                                    | std::io::ErrorKind::ConnectionReset
+                            ) =>
+                        {
+                            tracing::warn!(%err, "transient ui_listener.accept error; continuing");
+                            continue;
+                        }
+                        Err(err) => return Err(err.into()),
+                    };
                     let reg = registry.clone();
                     let sess = sessions.clone();
                     let mem = memory.clone();
                     let eco = ecosystem.clone();
                     let tok = e2e_token.clone();
                     tokio::spawn(async move {
-                        let _ = serve_connection(stream, SocketSurface::PrivilegedUi, reg, sess, mem, eco, tok).await;
+                        if let Err(err) = serve_connection(stream, SocketSurface::PrivilegedUi, reg, sess, mem, eco, tok).await {
+                            tracing::warn!(%err, "ui connection ended with error");
+                        }
                     });
                 }
                 agent_accept = self.agent_listener.accept() => {
-                    let (stream, _) = agent_accept?;
+                    let (stream, _) = match agent_accept {
+                        Ok(pair) => pair,
+                        Err(err)
+                            if matches!(
+                                err.kind(),
+                                std::io::ErrorKind::Interrupted
+                                    | std::io::ErrorKind::WouldBlock
+                                    | std::io::ErrorKind::ConnectionAborted
+                                    | std::io::ErrorKind::ConnectionReset
+                            ) =>
+                        {
+                            tracing::warn!(%err, "transient agent_listener.accept error; continuing");
+                            continue;
+                        }
+                        Err(err) => return Err(err.into()),
+                    };
                     let reg = registry.clone();
                     let sess = sessions.clone();
                     let mem = memory.clone();
                     let eco = ecosystem.clone();
                     tokio::spawn(async move {
-                        let _ = serve_connection(stream, SocketSurface::RestrictedAgent, reg, sess, mem, eco, None).await;
+                        if let Err(err) = serve_connection(stream, SocketSurface::RestrictedAgent, reg, sess, mem, eco, None).await {
+                            tracing::warn!(%err, "agent connection ended with error");
+                        }
                     });
                 }
             }

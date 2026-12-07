@@ -6425,6 +6425,12 @@ select:focus-visible {
 }
 
 /* M-Desktop dynamic model catalog */
+.nx-model-option-control.is-model-catalog {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
 .nx-model-picker-label,
 .nx-model-picker-tools,
 .nx-model-settings-toolbar {
@@ -6446,6 +6452,11 @@ select:focus-visible {
   color: var(--nx-fg-primary);
   background: var(--nx-surface-elevated);
   font-size: 11px;
+}
+.nx-model-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
 }
 .nx-model-search-input:focus,
 .nx-model-settings-toolbar .nx-text-input:focus {
@@ -6474,17 +6485,25 @@ select:focus-visible {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  padding: 5px 0 2px;
+  padding: 2px 0;
 }
 .nx-model-catalog-group {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 6px;
-  border-radius: 5px;
+  padding: 3px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
   color: var(--nx-fg-secondary);
   background: color-mix(in srgb, var(--nx-surface-soft) 78%, transparent);
-  font-size: 10px;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.nx-model-catalog-group:hover,
+.nx-model-catalog-group.is-active {
+  color: var(--nx-fg-primary);
+  border-color: color-mix(in srgb, var(--nx-accent) 42%, transparent);
+  background: color-mix(in srgb, var(--nx-accent) 12%, var(--nx-surface-soft));
 }
 .nx-model-catalog-owner { font-weight: 650; }
 .nx-model-catalog-count { opacity: .68; font-variant-numeric: tabular-nums; }
