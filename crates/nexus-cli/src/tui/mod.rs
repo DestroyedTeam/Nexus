@@ -558,9 +558,13 @@ pub fn try_handle_local_slash_command(state: &mut TuiState, trimmed: &str) -> Op
                 state.set_toast(msg, ToastTone::Neutral);
                 return Some(TuiAction::None);
             };
+            let guidance = match state.locale {
+                TuiLocale::ZhCn => format!("[用户划词批注] 针对当前会话的批注：{annotation}"),
+                TuiLocale::EnUs => format!("[User Annotation] Session note: {annotation}"),
+            };
             Some(TuiAction::SteerTurn {
                 session_id: state.active_session_id.clone(),
-                guidance: format!("[用户划词批注] 针对当前会话的批注：{annotation}"),
+                guidance,
                 weight: Some(1.8),
             })
         }
@@ -2123,6 +2127,7 @@ mod tests {
             Some(TuiAction::AskSideQuestion { question })
                 if question == "keep the API concise"
         ));
+        state.locale = super::TuiLocale::ZhCn;
         assert!(matches!(
             try_handle_local_slash_command(&mut state, "/note check the error path"),
             Some(TuiAction::SteerTurn {
@@ -2131,6 +2136,16 @@ mod tests {
                 weight: Some(1.8),
             }) if session_id == SessionId("ses_btw".into())
                 && guidance == "[用户划词批注] 针对当前会话的批注：check the error path"
+        ));
+        state.locale = super::TuiLocale::EnUs;
+        assert!(matches!(
+            try_handle_local_slash_command(&mut state, "/note check the error path"),
+            Some(TuiAction::SteerTurn {
+                session_id: Some(session_id),
+                guidance,
+                weight: Some(1.8),
+            }) if session_id == SessionId("ses_btw".into())
+                && guidance == "[User Annotation] Session note: check the error path"
         ));
     }
 }

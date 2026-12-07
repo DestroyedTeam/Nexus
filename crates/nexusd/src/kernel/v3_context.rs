@@ -627,10 +627,18 @@ pub(crate) fn replay_history(
                 out.push((ev.ledger_seq, CanonicalMessageIR::assistant_text(text)));
             }
             SemanticEventPayload::TurnSteered { guidance, .. } => {
-                out.push((
-                    ev.ledger_seq,
-                    CanonicalMessageIR::user_text(format!("[User Annotation] {}", guidance.trim())),
-                ));
+                let trimmed = guidance.trim();
+                if !trimmed.is_empty() {
+                    let content = if trimmed.starts_with("[User Annotation]")
+                        || trimmed.starts_with("[用户划词批注]")
+                        || trimmed.starts_with("[行进间附注]")
+                    {
+                        trimmed.to_string()
+                    } else {
+                        format!("[User Annotation] {trimmed}")
+                    };
+                    out.push((ev.ledger_seq, CanonicalMessageIR::user_text(content)));
+                }
             }
             SemanticEventPayload::TurnRewound {
                 target_ledger_seq,
@@ -1884,5 +1892,41 @@ mod tests {
         assert!(dropped >= 3);
         assert_eq!(msgs.last().unwrap().plain_text(), "latest");
         assert!(msgs.iter().all(|m| m.role != CanonicalRole::Tool));
+    }
+
+    #[test]
+    fn replay_history_deduplicates_annotation_prefixes() {
+        let sid = nexus_types::SessionId::new();
+        let mk = |seq: u64, guidance: &str| SemanticEvent {
+            session_id: sid.clone(),
+            ledger_seq: seq,
+            state_rev: seq,
+            payload: SemanticEventPayload::TurnSteered {
+                guidance: guidance.into(),
+                weight: 1.8,
+                steered_by: "user".into(),
+            },
+        };
+        let replayed = replay_history(
+            &[
+                mk(1, "[User Annotation] Session note: keep it brief"),
+                mk(2, "[用户划词批注] 针对当前会话的批注：请保留中文"),
+                mk(3, "raw steering guidance"),
+            ],
+            false,
+        );
+        assert_eq!(replayed.len(), 3);
+        assert_eq!(
+            replayed[0].plain_text(),
+            "[User Annotation] Session note: keep it brief"
+        );
+        assert_eq!(
+            replayed[1].plain_text(),
+            "[用户划词批注] 针对当前会话的批注：请保留中文"
+        );
+        assert_eq!(
+            replayed[2].plain_text(),
+            "[User Annotation] raw steering guidance"
+        );
     }
 }

@@ -2185,7 +2185,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nexus-desktop"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "blake3",
  "block2",
@@ -2211,7 +2211,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-protocol"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bytes",
  "nexus-types",
@@ -2225,7 +2225,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-types"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "schemars 0.8.22",
  "serde",

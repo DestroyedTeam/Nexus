@@ -113,7 +113,7 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
     expect(new Set(defIds).size).toBe(defIds.length);
   });
 
-  it("2. <AboutModal /> displays v0.2.2, friendly transport mode, 65 MCP tools, DestroyedTeam/Nexus repo, and triggers onOpenFeedback", () => {
+  it("2. <AboutModal /> displays v0.2.3, friendly transport mode, 65 MCP tools, DestroyedTeam/Nexus repo, and triggers onOpenFeedback", () => {
     const onClose = vi.fn();
     const onOpenFeedback = vi.fn();
     const onCopyDiagnostics = vi.fn();
@@ -123,8 +123,8 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
         open
         onClose={onClose}
         locale="zh-CN"
-        appVersion="0.2.2"
-        daemonVersion="0.2.2"
+        appVersion="0.2.3"
+        daemonVersion="0.2.3"
         transportMode="live_uds"
         daemonBootId="boot_01JNXS_PHASE5"
         onOpenFeedback={onOpenFeedback}
@@ -133,11 +133,11 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
     );
 
     const dialog = byAx("nx-about-modal-dialog");
-    expect(within(dialog).getAllByText("v0.2.2").length).toBeGreaterThanOrEqual(1);
+    expect(within(dialog).getAllByText("v0.2.3").length).toBeGreaterThanOrEqual(1);
     expect(within(dialog).getByText(/65 工具/)).toBeTruthy();
     expect(within(dialog).getByText("DestroyedTeam/Nexus")).toBeTruthy();
-    expect(within(dialog).getByText("nexusd v0.2.2 · 实时 UDS")).toBeTruthy();
-    expect(within(dialog).getByTitle("nexusd v0.2.2 · live_uds")).toBeTruthy();
+    expect(within(dialog).getByText("nexusd v0.2.3 · 实时 UDS")).toBeTruthy();
+    expect(within(dialog).getByTitle("nexusd v0.2.3 · live_uds")).toBeTruthy();
     expect(within(dialog).getByTitle("boot_01JNXS_PHASE5")).toBeTruthy();
 
     fireEvent.click(byAx("nx-about-btn-feedback"));
@@ -296,7 +296,7 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
     ]);
     expect(diagResp.kind).toBe("diagnostic_bundle_result");
     if (diagResp.kind === "diagnostic_bundle_result") {
-      expect(diagResp.bundle.app_version).toBe("0.2.2");
+      expect(diagResp.bundle.app_version).toBe("0.2.3");
       expect(diagResp.bundle.github_repo).toBe("DestroyedTeam/Nexus");
       expect(diagResp.bundle.markdown_summary).not.toContain("/Users/alice");
       expect(diagResp.bundle.markdown_summary).not.toContain("eyJhbGciOiJIUzI1NiJ9");
@@ -341,7 +341,7 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
     await waitFor(() => {
       expect(byAx("nx-about-modal-dialog")).toBeTruthy();
     });
-    expect(byAx("nx-about-modal-dialog").textContent).toContain("v0.2.2");
+    expect(byAx("nx-about-modal-dialog").textContent).toContain("v0.2.3");
     expect(byAx("nx-about-modal-dialog").textContent).toContain("65");
 
     // Close About modal
@@ -438,35 +438,35 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
     expect(getUnackedCrash()).toBeNull();
   });
 
-  it("8. <AboutModal /> localizes transport modes (live_uds / loopback_wire) in zh-CN and en-US with default v0.2.2", () => {
+  it("8. <AboutModal /> localizes transport modes (live_uds / loopback_wire) in zh-CN and en-US with default v0.2.3", () => {
     const { rerender } = render(
       <AboutModal
         open
         onClose={vi.fn()}
         locale="zh-CN"
-        daemonVersion="0.2.2"
+        daemonVersion="0.2.3"
         transportMode="loopback_wire"
       />
     );
 
     const zhDialog = byAx("nx-about-modal-dialog");
-    expect(within(zhDialog).getAllByText("v0.2.2").length).toBeGreaterThanOrEqual(1);
-    expect(within(zhDialog).getByText("nexusd v0.2.2 · 本地演示")).toBeTruthy();
-    expect(within(zhDialog).getByTitle("nexusd v0.2.2 · loopback_wire")).toBeTruthy();
+    expect(within(zhDialog).getAllByText("v0.2.3").length).toBeGreaterThanOrEqual(1);
+    expect(within(zhDialog).getByText("nexusd v0.2.3 · 本地演示")).toBeTruthy();
+    expect(within(zhDialog).getByTitle("nexusd v0.2.3 · loopback_wire")).toBeTruthy();
 
     rerender(
       <AboutModal
         open
         onClose={vi.fn()}
         locale="en-US"
-        daemonVersion="0.2.2"
+        daemonVersion="0.2.3"
         transportMode="live_uds"
       />
     );
 
     const enDialog = byAx("nx-about-modal-dialog");
-    expect(within(enDialog).getByText("nexusd v0.2.2 · Live UDS")).toBeTruthy();
-    expect(within(enDialog).getByTitle("nexusd v0.2.2 · live_uds")).toBeTruthy();
+    expect(within(enDialog).getByText("nexusd v0.2.3 · Live UDS")).toBeTruthy();
+    expect(within(enDialog).getByTitle("nexusd v0.2.3 · live_uds")).toBeTruthy();
   });
 
   it("9. redactDiagnosticsText strips Slack xox*, Google AIza keys, password/client_secret/secret_key pairs, and Windows user paths", () => {

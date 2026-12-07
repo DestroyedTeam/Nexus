@@ -1173,8 +1173,8 @@ async fn feedback_diagnostics_and_dry_run_issue_redact_secrets_and_gate_external
         ServerResponse::DiagnosticBundleResult { bundle } => bundle,
         other => panic!("expected DiagnosticBundleResult, got {other:?}"),
     };
-    assert_eq!(bundle.app_version, "0.2.2");
-    assert_eq!(bundle.daemon_version, "0.2.2");
+    assert_eq!(bundle.app_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(bundle.daemon_version, env!("CARGO_PKG_VERSION"));
     assert_eq!(bundle.github_repo, "DestroyedTeam/Nexus");
     assert!(bundle.auto_prompt_on_crash);
     assert_eq!(
