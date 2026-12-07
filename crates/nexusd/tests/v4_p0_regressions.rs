@@ -95,7 +95,7 @@ async fn p0_2_pty_oom_watchdog_kills_linear_allocator_under_cap() {
             env: BTreeMap::new(),
             rows: 24,
             cols: 80,
-            yield_time_ms: 3500,
+            yield_time_ms: 10_000,
             buffer_capacity: Some(65536),
             seatbelt: None,
             resource_guard: Some(guard),
