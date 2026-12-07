@@ -6,7 +6,7 @@
 
 use crate::ecosystem::NexusEcosystemHub;
 use nexus_providers::{
-    LocalEngineKind, LocalInferenceProvider, MAGPIE_CRED_ID, MagpieGatewayConfig, ModelProvider,
+    InMemorySecretResolver, LocalEngineKind, LocalInferenceProvider, MAGPIE_CRED_ID, MagpieGatewayConfig, ModelProvider,
     RoleModelRouter, RoutingPolicy, build_magpie_provider, is_magpie_model_slot,
     magpie_provider_id, resolve_magpie_base_url,
 };
@@ -118,16 +118,34 @@ impl NexusEcosystemHub {
         }
 
         // --- Rebuild pools (providers are cheap config handles; router state is untouched) ---
-        let magpie_cfg = resolver.probe_secret(MAGPIE_CRED_ID).and_then(|_| {
+        let magpie_cfg = {
             let cfg_url = cfg_view
                 .pointer("/providers/magpie/base_url")
                 .and_then(Value::as_str);
-            resolve_magpie_base_url(cfg_url).map(|base_url| MagpieGatewayConfig {
+            let has_explicit_gateway = cfg_url.is_some_and(|v| !v.trim().is_empty())
+                || std::env::var(nexus_providers::MAGPIE_BASE_URL_ENV).ok().is_some_and(|v| !v.trim().is_empty());
+            if !has_explicit_gateway && resolver.probe_secret(MAGPIE_CRED_ID).is_none() {
+                None
+            } else {
+            let base_url = resolve_magpie_base_url(cfg_url)
+                .unwrap_or_else(|| nexus_providers::DEFAULT_MAGPIE_BASE_URL.to_string());
+            let secret_resolver: Arc<dyn nexus_providers::SecretEnvelopeResolver> =
+                if resolver.probe_secret(MAGPIE_CRED_ID).is_some() {
+                    resolver.clone()
+                } else if base_url.starts_with("http://127.0.0.1:") {
+                    let local = Arc::new(InMemorySecretResolver::new());
+                    local.insert(MAGPIE_CRED_ID, "magpie");
+                    local
+                } else {
+                    resolver.clone()
+                };
+            Some(MagpieGatewayConfig {
                 base_url,
                 cred_id: MAGPIE_CRED_ID.to_string(),
-                secret_resolver: Some(resolver.clone()),
+                secret_resolver: Some(secret_resolver),
             })
-        });
+            }
+        };
         let ollama_enabled = std::env::var("NEXUS_ENABLE_OLLAMA").as_deref() == Ok("1");
 
         let mut magpie_cache: BTreeMap<String, Arc<dyn ModelProvider>> = BTreeMap::new();

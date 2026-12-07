@@ -4,7 +4,7 @@ use crate::kernel::is_human_origin;
 use nexus_protocol::{ClientRequest, SemanticEventPayload, ServerResponse};
 use nexus_session::SessionManager;
 use nexus_types::{
-    CallerOrigin, ConfigApplyMode, ConfigPatchOp, ModelOptionSchema, ModelRuntimeOptions,
+    CallerOrigin, ConfigApplyMode, ConfigPatchOp, ModelRuntimeOptions,
     OutputDisclosureLevel, PromptXRayReport, PromptXRaySegment, builtin_settings_presets,
 };
 use serde::{Deserialize, Serialize};
@@ -133,43 +133,17 @@ pub(crate) async fn handle(
     let lock = LOCK.get_or_init(|| StdMutex::new(()));
     match req {
         ClientRequest::ListModelCapabilities => {
-            let ids = [
-                ("auto/deepseek-v4-pro", "deepseek", "deepseek"),
-                ("auto/deepseek-v4.1-flash", "deepseek", "deepseek"),
-                ("group/chatgpt-auto", "openai", "openai-gpt"),
-                ("codex/gpt-6-luna", "openai", "openai-gpt"),
-                ("group/glm-5.4", "glm", "glm"),
-                ("group/kimi-k3.1-pro", "kimi", "kimi"),
-            ];
-            let mut items: Vec<ModelOptionSchema> = ids
-                    .iter()
-                    .map(|(id, provider, _)| ModelOptionSchema {
-                        model_id: (*id).into(),
-                        provider: (*provider).into(),
-                        context_window: match *provider { "deepseek" => 1_000_000, "glm" => 200_000, "kimi" => 256_000, "openai" => 400_000, _ => 128_000 },
-                        max_output_tokens: 16_384,
-                        reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
-                        service_tiers: vec!["priority".into()],
-                        verbosities: vec!["low".into(), "medium".into(), "high".into()],
-                        supports_thinking_budget: provider != &"openai",
-                        supports_vision: true,
-                        supports_pdf: true,
-                        supports_prompt_caching: true,
-                    })
-                    .collect();
-            for (provider_id, model_id, family) in h.kernel.router.configured_models() {
-                if items.iter().any(|item| item.model_id == model_id) { continue; }
-                let family_lc = family.to_ascii_lowercase();
-                let context_window = match family_lc.as_str() { "deepseek" => 1_000_000, "glm" | "zhipu-glm" => 200_000, "kimi" => 256_000, "openai-gpt" | "gpt" => 400_000, _ => 128_000 };
-                let supports_thinking_budget = !family_lc.contains("openai") && !family_lc.contains("gpt");
-                items.push(ModelOptionSchema {
-                    model_id, provider: provider_id, context_window, max_output_tokens: 16_384,
-                    reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()], service_tiers: vec!["priority".into()],
-                    verbosities: vec!["low".into(), "medium".into(), "high".into()], supports_thinking_budget,
-                    supports_vision: true, supports_pdf: true, supports_prompt_caching: true,
-                });
+            let result = super::model_catalog::list(h, false).await;
+            let mut items = result.items;
+            for item in &mut items {
+                if item.reasoning_efforts.is_empty() { item.reasoning_efforts = vec!["low".into(), "medium".into(), "high".into()]; }
+                if item.service_tiers.is_empty() { item.service_tiers = vec!["priority".into()]; }
             }
             Some(ServerResponse::ModelCapabilities { items })
+        }
+        ClientRequest::ListAvailableModels { force_refresh } => {
+            let result = super::model_catalog::list(h, *force_refresh).await;
+            Some(ServerResponse::AvailableModels { items: result.items, source: result.source, gateway_url: result.gateway_url, etag: result.etag, fetched_at_ms: result.fetched_at_ms })
         }
         ClientRequest::SetSessionModelOptions {
             session_id,

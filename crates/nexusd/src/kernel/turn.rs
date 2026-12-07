@@ -645,6 +645,7 @@ impl NexusEcosystemHub {
             {
                 let mut g = ctx.lock().await;
                 g.failed = false;
+                g.fatal_failure = None;
                 g.final_text.clear();
             }
             let outcome = run_fast_loop_observed(
@@ -1044,6 +1045,13 @@ impl NexusEcosystemHub {
             primary_model_family: model_override.as_ref().map(|o| o.provider_family.clone()),
         };
 
+        // A per-session model override is promoted into the routing snapshot for this turn so
+        // every discovered Magpie vendor/model slot can be constructed on demand.
+        let mut routing_view = self.vault.redacted_config_view().unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(override_model) = model_override.as_ref() {
+            routing_view["routing"]["session_primary"] = serde_json::Value::String(override_model.model_id.clone());
+        }
+        let _ = self.refresh_router_pools(&routing_view);
         let router = self.router();
         let stall_policy = self.kernel.v3.sse_policies.lock().get(session_id).cloned();
         let mut retry_count = 0u32;

@@ -285,6 +285,7 @@ async fn read_resource(client: Option<&NexusClient>, params: &Value) -> Value {
         "nexus://config/catalog" => Some(ClientRequest::GetConfigCatalog),
         "nexus://daemon/restart-status" => Some(ClientRequest::GetDaemonRestartStatus),
         "nexus://capabilities/models" => Some(ClientRequest::ListModelCapabilities),
+        "nexus://models" => Some(ClientRequest::ListAvailableModels { force_refresh: false }),
         _ => return json!({"contents": [], "isError": true}),
     };
     let Some(client) = client else {

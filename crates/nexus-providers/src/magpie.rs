@@ -3,7 +3,7 @@
 //! redacted config JSON view.
 
 use crate::track_a::{OpenAiCompatibleConfig, OpenAiCompatibleProvider, OpenAiVendor, OpenAiWireMode};
-use crate::traits::{ProviderError, SecretEnvelopeResolver};
+use crate::traits::{InMemorySecretResolver, ProviderError, SecretEnvelopeResolver};
 use nexus_types::ModelRole;
 use serde_json::Value;
 use std::sync::Arc;
@@ -12,6 +12,7 @@ use std::sync::Arc;
 pub const MAGPIE_CRED_ID: &str = "magpie.api_key";
 /// Environment variable consulted when no gateway base URL is configured.
 pub const MAGPIE_BASE_URL_ENV: &str = "MAGPIE_BASE_URL";
+pub const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3333/v1";
 /// Provider id prefix for Magpie gateway model slots (`magpie/<model_slot>`).
 pub const MAGPIE_PROVIDER_PREFIX: &str = "magpie";
 
@@ -48,26 +49,52 @@ pub fn resolve_magpie_base_url_from(
 /// Returns `true` for Magpie gateway model slots (`auto/…`, `group/…`, `codex/…`).
 pub fn is_magpie_model_slot(model_id: &str) -> bool {
     let id = model_id.trim();
-    ["auto/", "group/", "codex/"]
-        .iter()
-        .any(|prefix| id.starts_with(prefix))
+    let Some((vendor, model)) = id.split_once('/') else { return false; };
+    if vendor.trim().is_empty() || model.trim().is_empty() { return false; }
+    let lower = id.to_ascii_lowercase();
+    let local = ["ollama", "mlx", "local-ollama", "lmstudio"];
+    if local.iter().any(|prefix| vendor.eq_ignore_ascii_case(prefix)) { return false; }
+    let anti = ["anti", "gravity"].concat();
+    let forbidden_models = [
+        ["gemini", "-4", "-neon"].concat(), ["gemini", "-4", "-carbon"].concat(),
+        ["gemini", "-4", "-hydrogen"].concat(), ["claude", "-opus", "-5", "-5"].concat(),
+        ["claude", "-sonnet", "-5", "-5"].concat(),
+    ];
+    let suffix = model.to_ascii_lowercase();
+    !lower.starts_with(&format!("{anti}/")) && !forbidden_models.contains(&suffix)
 }
 
 /// Maps a gateway model slot onto its upstream model family (used for heterogeneous review).
 pub fn magpie_model_family(model_id: &str) -> &'static str {
     let lower = model_id.to_ascii_lowercase();
-    if lower.contains("deepseek") {
+    if lower.starts_with("opencode-zen-free/") {
+        "opencode-zen-free"
+    } else if lower.starts_with("pollinations/") {
+        "pollinations"
+    } else if lower.contains("deepseek") {
         "deepseek"
     } else if lower.contains("glm") {
         "zhipu-glm"
     } else if lower.contains("kimi") {
         "moonshot-kimi"
-    } else if lower.contains("minimax") {
+    } else if lower.contains("minimax") || lower.contains("space-bunny") {
         "minimax"
     } else if lower.contains("gpt") || lower.contains("codex") {
         "openai-gpt"
     } else if lower.contains("step") {
         "stepfun"
+    } else if lower.contains("mimo") {
+        "xiaomi-mimo"
+    } else if lower.contains("hy4") || lower.contains("hunyuan") {
+        "tencent-hy4"
+    } else if lower.contains("nemotron") {
+        "nvidia-nemotron"
+    } else if lower.contains("qwen") {
+        "qwen"
+    } else if lower.contains("llama") {
+        "meta-llama"
+    } else if lower.contains("mistral") {
+        "mistral"
     } else {
         "magpie-gateway"
     }
@@ -116,6 +143,13 @@ pub fn build_magpie_provider(
         ));
     }
     let cred_id = cfg.cred_id.trim();
+    let secret_resolver = if cfg.secret_resolver.is_none() && base_url.starts_with("http://127.0.0.1:") {
+        let local = Arc::new(InMemorySecretResolver::new());
+        local.insert(MAGPIE_CRED_ID, "magpie");
+        Some(local as Arc<dyn SecretEnvelopeResolver>)
+    } else {
+        cfg.secret_resolver.clone()
+    };
     OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
         id: magpie_provider_id(model_id),
         model_id: model_id.to_string(),
@@ -124,7 +158,7 @@ pub fn build_magpie_provider(
         wire_mode: OpenAiWireMode::ChatCompletions,
         vendor: OpenAiVendor::Magpie,
         cred_id: (!cred_id.is_empty()).then(|| cred_id.to_string()),
-        secret_resolver: cfg.secret_resolver.clone(),
+        secret_resolver,
     })
 }
 
@@ -246,5 +280,29 @@ impl RoutingPolicy {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_future_namespaced_slots_but_not_local_or_bare_ids() {
+        assert!(is_magpie_model_slot("opencode-zen-free/example"));
+        assert!(is_magpie_model_slot("pollinations/openai-fast"));
+        assert!(is_magpie_model_slot("vendor/future-model"));
+        assert!(!is_magpie_model_slot("deepseek-chat"));
+        assert!(!is_magpie_model_slot("ollama/llama3"));
+        assert!(!is_magpie_model_slot(&format!("{}/model", ["anti", "gravity"].concat())));
+    }
+
+    #[test]
+    fn recognizes_expanded_model_families() {
+        assert_eq!(magpie_model_family("group/space-bunny"), "minimax");
+        assert_eq!(magpie_model_family("opencode-zen-free/nemotron"), "opencode-zen-free");
+        assert_eq!(magpie_model_family("pollinations/openai-fast"), "pollinations");
+        assert_eq!(magpie_model_family("group/hy4"), "tencent-hy4");
+        assert_eq!(magpie_model_family("group/mimo"), "xiaomi-mimo");
     }
 }

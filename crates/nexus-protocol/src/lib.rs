@@ -145,6 +145,10 @@ pub enum ClientRequest {
         options: ModelRuntimeOptions,
     },
     ListModelCapabilities,
+    ListAvailableModels {
+        #[serde(default)]
+        force_refresh: bool,
+    },
     SetOutputDisclosure {
         level: OutputDisclosureLevel,
     },
@@ -898,6 +902,15 @@ pub enum ServerResponse {
     ModelCapabilities {
         items: Vec<ModelOptionSchema>,
     },
+    AvailableModels {
+        items: Vec<ModelOptionSchema>,
+        source: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gateway_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        etag: Option<String>,
+        fetched_at_ms: i64,
+    },
     SessionModelOptionsSet {
         session_id: SessionId,
     },
@@ -1332,6 +1345,14 @@ pub enum ServerResponse {
     },
 }
 
+fn loopback_model_items() -> Vec<ModelOptionSchema> {
+    ["auto/deepseek-v4-pro", "auto/deepseek-v4.1-flash", "group/chatgpt-auto", "codex/gpt-6-luna", "group/glm-5.4", "group/kimi-k3.1-pro"].iter().map(|id| ModelOptionSchema {
+        model_id: (*id).into(), provider: "magpie".into(), context_window: 128_000, max_output_tokens: 16_384,
+        reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()], service_tiers: vec!["priority".into()], verbosities: vec!["low".into(), "medium".into(), "high".into()], supports_thinking_budget: true, supports_vision: true, supports_pdf: true, supports_prompt_caching: true,
+        display_name: None, owned_by: Some("magpie".into()), modalities: None, supports_reasoning: Some(true), supports_tool_call: Some(true), pricing_prompt: None, pricing_completion: None, pricing_cache_read: None, catalog_source: Some("fallback".into()),
+    }).collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MarketplaceSearchItem {
     pub package_id: String,
@@ -1571,6 +1592,10 @@ impl LoopbackDaemon {
                 let sessions = guard.sessions.values().map(|r| r.summary.clone()).collect();
                 Ok(ServerResponse::SessionList { sessions })
             }
+            ClientRequest::ListAvailableModels { .. } => Ok(ServerResponse::AvailableModels {
+                items: loopback_model_items(), source: "fallback".into(), gateway_url: None, etag: None, fetched_at_ms: 0,
+            }),
+            ClientRequest::ListModelCapabilities => Ok(ServerResponse::ModelCapabilities { items: loopback_model_items() }),
             ClientRequest::CreateSession {
                 project_id, title, ..
             } => {
@@ -2808,7 +2833,6 @@ impl LoopbackDaemon {
             | ClientRequest::IssueSetState { .. }
             | ClientRequest::IssueOpenWorktreeSession { .. }
             | ClientRequest::SetSessionModelOptions { .. }
-            | ClientRequest::ListModelCapabilities
             | ClientRequest::SetOutputDisclosure { .. }
             | ClientRequest::UpsertToolIcon { .. }
             | ClientRequest::ListToolIcons

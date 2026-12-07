@@ -128,6 +128,7 @@ pub enum TuiAction {
     },
     GetContextBudget,
     GetSessionCost,
+    ListAvailableModels { force_refresh: bool },
     SwitchSessionModel {
         model_id: String,
         reasoning_effort: Option<String>,
@@ -509,21 +510,21 @@ pub fn try_handle_local_slash_command(state: &mut TuiState, trimmed: &str) -> Op
             Some(TuiAction::None)
         }
         "/model" => {
-            let (next_slot, effort) = match arg {
-                None => {
-                    let slots = autocomplete::COMPLIANT_MODEL_SLOTS;
-                    let cur_pos = slots
-                        .iter()
-                        .position(|(s, _, _)| *s == state.model_slot)
-                        .unwrap_or(0);
-                    (slots[(cur_pos + 1) % slots.len()].0.to_string(), None)
-                }
-                Some(raw) => match raw.split_once(char::is_whitespace) {
+            let Some(raw_arg) = arg else {
+                return Some(TuiAction::ListAvailableModels { force_refresh: false });
+            };
+            let raw_arg = raw_arg.trim();
+            if raw_arg.eq_ignore_ascii_case("list") {
+                return Some(TuiAction::ListAvailableModels { force_refresh: false });
+            }
+            if raw_arg.eq_ignore_ascii_case("refresh") {
+                return Some(TuiAction::ListAvailableModels { force_refresh: true });
+            }
+            let (next_slot, effort) = match raw_arg.split_once(char::is_whitespace) {
                     Some((m, e)) if !e.trim().is_empty() => {
                         (m.trim().to_string(), Some(e.trim().to_string()))
                     }
-                    _ => (raw.trim().to_string(), None),
-                },
+                    _ => (raw_arg.to_string(), None),
             };
             state.model_slot = next_slot.clone();
             let toast = match state.locale {
@@ -1227,6 +1228,10 @@ pub async fn dispatch_tui_action(
             let resp = client
                 .request(ClientRequest::GetSessionCost { session_id: sid })
                 .await?;
+            state.apply_server_response(resp);
+        }
+        TuiAction::ListAvailableModels { force_refresh } => {
+            let resp = client.request(ClientRequest::ListAvailableModels { force_refresh }).await?;
             state.apply_server_response(resp);
         }
         TuiAction::SwitchSessionModel {

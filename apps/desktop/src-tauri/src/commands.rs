@@ -265,6 +265,14 @@ pub async fn list_model_capabilities(
 }
 
 #[tauri::command]
+pub async fn list_available_models(
+    state: State<'_, Arc<DesktopShellState>>, force_refresh: Option<bool>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ListAvailableModels { force_refresh: force_refresh.unwrap_or(false) }).await
+}
+
+#[tauri::command]
 pub async fn set_session_model_options(
     state: State<'_, Arc<DesktopShellState>>, session_id: String, options: nexus_types::ModelRuntimeOptions,
 ) -> Result<ServerResponse, String> {

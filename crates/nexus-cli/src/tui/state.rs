@@ -3,7 +3,7 @@
 use nexus_protocol::{SemanticEvent, SemanticEventPayload, ServerResponse};
 use nexus_types::{
     ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactRecord, BackgroundTaskSummary, ConfigRiskLevel,
-    ContextWindowBreakdown, DiffBatchId, GoalSpec, GraphNodeStatus, ModelRole, PermissionMode,
+    ContextWindowBreakdown, DiffBatchId, GoalSpec, GraphNodeStatus, ModelOptionSchema, ModelRole, PermissionMode,
     OutputDisclosureLevel,
     PlanDraftRecord, PlanId, PlanStatus, QuestionId, QueuedPromptRecord, RewindScope,
     SessionAnnotation, SessionCostSummary, SessionId, SessionStatus, SessionSummary, SkillSummary,
@@ -618,6 +618,7 @@ pub struct TuiState {
     pub permission_mode: PermissionMode,
     pub config_revision: u64,
     pub model_slot: String,
+    pub available_models: Vec<ModelOptionSchema>,
     pub output_disclosure: OutputDisclosureLevel,
     pub tool_icons: BTreeMap<String, ToolIconSpec>,
     pub rwi_active: bool,
@@ -677,6 +678,7 @@ impl Default for TuiState {
             permission_mode: PermissionMode::Ask,
             config_revision: 1,
             model_slot: "auto/deepseek-v4-pro".to_string(),
+            available_models: Vec::new(),
             output_disclosure: OutputDisclosureLevel::Balanced,
             tool_icons: BTreeMap::new(),
             rwi_active: false,
@@ -1254,6 +1256,16 @@ impl TuiState {
                         reasoning_effort,
                         auto_compacted,
                     });
+                }
+            }
+            ServerResponse::AvailableModels { items, source, .. } => {
+                self.available_models = items.clone();
+                let mut grouped = BTreeSet::new();
+                for item in &items { grouped.insert(item.owned_by.clone().unwrap_or_else(|| item.provider.clone())); }
+                self.set_toast(format!("Loaded {} models from {source} ({} groups)", items.len(), grouped.len()), ToastTone::Positive);
+                if let Some(v) = self.active_view_mut() {
+                    let preview = items.iter().take(12).map(|m| m.model_id.clone()).collect::<Vec<_>>().join(", ");
+                    v.messages.push(TranscriptEntry::Milestone(format!("Models ({source}): {preview}")));
                 }
             }
             ServerResponse::QueuedPromptList { items } => {

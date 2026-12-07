@@ -23,6 +23,7 @@ pub(crate) mod v3_control;
 pub(crate) mod v3_plan;
 pub(crate) mod v3_session;
 pub(crate) mod v4_control_plane;
+pub(crate) mod model_catalog;
 pub(crate) mod v4_github;
 pub(crate) mod v4_lsp;
 pub(crate) mod v4_marketplace;

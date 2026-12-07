@@ -985,6 +985,7 @@ impl SessionManager {
             }),
             ClientRequest::SetSessionModelOptions { .. }
             | ClientRequest::ListModelCapabilities
+            | ClientRequest::ListAvailableModels { .. }
             | ClientRequest::SetOutputDisclosure { .. }
             | ClientRequest::UpsertToolIcon { .. }
             | ClientRequest::ListToolIcons

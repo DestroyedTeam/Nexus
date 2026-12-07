@@ -190,6 +190,7 @@ pub fn run() {
             commands::close_session_pty,
             commands::write_session_pty_stdin,
             commands::list_model_capabilities,
+            commands::list_available_models,
             commands::set_session_model_options,
             commands::set_output_disclosure,
             commands::upsert_tool_icon,

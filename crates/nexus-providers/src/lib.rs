@@ -37,7 +37,7 @@ pub use ir::{
     sanitize_for_deepseek_wire,
 };
 pub use magpie::{
-    MAGPIE_BASE_URL_ENV, MAGPIE_CRED_ID, MAGPIE_PROVIDER_PREFIX, MagpieGatewayConfig, RoutingPolicy,
+    DEFAULT_MAGPIE_BASE_URL, MAGPIE_BASE_URL_ENV, MAGPIE_CRED_ID, MAGPIE_PROVIDER_PREFIX, MagpieGatewayConfig, RoutingPolicy,
     build_magpie_provider, is_magpie_model_slot, magpie_model_family, magpie_provider_id,
     resolve_magpie_base_url, resolve_magpie_base_url_from,
 };

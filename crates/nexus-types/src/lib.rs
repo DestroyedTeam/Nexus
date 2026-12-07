@@ -543,8 +543,21 @@ pub enum ObserverAction { Continue, InjectSteer, EscalateOracle, PauseForHuman, 
 pub struct ObserverInterventionEvent { pub stuck_class: StuckClass, pub action: ObserverAction, pub detail: String }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SseStallPolicy { pub idle_timeout_ms: u64, pub max_retries: u32 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ModelOptionSchema { pub model_id: String, pub provider: String, pub context_window: u64, pub max_output_tokens: u64, pub reasoning_efforts: Vec<String>, pub service_tiers: Vec<String>, pub verbosities: Vec<String>, pub supports_thinking_budget: bool, pub supports_vision: bool, pub supports_pdf: bool, pub supports_prompt_caching: bool }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelOptionSchema {
+    pub model_id: String, pub provider: String, pub context_window: u64, pub max_output_tokens: u64,
+    pub reasoning_efforts: Vec<String>, pub service_tiers: Vec<String>, pub verbosities: Vec<String>,
+    pub supports_thinking_budget: bool, pub supports_vision: bool, pub supports_pdf: bool, pub supports_prompt_caching: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub owned_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub modalities: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub supports_reasoning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub supports_tool_call: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub pricing_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub pricing_completion: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub pricing_cache_read: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub catalog_source: Option<String>,
+}
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ModelRuntimeOptions { pub reasoning_effort: Option<String>, pub service_tier: Option<String>, pub verbosity: Option<String>, pub thinking_budget_tokens: Option<u32>, pub temperature: Option<f32> }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

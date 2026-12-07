@@ -122,6 +122,12 @@ pub enum Commands {
     /// Show live `nexusd` connection, active sessions, RWI substrate, and provider health summary.
     Status,
 
+    /// List live Magpie gateway models.
+    Models {
+        #[command(subcommand)]
+        action: ModelsCommand,
+    },
+
     /// Run thin-client environment, APFS storage, and `nexusd-ui.sock` health checks.
     Doctor,
 
@@ -139,6 +145,17 @@ pub enum Commands {
         /// Default (`false`) uses restricted `ExternalMcp` origin over `nexusd-agent.sock`.
         #[arg(long, default_value_t = false)]
         privileged_ui_socket: bool,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum ModelsCommand {
+    /// List models from the live gateway or curated fallback catalog.
+    List {
+        #[arg(long)]
+        refresh: bool,
+        #[arg(long)]
+        json: bool,
     },
 }
 
