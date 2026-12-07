@@ -172,27 +172,35 @@ mod tests {
         drop(client_before_upgrade);
 
         // New nexusd instance connects after job finishes and harvests exact buffered output + exit code 0!
-        tokio::time::sleep(Duration::from_millis(320)).await;
-        use std::time::Duration;
+        use std::time::{Duration, Instant};
         let client_after_upgrade = PtyShimClient::new(&shim_sock);
-        let polled = client_after_upgrade
-            .call(&ShimRpcRequest::Poll { pty_id })
-            .await
-            .unwrap();
-
-        match polled {
-            ShimRpcResponse::Status { snapshot } => {
-                assert!(snapshot.exited);
-                assert_eq!(snapshot.exit_code, Some(0));
-                let out = String::from_utf8_lossy(&snapshot.output);
-                assert!(out.contains("PHASE1_RUNNING"), "missing phase1: {out}");
-                assert!(
-                    out.contains("PHASE2_SURVIVED_UPGRADE"),
-                    "missing phase2: {out}"
-                );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let snapshot = loop {
+            let polled = client_after_upgrade
+                .call(&ShimRpcRequest::Poll {
+                    pty_id: pty_id.clone(),
+                })
+                .await
+                .unwrap();
+            match polled {
+                ShimRpcResponse::Status { snapshot } => {
+                    if snapshot.exited || Instant::now() >= deadline {
+                        break snapshot;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                other => panic!("unexpected poll reply: {other:?}"),
             }
-            other => panic!("unexpected poll reply: {other:?}"),
-        }
+        };
+
+        assert!(snapshot.exited, "expected PTY child to exit within 5s");
+        assert_eq!(snapshot.exit_code, Some(0));
+        let out = String::from_utf8_lossy(&snapshot.output);
+        assert!(out.contains("PHASE1_RUNNING"), "missing phase1: {out}");
+        assert!(
+            out.contains("PHASE2_SURVIVED_UPGRADE"),
+            "missing phase2: {out}"
+        );
 
         srv_task.abort();
     }
