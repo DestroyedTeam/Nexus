@@ -89,6 +89,7 @@ import { TopHeaderBar } from "./components/TopHeaderBar";
 import type { InspectorTab } from "./lib/types";
 import {
   type ConversationMessage,
+  type TurnTimelineItem,
   type PendingInlineAnnotation,
   type SessionModelOptions,
   ConversationCanvas,
@@ -483,6 +484,225 @@ function sliceUtf16Safe(text: string, maxUnits: number): [string, string] {
   return [text.slice(0, cut), text.slice(cut)];
 }
 
+type TimelineStreamLane = "assistant" | "thinking" | "reasoning" | "subagent";
+
+interface PendingTimelineDelta {
+  lane: TimelineStreamLane;
+  delta: string;
+  superstep: number;
+  stepIndex?: number;
+  segmentId?: string;
+}
+
+function segmentMatches(a?: string, b?: string): boolean {
+  return a === b || (!a && !b);
+}
+
+function assistantIndexForCurrentTurn(list: ConversationMessage[]): number {
+  let lastUserIdx = -1;
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i].role === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  for (let i = list.length - 1; i > lastUserIdx; i -= 1) {
+    if (list[i].role === "assistant") return i;
+  }
+  return -1;
+}
+
+function legacyTimelineForMessage(message: ConversationMessage): TurnTimelineItem[] {
+  const timeline: TurnTimelineItem[] = [];
+  if (message.thinking) {
+    timeline.push({
+      kind: "thinking",
+      id: `${message.id}:thinking`,
+      text: message.thinking,
+      streaming: message.streaming,
+    });
+  }
+  if (message.content) {
+    timeline.push({
+      kind: "assistant_text",
+      id: `${message.id}:assistant`,
+      text: message.content,
+      streaming: message.streaming,
+    });
+  }
+  return timeline;
+}
+
+function syncTimelineLegacyFields(
+  message: ConversationMessage,
+  timeline: TurnTimelineItem[],
+  streaming = message.streaming
+): ConversationMessage {
+  const assistantText = timeline
+    .filter((item) => item.kind === "assistant_text")
+    .map((item) => item.kind === "assistant_text" ? item.text : "")
+    .join("");
+  const thinking = timeline
+    .filter((item): item is Extract<TurnTimelineItem, { kind: "thinking" }> => item.kind === "thinking")
+    .map((item) => item.text)
+    .join("\n\n");
+  return {
+    ...message,
+    content: assistantText,
+    thinking: thinking || undefined,
+    timeline,
+    streaming,
+  };
+}
+
+function ensureCurrentAssistant(
+  list: ConversationMessage[],
+  sessionId: string,
+  superstep: number,
+  createTimeline: TurnTimelineItem[] = []
+): { list: ConversationMessage[]; index: number } {
+  const existingIndex = assistantIndexForCurrentTurn(list);
+  if (existingIndex >= 0) return { list, index: existingIndex };
+  const turnCount = list.filter((message) => message.role === "user").length;
+  const next = [...list, {
+    id: `msg-stream-${sessionId}-t${turnCount}-${superstep}-${list.length}`,
+    role: "assistant" as const,
+    content: "",
+    stateRev: superstep,
+    streaming: true,
+    timeline: createTimeline,
+  }];
+  return { list: next, index: next.length - 1 };
+}
+
+function applyTimelineDelta(
+  list: ConversationMessage[],
+  sessionId: string,
+  lane: TimelineStreamLane,
+  delta: string,
+  superstep: number,
+  segmentId?: string
+): ConversationMessage[] {
+  if (!delta || lane === "subagent") return list;
+  const ensured = ensureCurrentAssistant(list, sessionId, superstep);
+  const next = [...ensured.list];
+  const message = next[ensured.index];
+  const timeline = [...(message.timeline ?? legacyTimelineForMessage(message))];
+  const kind = lane === "assistant" ? "assistant_text" : "thinking";
+  const last = timeline[timeline.length - 1];
+  if (last?.kind === kind && segmentMatches(last.segmentId, segmentId)) {
+    const updated = { ...last, text: `${last.text}${delta}`, streaming: true } as TurnTimelineItem;
+    timeline[timeline.length - 1] = updated;
+  } else {
+    const sealed = timeline.map((item) =>
+      item.kind === "tool_group" ? item : { ...item, streaming: false }
+    );
+    timeline.splice(0, timeline.length, ...sealed);
+    timeline.push(
+      lane === "assistant"
+        ? { kind: "assistant_text", id: `${message.id}:text:${timeline.length}`, text: delta, superstep, segmentId, streaming: true }
+        : { kind: "thinking", id: `${message.id}:thinking:${timeline.length}`, text: delta, superstep, segmentId, streaming: true }
+    );
+  }
+  next[ensured.index] = syncTimelineLegacyFields(message, timeline, true);
+  return next;
+}
+
+function applyTimelineSegment(
+  list: ConversationMessage[],
+  sessionId: string,
+  kind: "thinking" | "assistant_text",
+  text: string,
+  superstep: number,
+  segmentId: string,
+  durationMs?: number | null
+): ConversationMessage[] {
+  const ensured = ensureCurrentAssistant(list, sessionId, superstep);
+  const next = [...ensured.list];
+  const message = next[ensured.index];
+  const timeline = [...(message.timeline ?? legacyTimelineForMessage(message))];
+  let found = timeline.findIndex((item) => item.kind === kind && item.segmentId === segmentId);
+  if (found < 0) {
+    found = timeline.findIndex((item) => {
+      if (item.kind !== kind || item.segmentId) return false;
+      return item.text === text || item.text.startsWith(text) || text.startsWith(item.text);
+    });
+  }
+  const item: TurnTimelineItem = kind === "thinking"
+    ? { kind, id: found >= 0 ? timeline[found].id : `${message.id}:thinking:${segmentId}`, text, superstep, segmentId, durationMs: durationMs ?? undefined, streaming: false }
+    : { kind, id: found >= 0 ? timeline[found].id : `${message.id}:text:${segmentId}`, text, superstep, segmentId, streaming: false };
+  if (found >= 0) timeline[found] = item;
+  else timeline.push(item);
+  next[ensured.index] = syncTimelineLegacyFields(message, timeline, false);
+  return next;
+}
+
+function applyTimelineTool(
+  list: ConversationMessage[],
+  sessionId: string,
+  trace: ToolCallTrace,
+  superstep: number
+): ConversationMessage[] {
+  const existingIndex = assistantIndexForCurrentTurn(list);
+  const ensured = ensureCurrentAssistant(list, sessionId, superstep);
+  const next = [...ensured.list];
+  const message = next[existingIndex >= 0 ? existingIndex : ensured.index];
+  const timeline = [...(message.timeline ?? legacyTimelineForMessage(message))];
+  const existingGroup = timeline.find(
+    (item): item is Extract<TurnTimelineItem, { kind: "tool_group" }> =>
+      item.kind === "tool_group" && item.callIds.includes(trace.call_id)
+  );
+  if (existingGroup) return next;
+  const sealed = timeline.map((item) =>
+    item.kind === "tool_group" ? item : { ...item, streaming: false }
+  );
+  const tail = sealed[sealed.length - 1];
+  if (tail?.kind === "tool_group") {
+    sealed[sealed.length - 1] = { ...tail, callIds: [...tail.callIds, trace.call_id] };
+  } else {
+    sealed.push({
+      kind: "tool_group",
+      id: `${message.id}:tools:${trace.call_id}`,
+      callIds: [trace.call_id],
+      superstep: trace.superstep ?? superstep,
+    });
+  }
+  next[ensured.index] = syncTimelineLegacyFields(message, sealed, true);
+  return next;
+}
+
+function sealCurrentTurn(
+  list: ConversationMessage[],
+  sessionId: string,
+  summary: string,
+  stateRev: number,
+  ledgerSeq: number
+): ConversationMessage[] {
+  const existingIndex = assistantIndexForCurrentTurn(list);
+  if (existingIndex < 0) {
+    if (!summary.trim()) return list.map((item) => item.streaming ? { ...item, streaming: false } : item);
+    const ensured = ensureCurrentAssistant(list, sessionId, stateRev);
+    const message = ensured.list[ensured.index];
+    const timeline: TurnTimelineItem[] = [{ kind: "assistant_text", id: `${message.id}:summary`, text: summary, streaming: false }];
+    const next = [...ensured.list];
+    next[ensured.index] = { ...syncTimelineLegacyFields(message, timeline, false), ledgerSeq, stateRev };
+    return next;
+  }
+  const next = list.map((item) => item.streaming ? { ...item, streaming: false } : item);
+  const message = next[existingIndex];
+  const timeline = (message.timeline ?? legacyTimelineForMessage(message)).map((item) =>
+    item.kind === "tool_group" ? item : { ...item, streaming: false }
+  );
+  const hasFinalSummary = timeline.some(
+    (item) => item.kind === "assistant_text" && item.text.trim() === summary.trim()
+  );
+  if (summary.trim() && !hasFinalSummary) {
+    timeline.push({ kind: "assistant_text", id: `${message.id}:summary:${ledgerSeq}`, text: summary, streaming: false });
+  }
+  next[existingIndex] = { ...syncTimelineLegacyFields(message, timeline, false), ledgerSeq, stateRev };
+  return next;
+}
+
 function shouldFlushStreamImmediately(reduceMotionPref: boolean): boolean {
   if (reduceMotionPref) return true;
   if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
@@ -498,50 +718,6 @@ function shouldFlushStreamImmediately(reduceMotionPref: boolean): boolean {
     return true;
   }
   return false;
-}
-
-function appendStreamChunkToMessageList(
-  list: ConversationMessage[],
-  sessionId: string,
-  assistantDelta: string,
-  thinkingDelta: string,
-  superstep: number
-): ConversationMessage[] {
-  if (!assistantDelta && !thinkingDelta) return list;
-  const next = [...list];
-  let lastUserIdx = -1;
-  for (let i = next.length - 1; i >= 0; i -= 1) {
-    if (next[i].role === "user") {
-      lastUserIdx = i;
-      break;
-    }
-  }
-  let targetIdx = -1;
-  for (let i = next.length - 1; i > lastUserIdx; i -= 1) {
-    if (next[i].role === "assistant" && next[i].streaming) {
-      targetIdx = i;
-      break;
-    }
-  }
-  if (targetIdx >= 0) {
-    const existing = next[targetIdx];
-    next[targetIdx] = {
-      ...existing,
-      thinking: thinkingDelta ? `${existing.thinking ?? ""}${thinkingDelta}` : existing.thinking,
-      content: assistantDelta ? `${existing.content}${assistantDelta}` : existing.content,
-    };
-  } else {
-    const turnCount = next.reduce((acc, m) => acc + (m.role === "user" ? 1 : 0), 0);
-    next.push({
-      id: `msg-stream-${sessionId}-t${turnCount}-${superstep}-${next.length}`,
-      role: "assistant",
-      thinking: thinkingDelta ? thinkingDelta : undefined,
-      content: assistantDelta,
-      stateRev: superstep,
-      streaming: true,
-    });
-  }
-  return next;
 }
 
 function isRwiToolName(toolName: string): boolean {
@@ -846,9 +1022,7 @@ export const App: React.FC = () => {
   const userTurnCountBySessionRef = useRef<Record<string, number>>({});
   const messagesBySessionRef = useRef(messagesBySession);
   messagesBySessionRef.current = messagesBySession;
-  const pendingDeltaQueueRef = useRef<
-    Map<string, { assistant: string; thinking: string; superstep: number }>
-  >(new Map());
+  const pendingDeltaQueueRef = useRef<Map<string, PendingTimelineDelta[]>>(new Map());
   const streamRafIdRef = useRef<number | null>(null);
   const reduceMotionRef = useRef(reduceMotion);
   reduceMotionRef.current = reduceMotion;
@@ -1249,9 +1423,9 @@ export const App: React.FC = () => {
   }, []);
 
   const popPendingStreamForSession = useCallback(
-    (sessionId: string): { assistant: string; thinking: string; superstep: number } | null => {
+    (sessionId: string): PendingTimelineDelta[] => {
       const buffered = pendingDeltaQueueRef.current.get(sessionId);
-      if (!buffered) return null;
+      if (!buffered) return [];
       pendingDeltaQueueRef.current.delete(sessionId);
       return buffered;
     },
@@ -1354,15 +1528,18 @@ export const App: React.FC = () => {
       let changed = false;
       const nextMap = { ...prev };
       for (const [sidKey, buf] of batch) {
-        if (!buf.assistant && !buf.thinking) continue;
         const curList = nextMap[sidKey] ?? [];
-        const updatedList = appendStreamChunkToMessageList(
-          curList,
-          sidKey,
-          buf.assistant,
-          buf.thinking,
-          buf.superstep
-        );
+        let updatedList = curList;
+        for (const item of buf) {
+          updatedList = applyTimelineDelta(
+            updatedList,
+            sidKey,
+            item.lane,
+            item.delta,
+            item.superstep,
+            item.segmentId
+          );
+        }
         if (updatedList !== curList) {
           nextMap[sidKey] = updatedList;
           changed = true;
@@ -1384,9 +1561,7 @@ export const App: React.FC = () => {
 
       const slices: Array<{
         sessionId: string;
-        assistant: string;
-        thinking: string;
-        superstep: number;
+        item: PendingTimelineDelta;
       }> = [];
 
       const paceLane = (queued: string): [string, string] => {
@@ -1400,24 +1575,15 @@ export const App: React.FC = () => {
       };
 
       for (const [sidKey, buf] of Array.from(pendingDeltaQueueRef.current.entries())) {
-        const [aOut, aRem] = paceLane(buf.assistant);
-        const [tOut, tRem] = paceLane(buf.thinking);
-        if (aOut || tOut) {
-          slices.push({
-            sessionId: sidKey,
-            assistant: aOut,
-            thinking: tOut,
-            superstep: buf.superstep,
-          });
-        }
-        if (!aRem && !tRem) {
+        const first = buf[0];
+        if (!first) {
           pendingDeltaQueueRef.current.delete(sidKey);
         } else {
-          pendingDeltaQueueRef.current.set(sidKey, {
-            assistant: aRem,
-            thinking: tRem,
-            superstep: buf.superstep,
-          });
+          const [out, rem] = paceLane(first.delta);
+          if (out) slices.push({ sessionId: sidKey, item: { ...first, delta: out } });
+          if (rem) pendingDeltaQueueRef.current.set(sidKey, [{ ...first, delta: rem }, ...buf.slice(1)]);
+          else if (buf.length > 1) pendingDeltaQueueRef.current.set(sidKey, buf.slice(1));
+          else pendingDeltaQueueRef.current.delete(sidKey);
         }
       }
 
@@ -1425,17 +1591,19 @@ export const App: React.FC = () => {
         setMessagesBySession((prev) => {
           let changed = false;
           const nextMap = { ...prev };
-          for (const item of slices) {
-            const curList = nextMap[item.sessionId] ?? [];
-            const updatedList = appendStreamChunkToMessageList(
+          for (const slice of slices) {
+            const item = slice.item;
+            const curList = nextMap[slice.sessionId] ?? [];
+            const updatedList = applyTimelineDelta(
               curList,
-              item.sessionId,
-              item.assistant,
-              item.thinking,
-              item.superstep
+              slice.sessionId,
+              item.lane,
+              item.delta,
+              item.superstep,
+              item.segmentId
             );
             if (updatedList !== curList) {
-              nextMap[item.sessionId] = updatedList;
+              nextMap[slice.sessionId] = updatedList;
               changed = true;
             }
           }
@@ -1454,22 +1622,15 @@ export const App: React.FC = () => {
   const enqueueTokenDelta = useCallback(
     (
       sessionId: string,
-      lane: "thinking" | "assistant" | "subagent",
+      lane: TimelineStreamLane,
       delta: string,
-      superstep: number
+      superstep: number,
+      stepIndex?: number,
+      segmentId?: string
     ) => {
       if (!sessionId || !delta) return;
-      const existing = pendingDeltaQueueRef.current.get(sessionId) ?? {
-        assistant: "",
-        thinking: "",
-        superstep,
-      };
-      if (lane === "thinking") {
-        existing.thinking += delta;
-      } else {
-        existing.assistant += delta;
-      }
-      existing.superstep = superstep;
+      const existing = pendingDeltaQueueRef.current.get(sessionId) ?? [];
+      existing.push({ lane, delta, superstep, stepIndex, segmentId });
       pendingDeltaQueueRef.current.set(sessionId, existing);
 
       if (shouldFlushStreamImmediately(reduceMotionRef.current)) {
@@ -1586,78 +1747,28 @@ export const App: React.FC = () => {
         case "turn_completed": {
           const flushed = popPendingStreamForSession(ev.session_id);
           const completedSummary = ev.payload.summary ?? "";
-          const rawSummary = completedSummary.trim();
           setMessagesBySession((prev) => {
             let list = [...(prev[ev.session_id] ?? [])];
-            if (flushed && (flushed.assistant || flushed.thinking)) {
-              list = appendStreamChunkToMessageList(
+            for (const item of flushed) {
+              list = applyTimelineDelta(
                 list,
                 ev.session_id,
-                flushed.assistant,
-                flushed.thinking,
-                flushed.superstep
+                item.lane,
+                item.delta,
+                item.superstep,
+                item.segmentId
               );
             }
-
-            let lastUserIdx = -1;
-            for (let i = list.length - 1; i >= 0; i -= 1) {
-              if (list[i].role === "user") {
-                lastUserIdx = i;
-                break;
-              }
-            }
-
-            let targetIdx = -1;
-            for (let i = list.length - 1; i > lastUserIdx; i -= 1) {
-              if (list[i].role === "assistant" && list[i].streaming) {
-                targetIdx = i;
-                break;
-              }
-            }
-            if (targetIdx < 0) {
-              for (let i = list.length - 1; i > lastUserIdx; i -= 1) {
-                if (list[i].role === "assistant") {
-                  targetIdx = i;
-                  break;
-                }
-              }
-            }
-
-            if (targetIdx >= 0) {
-              const target = list[targetIdx];
-              const existingTrimmed = target.content.trim();
-              const shouldReconcileSummary =
-                rawSummary.length > 0 &&
-                (existingTrimmed.length === 0 ||
-                  (existingTrimmed !== rawSummary &&
-                    rawSummary.length > existingTrimmed.length * 1.25 &&
-                    !/^Turn #\d+ completed$/i.test(rawSummary)));
-              const nextList = list.map((m, idx) => {
-                if (idx === targetIdx) {
-                  return {
-                    ...m,
-                    streaming: false,
-                    ledgerSeq: ev.ledger_seq || m.ledgerSeq,
-                    content: shouldReconcileSummary ? completedSummary : m.content,
-                  };
-                }
-                return m.streaming ? { ...m, streaming: false } : m;
-              });
-              return { ...prev, [ev.session_id]: nextList };
-            }
-
-            const finalized = list.map((m) => (m.streaming ? { ...m, streaming: false } : m));
-            if (rawSummary.length > 0) {
-              finalized.push({
-                id: `msg-a-${ev.ledger_seq}-${ev.state_rev}`,
-                role: "assistant",
-                content: completedSummary,
-                stateRev: ev.state_rev,
-                ledgerSeq: ev.ledger_seq,
-                streaming: false,
-              });
-            }
-            return { ...prev, [ev.session_id]: finalized };
+            return {
+              ...prev,
+              [ev.session_id]: sealCurrentTurn(
+                list,
+                ev.session_id,
+                completedSummary,
+                ev.state_rev,
+                ev.ledger_seq
+              ),
+            };
           });
           if (ev.payload.usage) {
             const usage = ev.payload.usage;
@@ -1683,6 +1794,37 @@ export const App: React.FC = () => {
           }
           void refreshGitStatus();
           void refreshScheduledTasks();
+          break;
+        }
+        case "reasoning_segment": {
+          const segment = ev.payload;
+          setMessagesBySession((prev) => ({
+            ...prev,
+            [ev.session_id]: applyTimelineSegment(
+              prev[ev.session_id] ?? [],
+              ev.session_id,
+              "thinking",
+              segment.text,
+              segment.superstep,
+              segment.segment_id,
+              segment.duration_ms
+            ),
+          }));
+          break;
+        }
+        case "assistant_segment": {
+          const segment = ev.payload;
+          setMessagesBySession((prev) => ({
+            ...prev,
+            [ev.session_id]: applyTimelineSegment(
+              prev[ev.session_id] ?? [],
+              ev.session_id,
+              "assistant_text",
+              segment.text,
+              segment.superstep,
+              segment.segment_id
+            ),
+          }));
           break;
         }
         case "observer_intervention":
@@ -1717,6 +1859,15 @@ export const App: React.FC = () => {
             };
             return { ...prev, [ev.session_id]: [...existing, enriched] };
           });
+          setMessagesBySession((prev) => ({
+            ...prev,
+            [ev.session_id]: applyTimelineTool(
+              prev[ev.session_id] ?? [],
+              ev.session_id,
+              { ...rawTrace, superstep: rawTrace.superstep ?? ev.state_rev },
+              ev.state_rev
+            ),
+          }));
           break;
         }
         case "user_question_pending": {
@@ -1872,13 +2023,14 @@ export const App: React.FC = () => {
           const flushed = popPendingStreamForSession(ev.session_id);
           setMessagesBySession((prev) => {
             let list = [...(prev[ev.session_id] ?? [])];
-            if (flushed && (flushed.assistant || flushed.thinking)) {
-              list = appendStreamChunkToMessageList(
+            for (const item of flushed) {
+              list = applyTimelineDelta(
                 list,
                 ev.session_id,
-                flushed.assistant,
-                flushed.thinking,
-                flushed.superstep
+                item.lane,
+                item.delta,
+                item.superstep,
+                item.segmentId
               );
             }
             if (list.length === 0) return prev;
@@ -2066,7 +2218,7 @@ export const App: React.FC = () => {
   const applyAttachedSessionResponse = useCallback(
     (sessionId: string, attached: ServerResponse) => {
       if (attached.kind !== "attached") return;
-      for (const ev of attached.missed_events) {
+      for (const ev of [...attached.missed_events].sort((a, b) => a.ledger_seq - b.ledger_seq)) {
         applySemanticEvent(ev);
       }
       if (Array.isArray(attached.hot_catch_up) && attached.hot_catch_up.length > 0) {
@@ -2076,19 +2228,26 @@ export const App: React.FC = () => {
           const textDelta = chunk.delta ?? chunk.text;
           if (typeof textDelta === "string" && textDelta.length > 0) {
             const rawLane = (chunk.lane ?? "").toLowerCase();
-            const lane: "thinking" | "assistant" | "subagent" =
+            const lane: TimelineStreamLane =
               rawLane === "thinking" || rawLane === "reasoning"
-                ? "thinking"
+                ? rawLane === "reasoning" ? "reasoning" : "thinking"
                 : rawLane === "subagent"
                   ? "subagent"
                   : "assistant";
-            enqueueTokenDelta(sessionId, lane, textDelta, chunk.superstep ?? fallbackRev);
+            enqueueTokenDelta(
+              sessionId,
+              lane,
+              textDelta,
+              chunk.superstep ?? fallbackRev,
+              chunk.step_index,
+              chunk.segment_id
+            );
           } else if (chunk.payload instanceof Uint8Array || Array.isArray(chunk.payload)) {
             const bytes =
               chunk.payload instanceof Uint8Array ? chunk.payload : new Uint8Array(chunk.payload);
             const pkt = parseFlexibleTokenDelta(bytes, sessionId, fallbackRev);
             if (pkt) {
-              enqueueTokenDelta(pkt.sessionId, pkt.lane, pkt.delta, pkt.superstep);
+              enqueueTokenDelta(pkt.sessionId, pkt.lane, pkt.delta, pkt.superstep, pkt.stepIndex, pkt.segmentId);
             }
           }
         }
@@ -2162,7 +2321,7 @@ export const App: React.FC = () => {
           activeSessionRef.current.stateRev
         );
         if (!pkt) return;
-        enqueueTokenDelta(pkt.sessionId, pkt.lane, pkt.delta, pkt.superstep);
+        enqueueTokenDelta(pkt.sessionId, pkt.lane, pkt.delta, pkt.superstep, pkt.stepIndex, pkt.segmentId);
       }
     },
     [applySemanticEvent, enqueueTokenDelta]

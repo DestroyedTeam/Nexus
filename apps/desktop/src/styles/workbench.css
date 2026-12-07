@@ -12358,3 +12358,68 @@ select:disabled {
     color: var(--nx-fg-muted);
   }
 }
+
+/* ==========================================================================
+ * UX-9 / UX-4 / UX-3 chronological timeline and calm collapsed disclosures
+ * Kept at the end so parallel desktop tracks can merge without selector churn.
+ * ========================================================================== */
+.nx-thinking-toggle {
+  width: min(100%, 720px);
+  min-height: 26px;
+  padding: 4px 7px;
+  gap: 6px;
+}
+
+.nx-thinking-state-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: var(--nx-fg-muted);
+  opacity: 0.68;
+}
+
+.nx-thinking-state-dot.is-streaming {
+  background: var(--nx-accent);
+  animation: nx-thinking-breathe 1.8s ease-in-out infinite;
+}
+
+.nx-thinking-duration {
+  color: var(--nx-fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-thinking-preview {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--nx-fg-muted);
+  opacity: 0.82;
+}
+
+.nx-thinking-scroll {
+  max-height: 280px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--nx-fg-muted) 36%, transparent) transparent;
+}
+
+.nx-thinking-scroll::-webkit-scrollbar { width: 6px; }
+.nx-thinking-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--nx-fg-muted) 36%, transparent);
+}
+
+.nx-msg-row.is-assistant [data-minimap-id^="timeline:"] { min-width: 0; }
+
+@keyframes nx-thinking-breathe {
+  0%, 100% { opacity: 0.38; transform: scale(0.86); }
+  50% { opacity: 0.9; transform: scale(1.12); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nx-thinking-state-dot.is-streaming { animation: none; opacity: 0.82; }
+}

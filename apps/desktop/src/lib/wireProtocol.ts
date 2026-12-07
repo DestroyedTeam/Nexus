@@ -179,6 +179,7 @@ export interface ToolCallTrace {
   output_preview: string | null;
   status: ToolCallStatus;
   duration_ms: number | null;
+  superstep?: number | null;
   ledgerSeq?: number;
   turnIndex?: number;
 }
@@ -756,6 +757,20 @@ export type SemanticEventPayload =
       resolved_by: string;
     }
   | { event: "turn_completed"; summary: string; usage?: { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_creation_tokens: number; estimated_cost_usd: number } | null }
+  | {
+      event: "reasoning_segment";
+      superstep: number;
+      segment_id: string;
+      text: string;
+      duration_ms?: number | null;
+    }
+  | {
+      event: "assistant_segment";
+      superstep: number;
+      segment_id: string;
+      text: string;
+      is_final?: boolean;
+    }
   | { event: "html_card_rendered"; title: string; html: string }
   | { event: "observer_intervention"; intervention: { stuck_class: string; action: string; detail: string } }
   | { event: "stream_stalled"; idle_ms: number }
@@ -886,7 +901,10 @@ export interface TokenDeltaPacket {
   sessionId: string;
   streamSeq: number;
   superstep: number;
-  lane: "thinking" | "assistant" | "subagent";
+  turnAnchorRev?: number;
+  stepIndex?: number;
+  segmentId?: string;
+  lane: "thinking" | "reasoning" | "assistant" | "subagent";
   delta: string;
 }
 
@@ -896,6 +914,9 @@ interface FlexibleTokenDeltaWire {
   streamSeq?: number;
   stream_seq?: number;
   superstep?: number;
+  turn_anchor_rev?: number;
+  step_index?: number;
+  segment_id?: string;
   state_rev?: number;
   lane?: string;
   reasoning?: boolean;
@@ -919,15 +940,20 @@ export function parseFlexibleTokenDelta(
       if (!sessionId || !delta) return null;
       const rawLane = (parsed.lane ?? "").toLowerCase();
       const lane: TokenDeltaPacket["lane"] =
-        parsed.reasoning === true || rawLane === "thinking" || rawLane === "reasoning"
+        parsed.reasoning === true || rawLane === "reasoning"
           ? "thinking"
-          : rawLane === "subagent"
-            ? "subagent"
-            : "assistant";
+          : rawLane === "thinking"
+            ? "thinking"
+            : rawLane === "subagent"
+              ? "subagent"
+              : "assistant";
       return {
         sessionId,
         streamSeq: parsed.streamSeq ?? parsed.stream_seq ?? 0,
         superstep: parsed.superstep ?? parsed.state_rev ?? fallbackStateRev,
+        ...(parsed.turn_anchor_rev === undefined ? {} : { turnAnchorRev: parsed.turn_anchor_rev }),
+        ...(parsed.step_index === undefined ? {} : { stepIndex: parsed.step_index }),
+        ...(parsed.segment_id === undefined ? {} : { segmentId: parsed.segment_id }),
         lane,
         delta,
       };
@@ -1062,6 +1088,9 @@ export type ServerResponse =
         stream_seq?: number;
         streamSeq?: number;
         superstep?: number;
+        turn_anchor_rev?: number;
+        step_index?: number;
+        segment_id?: string;
         lane?: string;
         delta?: string;
         text?: string;

@@ -108,6 +108,43 @@ export interface ConversationMessage {
   ledgerSeq?: number;
   streaming?: boolean;
   toolTraces?: ToolCallTrace[];
+  timeline?: TurnTimelineItem[];
+}
+
+export type TurnTimelineItem =
+  | {
+      kind: "thinking";
+      id: string;
+      text: string;
+      superstep?: number;
+      segmentId?: string;
+      durationMs?: number;
+      streaming?: boolean;
+    }
+  | {
+      kind: "assistant_text";
+      id: string;
+      text: string;
+      superstep?: number;
+      segmentId?: string;
+      streaming?: boolean;
+    }
+  | {
+      kind: "tool_group";
+      id: string;
+      callIds: string[];
+      superstep?: number;
+    };
+
+function legacyTimelineForMessage(message: ConversationMessage): TurnTimelineItem[] {
+  const timeline: TurnTimelineItem[] = [];
+  if (message.thinking) {
+    timeline.push({ kind: "thinking", id: `${message.id}:thinking`, text: message.thinking, streaming: message.streaming });
+  }
+  if (message.content) {
+    timeline.push({ kind: "assistant_text", id: `${message.id}:assistant`, text: message.content, streaming: message.streaming });
+  }
+  return timeline;
 }
 
 export interface PendingInlineAnnotation {
@@ -795,6 +832,7 @@ interface AssistantMessageBlockProps {
   sessionId: string;
   inlineCtx: InlineRenderContext;
   thinkingOpen: boolean;
+  expandedThinking: Record<string, boolean>;
   copied: boolean;
   pinned: boolean;
   canUndo: boolean;
@@ -804,7 +842,46 @@ interface AssistantMessageBlockProps {
   onPinMessage: (msgId: string, content: string) => void;
   onUndoLastTurn: () => Promise<void>;
   onCopyCliRelay: () => void;
+  renderTimelineItem?: (item: TurnTimelineItem, msg: ConversationMessage) => React.ReactNode;
 }
+
+const ThinkingBlock: React.FC<{
+  item: Extract<TurnTimelineItem, { kind: "thinking" }>;
+  dict: Dictionary;
+  inlineCtx?: MarkdownInlineContext;
+  expanded: boolean;
+  onToggle: () => void;
+}> = ({ item, dict, inlineCtx, expanded, onToggle }) => {
+  const preview = item.text.replace(/\s+/g, " ").trim();
+  const duration = typeof item.durationMs === "number" ? formatDurationMsCompact(item.durationMs) : null;
+  return (
+    <div className="nx-thinking-block" data-minimap-id={`timeline:${item.id}`}>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        className="nx-thinking-toggle"
+        onClick={onToggle}
+        {...axProps(`nx-thinking-toggle-${item.id}`, dict.canvas.reasoningDisclosure)}
+      >
+        <span className={`nx-thinking-state-dot ${item.streaming ? "is-streaming" : ""}`} aria-hidden="true" />
+        {expanded ? <ChevronDown size={13} strokeWidth={1.75} aria-hidden="true" /> : <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />}
+        <span>{dict.canvas.reasoningDisclosure}</span>
+        {duration && <span className="nx-thinking-duration">{duration}</span>}
+        {!expanded && preview && <span className="nx-thinking-preview">{preview.slice(0, 96)}{preview.length > 96 ? "…" : ""}</span>}
+      </button>
+      {expanded && (
+        <div className="nx-thinking-content nx-thinking-scroll">
+          <MarkdownProse
+            body={item.text}
+            ctx={inlineCtx}
+            blockPrefix={`thinking-${item.id}`}
+            streaming={Boolean(item.streaming)}
+          />
+        </div>
+      )}
+    </div>
+  );
+};
 
 const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
   ({
@@ -815,6 +892,7 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
     sessionId,
     inlineCtx,
     thinkingOpen,
+    expandedThinking,
     copied,
     pinned,
     canUndo,
@@ -824,52 +902,61 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
     onPinMessage,
     onUndoLastTurn,
     onCopyCliRelay,
+    renderTimelineItem,
   }) => {
     const slug = msg.id.toLowerCase().replace(/[^a-z0-9-]/g, "-");
     const hasText = sanitizeAssistantText(msg.content).trim().length > 0;
+    const timeline = msg.timeline?.length ? msg.timeline : legacyTimelineForMessage(msg);
+    const trailingItem = timeline[timeline.length - 1];
     const streamPhase: LiveStreamStatusPillProps["phase"] = hasRunningTool
       ? "tool"
-      : hasText
-        ? "generating"
-        : msg.thinking?.trim()
-          ? "thinking"
-          : "waiting";
+      : trailingItem?.kind === "thinking" && trailingItem.streaming
+        ? "thinking"
+        : hasText || timeline.some((it) => it.kind === "assistant_text" && sanitizeAssistantText(it.text).trim().length > 0)
+          ? "generating"
+          : msg.thinking?.trim() || timeline.some((it) => it.kind === "thinking" && it.text.trim().length > 0)
+            ? "thinking"
+            : "waiting";
 
     return (
       <article
         data-minimap-id={`msg:${msg.id}`}
         className={`nx-msg-row is-assistant ${msg.streaming ? "is-streaming" : ""}`}
       >
-        {msg.thinking && (
-          <div className="nx-thinking-block">
-            <button
-              type="button"
-              aria-expanded={thinkingOpen}
-              className="nx-thinking-toggle"
-              onClick={() => onToggleThinking(msg.id)}
-              {...axProps(`nx-msg-btn-thinking-${slug}`, dict.canvas.reasoningDisclosure)}
-            >
-              {thinkingOpen ? (
-                <ChevronDown size={13} strokeWidth={1.75} aria-hidden="true" />
-              ) : (
-                <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />
-              )}
-              <span>
-                {msg.streaming ? dict.canvas.reasoningStreaming : dict.canvas.reasoningDisclosure}
-              </span>
-            </button>
-            {thinkingOpen && <div className="nx-thinking-content">{msg.thinking}</div>}
+        {timeline.map((item) => (
+          <React.Fragment key={item.id}>
+            {item.kind === "thinking" ? (
+              <ThinkingBlock
+                item={item}
+                dict={dict}
+                inlineCtx={inlineCtx}
+                expanded={Boolean(expandedThinking[item.id] ?? thinkingOpen)}
+                onToggle={() => onToggleThinking(item.id)}
+              />
+            ) : item.kind === "assistant_text" ? (
+              <div className="nx-assistant-prose" data-minimap-id={`timeline:${item.id}`}>
+                <MarkdownProse
+                  body={item.text}
+                  ctx={inlineCtx}
+                  blockPrefix={`${slug}-${item.id}`}
+                  streaming={Boolean(item.streaming || msg.streaming)}
+                />
+              </div>
+            ) : (
+              renderTimelineItem?.(item, msg)
+            )}
+          </React.Fragment>
+        ))}
+        {timeline.length === 0 && (
+          <div className="nx-assistant-prose">
+            <MarkdownProse
+              body={msg.content}
+              ctx={inlineCtx}
+              blockPrefix={slug}
+              streaming={Boolean(msg.streaming)}
+            />
           </div>
         )}
-
-        <div className="nx-assistant-prose">
-          <MarkdownProse
-            body={msg.content}
-            ctx={inlineCtx}
-            blockPrefix={slug}
-            streaming={Boolean(msg.streaming)}
-          />
-        </div>
 
         {/* Calm live status bar while streaming (with quiet Pin support); cleanly replaced by full action bar on completion */}
         {msg.streaming ? (
@@ -1041,12 +1128,7 @@ const TurnActivityAccordion = React.memo<TurnActivityAccordionProps>(
       };
     }, [traces, isEn]);
 
-    const isExpanded =
-      typeof expandedOverride === "boolean"
-        ? expandedOverride
-        : disclosure === "verbose"
-          ? true
-          : isActive;
+    const isExpanded = typeof expandedOverride === "boolean" ? expandedOverride : false;
 
     const toolGroups = useMemo(() => {
       const groups: Array<
@@ -1058,10 +1140,13 @@ const TurnActivityAccordion = React.memo<TurnActivityAccordionProps>(
           }
       > = [];
       const isReadOnly = (trace: ToolCallTrace) =>
-        ["fs_read", "glob", "grep"].includes(trace.tool_name);
+        ["fs_read", "glob", "grep", "list_dir"].includes(trace.tool_name) ||
+        trace.tool_name.startsWith("codegraph_") ||
+        trace.tool_name === "shell_batch" ||
+        trace.tool_name === "batch_shell";
 
       for (let index = 0; index < traces.length; ) {
-        if (disclosure === "compact" && isReadOnly(traces[index])) {
+        if ((disclosure === "compact" || disclosure === "balanced" || disclosure === "verbose") && isReadOnly(traces[index])) {
           const batch: ToolCallTrace[] = [];
           while (index < traces.length && isReadOnly(traces[index])) {
             batch.push(traces[index++]);
@@ -1103,6 +1188,14 @@ const TurnActivityAccordion = React.memo<TurnActivityAccordionProps>(
             stats.failed,
             durationLabel
           );
+    const visibleTraceSummary = traces.length === 1
+      ? traces[0].summary || formatToolStepPresentation(traces[0], isEn).title
+      : traces.length > 1
+        ? traces.slice(0, 3).map((trace) => trace.summary).join(" · ")
+        : "";
+    const calmHeaderSummary = visibleTraceSummary
+      ? `${headerSummary} · ${visibleTraceSummary}`
+      : headerSummary;
 
     const statusTone =
       stats.running > 0
@@ -1116,14 +1209,14 @@ const TurnActivityAccordion = React.memo<TurnActivityAccordionProps>(
     return (
       <section
         className={`nx-turn-activity ${isExpanded ? "is-expanded" : "is-collapsed"} ${statusTone}`}
-        data-minimap-id={`tools:turn-${turnIndex}`}
+        data-minimap-id={turnId.includes(":") ? `tools:${turnId}` : `tools:turn-${turnIndex}`}
       >
         <button
           type="button"
           className="nx-turn-activity-header"
           aria-expanded={isExpanded}
           onClick={() => onToggleAccordion(turnId, !isExpanded)}
-          {...axProps(`nx-turn-activity-toggle-${turnIndex}`, headerSummary)}
+          {...axProps(`nx-turn-activity-toggle-${turnIndex}`, calmHeaderSummary)}
         >
           <span className={`nx-turn-activity-status-indicator ${statusTone}`} aria-hidden="true">
             {stats.running > 0 ? (
@@ -1134,7 +1227,7 @@ const TurnActivityAccordion = React.memo<TurnActivityAccordionProps>(
               <span className={`nx-turn-activity-dot ${statusTone}`} />
             )}
           </span>
-          <span className="nx-turn-activity-summary">{headerSummary}</span>
+          <span className="nx-turn-activity-summary">{calmHeaderSummary}</span>
           <span className="nx-turn-activity-chevron" aria-hidden="true">
             {isExpanded ? (
               <ChevronDown size={13} strokeWidth={1.85} />
@@ -1214,7 +1307,7 @@ const TurnActivityAccordion = React.memo<TurnActivityAccordionProps>(
 
               const tr = group.trace;
               const pres = formatToolStepPresentation(tr, isEn);
-              const stepOpen = disclosure === "verbose" || Boolean(expandedToolIds[tr.call_id]);
+              const stepOpen = Boolean(expandedToolIds[tr.call_id]);
               const visual = resolveToolVisual(tr);
               const VisualIcon = visual.icon;
               const fileRef = extractToolFileRef(tr);
@@ -3407,8 +3500,14 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
           streaming: false,
         });
       }
-      if (turn.traces.length > 0) {
-        const toolSummary = turn.traces
+      const mappedCallIds = new Set(
+        turn.assistantMessages.flatMap((message) =>
+          (message.timeline ?? []).flatMap((item) => item.kind === "tool_group" ? item.callIds : [])
+        )
+      );
+      const orphanTraces = turn.traces.filter((trace) => !mappedCallIds.has(trace.call_id));
+      if (orphanTraces.length > 0) {
+        const toolSummary = orphanTraces
           .slice(0, 3)
           .map((tr) => formatToolStepPresentation(tr, isEn).title)
           .join(" · ");
@@ -3416,26 +3515,48 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
           id: `tools:turn-${turn.turnIndex}`,
           turnIndex: turn.turnIndex,
           kind: "tools",
-          charCount: turn.traces.reduce(
+          charCount: orphanTraces.reduce(
             (acc, tr) => acc + tr.summary.length + (tr.arguments_preview?.length ?? 0),
             0
           ),
-          toolCount: turn.traces.length,
+          toolCount: orphanTraces.length,
           preview: toolSummary,
-          streaming: turn.traces.some((tr) => tr.status === "running" || tr.status === "pending"),
+          streaming: orphanTraces.some((tr) => tr.status === "running" || tr.status === "pending"),
         });
       }
       for (const msg of turn.assistantMessages) {
-        const cleaned = sanitizeAssistantText(msg.content).replace(/\s+/g, " ").trim();
-        list.push({
-          id: `msg:${msg.id}`,
-          turnIndex: turn.turnIndex,
-          kind: "assistant",
-          charCount: cleaned.length,
-          toolCount: 0,
-          preview: cleaned.slice(0, 72) + (cleaned.length > 72 ? "…" : ""),
-          streaming: msg.streaming,
-        });
+        const timeline = msg.timeline ?? [];
+        if (timeline.length === 0) {
+          const cleaned = sanitizeAssistantText(msg.content).replace(/\s+/g, " ").trim();
+          list.push({
+            id: `msg:${msg.id}`,
+            turnIndex: turn.turnIndex,
+            kind: "assistant",
+            charCount: cleaned.length,
+            toolCount: 0,
+            preview: cleaned.slice(0, 72) + (cleaned.length > 72 ? "…" : ""),
+            streaming: msg.streaming,
+          });
+          continue;
+        }
+        for (const item of timeline) {
+          const relatedTraces = item.kind === "tool_group"
+            ? turn.traces.filter((trace) => item.callIds.includes(trace.call_id))
+            : [];
+          const text = item.kind === "tool_group"
+            ? relatedTraces.map((trace) => formatToolStepPresentation(trace, isEn).title).join(" · ")
+            : item.text;
+          const cleaned = sanitizeAssistantText(text).replace(/\s+/g, " ").trim();
+          list.push({
+            id: item.kind === "tool_group" ? `tools:${turn.id}:${item.id}` : `timeline:${item.id}`,
+            turnIndex: turn.turnIndex,
+            kind: item.kind === "tool_group" ? "tools" : "assistant",
+            charCount: cleaned.length,
+            toolCount: relatedTraces.length,
+            preview: cleaned.slice(0, 72) + (cleaned.length > 72 ? "…" : ""),
+            streaming: item.kind === "tool_group" ? relatedTraces.some((trace) => trace.status === "running" || trace.status === "pending") : item.streaming,
+          });
+        }
       }
     }
     return list;
@@ -3650,11 +3771,18 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                         </article>
                       )}
 
-                      {turn.traces.length > 0 && (
+                      {(() => {
+                        const mappedCallIds = new Set(
+                          turn.assistantMessages.flatMap((message) =>
+                            (message.timeline ?? []).flatMap((item) => item.kind === "tool_group" ? item.callIds : [])
+                          )
+                        );
+                        const orphanTraces = turn.traces.filter((trace) => !mappedCallIds.has(trace.call_id));
+                        return orphanTraces.length > 0 ? (
                         <TurnActivityAccordion
                           turnId={turn.id}
                           turnIndex={turn.turnIndex}
-                          traces={turn.traces}
+                          traces={orphanTraces}
                           isActive={turn.isActive}
                           disclosure={disclosure}
                           dict={dict}
@@ -3668,7 +3796,8 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                           onOpenFilePreview={onOpenFilePreview}
                           onOpenUrlPreview={onOpenUrlPreview}
                         />
-                      )}
+                        ) : null;
+                      })()}
 
                       {turn.assistantMessages.map((msg) => (
                         <AssistantMessageBlock
@@ -3682,6 +3811,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                           sessionId={sessionId}
                           inlineCtx={inlineCtx}
                           thinkingOpen={Boolean(expandedThinking[msg.id])}
+                          expandedThinking={expandedThinking}
                           copied={copiedMsgId === msg.id}
                           pinned={Boolean(pinnedMessageIds[msg.id])}
                           canUndo={Boolean(sessionId) && msg.id === latestAssistantMsgId}
@@ -3691,6 +3821,32 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                           onPinMessage={handlePinMessage}
                           onUndoLastTurn={onUndoLastTurn}
                           onCopyCliRelay={onCopyCliRelay}
+                          renderTimelineItem={(item) => {
+                            if (item.kind !== "tool_group") return null;
+                            const itemTraces = turn.traces.filter((trace) => item.callIds.includes(trace.call_id));
+                            if (itemTraces.length === 0) return null;
+                            const timelineTurnId = `${turn.id}:${item.id}`;
+                            return (
+                              <TurnActivityAccordion
+                                key={timelineTurnId}
+                                turnId={timelineTurnId}
+                                turnIndex={turn.turnIndex}
+                                traces={itemTraces}
+                                isActive={turn.isActive}
+                                disclosure={disclosure}
+                                dict={dict}
+                                isEn={isEn}
+                                projectRootPath={projectRootPath}
+                                resolvedToolIcons={resolvedToolIcons}
+                                expandedOverride={expandedTurnActivity[timelineTurnId]}
+                                expandedToolIds={expandedToolIds}
+                                onToggleAccordion={handleToggleTurnActivity}
+                                onToggleToolId={handleToggleToolId}
+                                onOpenFilePreview={onOpenFilePreview}
+                                onOpenUrlPreview={onOpenUrlPreview}
+                              />
+                            );
+                          }}
                         />
                       ))}
 
