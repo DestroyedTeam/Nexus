@@ -843,7 +843,7 @@ describe("Nexus v0.2.3 Conversation Canvas Redesign & Smooth Streaming Engine", 
       expect(onCancelTurn).toHaveBeenCalledTimes(2);
     });
 
-    // 3) Running + typed text -> morphs back into Send button + subtle shortcut hint
+    // 3) Running + typed text -> morphs back into Send button with shortcuts in its tooltip
     fireEvent.change(textarea, { target: { value: "下一轮补充要求" } });
     expect(container.querySelector('[data-automation-id="nx-composer-btn-stop-turn"]')).toBeNull();
     const midturnSendBtn = container.querySelector(
@@ -852,8 +852,9 @@ describe("Nexus v0.2.3 Conversation Canvas Redesign & Smooth Streaming Engine", 
     expect(midturnSendBtn).not.toBeNull();
     expect(midturnSendBtn).toBeEnabled();
     expect(midturnSendBtn).toHaveClass("nx-composer-send-btn", "is-midturn-send");
-    expect(container.querySelector(".nx-composer-kbd-hint")?.textContent).toContain("⏎ 排队");
-    expect(container.querySelector(".nx-composer-kbd-hint")?.textContent).toContain("⌥⏎ 纠偏");
+    expect(container.querySelectorAll(".nx-composer-kbd-hint")).toHaveLength(0);
+    expect(container.querySelectorAll(".nx-composer-kbd-steer-link")).toHaveLength(0);
+    expect(midturnSendBtn?.title).toContain("⌘Enter 立即纠偏");
 
     // Shift+Enter inserts newline and calls NEITHER queue nor steer
     fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
@@ -867,11 +868,18 @@ describe("Nexus v0.2.3 Conversation Canvas Redesign & Smooth Streaming Engine", 
     });
     expect(onSteerTurn).not.toHaveBeenCalled();
 
-    // Typing again + Alt+Enter calls onSteerTurn (real-time mid-turn steer)
+    // Typing again + Cmd+Enter calls onSteerTurn (real-time mid-turn steer)
     fireEvent.change(textarea, { target: { value: "请改用更简洁的方案" } });
-    fireEvent.keyDown(textarea, { key: "Enter", altKey: true });
+    fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
     await waitFor(() => {
       expect(onSteerTurn).toHaveBeenCalledWith("请改用更简洁的方案");
+    });
+
+    // Ctrl+Enter is the cross-platform steer equivalent.
+    fireEvent.change(textarea, { target: { value: "请保留错误处理" } });
+    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    await waitFor(() => {
+      expect(onSteerTurn).toHaveBeenCalledWith("请保留错误处理");
     });
 
     // Typing again + clicking morphing Send button calls onQueuePrompt

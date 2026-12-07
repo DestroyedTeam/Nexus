@@ -11277,7 +11277,6 @@ select:disabled {
   .nx-turn-activity-header,
   .nx-scroll-bottom-btn,
   .nx-composer-send-btn,
-  .nx-composer-kbd-steer-link,
   .nx-selection-annot-bar,
   .nx-selection-annot-popover,
   .nx-selection-annot-action,
@@ -11293,50 +11292,6 @@ select:disabled {
 
 .nx-composer-controls-right {
   gap: 8px;
-}
-
-.nx-composer-kbd-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  line-height: 1;
-  color: var(--nx-fg-muted);
-  letter-spacing: 0.01em;
-  user-select: none;
-}
-
-.nx-composer-kbd-seg {
-  display: inline-flex;
-  align-items: center;
-  white-space: nowrap;
-}
-
-.nx-composer-kbd-sep {
-  opacity: 0.55;
-}
-
-.nx-composer-kbd-steer-link {
-  appearance: none;
-  background: transparent;
-  border: none;
-  padding: 2px 3px;
-  margin: 0;
-  border-radius: 5px;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-  transition: color 120ms ease, background-color 120ms ease;
-}
-
-.nx-composer-kbd-steer-link:hover:not(:disabled) {
-  color: var(--nx-accent);
-  background: var(--nx-accent-soft);
-}
-
-.nx-composer-kbd-steer-link:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .nx-composer-send-btn {
@@ -11690,10 +11645,6 @@ select:disabled {
   border-color: #dc2626;
 }
 
-:root[data-theme="light"] .nx-composer-kbd-hint {
-  color: #64748b;
-}
-
 :root[data-theme="light"] .nx-selection-annot-bar,
 :root[data-theme="light"] .nx-selection-annot-popover {
   background: rgba(255, 255, 255, 0.96);
@@ -11747,7 +11698,6 @@ select:disabled {
     animation: none;
   }
   .nx-composer-send-btn,
-  .nx-composer-kbd-steer-link,
   .nx-selection-annot-action,
   .nx-selection-annot-input,
   .nx-inline-annot-chip {

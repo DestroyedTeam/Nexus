@@ -1758,6 +1758,8 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
 
   const ime = useWkWebViewImeGuard();
   const annotIme = useWkWebViewImeGuard();
+  const draftRef = useRef(draft);
+  const isComposingRef = useRef(false);
   const appearance = useAppearance();
   const canvasRootRef = useRef<HTMLElement | null>(null);
   const messageStreamRef = useRef<HTMLDivElement | null>(null);
@@ -2223,7 +2225,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
 
   useEffect(() => {
     const el = composerInputRef.current;
-    if (!el) return;
+    if (!el || isComposingRef.current) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [draft, composerInputRef]);
@@ -2266,6 +2268,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   }, [skills, plugins, popoverQuery, dict.app.newThreadTitlePrefix]);
 
   const handleDraftChange = (val: string) => {
+    draftRef.current = val;
     setDraft(val);
     const atMatch = /(?:^|\s)@([^\s]*)$/.exec(val);
     if (atMatch) {
@@ -2283,6 +2286,45 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     setPopoverQuery("");
   };
 
+  const syncComposerDomToDraft = () => {
+    const el = composerInputRef.current;
+    if (!el || el.value === draftRef.current) return;
+    // A stale controlled value must never erase text inserted by a voice/IME
+    // accessibility path while React is catching up with the DOM.
+    if (el.value === "" && draftRef.current !== "") return;
+    handleDraftChange(el.value);
+  };
+
+  const scheduleComposerDomSync = () => {
+    const check = () => syncComposerDomToDraft();
+    if (typeof queueMicrotask === "function") {
+      queueMicrotask(() => {
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(check);
+        else check();
+      });
+    } else if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(check);
+    } else {
+      setTimeout(check, 0);
+    }
+  };
+
+  const handleComposerCompositionStart = () => {
+    isComposingRef.current = true;
+    ime.onCompositionStart();
+  };
+
+  const handleComposerCompositionUpdate = () => {
+    isComposingRef.current = true;
+    ime.onCompositionUpdate();
+  };
+
+  const handleComposerCompositionEnd = () => {
+    ime.onCompositionEnd();
+    isComposingRef.current = false;
+    scheduleComposerDomSync();
+  };
+
   const insertToken = (replacement: string, triggerChar: "@" | "/") => {
     const regex = triggerChar === "@" ? /(?:^|\s)@([^\s]*)$/ : /(?:^|\s)\/([^\s]*)$/;
     const next = regex.test(draft)
@@ -2291,6 +2333,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
           return `${leadingSpace}${replacement} `;
         })
       : `${draft}${draft && !draft.endsWith(" ") ? " " : ""}${replacement} `;
+    draftRef.current = next;
     setDraft(next);
     setPopoverMode(null);
     setPopoverQuery("");
@@ -2330,6 +2373,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     if ((!trimmed && attachments.length === 0) || submitting) return;
     setSubmitting(true);
     const pendingAttachments = [...attachments];
+    draftRef.current = "";
     setDraft("");
     setAttachments([]);
     setPopoverMode(null);
@@ -2348,6 +2392,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     const trimmed = draft.trim();
     if (!trimmed || submitting) return;
     setSubmitting(true);
+    draftRef.current = "";
     setDraft("");
     setPopoverMode(null);
     try {
@@ -2362,6 +2407,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     if ((!trimmed && attachments.length === 0) || submitting) return;
     setSubmitting(true);
     const pendingAttachments = [...attachments];
+    draftRef.current = "";
     setDraft("");
     setAttachments([]);
     setPopoverMode(null);
@@ -2409,17 +2455,15 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     if (e.key === "Enter" && !e.shiftKey) {
       if (isRunning && hasComposerContent) {
         e.preventDefault();
-        if (e.altKey) {
+        if (e.metaKey || e.ctrlKey) {
           void handleSteerClick();
         } else {
           void handleQueueClick();
         }
         return;
       }
-      if (!e.altKey) {
-        e.preventDefault();
-        void handleSend();
-      }
+      e.preventDefault();
+      void handleSend();
     }
   };
 
@@ -2806,10 +2850,20 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
           value={draft}
           placeholder={dict.canvas.composerPlaceholder}
           className="nx-composer-textarea"
+          autoCorrect="off"
+          autoCapitalize="off"
+          autoComplete="off"
+          spellCheck={false}
           onChange={(e) => handleDraftChange(e.target.value)}
-          onCompositionStart={ime.onCompositionStart}
-          onCompositionUpdate={ime.onCompositionUpdate}
-          onCompositionEnd={ime.onCompositionEnd}
+          onInput={scheduleComposerDomSync}
+          onPaste={scheduleComposerDomSync}
+          onCompositionStart={handleComposerCompositionStart}
+          onCompositionUpdate={handleComposerCompositionUpdate}
+          onCompositionEnd={handleComposerCompositionEnd}
+          onBlur={() => {
+            isComposingRef.current = false;
+            ime.reset();
+          }}
           onKeyDown={handleComposerKeyDown}
           {...axProps("nx-composer-input-prompt", dict.canvas.composerAria)}
         />
@@ -3266,26 +3320,8 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
             </div>
           </div>
 
-          {/* Minimalist Flagship Morphing Send / Stop Button + Whisper Shortcut Hint */}
+          {/* Minimalist Flagship Morphing Send / Stop Button */}
           <div className="nx-composer-controls-right">
-            {isRunning && hasComposerContent && (
-              <span className="nx-composer-kbd-hint" aria-label={dict.canvas.midturnSendTooltip}>
-                <span className="nx-composer-kbd-seg">{dict.canvas.midturnHintQueue}</span>
-                <span className="nx-composer-kbd-sep" aria-hidden="true">
-                  ·
-                </span>
-                <button
-                  type="button"
-                  className="nx-composer-kbd-steer-link"
-                  disabled={!draft.trim() || submitting}
-                  title={dict.v3.steerTurnAria}
-                  onClick={() => void handleSteerClick()}
-                >
-                  {dict.canvas.midturnHintSteer}
-                </button>
-              </span>
-            )}
-
             {isRunning && !hasComposerContent ? (
               <button
                 type="button"
@@ -3303,7 +3339,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                 className="nx-composer-send-btn is-midturn-send"
                 title={dict.canvas.midturnSendTooltip}
                 onClick={() => void handleQueueClick()}
-                {...axProps("nx-composer-btn-send", dict.canvas.sendAria)}
+                {...axProps("nx-composer-btn-send", dict.canvas.midturnSendTooltip)}
               >
                 <ArrowUp size={15} strokeWidth={2.2} aria-hidden="true" focusable="false" />
               </button>
@@ -3312,7 +3348,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                 type="button"
                 disabled={!hasComposerContent || submitting}
                 className="nx-composer-send-btn"
-                title={dict.canvas.sendAria}
+                title={dict.canvas.sendTooltip}
                 onClick={() => void handleSend()}
                 {...axProps("nx-composer-btn-send", dict.canvas.sendAria)}
               >

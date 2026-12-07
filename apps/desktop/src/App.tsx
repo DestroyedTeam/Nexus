@@ -839,7 +839,7 @@ export const App: React.FC = () => {
   const appliedStreamSeqRef = useRef(0);
   const appliedLedgerSeqRef = useRef(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [imeComposing, setImeComposing] = useState(false);
+  const imeComposingRef = useRef(false);
 
   const seenSemanticKeysRef = useRef<Set<string>>(new Set());
   const seenUserPromptKeysRef = useRef<Set<string>>(new Set());
@@ -1044,17 +1044,21 @@ export const App: React.FC = () => {
       nexusBridge.listSessionMeta().catch(() => null),
     ]);
     if (projResp?.kind === "project_list") {
-      setProjects(projResp.projects);
+      setProjects((prev) =>
+        JSON.stringify(prev) === JSON.stringify(projResp.projects) ? prev : projResp.projects
+      );
     }
     if (listResp?.kind === "session_list") {
-      setSessions(listResp.sessions);
+      setSessions((prev) =>
+        JSON.stringify(prev) === JSON.stringify(listResp.sessions) ? prev : listResp.sessions
+      );
     }
     if (metaResp?.kind === "session_meta_list") {
       const map: Record<string, SessionOrganizationMeta> = {};
       for (const item of metaResp.items) {
         map[item.session_id] = item;
       }
-      setSessionMetaById(map);
+      setSessionMetaById((prev) => (JSON.stringify(prev) === JSON.stringify(map) ? prev : map));
     }
   }, []);
 
@@ -2413,16 +2417,16 @@ export const App: React.FC = () => {
 
     const onCompStart = () => {
       globalIme.onCompositionStart();
-      setImeComposing(true);
+      imeComposingRef.current = true;
     };
     const onCompUpdate = () => globalIme.onCompositionUpdate();
     const onCompEnd = () => {
       globalIme.onCompositionEnd(performance.now());
-      setImeComposing(false);
+      imeComposingRef.current = false;
     };
     const onWindowBlur = () => {
       globalIme.reset();
-      setImeComposing(false);
+      imeComposingRef.current = false;
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2631,7 +2635,7 @@ export const App: React.FC = () => {
           : ragOpen
             ? "rag"
             : "workbench",
-      imeComposing,
+      imeComposing: imeComposingRef.current,
       xtermScreenReaderMode: true,
     });
   }, [
@@ -2640,7 +2644,6 @@ export const App: React.FC = () => {
     settingsOpen,
     marketplaceOpen,
     ragOpen,
-    imeComposing,
     inspectorOpen,
     themePreference,
     themePreset,

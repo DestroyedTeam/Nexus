@@ -68,10 +68,14 @@ export function createImeGuardController(
       justEnded = false;
     },
     shouldSuppressKeyAction: (ev: KeyLikeEvent, nowTs = performance.now()) => {
+      const key = ev.key ?? "";
+      const isCommandKey =
+        key === "Enter" ||
+        key === "Escape" ||
+        (key === "" && (ev.keyCode === 13 || ev.keyCode === 27 || ev.which === 13 || ev.which === 27));
+      if (!isCommandKey) return false;
       return Boolean(
         ev.isComposing === true ||
-          ev.keyCode === 229 ||
-          ev.which === 229 ||
           composing ||
           justEnded ||
           nowTs - lastCompositionEndTs < IME_POST_COMPOSITION_GUARD_MS
@@ -112,7 +116,7 @@ export function useWkWebViewImeGuard() {
     }): boolean => {
       const suppressed =
         controllerRef.current?.shouldSuppressKeyAction(e.nativeEvent, performance.now()) ?? false;
-      if (suppressed && !e.nativeEvent.isComposing) {
+      if (suppressed) {
         e.preventDefault?.();
         e.stopPropagation?.();
       }
@@ -125,12 +129,17 @@ export function useWkWebViewImeGuard() {
     return controllerRef.current?.isComposing() ?? false;
   }, []);
 
+  const reset = useCallback(() => {
+    controllerRef.current?.reset();
+  }, []);
+
   return {
     onCompositionStart,
     onCompositionUpdate,
     onCompositionEnd,
     shouldSuppressKeyDown,
     isComposing,
+    reset,
   };
 }
 

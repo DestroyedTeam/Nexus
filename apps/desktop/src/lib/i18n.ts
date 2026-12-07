@@ -239,6 +239,7 @@ export interface Dictionary {
     delete: string;
     readOnlySummary: (count: number) => string;
     sendAria: string;
+    sendTooltip: string;
     openFilePreviewAria: (path: string, line?: number) => string;
     openUrlPreviewAria: (url: string) => string;
     codeLinesCount: (lines: number) => string;
@@ -265,8 +266,6 @@ export interface Dictionary {
     selectionAnnotQueuedToast: string;
     stopTurnTooltip: string;
     midturnSendTooltip: string;
-    midturnHintQueue: string;
-    midturnHintSteer: string;
   };
   inspector: {
     regionAria: string;
@@ -1183,6 +1182,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       delete: "删除",
       readOnlySummary: (count) => `${count} 个文件读取`,
       sendAria: "发送消息",
+      sendTooltip: "Enter 发送 · Shift+Enter 换行",
       openFilePreviewAria: (path, line) =>
         line ? `在右侧预览 ${path} 第 ${line} 行` : `在右侧预览文件 ${path}`,
       openUrlPreviewAria: (url) => `在右侧预览链接 ${url}`,
@@ -1209,9 +1209,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       selectionAnnotDismissAria: "移除此条批注提示",
       selectionAnnotQueuedToast: "已添加划词批注，将在下次模型请求自动附带",
       stopTurnTooltip: "停止当前轮次 (Esc)",
-      midturnSendTooltip: "Enter 排队发送 · Alt+Enter 实时纠偏 · Shift+Enter 换行",
-      midturnHintQueue: "⏎ 排队",
-      midturnHintSteer: "⌥⏎ 纠偏",
+      midturnSendTooltip: "Enter 加入队列 · ⌘Enter 立即纠偏 · Shift+Enter 换行",
     },
     inspector: {
       regionAria: "右侧工作台检查器",
@@ -2165,6 +2163,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       delete: "Delete",
       readOnlySummary: (count) => `${count} file reads`,
       sendAria: "Send message",
+      sendTooltip: "Enter to send · Shift+Enter for newline",
       openFilePreviewAria: (path, line) =>
         line ? `Preview ${path} at line ${line}` : `Preview file ${path}`,
       openUrlPreviewAria: (url) => `Preview link ${url}`,
@@ -2191,9 +2190,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       selectionAnnotDismissAria: "Dismiss inline annotation",
       selectionAnnotQueuedToast: "Inline annotation queued for next model request",
       stopTurnTooltip: "Stop active turn (Esc)",
-      midturnSendTooltip: "Enter to queue · Alt+Enter to steer · Shift+Enter for newline",
-      midturnHintQueue: "⏎ Queue",
-      midturnHintSteer: "⌥⏎ Steer",
+      midturnSendTooltip: "Enter to queue · ⌘Enter / Ctrl+Enter to steer · Shift+Enter for newline",
     },
     inspector: {
       regionAria: "Right workbench inspector",
