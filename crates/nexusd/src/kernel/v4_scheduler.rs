@@ -842,6 +842,9 @@ async fn execute_task(
                             SemanticEventPayload::TurnCancelled { reason, .. } => {
                                 return ("failed", Some(reason));
                             }
+                            SemanticEventPayload::TurnFailed { message, .. } => {
+                                return ("failed", Some(message));
+                            }
                             _ => {}
                         },
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,

@@ -429,6 +429,7 @@ impl NexusEcosystemHub {
                             if matches!(
                                 ev.payload,
                                 SemanticEventPayload::TurnCompleted { .. }
+                                    | SemanticEventPayload::TurnFailed { .. }
                                     | SemanticEventPayload::TurnCancelled { .. }
                             ) =>
                         {

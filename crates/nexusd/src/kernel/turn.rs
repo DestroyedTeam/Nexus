@@ -164,6 +164,7 @@ struct TurnCtx {
     pending_calls: Vec<PendingCall>,
     final_text: String,
     failed: bool,
+    fatal_failure: Option<(String, String)>,
     breaker: DiagnosticCircuitBreaker,
     breaker_tripped: Option<String>,
     graph_items: Vec<GraphTurnItem>,
@@ -191,6 +192,7 @@ impl TurnCtx {
             pending_calls: Vec::new(),
             final_text: String::new(),
             failed: false,
+            fatal_failure: None,
             breaker: DiagnosticCircuitBreaker::new(3),
             breaker_tripped: None,
             graph_items: Vec::new(),
@@ -365,8 +367,28 @@ impl NexusEcosystemHub {
         self.finish_turn_slot(&session_id, active.turn_seq);
         match outcome {
             Some(final_text) => {
-                let usage = ctx.lock().await.usage.clone();
-                let _ = actor.complete_turn_with_usage(final_text, Some(usage)).await;
+                let (fatal_failure, partial_summary, usage) = {
+                    let g = ctx.lock().await;
+                    (
+                        g.fatal_failure.clone(),
+                        Some(g.partial_text.trim().to_string()).filter(|s| !s.is_empty()),
+                        g.usage.clone(),
+                    )
+                };
+                if let Some((code, message)) = fatal_failure {
+                    let _ = actor
+                        .commit_event(
+                            SemanticEventPayload::TurnFailed {
+                                code,
+                                message,
+                                partial_summary,
+                            },
+                            Some(SessionStatus::Idle),
+                        )
+                        .await;
+                } else {
+                    let _ = actor.complete_turn_with_usage(final_text, Some(usage)).await;
+                }
             }
             None => {
                 let reason = active
@@ -1040,6 +1062,7 @@ impl NexusEcosystemHub {
                     emit_lane_delta_segmented(actor, session_id, turn_anchor_rev, Some(step_u32), Some(&assistant_segment_id), "assistant", &text).await;
                     let mut g = ctx.lock().await;
                     g.failed = true;
+                    g.fatal_failure = Some(("ERR_PROVIDER_ROUTING".to_string(), err.to_string()));
                     g.final_text = text.clone();
                     return Ok(ReasonStepDecision::Complete { response: text });
                 }
@@ -1165,6 +1188,7 @@ impl NexusEcosystemHub {
                 emit_lane_delta_segmented(actor, session_id, turn_anchor_rev, Some(step_u32), Some(&assistant_segment_id), "assistant", &text).await;
                 let mut g = ctx.lock().await;
                 g.failed = true;
+                g.fatal_failure = Some(("ERR_PROVIDER_STREAM".to_string(), detail.clone()));
                 g.final_text = text.clone();
                 return Ok(ReasonStepDecision::Complete { response: text });
             }

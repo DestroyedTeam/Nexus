@@ -333,6 +333,44 @@ pub fn render_v3_entry_lines(
                 ));
             }
         }
+        TranscriptEntry::TurnFailedCard {
+            code,
+            message,
+            partial_summary,
+        } => {
+            let hdr = match loc {
+                TuiLocale::ZhCn => format!("✗ 回合失败 · {code}"),
+                TuiLocale::EnUs => format!("✗ Turn Failed · {code}"),
+            };
+            lines.push(card_row(
+                pal.intent_danger,
+                &hdr,
+                bold_fg(pal.intent_danger, bg, pal.no_color),
+                max_w,
+                bg,
+                pal.no_color,
+            ));
+            lines.push(card_row(
+                pal.intent_danger,
+                &format!("⎿ {}", sanitize_single_line(message)),
+                pal.muted_text(),
+                max_w,
+                bg,
+                pal.no_color,
+            ));
+            if let Some(partial) = partial_summary
+                && !partial.trim().is_empty()
+            {
+                lines.push(card_row(
+                    pal.intent_warning,
+                    &format!("⎿ partial: {}", sanitize_single_line(partial)),
+                    pal.muted_text(),
+                    max_w,
+                    bg,
+                    pal.no_color,
+                ));
+            }
+        }
         TranscriptEntry::TurnSteeredCard {
             guidance,
             weight,

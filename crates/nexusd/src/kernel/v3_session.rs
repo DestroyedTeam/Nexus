@@ -299,6 +299,19 @@ pub(crate) fn render_markdown_export(summary: &SessionSummary, events: &[Semanti
                         .unwrap_or_default()
                 ));
             }
+            SemanticEventPayload::TurnFailed {
+                code,
+                message,
+                partial_summary,
+            } => {
+                out.push_str(&format!(
+                    "\n> ✗ Turn failed ({code}): {message}{}\n",
+                    partial_summary
+                        .as_deref()
+                        .map(|p| format!(": {}", bounded_preview(p, 400)))
+                        .unwrap_or_default()
+                ));
+            }
             SemanticEventPayload::TurnSteered { guidance, .. } => {
                 out.push_str(&format!("\n> ↪ Steered: {}\n", guidance.trim()));
             }

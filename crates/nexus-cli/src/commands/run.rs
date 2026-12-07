@@ -489,6 +489,42 @@ pub async fn execute_run_with_options(
                             debug_assert!(saw_terminal_event);
                             return Ok(());
                         }
+                        SemanticEventPayload::TurnFailed {
+                            code,
+                            message,
+                            partial_summary,
+                        } => {
+                            let (settled_data, failure) = turn_failed_settlement(
+                                code,
+                                message,
+                                partial_summary.as_deref(),
+                            );
+                            emit_event(
+                                &mut out_seq,
+                                &session_id,
+                                opts.json_mode,
+                                "turn_failed",
+                                Some(ev.state_rev),
+                                Some(ev.ledger_seq),
+                                None,
+                                serde_json::json!({
+                                    "code": code,
+                                    "message": message,
+                                    "partial_summary": partial_summary,
+                                }),
+                            );
+                            emit_event(
+                                &mut out_seq,
+                                &session_id,
+                                opts.json_mode,
+                                "stream_settled",
+                                Some(ev.state_rev),
+                                None,
+                                None,
+                                settled_data,
+                            );
+                            return Err(failure);
+                        }
                         SemanticEventPayload::TurnCancelled {
                             reason,
                             partial_summary,
@@ -689,6 +725,24 @@ fn idle_timeout_status() -> &'static str {
     "timed_out"
 }
 
+fn turn_failed_settlement(
+    code: &str,
+    message: &str,
+    _partial_summary: Option<&str>,
+) -> (serde_json::Value, TransportError) {
+    (
+        serde_json::json!({
+            "status": "failed",
+            "error_code": code,
+            "message": message,
+        }),
+        TransportError::ServerError {
+            code: code.to_string(),
+            message: message.to_string(),
+        },
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_event(
     seq: &mut u64,
@@ -762,6 +816,24 @@ fn emit_event(
                     .unwrap_or("interrupted");
                 println!("[nexus] turn cancelled ({reason})");
             }
+            "turn_failed" => {
+                let code = data
+                    .get("code")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("ERR_TURN_FAILED");
+                let message = data
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("provider turn failed");
+                println!("[nexus] turn failed ({code}): {message}");
+                if let Some(partial) = data
+                    .get("partial_summary")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    println!("[nexus] partial response: {partial}");
+                }
+            }
             _ => {}
         }
     }
@@ -769,7 +841,7 @@ fn emit_event(
 
 #[cfg(test)]
 mod tests {
-    use super::idle_timeout_error;
+    use super::{idle_timeout_error, turn_failed_settlement};
     use crate::transport::TransportError;
 
     #[test]
@@ -792,5 +864,21 @@ mod tests {
     fn idle_timeout_settlement_is_not_false_green() {
         assert_eq!(super::idle_timeout_status(), "timed_out");
         assert_ne!(super::idle_timeout_status(), "ok");
+    }
+
+    #[test]
+    fn turn_failed_settlement_is_failed_and_nonzero_error() {
+        let (settled, error) = turn_failed_settlement(
+            "ERR_PROVIDER_STREAM",
+            "connection reset",
+            Some("partial answer"),
+        );
+        assert_eq!(settled["status"], "failed");
+        assert_eq!(settled["error_code"], "ERR_PROVIDER_STREAM");
+        assert!(matches!(
+            error,
+            TransportError::ServerError { code, message }
+                if code == "ERR_PROVIDER_STREAM" && message == "connection reset"
+        ));
     }
 }

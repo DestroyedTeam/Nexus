@@ -175,6 +175,11 @@ pub enum TranscriptEntry {
         reason: String,
         partial_summary: Option<String>,
     },
+    TurnFailedCard {
+        code: String,
+        message: String,
+        partial_summary: Option<String>,
+    },
     TurnSteeredCard {
         guidance: String,
         weight: f32,
@@ -248,6 +253,7 @@ impl TranscriptEntry {
             | Self::SessionCostCard(_)
             | Self::CompactionCard { .. }
             | Self::TurnCancelledCard { .. }
+            | Self::TurnFailedCard { .. }
             | Self::TurnSteeredCard { .. }
             | Self::QueueSnapshotCard { .. }
             | Self::AnnotationsCard { .. }
@@ -2220,6 +2226,45 @@ impl TuiState {
                 });
                 if is_active_session && !is_replay {
                     self.set_toast(toast_txt, ToastTone::Neutral);
+                }
+            }
+            SemanticEventPayload::TurnFailed {
+                code,
+                message,
+                partial_summary,
+            } => {
+                self.ctrl_c_interrupt_pending = false;
+                view.had_active_turn = false;
+                if let Some(s) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
+                    s.status = SessionStatus::Idle;
+                }
+                for m in &mut view.messages {
+                    match m {
+                        TranscriptEntry::Reasoning { streaming, .. }
+                        | TranscriptEntry::Assistant { streaming, .. } => *streaming = false,
+                        TranscriptEntry::ToolCall(t)
+                            if matches!(
+                                t.status,
+                                ToolCallStatus::Pending | ToolCallStatus::Running
+                            ) =>
+                        {
+                            t.status = ToolCallStatus::Failed;
+                        }
+                        _ => {}
+                    }
+                }
+                view.telemetry.node_status = GraphNodeStatus::Interrupted;
+                let toast_txt = match locale {
+                    TuiLocale::ZhCn => format!("✗ 回合失败 ({code})：{message}"),
+                    TuiLocale::EnUs => format!("✗ Turn failed ({code}): {message}"),
+                };
+                view.messages.push(TranscriptEntry::TurnFailedCard {
+                    code,
+                    message,
+                    partial_summary,
+                });
+                if is_active_session && !is_replay {
+                    self.set_toast(toast_txt, ToastTone::Danger);
                 }
             }
             SemanticEventPayload::TurnSteered {

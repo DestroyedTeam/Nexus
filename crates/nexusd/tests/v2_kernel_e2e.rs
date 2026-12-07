@@ -259,6 +259,69 @@ async fn collect_until_turn_completed(
     (events, res)
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fatal_provider_transport_emits_turn_failed_and_returns_session_to_idle() {
+    let h = boot().await;
+    let ws = TempDir::new().unwrap();
+    let provider = ScriptedProvider::new(
+        "fatal-provider",
+        "test",
+        vec![Step::Fail(ProviderError::Transport("connection reset".into()))],
+        "unused",
+    );
+    h.daemon
+        .ecosystem()
+        .install_manual_role_pools(vec![(ModelRole::SessionPrimary, vec![provider])]);
+    h.daemon
+        .ecosystem()
+        .configure_router(0, 3, Duration::ZERO);
+    let sid = h.new_session(ws.path()).await;
+    let actor = h.daemon.sessions().get_actor(&sid).unwrap();
+    let mut rx = actor.subscribe_semantic();
+    let rev = actor.summary().await.unwrap().state_rev;
+    actor
+        .submit_prompt(
+            CallerOrigin::VerifiedHumanSurface,
+            CommandId::new(),
+            rev,
+            "trigger fatal provider failure".into(),
+        )
+        .await
+        .unwrap();
+    h.daemon.ecosystem().spawn_turn_execution(
+        h.daemon.sessions().clone(),
+        h.daemon.memory().clone(),
+        sid.clone(),
+        "trigger fatal provider failure".into(),
+    );
+
+    let mut events = Vec::new();
+    let failed = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let is_failed = matches!(ev.payload, SemanticEventPayload::TurnFailed { .. });
+                    events.push(ev);
+                    if is_failed {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => panic!("semantic channel closed"),
+            }
+        }
+    })
+    .await;
+    failed.expect("fatal provider turn must settle with TurnFailed");
+    assert!(events
+        .iter()
+        .any(|ev| matches!(ev.payload, SemanticEventPayload::TurnFailed { ref code, .. } if code == "ERR_PROVIDER_ROUTING")));
+    assert!(!events
+        .iter()
+        .any(|ev| matches!(ev.payload, SemanticEventPayload::TurnCompleted { .. })));
+    assert_eq!(actor.summary().await.unwrap().status, SessionStatus::Idle);
+}
+
 fn tool_traces(events: &[SemanticEvent], tool: &str) -> Vec<nexus_types::ToolCallTrace> {
     events
         .iter()

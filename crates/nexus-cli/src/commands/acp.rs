@@ -312,6 +312,7 @@ async fn handle_acp_method(
                         .clamp(100, 300_000);
                     let mut streamed = String::new();
                     let mut timed_out = false;
+                    let mut failed: Option<(String, String, Option<String>)> = None;
                     loop {
                         match tokio::time::timeout(
                             std::time::Duration::from_millis(idle_ms),
@@ -342,6 +343,14 @@ async fn handle_acp_method(
                                     nexus_protocol::SemanticEventPayload::TurnCancelled {
                                         ..
                                     } => break,
+                                    nexus_protocol::SemanticEventPayload::TurnFailed {
+                                        code,
+                                        message,
+                                        partial_summary,
+                                    } => {
+                                        failed = Some((code, message, partial_summary));
+                                        break;
+                                    }
                                     _ => {}
                                 }
                             }
@@ -363,6 +372,23 @@ async fn handle_acp_method(
                                 "code": -32008,
                                 "message": format!("ACP stream timed out after {idle_ms}ms waiting for turn completion"),
                                 "data": { "session_id": session_id, "command_id": command_id, "new_state_rev": new_state_rev }
+                            })),
+                        }
+                    } else if let Some((code, message, partial_summary)) = failed {
+                        JsonRpcResponse {
+                            jsonrpc: "2.0",
+                            id,
+                            result: None,
+                            error: Some(serde_json::json!({
+                                "code": -32009,
+                                "message": message,
+                                "data": {
+                                    "error_code": code,
+                                    "partial_summary": partial_summary,
+                                    "session_id": session_id,
+                                    "command_id": command_id,
+                                    "new_state_rev": new_state_rev,
+                                }
                             })),
                         }
                     } else {

@@ -2093,6 +2093,7 @@ pub async fn run_interactive_tui_with_mode(
                             if matches!(
                                 ev.payload,
                                 nexus_protocol::SemanticEventPayload::TurnCompleted { .. }
+                                    | nexus_protocol::SemanticEventPayload::TurnFailed { .. }
                                     | nexus_protocol::SemanticEventPayload::TurnCancelled { .. }
                             )
                     );

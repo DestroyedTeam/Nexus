@@ -110,10 +110,9 @@ fn spill_text_for_output(raw_output: &str) -> String {
         if fields.get("matches").is_some_and(Value::is_array) {
             return serde_json::to_string_pretty(&value).unwrap_or_else(|_| raw_output.to_string());
         }
-    } else if value.is_array() {
-        return serde_json::to_string_pretty(&value).unwrap_or_else(|_| raw_output.to_string());
     }
-    raw_output.to_string()
+    // Preserve line-addressability for any valid JSON that did not use targeted extraction.
+    serde_json::to_string_pretty(&value).unwrap_or_else(|_| raw_output.to_string())
 }
 
 /// Bounds one tool result for the next LLM request while preserving diagnostic tails and saving
@@ -4836,6 +4835,24 @@ mod persistence_tests {
         let spilled = std::fs::read_to_string(&path).unwrap();
         assert!(spilled.contains("\n  \"matches\": ["));
         assert!(spilled.contains("src/file-0.rs") && spilled.contains("src/file-5999.rs"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn json_spill_pretty_prints_large_unmatched_objects() {
+        let call_id = format!("r1-unmatched-object-{}", Ulid::new());
+        let results = (0..2_000)
+            .map(|id| json!({ "id": id, "name": format!("result-{id}") }))
+            .collect::<Vec<_>>();
+        let raw = json!({ "results": results }).to_string();
+        assert!(raw.len() > MAX_TOOL_OUTPUT_BYTES);
+
+        let _ = bound_tool_output_for_llm("custom_tool", &call_id, &raw);
+        let path = managed_tool_output_dir().join(format!("{call_id}.txt"));
+        let spilled = std::fs::read_to_string(&path).unwrap();
+        assert!(spilled.lines().count() > 100);
+        assert!(spilled.contains("\n  \"results\": ["));
+        assert!(spilled.contains("\"id\": 0") && spilled.contains("\"id\": 1999"));
         let _ = std::fs::remove_file(path);
     }
 

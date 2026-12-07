@@ -1372,6 +1372,12 @@ pub enum SemanticEventPayload {
         #[serde(default)]
         usage: Option<TurnUsageSummary>,
     },
+    TurnFailed {
+        code: String,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        partial_summary: Option<String>,
+    },
     ReasoningSegment {
         superstep: u32,
         segment_id: String,

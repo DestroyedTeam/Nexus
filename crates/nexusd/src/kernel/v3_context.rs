@@ -639,6 +639,17 @@ pub(crate) fn replay_history(
                 };
                 out.push((ev.ledger_seq, CanonicalMessageIR::assistant_text(text)));
             }
+            SemanticEventPayload::TurnFailed {
+                code,
+                message,
+                partial_summary,
+            } => {
+                let text = match partial_summary.as_deref().filter(|s| !s.trim().is_empty()) {
+                    Some(p) => format!("[Turn failed: {code}] {message}\n{p}"),
+                    None => format!("[Turn failed: {code}] {message}"),
+                };
+                out.push((ev.ledger_seq, CanonicalMessageIR::assistant_text(text)));
+            }
             SemanticEventPayload::TurnSteered { guidance, .. } => {
                 let trimmed = guidance.trim();
                 if !trimmed.is_empty() {

@@ -45,6 +45,14 @@ pub fn default_event_index_text(payload: &SemanticEventPayload) -> String {
         }
         SemanticEventPayload::ApprovalResolved { resolved_by, .. } => resolved_by.clone(),
         SemanticEventPayload::TurnCompleted { summary, .. } => summary.clone(),
+        SemanticEventPayload::TurnFailed {
+            code,
+            message,
+            partial_summary,
+        } => format!(
+            "failed {code} {message} {}",
+            partial_summary.as_deref().unwrap_or_default()
+        ),
         SemanticEventPayload::ReasoningSegment { text, .. }
         | SemanticEventPayload::AssistantSegment { text, .. } => text.clone(),
                 SemanticEventPayload::HtmlCardRendered { title, .. } => title.clone(),
