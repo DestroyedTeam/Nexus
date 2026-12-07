@@ -879,7 +879,11 @@ impl NexusEcosystemHub {
     /// Effective `(model_id, family, context_window)` for a session.
     pub(crate) fn session_model(&self, session_id: &SessionId) -> (String, String, u64) {
         if let Some(o) = self.model_override(session_id) {
-            let window = super::model_catalog::cached_limits(&o.model_id).map(|(w, _)| w).unwrap_or(o.context_window_limit);
+            let window = super::model_catalog::cached_limits(&o.model_id)
+                .map(|(w, _)| w)
+                .filter(|&w| w > 0)
+                .or_else(|| (o.context_window_limit > 0).then_some(o.context_window_limit))
+                .unwrap_or_else(|| context_window_for_model(&o.model_id));
             return (o.model_id, o.provider_family, window);
         }
         if let Some((m, fam)) = self.kernel.v3.last_model.lock().get(session_id).cloned() {

@@ -42,6 +42,17 @@ pub fn is_discovered_magpie_model(id: &str) -> bool {
         .is_some_and(|guard| guard.contains(id.trim()))
 }
 
+/// Returns a deterministic sorted snapshot of all model ids discovered from live Magpie catalogs.
+pub fn discovered_magpie_models_snapshot() -> Vec<String> {
+    let mut ids: Vec<String> = DISCOVERED_MAGPIE_MODELS
+        .get()
+        .and_then(|registry| registry.read().ok())
+        .map(|guard| guard.iter().cloned().collect())
+        .unwrap_or_default();
+    ids.sort();
+    ids
+}
+
 const DEFAULT_SESSION_PRIMARY: &str = "auto/deepseek-v4-pro";
 const DEFAULT_SUBAGENT_EXPLORE: &str = "auto/deepseek-v4.1-flash";
 const DEFAULT_SUBAGENT_IMPLEMENT: &str = "auto/deepseek-v4-pro";

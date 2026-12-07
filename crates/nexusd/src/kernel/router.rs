@@ -7,7 +7,8 @@
 use crate::ecosystem::NexusEcosystemHub;
 use nexus_providers::{
     InMemorySecretResolver, LocalEngineKind, LocalInferenceProvider, MAGPIE_CRED_ID, MagpieGatewayConfig, ModelProvider,
-    RoleModelRouter, RoutingPolicy, build_magpie_provider, is_discovered_magpie_model, is_magpie_model_slot,
+    RoleModelRouter, RoutingPolicy, build_magpie_provider, discovered_magpie_models_snapshot,
+    is_discovered_magpie_model, is_magpie_model_slot,
     magpie_provider_id, resolve_magpie_base_url,
 };
 use nexus_types::ModelRole;
@@ -101,6 +102,7 @@ impl NexusEcosystemHub {
             "offline": offline_local_only,
             "probes": probes,
             "env": env_flags,
+            "discovered_magpie_models": discovered_magpie_models_snapshot(),
         });
         let fingerprint = crate::kernel::sha256_hex(fingerprint_src.to_string().as_bytes());
 

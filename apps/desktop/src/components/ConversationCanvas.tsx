@@ -2679,9 +2679,11 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
 
   const currentPermInfo = dict.permissions[permissionMode];
   const currentModelFullLabel =
-    MODEL_OPTIONS.find((item) => item.id === selectedModel)?.label ?? selectedModel;
+    activeModelCapabilities?.display_name ||
+    MODEL_OPTIONS.find((item) => item.id === selectedModel)?.label ||
+    selectedModel;
   const currentModelShortLabel = (currentModelFullLabel.split(" · ")[0] ?? currentModelFullLabel).replace(
-    /^(?:group|auto|codex)\//i,
+    /^[a-z0-9][a-z0-9._-]*\//i,
     ""
   );
   const currentReasoningShortLabel = useMemo(() => {

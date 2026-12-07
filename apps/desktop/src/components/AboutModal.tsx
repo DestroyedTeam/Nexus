@@ -39,7 +39,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
   open,
   onClose,
   locale = "zh-CN",
-  appVersion = "0.2.3",
+  appVersion = "0.2.4",
   daemonVersion,
   transportMode,
   daemonBootId,
@@ -74,7 +74,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
   }, []);
 
   const versionCapsule = useMemo(() => {
-    const clean = (appVersion || "0.2.3").trim().replace(/^v/i, "");
+    const clean = (appVersion || "0.2.4").trim().replace(/^v/i, "");
     return `v${clean}`;
   }, [appVersion]);
 

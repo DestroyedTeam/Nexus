@@ -1972,7 +1972,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className="nx-text-input"
                         />
                         <span className={`nx-model-catalog-badge is-${modelCatalogSource}`}>
-                          {modelCatalogSource === "live" ? `Magpie · ${availableModels.length}` : "离线兜底"}
+                          {modelCatalogSource === "live"
+                            ? `Magpie · ${availableModels.length}`
+                            : isEn
+                              ? "Offline Fallback"
+                              : "离线兜底"}
                         </span>
                       </div>
                     </div>

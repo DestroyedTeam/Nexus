@@ -96,7 +96,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   open,
   onClose,
   locale = "zh-CN",
-  appVersion = "0.2.3",
+  appVersion = "0.2.4",
   defaultRepoSlug = DEFAULT_GITHUB_REPO_SLUG,
   initialCategory = "bug",
   initialTitle = "",

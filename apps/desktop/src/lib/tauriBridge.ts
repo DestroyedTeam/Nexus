@@ -3451,8 +3451,8 @@ class BrowserPreviewFallbackDaemon {
       .slice(-30);
     const cleanContext = clientContext ? sanitizeDiagnosticText(clientContext).trim() : "";
     const baseMarkdown = buildClientFallbackDiagnosticsMarkdown({
-      appVersion: "0.2.3",
-      daemonVersion: "0.2.3",
+      appVersion: "0.2.4",
+      daemonVersion: "0.2.4",
       transportMode: "loopback_wire",
       daemonBootId: this.daemonBootId,
       repoSlug: githubRepo,
@@ -3462,8 +3462,8 @@ class BrowserPreviewFallbackDaemon {
       ? `${baseMarkdown}\n\n- **Client Context**: \`${cleanContext}\``
       : baseMarkdown;
     const bundle: DiagnosticBundle = {
-      app_version: "0.2.3",
-      daemon_version: "0.2.3",
+      app_version: "0.2.4",
+      daemon_version: "0.2.4",
       protocol_version: "1",
       os: "macos",
       arch: "aarch64",

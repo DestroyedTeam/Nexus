@@ -38,7 +38,7 @@ pub use ir::{
 };
 pub use magpie::{
     DEFAULT_MAGPIE_BASE_URL, MAGPIE_BASE_URL_ENV, MAGPIE_CRED_ID, MAGPIE_PROVIDER_PREFIX, MagpieGatewayConfig, RoutingPolicy,
-    build_magpie_provider, is_discovered_magpie_model, is_magpie_model_slot, magpie_model_family,
+    build_magpie_provider, discovered_magpie_models_snapshot, is_discovered_magpie_model, is_magpie_model_slot, magpie_model_family,
     magpie_provider_id, register_discovered_magpie_models,
     resolve_magpie_base_url, resolve_magpie_base_url_from,
 };

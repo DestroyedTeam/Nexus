@@ -5111,6 +5111,10 @@ export const App: React.FC = () => {
         showToast(dict.toasts.approvalIdempotent(resp.resolved_by, resp.current_state_rev));
       }
     } else if (resp.kind === "error") {
+      if (resp.code === "APPROVAL_NOT_FOUND" || resp.code === "ERR_APPROVAL_NOT_FOUND") {
+        setPendingApprovals((prev) => prev.filter((a) => a.approval_id !== approvalId));
+        setOpenApprovalId((curr) => (curr === approvalId ? null : curr));
+      }
       showToast(`${resp.code}: ${resp.message}`);
     }
   };
@@ -5470,8 +5474,8 @@ export const App: React.FC = () => {
     const markdown =
       collected?.markdown_summary ||
       buildClientFallbackDiagnosticsMarkdown({
-        appVersion: "0.2.3",
-        daemonVersion: "0.2.3",
+        appVersion: "0.2.4",
+        daemonVersion: "0.2.4",
         transportMode: bootstrap.transportMode,
         daemonBootId: bootstrap.daemonBootId,
         repoSlug: feedbackRepoSlug,
@@ -6303,8 +6307,8 @@ export const App: React.FC = () => {
         open={aboutOpen}
         onClose={() => setAboutOpen(false)}
         locale={locale}
-        appVersion="0.2.3"
-        daemonVersion="0.2.3"
+        appVersion="0.2.4"
+        daemonVersion="0.2.4"
         transportMode={bootstrap.transportMode}
         daemonBootId={bootstrap.daemonBootId}
         repoUrl={`https://github.com/${feedbackRepoSlug}`}
@@ -6316,7 +6320,7 @@ export const App: React.FC = () => {
         open={feedbackOpen}
         onClose={() => setFeedbackOpen(false)}
         locale={locale}
-        appVersion="0.2.3"
+        appVersion="0.2.4"
         defaultRepoSlug={feedbackRepoSlug}
         initialCategory={feedbackDraft.category}
         initialTitle={feedbackDraft.title}
