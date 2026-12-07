@@ -322,6 +322,29 @@ impl V3Harness {
         }
     }
 
+    pub async fn create_session_in_workspace(
+        &self,
+        title: &str,
+        workspace_root: &std::path::Path,
+    ) -> SessionSummary {
+        match self
+            .rpc(
+                CallerOrigin::VerifiedHumanSurface,
+                ClientRequest::CreateSession {
+                    command_id: CommandId::new(),
+                    project_id: ProjectId::new(),
+                    title: title.into(),
+                    workspace_root: Some(workspace_root.to_path_buf()),
+                    permission_mode: None,
+                },
+            )
+            .await
+        {
+            ServerResponse::SessionCreated { summary } => summary,
+            other => panic!("CreateSession failed: {other:?}"),
+        }
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<SemanticEvent> {
         self.daemon.sessions().subscribe_all_semantic_events()
     }

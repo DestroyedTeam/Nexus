@@ -7,9 +7,7 @@
 //! - Interactive borderless `AskUserQuestion` card, L1 Approval card (`a/s/d`), `@file` & `/` autocomplete menu.
 //! - Hairline composer (`─` top & bottom rules ONLY, colored by active `PermissionMode`) + 2-line minimal footer strip.
 
-use nexus_types::{
-    ApprovalRequest, ArtifactKind, GraphNodeStatus, PermissionMode, SessionStatus, ToolCallStatus,
-};
+use nexus_types::{ApprovalRequest, ArtifactKind, GraphNodeStatus, SessionStatus, ToolCallStatus};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -301,6 +299,62 @@ fn is_read_only_tool(name: &str) -> bool {
     matches!(name.rsplit("__").next().unwrap_or(name), "fs_read" | "grep" | "glob" | "code_intel" | "git_status")
 }
 
+/// Maps wire-level tool identifiers to short, localized labels suitable for the transcript.
+pub(crate) fn localized_tool_display_name(
+    tool_name: &str,
+    locale: super::i18n::TuiLocale,
+) -> String {
+    let bare = tool_name.rsplit("__").next().unwrap_or(tool_name);
+    let label = match (locale, tool_name, bare) {
+        (super::i18n::TuiLocale::ZhCn, "mcp__nexus-computer-use__computer_use_call", _) => "电脑操作",
+        (super::i18n::TuiLocale::EnUs, "mcp__nexus-computer-use__computer_use_call", _) => "Computer Use",
+        (super::i18n::TuiLocale::ZhCn, "mcp__nexus-computer-use__computer_use_describe", _) => "电脑操作说明",
+        (super::i18n::TuiLocale::EnUs, "mcp__nexus-computer-use__computer_use_describe", _) => "Computer Use details",
+        (super::i18n::TuiLocale::ZhCn, _, "fs_read") => "读取文件",
+        (super::i18n::TuiLocale::EnUs, _, "fs_read") => "Read file",
+        (super::i18n::TuiLocale::ZhCn, _, "fs_write") => "写入文件",
+        (super::i18n::TuiLocale::EnUs, _, "fs_write") => "Write file",
+        (super::i18n::TuiLocale::ZhCn, _, "fs_edit_cas") => "CAS 编辑文件",
+        (super::i18n::TuiLocale::EnUs, _, "fs_edit_cas") => "CAS file edit",
+        (super::i18n::TuiLocale::ZhCn, _, "grep") => "搜索文本",
+        (super::i18n::TuiLocale::EnUs, _, "grep") => "Search text",
+        (super::i18n::TuiLocale::ZhCn, _, "glob") => "匹配文件",
+        (super::i18n::TuiLocale::EnUs, _, "glob") => "Find files",
+        (super::i18n::TuiLocale::ZhCn, _, "pty_exec") => "执行终端命令",
+        (super::i18n::TuiLocale::EnUs, _, "pty_exec") => "Run terminal command",
+        (super::i18n::TuiLocale::ZhCn, _, "pty_poll") => "读取终端输出",
+        (super::i18n::TuiLocale::EnUs, _, "pty_poll") => "Poll terminal",
+        (super::i18n::TuiLocale::ZhCn, _, "process_list") => "查看进程",
+        (super::i18n::TuiLocale::EnUs, _, "process_list") => "List processes",
+        (super::i18n::TuiLocale::ZhCn, _, "ask_user_question") => "请求澄清",
+        (super::i18n::TuiLocale::EnUs, _, "ask_user_question") => "Ask user",
+        (super::i18n::TuiLocale::ZhCn, _, "todo_write") => "更新任务清单",
+        (super::i18n::TuiLocale::EnUs, _, "todo_write") => "Update task list",
+        (super::i18n::TuiLocale::ZhCn, _, "propose_plan") => "提出执行方案",
+        (super::i18n::TuiLocale::EnUs, _, "propose_plan") => "Propose plan",
+        (super::i18n::TuiLocale::ZhCn, _, "computer_discover") => "发现设备",
+        (super::i18n::TuiLocale::EnUs, _, "computer_discover") => "Discover computer",
+        (super::i18n::TuiLocale::ZhCn, _, "computer_observe") => "观察屏幕",
+        (super::i18n::TuiLocale::EnUs, _, "computer_observe") => "Observe screen",
+        _ => return humanize_tool_name(bare),
+    };
+    label.to_string()
+}
+
+fn humanize_tool_name(name: &str) -> String {
+    name.split('_')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn read_tool_target(trace: &nexus_types::ToolCallTrace) -> String {
     let args = trace.arguments_preview.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
     let raw = args.as_ref().and_then(|v| v.get("path").or_else(|| v.get("root")).or_else(|| v.get("pattern"))).and_then(serde_json::Value::as_str).unwrap_or("");
@@ -535,6 +589,7 @@ pub fn render_transcript_entry_lines(
             };
             let card_bg = if pal.no_color { Color::Reset } else { bg };
             let bare_name = trace.tool_name.rsplit("__").next().unwrap_or(&trace.tool_name);
+            let tool_label = localized_tool_display_name(&trace.tool_name, state.locale);
             let icon = state.tool_icons.get(&trace.tool_name).or_else(|| state.tool_icons.get(bare_name))
                 .map(|spec| match spec.kind {
                     nexus_types::ToolIconKind::Emoji => spec.value.clone(),
@@ -546,11 +601,11 @@ pub fn render_transcript_entry_lines(
                 .map(|ms| format!(" ({ms}ms)"))
                 .unwrap_or_default();
             let header_raw = if trace.summary.trim().is_empty() {
-                format!("{icon} {} {}{dur}", trace.tool_name, status_glyph)
+                format!("{icon} {tool_label} {}{dur}", status_glyph)
             } else {
                 format!(
-                    "{icon} {} {} · {}{dur}",
-                    trace.tool_name, status_glyph, trace.summary
+                    "{icon} {tool_label} {} · {}{dur}",
+                    status_glyph, trace.summary
                 )
             };
             let clipped_hdr = truncate_to_cols(&header_raw, max_w.saturating_sub(2).max(1), "…");
@@ -996,13 +1051,13 @@ fn render_transcript_surface(frame: &mut Frame<'_>, area: Rect, state: &TuiState
                 } else {
                     format!(" · {}", trace.summary.trim())
                 };
-                let (tool_label, expand_hint) = match loc {
+                let (kind_label, expand_hint) = match loc {
                     super::i18n::TuiLocale::ZhCn => ("工具", "按 Ctrl+O 展开"),
                     super::i18n::TuiLocale::EnUs => ("Tool", "Ctrl+O to expand"),
                 };
+                let display_name = localized_tool_display_name(&trace.tool_name, loc);
                 let capsule = format!(
-                    "  ▸ [{tool_label}] {}{summary}{duration} · {expand_hint}",
-                    trace.tool_name
+                    "  ▸ [{kind_label}] {display_name}{summary}{duration} · {expand_hint}"
                 );
                 lines.push(Line::from(Span::styled(
                     truncate_to_cols(&capsule, max_w, "…"),
@@ -1846,17 +1901,16 @@ fn render_footer_strip(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal:
         if in_tok == 0 && bd.total_used_tokens > 0 {
             in_tok = bd.total_used_tokens;
         }
-        bd.utilization_pct.round().clamp(0.0, 100.0) as u64
+        Some(bd.utilization_pct.round().clamp(0.0, 100.0) as u64)
     } else {
-        (((in_tok + out_tok) as f64 / 128_000.0) * 100.0)
-            .round()
-            .clamp(0.0, 100.0) as u64
+        None
     };
+    let ctx_display = ctx_pct.map_or_else(|| "—".to_string(), |pct| format!("{pct}%"));
     let tok_right = format!(
-        "↑{} ↓{} · {}% · {} · {}",
+        "↑{} ↓{} · {} · {} · {}",
         format_compact_tokens(in_tok),
         format_compact_tokens(out_tok),
-        ctx_pct,
+        ctx_display,
         state.active_theme_status_tag(),
         loc.short_tag()
     );
@@ -1866,12 +1920,7 @@ fn render_footer_strip(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal:
     let mode_color = pal.permission_mode_color(state.permission_mode);
     let mode_pill = format!(
         "[{}]",
-        match state.permission_mode {
-            PermissionMode::Plan => "Plan",
-            PermissionMode::Ask => "Ask",
-            PermissionMode::AutoEdit => "AutoEdit",
-            PermissionMode::FullAccess => "Full",
-        }
+        loc.permission_mode_short(state.permission_mode)
     );
 
     let left1_budget = max_cols.saturating_sub(right1_w + 2);
@@ -2412,7 +2461,11 @@ fn render_l1_approval_card(
             ),
             Span::styled(
                 truncate_to_cols(
-                    &format!("{} · {:?}", req.approval_id, req.risk_level),
+                    &format!(
+                        "{} · {}",
+                        req.approval_id,
+                        loc.config_risk_level_label(req.risk_level)
+                    ),
                     content_budget,
                     "…",
                 ),
@@ -2722,7 +2775,7 @@ fn compact_workspace_label(raw: &str, max_cols: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::localized_recommended_label;
+    use super::{localized_recommended_label, localized_tool_display_name};
     use crate::tui::i18n::TuiLocale;
 
     #[test]
@@ -2734,6 +2787,25 @@ mod tests {
         assert_eq!(
             localized_recommended_label("使用 RWI (Recommended)", TuiLocale::ZhCn),
             "使用 RWI [推荐]"
+        );
+    }
+
+    #[test]
+    fn tool_wire_names_render_as_human_readable_localized_titles() {
+        assert_eq!(
+            localized_tool_display_name(
+                "mcp__nexus-computer-use__computer_use_call",
+                TuiLocale::EnUs
+            ),
+            "Computer Use"
+        );
+        assert_eq!(
+            localized_tool_display_name("fs_edit_cas", TuiLocale::EnUs),
+            "CAS file edit"
+        );
+        assert_eq!(
+            localized_tool_display_name("pty_exec", TuiLocale::ZhCn),
+            "执行终端命令"
         );
     }
 }

@@ -4,7 +4,10 @@
 //! role label, tool/diff/graph/subagent card, interactive `AskUserQuestion` card, footer strip,
 //! V3 runtime control cards, and local command toast switches atomically when `state.locale` changes.
 
-use nexus_types::{ModelRole, OutputDisclosureLevel, PermissionMode};
+use nexus_types::{
+    ConfigRiskLevel, ModelRole, OutputDisclosureLevel, PermissionDecision, PermissionMode,
+    PlanStatus,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TuiLocale {
@@ -116,12 +119,15 @@ impl TuiLocale {
     // ── Permission Mode Copy ─────────────────────────────────────────────────
 
     pub const fn permission_mode_short(self, mode: PermissionMode) -> &'static str {
-        let _ = self;
-        match mode {
-            PermissionMode::Plan => "Plan",
-            PermissionMode::Ask => "Ask",
-            PermissionMode::AutoEdit => "AutoEdit",
-            PermissionMode::FullAccess => "Full",
+        match (self, mode) {
+            (Self::ZhCn, PermissionMode::Plan) => "规划",
+            (Self::ZhCn, PermissionMode::Ask) => "询问",
+            (Self::ZhCn, PermissionMode::AutoEdit) => "自动编辑",
+            (Self::ZhCn, PermissionMode::FullAccess) => "全访问",
+            (Self::EnUs, PermissionMode::Plan) => "Plan",
+            (Self::EnUs, PermissionMode::Ask) => "Ask",
+            (Self::EnUs, PermissionMode::AutoEdit) => "Auto-edit",
+            (Self::EnUs, PermissionMode::FullAccess) => "Full access",
         }
     }
 
@@ -129,12 +135,66 @@ impl TuiLocale {
         match (self, mode) {
             (Self::ZhCn, PermissionMode::Plan) => "Plan（只读规划）",
             (Self::ZhCn, PermissionMode::Ask) => "Ask（写操作询问）",
-            (Self::ZhCn, PermissionMode::AutoEdit) => "AutoEdit（自动补丁）",
-            (Self::ZhCn, PermissionMode::FullAccess) => "FullAccess（沙箱全自动）",
+            (Self::ZhCn, PermissionMode::AutoEdit) => "自动编辑（自动补丁）",
+            (Self::ZhCn, PermissionMode::FullAccess) => "全访问（沙箱全自动）",
             (Self::EnUs, PermissionMode::Plan) => "Plan (Read-only)",
             (Self::EnUs, PermissionMode::Ask) => "Ask (Prompt on edits)",
-            (Self::EnUs, PermissionMode::AutoEdit) => "AutoEdit (2PC auto-patch)",
-            (Self::EnUs, PermissionMode::FullAccess) => "FullAccess (Sandboxed)",
+            (Self::EnUs, PermissionMode::AutoEdit) => "Auto-edit (2PC auto-patch)",
+            (Self::EnUs, PermissionMode::FullAccess) => "Full access (Sandboxed)",
+        }
+    }
+
+    pub const fn plan_status_label(self, status: PlanStatus) -> &'static str {
+        match (self, status) {
+            (Self::ZhCn, PlanStatus::Draft) => "草案",
+            (Self::ZhCn, PlanStatus::AwaitingApproval) => "等待审批",
+            (Self::ZhCn, PlanStatus::Approved) => "已批准",
+            (Self::ZhCn, PlanStatus::Rejected) => "已退回",
+            (Self::ZhCn, PlanStatus::Executing) => "执行中",
+            (Self::ZhCn, PlanStatus::Completed) => "已完成",
+            (Self::EnUs, PlanStatus::Draft) => "Draft",
+            (Self::EnUs, PlanStatus::AwaitingApproval) => "Awaiting approval",
+            (Self::EnUs, PlanStatus::Approved) => "Approved",
+            (Self::EnUs, PlanStatus::Rejected) => "Rejected",
+            (Self::EnUs, PlanStatus::Executing) => "Executing",
+            (Self::EnUs, PlanStatus::Completed) => "Completed",
+        }
+    }
+
+    pub const fn model_role_label(self, role: ModelRole) -> &'static str {
+        match (self, role) {
+            (Self::ZhCn, ModelRole::SessionPrimary) => "主会话",
+            (Self::ZhCn, ModelRole::SubagentExplore) => "探索子任务",
+            (Self::ZhCn, ModelRole::SubagentImplement) => "实现子任务",
+            (Self::ZhCn, ModelRole::SubagentReview) => "审查子任务",
+            (Self::ZhCn, ModelRole::BackgroundUtility) => "后台辅助",
+            (Self::EnUs, ModelRole::SessionPrimary) => "Primary session",
+            (Self::EnUs, ModelRole::SubagentExplore) => "Explore subtask",
+            (Self::EnUs, ModelRole::SubagentImplement) => "Implement subtask",
+            (Self::EnUs, ModelRole::SubagentReview) => "Review subtask",
+            (Self::EnUs, ModelRole::BackgroundUtility) => "Background utility",
+        }
+    }
+
+    pub const fn config_risk_level_label(self, risk: ConfigRiskLevel) -> &'static str {
+        match (self, risk) {
+            (Self::ZhCn, ConfigRiskLevel::L0Safe) => "L0 安全",
+            (Self::ZhCn, ConfigRiskLevel::L1Sensitive) => "L1 敏感",
+            (Self::ZhCn, ConfigRiskLevel::L2Forbidden) => "L2 禁止",
+            (Self::EnUs, ConfigRiskLevel::L0Safe) => "L0 safe",
+            (Self::EnUs, ConfigRiskLevel::L1Sensitive) => "L1 sensitive",
+            (Self::EnUs, ConfigRiskLevel::L2Forbidden) => "L2 forbidden",
+        }
+    }
+
+    pub const fn permission_decision_label(self, decision: PermissionDecision) -> &'static str {
+        match (self, decision) {
+            (Self::ZhCn, PermissionDecision::Allow) => "允许",
+            (Self::ZhCn, PermissionDecision::Ask) => "询问",
+            (Self::ZhCn, PermissionDecision::Deny) => "拒绝",
+            (Self::EnUs, PermissionDecision::Allow) => "Allow",
+            (Self::EnUs, PermissionDecision::Ask) => "Ask",
+            (Self::EnUs, PermissionDecision::Deny) => "Deny",
         }
     }
 
@@ -251,14 +311,7 @@ impl TuiLocale {
     }
 
     pub const fn subagent_role_tag(self, role: ModelRole) -> &'static str {
-        let _ = self;
-        match role {
-            ModelRole::SessionPrimary => "primary",
-            ModelRole::SubagentExplore => "explore",
-            ModelRole::SubagentImplement => "implement",
-            ModelRole::SubagentReview => "review",
-            ModelRole::BackgroundUtility => "utility",
-        }
+        self.model_role_label(role)
     }
 
     pub fn question_answered_trace(self, title: &str, summary: &str) -> String {
@@ -692,6 +745,27 @@ impl TuiLocale {
         match self {
             Self::ZhCn => "↪ 已向当前运行回合注入实时纠偏指令",
             Self::EnUs => "↪ Injected live mid-turn steering guidance",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TuiLocale;
+    use nexus_types::{ModelRole, PermissionMode, PlanStatus};
+
+    #[test]
+    fn enum_labels_are_localized_instead_of_debug_variant_names() {
+        for locale in [TuiLocale::ZhCn, TuiLocale::EnUs] {
+            let rendered = format!(
+                "{} {} {}",
+                locale.plan_status_label(PlanStatus::AwaitingApproval),
+                locale.permission_mode_title(PermissionMode::AutoEdit),
+                locale.model_role_label(ModelRole::SubagentExplore),
+            );
+            assert!(!rendered.contains("AwaitingApproval"), "{rendered}");
+            assert!(!rendered.contains("AutoEdit"), "{rendered}");
+            assert!(!rendered.contains("SubagentExplore"), "{rendered}");
         }
     }
 }

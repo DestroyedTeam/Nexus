@@ -450,10 +450,10 @@ describe("Nexus v0.2.0-M2 Phase 1.5 + Phase 2 Integration & Regression Suite", (
     const reasoningCombo = screen.getByRole("combobox", { name: /推理强度|reasoning effort/i });
     fireEvent.click(reasoningCombo);
     const reasoningList = await screen.findByRole("listbox", { name: /推理强度|reasoning effort/i });
-    const highOpt = within(reasoningList).getByRole("option", { name: "high" });
+    const highOpt = within(reasoningList).getByRole("option", { name: "高" });
     fireEvent.click(highOpt);
     await waitFor(() => {
-      expect((reasoningCombo as HTMLInputElement).value).toBe("high");
+      expect((reasoningCombo as HTMLInputElement).value).toBe("高");
     });
 
     // 2) SettingsModal GlassSelect (default permission mode / model role)

@@ -342,13 +342,14 @@ pub async fn execute_run_with_options(
         other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
     }
 
-    let idle_budget = if client.is_loopback() && !opts.wait_approval {
+    let idle_budget = if client.is_loopback() {
         Duration::from_millis(40)
     } else {
         Duration::from_millis(opts.idle_timeout_ms.max(25))
     };
 
     let mut saw_prompt_commit = false;
+    let mut saw_terminal_event = false;
     let mut awaiting_approval = false;
     let mut final_usage = serde_json::Value::Null;
     let mut saw_assistant_delta = false;
@@ -425,6 +426,7 @@ pub async fn execute_run_with_options(
                             );
                         }
                         SemanticEventPayload::TurnCompleted { summary, usage } => {
+                            saw_terminal_event = true;
                             final_usage = usage.as_ref().map(|u| serde_json::json!({
                                 "input_tokens": u.input_tokens,
                                 "output_tokens": u.output_tokens,
@@ -476,12 +478,14 @@ pub async fn execute_run_with_options(
                                 None,
                                 settled_data,
                             );
+                            debug_assert!(saw_terminal_event);
                             return Ok(());
                         }
                         SemanticEventPayload::TurnCancelled {
                             reason,
                             partial_summary,
                         } => {
+                            saw_terminal_event = true;
                             emit_event(
                                 &mut out_seq,
                                 &session_id,
@@ -495,6 +499,7 @@ pub async fn execute_run_with_options(
                                     "partial_summary": partial_summary,
                                 }),
                             );
+                            debug_assert!(saw_terminal_event);
                             return Ok(());
                         }
                         other => {
@@ -614,6 +619,22 @@ pub async fn execute_run_with_options(
         });
     }
 
+    if let Some(err) =
+        idle_timeout_error(client.is_loopback(), saw_terminal_event, awaiting_approval)
+    {
+        emit_event(
+            &mut out_seq,
+            &session_id,
+            opts.json_mode,
+            "stream_settled",
+            Some(state_rev),
+            None,
+            None,
+            serde_json::json!({ "status": idle_timeout_status() }),
+        );
+        return Err(err);
+    }
+
     emit_event(
         &mut out_seq,
         &session_id,
@@ -637,6 +658,27 @@ pub async fn execute_run_with_options(
         println!();
     }
     Ok(())
+}
+
+/// Returns the transport error used when a live daemon stops producing events before a terminal
+/// turn event. Loopback intentionally keeps its historical short settle window: the in-memory
+/// daemon can finish a turn without emitting `TurnCompleted`.
+fn idle_timeout_error(
+    client_is_loopback: bool,
+    saw_terminal_event: bool,
+    awaiting_approval: bool,
+) -> Option<TransportError> {
+    if client_is_loopback || saw_terminal_event || awaiting_approval {
+        return None;
+    }
+    Some(TransportError::ServerError {
+        code: "ERR_TURN_IDLE_TIMEOUT".to_string(),
+        message: "nexusd produced no terminal turn event before the idle timeout".to_string(),
+    })
+}
+
+fn idle_timeout_status() -> &'static str {
+    "timed_out"
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -714,5 +756,33 @@ fn emit_event(
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::idle_timeout_error;
+    use crate::transport::TransportError;
+
+    #[test]
+    fn live_idle_timeout_is_a_nonzero_transport_error() {
+        let err = idle_timeout_error(false, false, false).expect("live timeout must fail");
+        assert!(matches!(
+            err,
+            TransportError::ServerError { code, .. } if code == "ERR_TURN_IDLE_TIMEOUT"
+        ));
+    }
+
+    #[test]
+    fn idle_timeout_is_not_an_error_for_terminal_or_approval_states() {
+        assert!(idle_timeout_error(false, true, false).is_none());
+        assert!(idle_timeout_error(false, false, true).is_none());
+        assert!(idle_timeout_error(true, false, false).is_none());
+    }
+
+    #[test]
+    fn idle_timeout_settlement_is_not_false_green() {
+        assert_eq!(super::idle_timeout_status(), "timed_out");
+        assert_ne!(super::idle_timeout_status(), "ok");
     }
 }

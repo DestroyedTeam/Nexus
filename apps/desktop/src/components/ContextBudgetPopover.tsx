@@ -30,33 +30,36 @@ export const ContextBudgetPopover: React.FC<ContextBudgetPopoverProps> = ({
 
   if (!open) return null;
 
+  const hasTelemetry = breakdown !== null && breakdown !== undefined;
   const modelId = breakdown?.model_id || selectedModel;
   const maxTokens = Math.max(1, breakdown?.max_context_tokens ?? 200_000);
-  const sysTokens = breakdown?.system_prompt_tokens ?? 1850;
+  const sysTokens = breakdown?.system_prompt_tokens ?? 0;
   const instructionsEstimate =
     (breakdown?.instruction_sources?.length ?? 0) > 0
       ? Math.round(sysTokens * 0.35)
       : 0;
   const baseSystemTokens = Math.max(0, sysTokens - instructionsEstimate);
-  const toolsTokens = breakdown?.tools_and_mcp_tokens ?? 2480;
+  const toolsTokens = breakdown?.tools_and_mcp_tokens ?? 0;
   const memoryTokens =
-    (breakdown?.pinned_and_annotations_tokens ?? 320) +
-    (breakdown?.skills_and_memory_tokens ?? 640);
-  const historyTokens = breakdown?.conversation_history_tokens ?? 4120;
-  const attachmentsAndOutputsTokens = breakdown?.tool_outputs_tokens ?? 1680;
-  const reservedTokens = breakdown?.reserved_output_headroom ?? 8192;
+    (breakdown?.pinned_and_annotations_tokens ?? 0) +
+    (breakdown?.skills_and_memory_tokens ?? 0);
+  const historyTokens = breakdown?.conversation_history_tokens ?? 0;
+  const attachmentsAndOutputsTokens = breakdown?.tool_outputs_tokens ?? 0;
+  const reservedTokens = breakdown?.reserved_output_headroom ?? 0;
 
-  const totalAccounted =
-    breakdown?.total_used_tokens ??
-    baseSystemTokens +
-      instructionsEstimate +
-      toolsTokens +
-      memoryTokens +
-      historyTokens +
-      attachmentsAndOutputsTokens;
-  const pct =
-    breakdown?.utilization_pct ??
-    Number((((totalAccounted + reservedTokens) / maxTokens) * 100).toFixed(1));
+  const totalAccounted = hasTelemetry
+    ? (breakdown.total_used_tokens ??
+      baseSystemTokens +
+        instructionsEstimate +
+        toolsTokens +
+        memoryTokens +
+        historyTokens +
+        attachmentsAndOutputsTokens)
+    : 0;
+  const pct = hasTelemetry
+    ? (breakdown.utilization_pct ??
+      Number((((totalAccounted + reservedTokens) / maxTokens) * 100).toFixed(1)))
+    : 0;
 
   const buckets = [
     { key: "system", label: dict.v3.contextBucketSystem, tokens: baseSystemTokens, tone: "tone-sys" },
@@ -138,6 +141,11 @@ export const ContextBudgetPopover: React.FC<ContextBudgetPopoverProps> = ({
             );
           })}
         </div>
+        {!hasTelemetry && (
+          <p className="nx-rwi-muted" style={{ margin: "6px 0 0", fontSize: 11 }}>
+            {dict.v3.contextWaitingTelemetry}
+          </p>
+        )}
       </div>
 
       <ul className="nx-context-bucket-list">

@@ -60,6 +60,49 @@ use ulid::Ulid;
 
 pub(crate) const MAX_AGENT_TOOL_ITERATIONS: usize = 80;
 pub(crate) const MAX_TOOL_OUTPUT_BYTES: usize = 48 * 1024;
+const JSON_SPILL_FIELD_THRESHOLD_BYTES: usize = 8 * 1024;
+const JSON_SPILL_FIELDS: &[&str] = &["output_head_tail", "stdout", "stderr", "rendered", "output", "content"];
+
+fn spill_text_for_output(raw_output: &str) -> String {
+    let Ok(mut object) = serde_json::from_str::<Value>(raw_output) else {
+        return raw_output.to_string();
+    };
+    let Value::Object(ref mut fields) = object else {
+        return raw_output.to_string();
+    };
+
+    for field_name in JSON_SPILL_FIELDS {
+        let Some(Value::String(value)) = fields.get(*field_name) else {
+            continue;
+        };
+        if !value.contains('\n') && value.len() <= JSON_SPILL_FIELD_THRESHOLD_BYTES {
+            continue;
+        }
+        let value = value.clone();
+        fields.remove(*field_name);
+        let metadata = serde_json::to_string(&object).unwrap_or_else(|_| "{}".to_string());
+        let field_text = if value.contains('\n') {
+            value
+        } else {
+            let mut wrapped = String::with_capacity(value.len() + value.len() / JSON_SPILL_FIELD_THRESHOLD_BYTES + 1);
+            let mut start = 0;
+            while start < value.len() {
+                let mut end = (start + JSON_SPILL_FIELD_THRESHOLD_BYTES).min(value.len());
+                while end < value.len() && !value.is_char_boundary(end) {
+                    end -= 1;
+                }
+                wrapped.push_str(&value[start..end]);
+                if end < value.len() {
+                    wrapped.push('\n');
+                }
+                start = end;
+            }
+            wrapped
+        };
+        return format!("{metadata}\n--- {field_name} ---\n{field_text}");
+    }
+    raw_output.to_string()
+}
 
 /// Bounds one tool result for the next LLM request while preserving diagnostic tails and saving
 /// the complete result for an explicit follow-up `fs_read`.
@@ -93,24 +136,26 @@ pub(crate) fn bound_tool_output_for_llm(tool_name: &str, call_id: &str, raw_outp
         }
     }
     let path = dir.join(format!("{safe_id}.txt"));
-    let _ = std::fs::write(&path, raw_output.as_bytes());
+    let spill_text = spill_text_for_output(raw_output);
+    let _ = std::fs::write(&path, spill_text.as_bytes());
 
     let head_target = MAX_TOOL_OUTPUT_BYTES * 20 / 100;
     let tail_target = MAX_TOOL_OUTPUT_BYTES.saturating_sub(head_target);
-    let mut head_end = head_target.min(raw_output.len());
-    while head_end > 0 && !raw_output.is_char_boundary(head_end) { head_end -= 1; }
-    let mut tail_start = raw_output.len().saturating_sub(tail_target);
-    while tail_start < raw_output.len() && !raw_output.is_char_boundary(tail_start) { tail_start += 1; }
-    let total_lines = raw_output.lines().count();
-    let head_end_line = raw_output[..head_end].lines().count().max(1);
-    let tail_start_line = raw_output[..tail_start]
+    let mut head_end = head_target.min(spill_text.len());
+    while head_end > 0 && !spill_text.is_char_boundary(head_end) { head_end -= 1; }
+    let mut tail_start = spill_text.len().saturating_sub(tail_target);
+    while tail_start < spill_text.len() && !spill_text.is_char_boundary(tail_start) { tail_start += 1; }
+    let total_lines = spill_text.lines().count();
+    let head_end_line = spill_text[..head_end].lines().count().max(1);
+    let tail_start_line = spill_text[..tail_start]
         .lines()
         .count()
         .saturating_add(1)
         .min(total_lines.max(1));
     let notice = format!(
-        "[Output truncated: total_bytes={}, total_lines={}, omitted_byte_range={}..{}; full output saved to {}. Read a slice with fs_read {{\"path\":\"{}\",\"start_line\":1,\"end_line\":{}}} or continue with start_line={} end_line={}.]",
+        "[Output truncated: source_bytes={}, spill_bytes={}, total_lines={}, omitted_byte_range={}..{}; full output saved to {}. Read a slice with fs_read {{\"path\":\"{}\",\"start_line\":1,\"end_line\":{}}} or continue with start_line={} end_line={}.]",
         raw_output.len(),
+        spill_text.len(),
         total_lines,
         head_end,
         tail_start,
@@ -122,8 +167,8 @@ pub(crate) fn bound_tool_output_for_llm(tool_name: &str, call_id: &str, raw_outp
     );
     format!(
         "{}\n[tool={safe_tool}] {notice}\n{}",
-        &raw_output[..head_end],
-        &raw_output[tail_start..]
+        &spill_text[..head_end],
+        &spill_text[tail_start..]
     )
 }
 
@@ -4651,6 +4696,49 @@ mod persistence_tests {
         assert!(std::fs::read_to_string(
             std::env::temp_dir().join("nexus-tool-outputs").join(format!("{call_id}.txt"))
         ).unwrap().len() == raw.len());
+    }
+
+    #[test]
+    fn pty_json_spill_unescapes_multiline_output_for_line_slicing() {
+        let call_id = format!("r1-json-spill-{}", Ulid::new());
+        let logs = (0..3_000)
+            .map(|line| {
+                if line == 1_841 {
+                    format!("line {line}: NEEDLE_R1 {}", "log ".repeat(32))
+                } else {
+                    format!("line {line}: {}", "log ".repeat(32))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let raw = json!({
+            "pty_session_id": "pty-test",
+            "exit_code": 0,
+            "output_head_tail": logs,
+        })
+        .to_string();
+        assert!(raw.len() > 100 * 1024);
+
+        let _ = bound_tool_output_for_llm("pty_exec", &call_id, &raw);
+        let path = managed_tool_output_dir().join(format!("{call_id}.txt"));
+        let spilled = std::fs::read_to_string(&path).unwrap();
+        assert!(spilled.lines().count() >= 3_000);
+        assert!(spilled.contains("--- output_head_tail ---\nline 0: "));
+
+        let workspace = tempfile::TempDir::new().unwrap();
+        let response = FsReadEngine::new(workspace.path()).read(&FsReadRequest {
+            path: path.display().to_string(),
+            start_line: Some(1_835),
+            end_line: Some(1_850),
+            include_hashlines: false,
+            max_inline_bytes: Some(16 * 1024),
+        })
+        .unwrap();
+        match response {
+            FsReadResponse::Text { rendered, .. } => assert!(rendered.contains("NEEDLE_R1")),
+            other => panic!("expected text slice, got {other:?}"),
+        }
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

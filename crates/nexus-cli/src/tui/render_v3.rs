@@ -439,12 +439,16 @@ pub fn render_v3_entry_lines(
         TranscriptEntry::PlanCard(plan) => {
             let hdr = match loc {
                 TuiLocale::ZhCn => format!(
-                    "◆ 结构化方案草案 · {} [{:?} -> {:?}]",
-                    plan.title, plan.status, plan.target_execution_mode
+                    "◆ 结构化方案草案 · {} [{} -> {}]",
+                    plan.title,
+                    loc.plan_status_label(plan.status),
+                    loc.permission_mode_title(plan.target_execution_mode)
                 ),
                 TuiLocale::EnUs => format!(
-                    "◆ Plan Draft · {} [{:?} -> {:?}]",
-                    plan.title, plan.status, plan.target_execution_mode
+                    "◆ Plan Draft · {} [{} -> {}]",
+                    plan.title,
+                    loc.plan_status_label(plan.status),
+                    loc.permission_mode_title(plan.target_execution_mode)
                 ),
             };
             lines.push(card_row(
@@ -515,8 +519,14 @@ pub fn render_v3_entry_lines(
             };
             let mark = if approved { "✓" } else { "✗" };
             let hdr = match loc {
-                TuiLocale::ZhCn => format!("{mark} 方案审批结果 [{plan_id}]: {status:?}"),
-                TuiLocale::EnUs => format!("{mark} Plan Decision [{plan_id}]: {status:?}"),
+                TuiLocale::ZhCn => format!(
+                    "{mark} 方案审批结果 [{plan_id}]: {}",
+                    loc.plan_status_label(*status)
+                ),
+                TuiLocale::EnUs => format!(
+                    "{mark} Plan Decision [{plan_id}]: {}",
+                    loc.plan_status_label(*status)
+                ),
             };
             lines.push(card_row(fg, &hdr, bold_fg(fg, bg, pal.no_color), max_w, bg, pal.no_color));
             if let Some(fb) = feedback
@@ -791,10 +801,10 @@ pub fn render_v3_entry_lines(
                 lines.push(card_row(
                     pal.intent_info,
                     &format!(
-                        "⎿ [SubAgent {} · {} · {:?}] {}",
+                        "⎿ [{} · {} · {}] {}",
                         sub.run_id,
                         sub.status,
-                        sub.role,
+                        loc.model_role_label(sub.role),
                         sanitize_single_line(&sub.objective)
                     ),
                     pal.secondary_text(),

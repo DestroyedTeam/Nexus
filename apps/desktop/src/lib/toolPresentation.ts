@@ -516,3 +516,13 @@ export function formatToolStepPresentation(
     errorReason,
   };
 }
+
+/**
+ * Strips internal `|nexus-hunks:{...}` metadata suffixes appended by the daemon
+ * from staged diff batch labels before displaying in UI chips or Inspector headers.
+ */
+export function formatStagedBatchLabel(raw?: string | null, fallback = ""): string {
+  if (!raw) return fallback;
+  const cleaned = raw.replace(/\s*\|nexus-hunks:[\s\S]*$/, "").trim();
+  return cleaned || fallback;
+}

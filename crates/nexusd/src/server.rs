@@ -632,6 +632,7 @@ async fn serve_connection(
         nexus_types::SessionId,
         Vec<tokio::task::JoinHandle<()>>,
     > = std::collections::HashMap::new();
+    let mut desktop_lifecycle_forwarder: Option<tokio::task::JoinHandle<()>> = None;
 
     loop {
         while let Some(frame) = WireFrame::try_decode(&mut read_buf)
@@ -668,6 +669,40 @@ async fn serve_connection(
 
                 if let ClientRequest::Hello { client_kind, .. } = &req {
                     client_label = format!("{client_kind:?}#{peer_pid}");
+                    if *client_kind == nexus_protocol::ClientKind::MacOsDesktop
+                        && effective_origin != CallerOrigin::Untrusted
+                        && desktop_lifecycle_forwarder.is_none()
+                    {
+                        let mut all_sem = sessions.subscribe_all_semantic_events();
+                        let tx_life = tx_sem.clone();
+                        desktop_lifecycle_forwarder = Some(tokio::spawn(async move {
+                            loop {
+                                match all_sem.recv().await {
+                                    Ok(ev) => {
+                                        if matches!(
+                                            ev.payload,
+                                            nexus_protocol::SemanticEventPayload::SessionCreated { .. }
+                                        ) && let Ok(bytes) = serde_json::to_vec(&ev)
+                                            && tx_life
+                                                .send(WireFrame {
+                                                    tag: FrameTag::SemanticEvent,
+                                                    channel_id: 0,
+                                                    payload: Bytes::from(bytes),
+                                                })
+                                                .await
+                                                .is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                        continue;
+                                    }
+                                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                                }
+                            }
+                        }));
+                    }
                     if *client_kind == nexus_protocol::ClientKind::ExternalMcp
                         && effective_origin != CallerOrigin::Untrusted
                     {
@@ -838,6 +873,9 @@ async fn serve_connection(
         }
     }
 
+    if let Some(fwd) = desktop_lifecycle_forwarder {
+        fwd.abort();
+    }
     for (_, fwds) in attached_forwarders {
         for fwd in fwds {
             fwd.abort();

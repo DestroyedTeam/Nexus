@@ -625,6 +625,7 @@ export interface Dictionary {
     contextCompactingBtn: string;
     contextSwitchModelLabel: string;
     contextEpochBadge: (epoch: number) => string;
+    contextWaitingTelemetry: string;
     btwBtnLabel: string;
     btwBtnAria: string;
     btwTitle: string;
@@ -1226,7 +1227,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       tabSubagents: "子代理树",
       artifactsNewBtn: "+ 新建制品",
       artifactsEmptyTitle: "当前会话暂无制品",
-      artifactsEmptySub: "点击右上角“+ 新建制品”或将助手回复保存为 Markdown / HTML / Mermaid / 代码制品。",
+      artifactsEmptySub: "点击右上角「+ 新建制品」创建 Markdown / HTML / Mermaid / 代码制品。",
       artifactsTitlePlaceholder: "制品标题（例如：架构流程图）",
       artifactsContentPlaceholder: "输入 Markdown、HTML、Mermaid 或代码内容…",
       artifactsCreateConfirm: "保存制品",
@@ -1601,6 +1602,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       contextCompactingBtn: "压缩中…",
       contextSwitchModelLabel: "切换模型",
       contextEpochBadge: (epoch) => `压缩纪元 #${epoch}`,
+      contextWaitingTelemetry: "等待本会话产生模型请求",
       btwBtnLabel: "边路",
       btwBtnAria: "打开边路提问抽屉 (/btw)",
       btwTitle: "边路提问 (/btw)",
@@ -2207,7 +2209,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       tabSubagents: "SubAgents",
       artifactsNewBtn: "+ New Artifact",
       artifactsEmptyTitle: "No session artifacts yet",
-      artifactsEmptySub: "Create a Markdown, HTML, Mermaid, Code, Image, or Diff artifact or save any reply.",
+      artifactsEmptySub: "Click \"+ New Artifact\" in the top right to create a Markdown, HTML, Mermaid, or Code artifact.",
       artifactsTitlePlaceholder: "Artifact title (e.g. Architecture Diagram)",
       artifactsContentPlaceholder: "Paste Markdown, HTML, Mermaid, or code content…",
       artifactsCreateConfirm: "Create Artifact",
@@ -2582,6 +2584,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       contextCompactingBtn: "Compacting…",
       contextSwitchModelLabel: "Switch Model",
       contextEpochBadge: (epoch) => `Epoch #${epoch}`,
+      contextWaitingTelemetry: "Waiting for first turn telemetry",
       btwBtnLabel: "BTW",
       btwBtnAria: "Open Side Question (BTW) Drawer",
       btwTitle: "Side Question (/btw)",

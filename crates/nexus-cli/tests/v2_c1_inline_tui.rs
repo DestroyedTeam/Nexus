@@ -141,9 +141,9 @@ fn zero_box_borders_user_surface_tint_markdown_code_and_all_v2_semantic_cards() 
     let (buf_pending, txt_pending) = render_buffer_and_text(&state, 128, 46);
     assert_zero_box_corners(&txt_pending, "pending tool + subagent + graph render");
     assert!(txt_pending.contains("plan ✓ → fanout ✓ → edit"));
-    assert!(txt_pending.contains("├─ ◈ SubAgent [explore] ✓"));
-    assert!(txt_pending.contains("⎿ ◈ SubAgent [implement]"));
-    assert!(txt_pending.contains("● fs_read"));
+    assert!(txt_pending.contains("├─ ◈ SubAgent [探索子任务] ✓"));
+    assert!(txt_pending.contains("⎿ ◈ SubAgent [实现子任务]"));
+    assert!(txt_pending.contains("● 读取文件"));
     assert!(txt_pending.contains("⎿ Read 640 lines"));
 
     // Verify UserPrompt row has `#262834` (`Rgb(38, 40, 52)`) surface tint and pending tool has `#242632` (`Rgb(36, 38, 50)`)
@@ -245,8 +245,8 @@ fn zero_box_borders_user_surface_tint_markdown_code_and_all_v2_semantic_cards() 
 
     let (buf_done, txt_done) = render_buffer_and_text(&state, 128, 64);
     assert_zero_box_corners(&txt_done, "full transcript with diff batch, artifact, markdown, code");
-    assert!(txt_done.contains("● fs_read ✓"));
-    assert!(txt_done.contains("● pty_exec ⊘"));
+    assert!(txt_done.contains("● 读取文件 ✓"));
+    assert!(txt_done.contains("● 执行终端命令 ⊘"));
     assert!(txt_done.contains("dfb_01JINLINE"));
     assert!(txt_done.contains("/rollback dfb_01JINLINE"));
     assert!(txt_done.contains("◆ Artifact: Inline Architecture Spec [markdown]"));
@@ -298,10 +298,10 @@ async fn interactive_ask_user_question_card_submits_answer_and_permission_mode_s
 
     // 1. Shift+Tab cycles Ask (#7aa2f7) -> AutoEdit (#e0af68) -> FullAccess (#f7768e) -> Plan (#56b6c2) -> Ask
     let expected_cycle = [
-        (PermissionMode::AutoEdit, Color::Rgb(224, 175, 104), "[AutoEdit]"),
-        (PermissionMode::FullAccess, Color::Rgb(247, 118, 142), "[Full]"),
-        (PermissionMode::Plan, Color::Rgb(86, 182, 194), "[Plan]"),
-        (PermissionMode::Ask, Color::Rgb(122, 162, 247), "[Ask]"),
+        (PermissionMode::AutoEdit, Color::Rgb(224, 175, 104), "[自动编辑]"),
+        (PermissionMode::FullAccess, Color::Rgb(247, 118, 142), "[全访问]"),
+        (PermissionMode::Plan, Color::Rgb(86, 182, 194), "[规划]"),
+        (PermissionMode::Ask, Color::Rgb(122, 162, 247), "[询问]"),
     ];
 
     for (exp_mode, exp_color, exp_badge) in expected_cycle {

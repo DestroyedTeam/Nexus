@@ -144,7 +144,10 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
   const activeLeaseCount = rwiStatus?.active_leases.length ?? 0;
   const showAmbientRwiHud = rwiModeEnabled || activeLeaseCount > 0;
   const hasLiveRwiActivity = activeLeaseCount > 0 || Boolean(rwiTurnActive);
-  const ctxPct = Math.max(0, Math.min(100, Math.round(contextBreakdown?.utilization_pct ?? 9)));
+  const ctxPct =
+    contextBreakdown !== null && contextBreakdown !== undefined
+      ? Math.max(0, Math.min(100, Math.round(contextBreakdown.utilization_pct)))
+      : 0;
   const ringOffset = RING_CIRCUMFERENCE * (1 - ctxPct / 100);
   const effectiveGitChanges = gitChangedCount ?? diffCount;
   const hasSecondaryActive =
@@ -200,9 +203,6 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
           <span>{branchLabel}</span>
           {typeof worktreeCount === "number" && worktreeCount > 1 && (
             <span className="nx-branch-wt-badge">{worktreeCount}w</span>
-          )}
-          {effectiveGitChanges > 0 && (
-            <span className="nx-count-badge">{effectiveGitChanges}</span>
           )}
         </button>
       </div>

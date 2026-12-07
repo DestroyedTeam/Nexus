@@ -53,7 +53,9 @@ async fn t11_transparent_seven_bucket_context_budget_cost_and_agents_md_layering
         "ok",
     );
     h.install_primary(provider.clone());
-    let session = h.create_session("T11 Context").await;
+    let session = h
+        .create_session_in_workspace("T11 Context", ws.path())
+        .await;
     let mut rx = h.subscribe();
 
     h.start_turn(&session.session_id, "Check project rules").await;

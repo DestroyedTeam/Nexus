@@ -60,6 +60,7 @@ import {
   WALLPAPER_SCENES,
   applyPresetToSceneConfig,
   clampWallpaperConfig,
+  resolveThemeAwareSolid,
   validateWallpaperMediaUrl,
   type AllSceneWallpapers,
   type CanvasShaderPreset,
@@ -199,6 +200,8 @@ const SOLID_COLOR_SWATCHES = [
   "#0f172a",
   "#161826",
   "#181614",
+  "#eef4fb",
+  "#f5f6f9",
   "#f4f6fa",
   "#fbfaf7",
 ];
@@ -1015,7 +1018,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               : "为启动欢迎页、新建项目向导、工作区主画布分别配置动态壁纸，自动启用 GPU 节流与文字对比度遮罩。"}
           </p>
         </div>
-        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
       </div>
 
       {/* Scene Switcher */}
@@ -1141,35 +1143,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </label>
           )}
 
-          {activeSceneWallpaper.mode === "solid" && (
-            <div className="nx-field-stack">
-              <span className="nx-field-label">{isEn ? "Solid Color" : "纯色基底"}</span>
-              <div className="nx-wp-color-row">
-                {SOLID_COLOR_SWATCHES.map((hex) => (
-                  <button
-                    key={hex}
-                    type="button"
-                    className={`nx-wp-color-swatch ${
-                      activeSceneWallpaper.solidColor === hex ? "is-selected" : ""
-                    }`}
-                    style={{ backgroundColor: hex }}
-                    aria-label={hex}
-                    onClick={() => updateSceneWallpaper(selectedWpScene, { solidColor: hex })}
+          {activeSceneWallpaper.mode === "solid" && (() => {
+            const displayedSolidColor = resolveThemeAwareSolid(
+              activeSceneWallpaper,
+              appearance.resolvedTheme
+            );
+            return (
+              <div className="nx-field-stack">
+                <span className="nx-field-label">{isEn ? "Solid Color" : "纯色基底"}</span>
+                <div className="nx-wp-color-row">
+                  {SOLID_COLOR_SWATCHES.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      className={`nx-wp-color-swatch ${
+                        displayedSolidColor.toLowerCase() === hex.toLowerCase() ? "is-selected" : ""
+                      }`}
+                      style={{ backgroundColor: hex }}
+                      aria-label={hex}
+                      onClick={() => updateSceneWallpaper(selectedWpScene, { solidColor: hex })}
+                    />
+                  ))}
+                  <input
+                    type="text"
+                    className="nx-text-input"
+                    style={{ maxWidth: 112 }}
+                    value={displayedSolidColor}
+                    aria-label={isEn ? "Custom hex color" : "自定义十六进制色值"}
+                    onChange={(e) =>
+                      updateSceneWallpaper(selectedWpScene, { solidColor: e.target.value })
+                    }
                   />
-                ))}
-                <input
-                  type="text"
-                  className="nx-text-input"
-                  style={{ maxWidth: 112 }}
-                  value={activeSceneWallpaper.solidColor}
-                  aria-label={isEn ? "Custom hex color" : "自定义十六进制色值"}
-                  onChange={(e) =>
-                    updateSceneWallpaper(selectedWpScene, { solidColor: e.target.value })
-                  }
-                />
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {(activeSceneWallpaper.mode === "image" || activeSceneWallpaper.mode === "video") && (
             <div className="nx-field-stack">
@@ -1531,14 +1539,215 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {/* TAB 1: Appearance, Materials & Three-Scene Dynamic Wallpaper */}
                 {normalizedTab === "appearance" && (
                   <div className="nx-settings-stack">
-                    {renderWallpaperStudio()}
+                    {/* Basic Appearance first for immediate first-fold ergonomics */}
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">{dict.settings.appearanceModeHeading}</h3>
+                      </div>
+                      <p className="nx-settings-sub">{dict.settings.appearanceModeSub}</p>
+                      <div className="nx-appearance-cards">
+                        {(["auto", "dark", "light"] as const).map((mode) => {
+                          const active = themePreference === mode;
+                          const label = dict.appearance[mode];
+                          const desc =
+                            mode === "auto"
+                              ? dict.appearance.autoDesc
+                              : mode === "dark"
+                                ? dict.appearance.darkDesc
+                                : dict.appearance.lightDesc;
+                          const aria =
+                            mode === "auto"
+                              ? dict.appearance.autoAria
+                              : mode === "dark"
+                                ? dict.appearance.darkAria
+                                : dict.appearance.lightAria;
+                          return (
+                            <button
+                              key={mode}
+                              type="button"
+                              aria-pressed={active}
+                              className={`nx-appearance-card ${active ? "is-selected" : ""}`}
+                              onClick={() => onSelectTheme(mode)}
+                              {...axProps(`nx-settings-btn-theme-${mode}`, aria)}
+                            >
+                              <span className="nx-appearance-card-icon" aria-hidden="true">
+                                {mode === "auto" && <Monitor size={16} strokeWidth={1.75} />}
+                                {mode === "dark" && <Moon size={16} strokeWidth={1.75} />}
+                                {mode === "light" && <Sun size={16} strokeWidth={1.75} />}
+                              </span>
+                              <span className="nx-appearance-card-title">{label}</span>
+                              <span className="nx-appearance-card-desc">{desc}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">{dict.settings.appearancePresetHeading}</h3>
+                      </div>
+                      <p className="nx-settings-sub">{dict.settings.appearancePresetSub}</p>
+                      <div className="nx-preset-grid">
+                        {THEME_PRESETS.map((preset) => {
+                          const active = themePreset === preset.id;
+                          const label = isEn ? preset.nameEn : preset.nameZh;
+                          const desc = isEn ? preset.descEn : preset.descZh;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              aria-pressed={active}
+                              className={`nx-preset-card ${active ? "is-selected" : ""}`}
+                              onClick={() => onSelectThemePreset(preset.id)}
+                              {...axProps(`nx-settings-btn-preset-${preset.id}`, label)}
+                            >
+                              <div className="nx-preset-swatches" aria-hidden="true">
+                                {preset.swatches.map((hex, i) => (
+                                  <span
+                                    key={i}
+                                    className="nx-preset-swatch"
+                                    style={{ backgroundColor: hex }}
+                                  />
+                                ))}
+                              </div>
+                              <span className="nx-preset-title">{label}</span>
+                              <span className="nx-preset-desc">{desc}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="nx-settings-two-col">
+                      <div className="nx-settings-group">
+                        <div className="nx-settings-h3-row">
+                          <h3 className="nx-settings-h3">
+                            {dict.settings.appearanceLanguageHeading}
+                          </h3>
+                        </div>
+                        <div className="nx-segment-row">
+                          {(["zh-CN", "en-US"] as const).map((loc) => (
+                            <button
+                              key={loc}
+                              type="button"
+                              aria-pressed={locale === loc}
+                              className={`nx-segment-choice ${locale === loc ? "is-selected" : ""}`}
+                              onClick={() => onSelectLocale(loc)}
+                              {...axProps(
+                                `nx-settings-btn-locale-${loc.toLowerCase()}`,
+                                loc === "zh-CN" ? dict.language.zhCN : dict.language.enUS
+                              )}
+                            >
+                              {loc === "zh-CN" ? dict.language.zhCN : dict.language.enUS}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="nx-settings-group">
+                        <div className="nx-settings-h3-row">
+                          <h3 className="nx-settings-h3">
+                            {dict.settings.appearanceDensityHeading}
+                          </h3>
+                        </div>
+                        <div className="nx-segment-row">
+                          {(["comfortable", "compact"] as const).map((d) => (
+                            <button
+                              key={d}
+                              type="button"
+                              aria-pressed={density === d}
+                              className={`nx-segment-choice ${density === d ? "is-selected" : ""}`}
+                              onClick={() => onSelectDensity(d)}
+                              {...axProps(
+                                `nx-settings-btn-density-${d}`,
+                                d === "comfortable"
+                                  ? dict.settings.densityComfortable
+                                  : dict.settings.densityCompact
+                              )}
+                            >
+                              {d === "comfortable"
+                                ? dict.settings.densityComfortable
+                                : dict.settings.densityCompact}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">
+                          {dict.settings.appearanceFontSizeHeading}
+                        </h3>
+                      </div>
+                      <div className="nx-segment-row">
+                        {FONT_SIZES.map((sz) => (
+                          <button
+                            key={sz}
+                            type="button"
+                            aria-pressed={fontSizePx === sz}
+                            className={`nx-segment-choice ${fontSizePx === sz ? "is-selected" : ""}`}
+                            onClick={() => onChangeFontSize(sz)}
+                            {...axProps(`nx-settings-btn-font-${sz}`, `${sz}px`)}
+                          >
+                            {sz}px
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">{dict.settings.appearanceUiFontHeading}</h3>
+                      </div>
+                      <div className="nx-segment-row">
+                        {UI_FONTS.map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            aria-pressed={uiFontFamily === f.id}
+                            className={`nx-segment-choice ${
+                              uiFontFamily === f.id ? "is-selected" : ""
+                            }`}
+                            onClick={() => onSelectUiFont(f.id)}
+                            {...axProps(`nx-settings-btn-uifont-${f.id}`, f.label)}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">
+                          {dict.settings.appearanceMonoFontHeading}
+                        </h3>
+                      </div>
+                      <div className="nx-segment-row">
+                        {MONO_FONTS.map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            aria-pressed={monoFontFamily === f.id}
+                            className={`nx-segment-choice ${
+                              monoFontFamily === f.id ? "is-selected" : ""
+                            }`}
+                            onClick={() => onSelectMonoFont(f.id)}
+                            {...axProps(`nx-settings-btn-monofont-${f.id}`, f.label)}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
 
                     <section className="nx-settings-group nx-ui-personalization">
                       <div className="nx-settings-h3-row">
                         <h3 className="nx-settings-h3">
                           {isEn ? "Surface Material & Interaction" : "界面材质与交互"}
                         </h3>
-                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
                       </div>
                       <div className="nx-ui-personalization-grid">
                         <label className="nx-field-stack">
@@ -1670,215 +1879,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                     </section>
 
-                    <div className="nx-settings-group">
-                      <div className="nx-settings-h3-row">
-                        <h3 className="nx-settings-h3">{dict.settings.appearancePresetHeading}</h3>
-                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
-                      </div>
-                      <p className="nx-settings-sub">{dict.settings.appearancePresetSub}</p>
-                      <div className="nx-preset-grid">
-                        {THEME_PRESETS.map((preset) => {
-                          const active = themePreset === preset.id;
-                          const label = isEn ? preset.nameEn : preset.nameZh;
-                          const desc = isEn ? preset.descEn : preset.descZh;
-                          return (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              aria-pressed={active}
-                              className={`nx-preset-card ${active ? "is-selected" : ""}`}
-                              onClick={() => onSelectThemePreset(preset.id)}
-                              {...axProps(`nx-settings-btn-preset-${preset.id}`, label)}
-                            >
-                              <div className="nx-preset-swatches" aria-hidden="true">
-                                {preset.swatches.map((hex, i) => (
-                                  <span
-                                    key={i}
-                                    className="nx-preset-swatch"
-                                    style={{ backgroundColor: hex }}
-                                  />
-                                ))}
-                              </div>
-                              <span className="nx-preset-title">{label}</span>
-                              <span className="nx-preset-desc">{desc}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="nx-settings-group">
-                      <div className="nx-settings-h3-row">
-                        <h3 className="nx-settings-h3">{dict.settings.appearanceModeHeading}</h3>
-                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
-                      </div>
-                      <p className="nx-settings-sub">{dict.settings.appearanceModeSub}</p>
-                      <div className="nx-appearance-cards">
-                        {(["auto", "dark", "light"] as const).map((mode) => {
-                          const active = themePreference === mode;
-                          const label = dict.appearance[mode];
-                          const desc =
-                            mode === "auto"
-                              ? dict.appearance.autoDesc
-                              : mode === "dark"
-                                ? dict.appearance.darkDesc
-                                : dict.appearance.lightDesc;
-                          const aria =
-                            mode === "auto"
-                              ? dict.appearance.autoAria
-                              : mode === "dark"
-                                ? dict.appearance.darkAria
-                                : dict.appearance.lightAria;
-                          return (
-                            <button
-                              key={mode}
-                              type="button"
-                              aria-pressed={active}
-                              className={`nx-appearance-card ${active ? "is-selected" : ""}`}
-                              onClick={() => onSelectTheme(mode)}
-                              {...axProps(`nx-settings-btn-theme-${mode}`, aria)}
-                            >
-                              <span className="nx-appearance-card-icon" aria-hidden="true">
-                                {mode === "auto" && <Monitor size={16} strokeWidth={1.75} />}
-                                {mode === "dark" && <Moon size={16} strokeWidth={1.75} />}
-                                {mode === "light" && <Sun size={16} strokeWidth={1.75} />}
-                              </span>
-                              <span className="nx-appearance-card-title">{label}</span>
-                              <span className="nx-appearance-card-desc">{desc}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="nx-settings-two-col">
-                      <div className="nx-settings-group">
-                        <div className="nx-settings-h3-row">
-                          <h3 className="nx-settings-h3">
-                            {dict.settings.appearanceLanguageHeading}
-                          </h3>
-                          <ApplyModeBadge mode="hot_reload" isEn={isEn} />
-                        </div>
-                        <div className="nx-segment-row">
-                          {(["zh-CN", "en-US"] as const).map((loc) => (
-                            <button
-                              key={loc}
-                              type="button"
-                              aria-pressed={locale === loc}
-                              className={`nx-segment-choice ${locale === loc ? "is-selected" : ""}`}
-                              onClick={() => onSelectLocale(loc)}
-                              {...axProps(
-                                `nx-settings-btn-locale-${loc.toLowerCase()}`,
-                                loc === "zh-CN" ? dict.language.zhCN : dict.language.enUS
-                              )}
-                            >
-                              {loc === "zh-CN" ? dict.language.zhCN : dict.language.enUS}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="nx-settings-group">
-                        <div className="nx-settings-h3-row">
-                          <h3 className="nx-settings-h3">
-                            {dict.settings.appearanceDensityHeading}
-                          </h3>
-                          <ApplyModeBadge mode="hot_reload" isEn={isEn} />
-                        </div>
-                        <div className="nx-segment-row">
-                          {(["comfortable", "compact"] as const).map((d) => (
-                            <button
-                              key={d}
-                              type="button"
-                              aria-pressed={density === d}
-                              className={`nx-segment-choice ${density === d ? "is-selected" : ""}`}
-                              onClick={() => onSelectDensity(d)}
-                              {...axProps(
-                                `nx-settings-btn-density-${d}`,
-                                d === "comfortable"
-                                  ? dict.settings.densityComfortable
-                                  : dict.settings.densityCompact
-                              )}
-                            >
-                              {d === "comfortable"
-                                ? dict.settings.densityComfortable
-                                : dict.settings.densityCompact}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="nx-settings-group">
-                      <div className="nx-settings-h3-row">
-                        <h3 className="nx-settings-h3">{dict.settings.appearanceUiFontHeading}</h3>
-                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
-                      </div>
-                      <div className="nx-segment-row">
-                        {UI_FONTS.map((f) => (
-                          <button
-                            key={f.id}
-                            type="button"
-                            aria-pressed={uiFontFamily === f.id}
-                            className={`nx-segment-choice ${
-                              uiFontFamily === f.id ? "is-selected" : ""
-                            }`}
-                            onClick={() => onSelectUiFont(f.id)}
-                            {...axProps(`nx-settings-btn-uifont-${f.id}`, f.label)}
-                          >
-                            {f.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="nx-settings-group">
-                      <div className="nx-settings-h3-row">
-                        <h3 className="nx-settings-h3">
-                          {dict.settings.appearanceMonoFontHeading}
-                        </h3>
-                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
-                      </div>
-                      <div className="nx-segment-row">
-                        {MONO_FONTS.map((f) => (
-                          <button
-                            key={f.id}
-                            type="button"
-                            aria-pressed={monoFontFamily === f.id}
-                            className={`nx-segment-choice ${
-                              monoFontFamily === f.id ? "is-selected" : ""
-                            }`}
-                            onClick={() => onSelectMonoFont(f.id)}
-                            {...axProps(`nx-settings-btn-monofont-${f.id}`, f.label)}
-                          >
-                            {f.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="nx-settings-group">
-                      <div className="nx-settings-h3-row">
-                        <h3 className="nx-settings-h3">
-                          {dict.settings.appearanceFontSizeHeading}
-                        </h3>
-                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
-                      </div>
-                      <div className="nx-segment-row">
-                        {FONT_SIZES.map((sz) => (
-                          <button
-                            key={sz}
-                            type="button"
-                            aria-pressed={fontSizePx === sz}
-                            className={`nx-segment-choice ${fontSizePx === sz ? "is-selected" : ""}`}
-                            onClick={() => onChangeFontSize(sz)}
-                            {...axProps(`nx-settings-btn-font-${sz}`, `${sz}px`)}
-                          >
-                            {sz}px
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                    {renderWallpaperStudio()}
                   </div>
                 )}
 
@@ -1888,7 +1889,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="nx-settings-group">
                       <div className="nx-settings-h3-row">
                         <h3 className="nx-settings-h3">{dict.settings.modelsMagpieUrlHeading}</h3>
-                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
                       </div>
                       <p className="nx-settings-sub">{dict.settings.modelsMagpieUrlSub}</p>
                       <form
@@ -1918,7 +1918,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="nx-settings-group">
                       <div className="nx-settings-h3-row">
                         <h3 className="nx-settings-h3">{dict.settings.modelsRolesHeading}</h3>
-                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
                       </div>
                       <p className="nx-settings-sub">{dict.settings.modelsRolesSub}</p>
                       <div className="nx-role-pool-list">
@@ -1948,7 +1947,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="nx-settings-group">
                       <div className="nx-settings-h3-row">
                         <h3 className="nx-settings-h3">{dict.settings.modelsResilienceHeading}</h3>
-                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
                       </div>
                       <p className="nx-settings-sub">{dict.settings.modelsResilienceSub}</p>
                       <div className="nx-resilience-grid">
@@ -2009,7 +2007,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <div className="nx-settings-group">
                         <div className="nx-settings-h3-row">
                           <h3 className="nx-settings-h3">{dict.settings.modelsHealthHeading}</h3>
-                          <ApplyModeBadge mode="hot_reload" isEn={isEn} />
                         </div>
                         <div className="nx-health-table-wrap">
                           <table className="nx-health-table">
@@ -2057,7 +2054,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="nx-settings-group">
                       <div className="nx-settings-h3-row">
                         <h3 className="nx-settings-h3">{dict.settings.modelsVaultHeading}</h3>
-                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
                       </div>
                       <p className="nx-settings-sub">{dict.settings.modelsVaultSub}</p>
                       {vaultNotice && <div className="nx-inline-notice">{vaultNotice}</div>}
@@ -2145,7 +2141,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             {isEn ? "SubAgent Tree Governance Quotas" : "子代理递归树配额治理"}
                           </span>
                         </h3>
-                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
                       </div>
                       <p className="nx-settings-sub">
                         {isEn
@@ -2293,7 +2288,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <GitBranch size={14} strokeWidth={1.85} aria-hidden="true" />
                           <span>{isEn ? "Git & Worktree Defaults" : "Git 与工作树默认策略"}</span>
                         </h3>
-                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
                       </div>
                       <p className="nx-settings-sub">
                         {isEn
@@ -2411,7 +2405,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <h3 className="nx-settings-h3">
                           {dict.settings.permissionsDefaultHeading}
                         </h3>
-                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
                       </div>
                       <p className="nx-settings-sub">{dict.settings.permissionsDefaultSub}</p>
                       <div className="nx-segment-row">
@@ -2499,7 +2492,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="nx-settings-group">
                       <div className="nx-settings-h3-row">
                         <h3 className="nx-settings-h3">{dict.settings.permissionsRulesHeading}</h3>
-                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
                       </div>
                       <p className="nx-settings-sub">{dict.settings.permissionsRulesSub}</p>
 
@@ -2597,7 +2589,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="nx-settings-group">
                       <div className="nx-settings-h3-row">
                         <h3 className="nx-settings-h3">{dict.settings.securityTouchIdHeading}</h3>
-                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
                       </div>
                       <p className="nx-settings-sub">{dict.settings.securityTouchIdSub}</p>
                       <div className="nx-touchid-card">
@@ -2748,7 +2739,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="nx-settings-group">
                       <div className="nx-settings-h3-row">
                         <h3 className="nx-settings-h3">{dict.settings.securitySchemaHeading}</h3>
-                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
                       </div>
                       <p className="nx-settings-sub">{dict.settings.securitySchemaSub}</p>
                       <form
@@ -2866,7 +2856,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               : "MCP 外部控制面（nexus mcp-server）"}
                           </span>
                         </h3>
-                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
                       </div>
                       <div className="nx-mcp-status-card">
                         <div className="nx-mcp-status-top">
@@ -3054,7 +3043,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <div>
                           <div className="nx-settings-h3-row">
                             <h3 className="nx-settings-h3">{dict.settings.historyHeading}</h3>
-                            <ApplyModeBadge mode="hot_reload" isEn={isEn} />
                           </div>
                           <p className="nx-settings-sub">{dict.settings.historySub}</p>
                         </div>

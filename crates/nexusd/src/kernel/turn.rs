@@ -39,7 +39,7 @@ use nexus_policy::{ToolMutationClass, classify_tool};
 use nexus_protocol::SemanticEventPayload;
 use nexus_providers::{
     CacheControl, CanonicalContentPart, CanonicalMessageIR, CanonicalRequest, CanonicalRole,
-    CanonicalStreamChunk, CanonicalToolSpec, FinishReason, StreamAccumulator,
+    CanonicalStreamChunk, CanonicalToolSpec, FinishReason, ProviderError, StreamAccumulator,
 };
 use nexus_session::{SessionActorHandle, SessionManager};
 use nexus_tools::resolve_confined_path;
@@ -51,6 +51,7 @@ use nexus_types::{
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -63,6 +64,23 @@ const MAX_SCHEMA_REPAIRS: u32 = 2;
 const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 /// Hard cap for inlined text attachments (chars).
 const MAX_TEXT_ATTACHMENT_CHARS: usize = 64 * 1024;
+const DEFAULT_UPSTREAM_STREAM_STALL_TIMEOUT: Duration = Duration::from_secs(90);
+
+async fn next_with_stall_timeout<F, T>(next: F, timeout: Duration) -> Result<T, ProviderError>
+where
+    F: Future<Output = T>,
+{
+    tokio::time::timeout(timeout, next).await.map_err(|_| {
+        let label = if timeout.as_secs() > 0 {
+            format!("{}s", timeout.as_secs())
+        } else {
+            format!("{}ms", timeout.as_millis())
+        };
+        ProviderError::Transport(format!(
+            "upstream LLM stream stalled after {label}; retryable transport failure"
+        ))
+    })
+}
 
 /// Emits `GraphNodeTransition` events onto the session ledger (awaited → strictly ordered).
 pub(crate) struct LedgerTransitionSink {
@@ -103,6 +121,13 @@ fn diagnostic_fingerprint_input(tool_name: &str, arguments_json: &str, output: &
 }
 
 fn append_continuation_text(accumulated: &mut String, continued: &str) {
+    if !accumulated.is_empty() && !continued.is_empty() && !accumulated.ends_with("\n\n") {
+        if accumulated.ends_with('\n') {
+            accumulated.push('\n');
+        } else {
+            accumulated.push_str("\n\n");
+        }
+    }
     accumulated.push_str(continued);
 }
 
@@ -987,32 +1012,40 @@ impl NexusEcosystemHub {
                 }
             };
             let mut acc = StreamAccumulator::new();
-            let mut stream_err = None;
+            let mut stream_err: Option<ProviderError> = None;
             let mut stalled = false;
             let mut saw_text_or_tool = false;
+            let stream_stall_timeout = stall_policy
+                .as_ref()
+                .map(|policy| {
+                    if policy.idle_timeout_ms > 0 {
+                        Duration::from_millis(policy.idle_timeout_ms)
+                    } else {
+                        DEFAULT_UPSTREAM_STREAM_STALL_TIMEOUT
+                    }
+                })
+                .unwrap_or(DEFAULT_UPSTREAM_STREAM_STALL_TIMEOUT);
             loop {
-                let next = match stall_policy.as_ref().filter(|p| p.idle_timeout_ms > 0) {
-                    Some(p) => match tokio::time::timeout(
-                        std::time::Duration::from_millis(p.idle_timeout_ms),
-                        routed.next_chunk(),
-                    )
-                    .await
-                    {
-                        Ok(v) => v,
-                        Err(_) => {
-                            stalled = true;
-                            let _ = actor
-                                .commit_event(
-                                    SemanticEventPayload::StreamStalled {
-                                        idle_ms: p.idle_timeout_ms,
-                                    },
-                                    None,
-                                )
-                                .await;
-                            break;
-                        }
-                    },
-                    None => routed.next_chunk().await,
+                let next = match next_with_stall_timeout(
+                    routed.next_chunk(),
+                    stream_stall_timeout,
+                )
+                .await
+                {
+                    Ok(v) => v,
+                    Err(err) => {
+                        stalled = true;
+                        stream_err = Some(err);
+                        let _ = actor
+                            .commit_event(
+                                SemanticEventPayload::StreamStalled {
+                                    idle_ms: stream_stall_timeout.as_millis() as u64,
+                                },
+                                None,
+                            )
+                            .await;
+                        break;
+                    }
                 };
                 let Some(chunk_res) = next else {
                     break;
@@ -1054,7 +1087,7 @@ impl NexusEcosystemHub {
                         acc.push(chunk);
                     }
                     Err(err) => {
-                        stream_err = Some(err.to_string());
+                        stream_err = Some(err);
                         break;
                     }
                 }
@@ -1084,13 +1117,13 @@ impl NexusEcosystemHub {
                 continue;
             }
             if stalled || stream_err.is_some() {
-                let detail = stream_err.unwrap_or_else(|| {
+                let detail = stream_err.map_or_else(|| {
                     format!(
                         "idle stream exceeded {}ms after {} retries",
                         stall_policy.as_ref().map_or(0, |p| p.idle_timeout_ms),
                         retry_count
                     )
-                });
+                }, |err| err.to_string());
                 let text = if is_en {
                     format!("Model stream interrupted: {detail}")
                 } else {
@@ -1169,8 +1202,10 @@ impl NexusEcosystemHub {
                 None
             };
             if let Some(nudge) = nudge {
-                if matches!(finish_reason, Some(FinishReason::MaxTokens)) {
+                if !text.trim().is_empty() {
                     append_continuation_text(&mut g.final_text, &text);
+                    emit_lane_delta(actor, session_id, turn_anchor_rev, "assistant", "\n\n")
+                        .await;
                 }
                 g.auto_continuations = g.auto_continuations.saturating_add(1);
                 let nudge = if !todo_nudge {
@@ -1745,13 +1780,22 @@ fn verify_edit_targets(root: &Path, targets: &[EditVerifyTarget]) -> Verificatio
 
 #[cfg(test)]
 mod tests {
-    use super::append_continuation_text;
+    use super::{append_continuation_text, next_with_stall_timeout};
+    use std::time::Duration;
 
     #[test]
     fn max_tokens_continuation_accumulates_without_overwriting() {
         let mut text = String::from("partial-");
         append_continuation_text(&mut text, "continued");
         append_continuation_text(&mut text, "-final");
-        assert_eq!(text, "partial-continued-final");
+        assert_eq!(text, "partial-\n\ncontinued\n\n-final");
+    }
+
+    #[tokio::test]
+    async fn stalled_stream_returns_retryable_transport_error() {
+        let error = next_with_stall_timeout(std::future::pending::<()>(), Duration::from_millis(5))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, nexus_providers::ProviderError::Transport(message) if message.contains("upstream LLM stream stalled after 5ms")));
     }
 }

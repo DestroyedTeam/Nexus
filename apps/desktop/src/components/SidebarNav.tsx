@@ -105,6 +105,30 @@ const THEME_MODES: ReadonlyArray<ThemePreference> = ["auto", "dark", "light"];
 const CONTEXT_MENU_WIDTH = 256;
 const CONTEXT_MENU_ESTIMATED_HEIGHT = 400;
 
+export function isHomeDirProject(project: Pick<ProjectRecord, "name" | "root_path">): boolean {
+  const normalizedRoot = (project.root_path ?? "").trim().replace(/[\\/]+$/, "");
+  if (!normalizedRoot) return false;
+  if (normalizedRoot === "~") return true;
+  const homeMatch = /^(?:\/Users\/([^/]+)|\/home\/([^/]+)|[A-Za-z]:\\Users\\([^\\]+))$/i.exec(
+    normalizedRoot
+  );
+  if (!homeMatch) return false;
+  const homeBasename = (homeMatch[1] ?? homeMatch[2] ?? homeMatch[3] ?? "").trim();
+  if (!homeBasename) return false;
+  const nameTrimmed = (project.name ?? "").trim();
+  return !nameTrimmed || nameTrimmed.toLowerCase() === homeBasename.toLowerCase();
+}
+
+export function formatProjectDisplayName(
+  project: Pick<ProjectRecord, "name" | "root_path">,
+  locale: Locale
+): string {
+  if (isHomeDirProject(project)) {
+    return locale === "en-US" ? "Default Workspace" : "默认工作区";
+  }
+  return project.name;
+}
+
 export const SidebarNav: React.FC<SidebarNavProps> = ({
   collapsed,
   widthPx,
@@ -301,6 +325,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     if (!query) return true;
     if (s.title.toLowerCase().includes(query)) return true;
     if (project.name.toLowerCase().includes(query)) return true;
+    if (formatProjectDisplayName(project, locale).toLowerCase().includes(query)) return true;
     if (project.git_branch?.toLowerCase().includes(query)) return true;
     if (sectionName && sectionName.toLowerCase().includes(query)) return true;
     const kids = childrenByParent[s.session_id] ?? [];
@@ -717,10 +742,13 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             ungroupedSessions.length;
           totalVisibleSessions += matchedInProject;
 
+          const displayProjectName = formatProjectDisplayName(project, locale);
+
           if (
             query &&
             matchedInProject === 0 &&
             !project.name.toLowerCase().includes(query) &&
+            !displayProjectName.toLowerCase().includes(query) &&
             !projectSections.some((sec) => sec.name.toLowerCase().includes(query))
           ) {
             return null;
@@ -747,7 +775,9 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                     <ChevronDown size={12} strokeWidth={1.75} aria-hidden="true" />
                   )}
                   <FolderGit2 size={13} strokeWidth={1.75} aria-hidden="true" />
-                  <span className="nx-project-name">{project.name}</span>
+                  <span className="nx-project-name" title={project.root_path || displayProjectName}>
+                    {displayProjectName}
+                  </span>
                   {project.git_branch && (
                     <span className="nx-project-branch-chip">
                       <GitBranch size={10} strokeWidth={1.75} aria-hidden="true" />
@@ -1341,10 +1371,10 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                 type="button"
                 className="nx-rail-mini-btn"
                 onClick={onOpenFeedback}
-                title={locale === "en-US" ? "Feedback / Report Issue" : "问题反馈 / Feedback"}
+                title={locale === "en-US" ? "Feedback / Report Issue" : "问题反馈"}
                 {...axProps(
                   "nx-sidebar-btn-feedback",
-                  locale === "en-US" ? "Feedback / Report Issue" : "问题反馈 / Feedback"
+                  locale === "en-US" ? "Feedback / Report Issue" : "问题反馈"
                 )}
               >
                 <MessageSquareWarning
@@ -1361,10 +1391,10 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                 type="button"
                 className="nx-rail-mini-btn"
                 onClick={onOpenAbout}
-                title={locale === "en-US" ? "About Nexus" : "关于 Nexus / About Nexus"}
+                title={locale === "en-US" ? "About Nexus" : "关于 Nexus"}
                 {...axProps(
                   "nx-sidebar-btn-about",
-                  locale === "en-US" ? "About Nexus" : "关于 Nexus / About Nexus"
+                  locale === "en-US" ? "About Nexus" : "关于 Nexus"
                 )}
               >
                 <Info size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />

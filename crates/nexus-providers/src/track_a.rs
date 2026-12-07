@@ -30,9 +30,12 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 use url::{Host, Url};
 
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const INITIAL_RESPONSE_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Validates that `raw_endpoint` strictly targets a local loopback interface
 /// (`127.0.0.1`, `::1`, or `localhost`) over `http` or `https` with no embedded credentials.
@@ -71,7 +74,7 @@ fn is_loopback_target(raw_endpoint: &str) -> bool {
 }
 
 fn build_http_client(local_loopback: bool) -> Result<reqwest::Client, ProviderError> {
-    let mut builder = reqwest::Client::builder();
+    let mut builder = reqwest::Client::builder().connect_timeout(HTTP_CONNECT_TIMEOUT);
     if local_loopback {
         // Disable OS/env HTTP proxies AND block all HTTP redirects on local loopback clients so a
         // compromised local server returning `301/302/307/308 Location: https://...` can NEVER
@@ -83,6 +86,20 @@ fn build_http_client(local_loopback: bool) -> Result<reqwest::Client, ProviderEr
     builder
         .build()
         .map_err(|err| ProviderError::Transport(format!("failed to build HTTP client: {err}")))
+}
+
+async fn send_with_initial_timeout(
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, ProviderError> {
+    tokio::time::timeout(INITIAL_RESPONSE_TIMEOUT, request.send())
+        .await
+        .map_err(|_| {
+            ProviderError::Transport(format!(
+                "upstream response headers timed out after {}s",
+                INITIAL_RESPONSE_TIMEOUT.as_secs()
+            ))
+        })?
+        .map_err(|err| ProviderError::Transport(err.to_string()))
 }
 
 fn join_v1_endpoint(base_url: &str, v1_subpath: &str) -> String {
@@ -1064,10 +1081,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
             );
         }
 
-        let resp = request_builder
-            .send()
-            .await
-            .map_err(|e| ProviderError::Transport(e.to_string()))?;
+        let resp = send_with_initial_timeout(request_builder).await?;
         if !resp.status().is_success() {
             return Err(map_non_success_response(resp).await);
         }
@@ -1102,10 +1116,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
                 format!("Bearer {}", *secret),
             );
         }
-        let resp = rb
-            .send()
-            .await
-            .map_err(|e| ProviderError::Transport(e.to_string()))?;
+        let resp = send_with_initial_timeout(rb).await?;
         if !resp.status().is_success() {
             return Err(map_non_success_response(resp).await);
         }
@@ -1621,10 +1632,7 @@ impl ModelProvider for AnthropicMessagesProvider {
             rb = rb.header("x-api-key", &*secret);
         }
 
-        let resp = rb
-            .send()
-            .await
-            .map_err(|e| ProviderError::Transport(e.to_string()))?;
+        let resp = send_with_initial_timeout(rb).await?;
         if !resp.status().is_success() {
             return Err(map_non_success_response(resp).await);
         }
@@ -1646,10 +1654,7 @@ impl ModelProvider for AnthropicMessagesProvider {
             let secret = resolver.resolve_secret(cred_id).await?;
             rb = rb.header("x-api-key", &*secret);
         }
-        let resp = rb
-            .send()
-            .await
-            .map_err(|e| ProviderError::Transport(e.to_string()))?;
+        let resp = send_with_initial_timeout(rb).await?;
         if !resp.status().is_success() {
             return Err(map_non_success_response(resp).await);
         }
@@ -2070,10 +2075,7 @@ impl ModelProvider for GeminiProvider {
             rb = rb.header("x-goog-api-key", &*secret);
         }
 
-        let resp = rb
-            .send()
-            .await
-            .map_err(|e| ProviderError::Transport(e.to_string()))?;
+        let resp = send_with_initial_timeout(rb).await?;
         if !resp.status().is_success() {
             return Err(map_non_success_response(resp).await);
         }
@@ -2213,13 +2215,7 @@ impl ModelProvider for LocalInferenceProvider {
         validate_loopback_endpoint(&url)?;
 
         let body = build_openai_chat_payload(&self.model_id, &req.messages, &req);
-        let resp = self
-            .client
-            .post(&url)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| ProviderError::Transport(e.to_string()))?;
+        let resp = send_with_initial_timeout(self.client.post(&url).json(&body)).await?;
 
         if resp.status().is_redirection() {
             let location = resp

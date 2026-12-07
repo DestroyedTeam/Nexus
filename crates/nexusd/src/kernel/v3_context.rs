@@ -980,27 +980,10 @@ impl NexusEcosystemHub {
     // Context assembly
     // ---------------------------------------------------------------------------------------
 
-    /// Roots scanned for project instructions: the session workspace plus, for sessions not
-    /// bound to a registered project, the most recently registered workspace project.
-    fn instruction_roots(&self, summary: &SessionSummary, workspace_root: &Path) -> Vec<PathBuf> {
-        let mut roots = vec![workspace_root.to_path_buf()];
-        let canon_ws = std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.into());
-        if summary.worktree_path.is_none()
-            && let Some(storage) = self.storage.as_ref()
-            && storage
-                .get_workspace_project(&summary.project_id)
-                .ok()
-                .flatten()
-                .is_none()
-            && let Ok(projects) = storage.list_workspace_projects()
-            && let Some(latest) = projects.into_iter().find(|p| {
-                let pb = PathBuf::from(&p.root_path);
-                pb.is_dir() && std::fs::canonicalize(&pb).unwrap_or(pb) != canon_ws
-            })
-        {
-            roots.push(PathBuf::from(latest.root_path));
-        }
-        roots
+    /// Roots scanned for project instructions.  An unlinked session is intentionally confined to
+    /// its own workspace; registered projects are never an implicit instruction source.
+    fn instruction_roots(&self, _summary: &SessionSummary, workspace_root: &Path) -> Vec<PathBuf> {
+        vec![workspace_root.to_path_buf()]
     }
 
     /// Builds the instructions / annotations / skills / compaction sections for a session.
@@ -1862,6 +1845,27 @@ mod tests {
         let found = discover_instruction_files(Some(home.path()), &roots);
         let texts: Vec<&str> = found.iter().map(|(_, t)| t.as_str()).collect();
         assert_eq!(texts, vec!["GLOBAL", "WS_NEXUS", "WS_AGENTS", "RULE_A", "RULE_B"]);
+    }
+
+    #[test]
+    fn unlinked_session_does_not_inherit_registered_project_instructions() {
+        let home = tempfile::TempDir::new().unwrap();
+        let workspace = tempfile::TempDir::new().unwrap();
+        let unrelated_project = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            unrelated_project.path().join("AGENTS.md"),
+            "UNRELATED_REGISTERED_PROJECT_INSTRUCTION",
+        )
+        .unwrap();
+
+        let found = discover_instruction_files(
+            Some(home.path()),
+            &[workspace.path().to_path_buf()],
+        );
+        assert!(found
+            .iter()
+            .all(|(path, text)| path != &unrelated_project.path().join("AGENTS.md")
+                && !text.contains("UNRELATED_REGISTERED_PROJECT_INSTRUCTION")));
     }
 
     #[test]

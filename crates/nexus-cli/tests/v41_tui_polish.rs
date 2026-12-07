@@ -60,7 +60,7 @@ fn compact_balanced_and_verbose_tool_views_have_distinct_visible_detail() {
 
     state.output_disclosure = OutputDisclosureLevel::Compact;
     let compact = draw_text(&state);
-    assert!(compact.contains("[工具] fs_read"));
+    assert!(compact.contains("[工具] 读取文件"));
     assert!(compact.contains("按 Ctrl+O 展开"));
     assert!(!compact.contains("args:"));
     assert!(!compact.contains("one"));

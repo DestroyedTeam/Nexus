@@ -75,7 +75,7 @@ pub enum Commands {
         #[arg(long)]
         wait_approval: bool,
         /// Idle stream settle timeout in milliseconds for headless streaming.
-        #[arg(long, env = "NEXUS_RUN_IDLE_TIMEOUT_MS", default_value_t = 15_000)]
+        #[arg(long, env = "NEXUS_RUN_IDLE_TIMEOUT_MS", default_value_t = 120_000)]
         idle_timeout_ms: u64,
         /// Session-scoped reasoning effort applied before the prompt is submitted (`SetSessionModelOptions`).
         #[arg(long = "reasoning-effort", env = "NEXUS_RUN_REASONING_EFFORT", value_parser = ["none", "minimal", "low", "medium", "high", "xhigh"])]
@@ -406,5 +406,14 @@ mod tests {
                 action: SessionCommand::Queue { session_id, prompt }
             }) if session_id == "ses_test" && prompt == "next prompt"
         ));
+    }
+
+    #[test]
+    fn live_run_idle_timeout_defaults_to_two_minutes() {
+        let cli = Cli::try_parse_from(["nexus", "run", "prompt"]).expect("run args parse");
+        match cli.command {
+            Some(Commands::Run { idle_timeout_ms, .. }) => assert_eq!(idle_timeout_ms, 120_000),
+            other => panic!("unexpected parsed command: {other:?}"),
+        }
     }
 }

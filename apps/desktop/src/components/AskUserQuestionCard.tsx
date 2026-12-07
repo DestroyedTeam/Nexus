@@ -17,6 +17,7 @@ export interface AskUserQuestionCardProps {
   dict: Dictionary;
   request: UserQuestionRequest;
   answered?: boolean;
+  submittedAnswers?: UserQuestionAnswer[];
   onSubmitAnswers: (
     sessionId: string,
     questionId: string,
@@ -40,19 +41,41 @@ export const AskUserQuestionCard: React.FC<AskUserQuestionCardProps> = ({
   dict,
   request,
   answered = false,
+  submittedAnswers,
   onSubmitAnswers,
 }) => {
   const [selectedByItem, setSelectedByItem] = useState<Record<string, string[]>>(() => {
     const initial: Record<string, string[]> = {};
     for (const q of request.questions) {
-      initial[q.id] = [];
+      const persisted = submittedAnswers?.find((a) => a.question_item_id === q.id);
+      initial[q.id] = persisted?.selected_labels ? [...persisted.selected_labels] : [];
     }
     return initial;
   });
-  const [freeformByItem, setFreeformByItem] = useState<Record<string, string>>({});
+  const [freeformByItem, setFreeformByItem] = useState<Record<string, string>>(() => {
+    const initial: Record<string, string> = {};
+    if (submittedAnswers) {
+      for (const a of submittedAnswers) {
+        if (a.freeform_text) {
+          initial[a.question_item_id] = a.freeform_text;
+        }
+      }
+    }
+    return initial;
+  });
   const [submitting, setSubmitting] = useState(false);
   const [activeStep, setActiveStep] = useState(0);
   const [receiptExpanded, setReceiptExpanded] = useState(false);
+
+  const submittedMap = useMemo(() => {
+    const map: Record<string, UserQuestionAnswer> = {};
+    if (submittedAnswers) {
+      for (const ans of submittedAnswers) {
+        map[ans.question_item_id] = ans;
+      }
+    }
+    return map;
+  }, [submittedAnswers]);
 
   const isEn = dict.canvas.questionBadge.toLowerCase().includes("clarification");
   const totalSteps = request.questions.length;
@@ -159,13 +182,18 @@ export const AskUserQuestionCard: React.FC<AskUserQuestionCardProps> = ({
   const answeredSummary = useMemo(() => {
     const parts: string[] = [];
     for (const q of request.questions) {
-      const picks = (selectedByItem[q.id] ?? []).map((l) => parseRecommendedLabel(l).label);
-      const custom = (freeformByItem[q.id] ?? "").trim();
+      const persisted = submittedMap[q.id];
+      const rawPicks =
+        persisted && persisted.selected_labels.length > 0
+          ? persisted.selected_labels
+          : (selectedByItem[q.id] ?? []);
+      const picks = rawPicks.map((l) => parseRecommendedLabel(l).label);
+      const custom = (persisted?.freeform_text ?? freeformByItem[q.id] ?? "").trim();
       if (picks.length > 0) parts.push(picks.join("、"));
       else if (custom) parts.push(custom);
     }
     return parts.join(" · ");
-  }, [request.questions, selectedByItem, freeformByItem]);
+  }, [request.questions, selectedByItem, freeformByItem, submittedMap]);
 
   const slug = request.question_id.toLowerCase().replace(/[^a-z0-9-]/g, "-");
 
@@ -196,8 +224,13 @@ export const AskUserQuestionCard: React.FC<AskUserQuestionCardProps> = ({
         {receiptExpanded && (
           <div className="nx-question-receipt-detail">
             {request.questions.map((q) => {
-              const picks = (selectedByItem[q.id] ?? []).map((l) => parseRecommendedLabel(l).label);
-              const custom = (freeformByItem[q.id] ?? "").trim();
+              const persisted = submittedMap[q.id];
+              const rawPicks =
+                persisted && persisted.selected_labels.length > 0
+                  ? persisted.selected_labels
+                  : (selectedByItem[q.id] ?? []);
+              const picks = rawPicks.map((l) => parseRecommendedLabel(l).label);
+              const custom = (persisted?.freeform_text ?? freeformByItem[q.id] ?? "").trim();
               return (
                 <div key={q.id} className="nx-question-receipt-row">
                   <span className="nx-question-receipt-q">{q.question}</span>

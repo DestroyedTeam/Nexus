@@ -92,7 +92,7 @@ async fn headless_run_streams_ordered_ndjson_over_uds_and_loopback() {
                         usage: None,
                     },
                 };
-                let _ = done;
+                server_bg.broadcast_semantic_event(0, &done);
                 break;
             }
         }

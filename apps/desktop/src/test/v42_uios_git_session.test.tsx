@@ -264,11 +264,11 @@ describe("Wave 2: Git & Worktree Panel, Session Context Actions & PTY Echo Fix",
       expect(screen.getAllByText("核心架构审阅").length).toBeGreaterThan(0);
     });
 
-    // 2. Copy CLI relay command (`nexus --session <id>`)
+    // 2. Copy CLI relay command (`nexus attach <id>`)
     fireEvent.click(screen.getByRole("button", { name: /会话更多操作: 核心架构审阅/ }));
     fireEvent.click(screen.getByRole("menuitem", { name: "复制 CLI 接力命令" }));
     await waitFor(() => {
-      expect(writeTextSpy).toHaveBeenCalledWith(expect.stringMatching(/^nexus --session ses_/));
+      expect(writeTextSpy).toHaveBeenCalledWith(expect.stringMatching(/^nexus attach ses_/));
     });
 
     // 3. Move "核心架构审阅" to project "nexus-docs" root

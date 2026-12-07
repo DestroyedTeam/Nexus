@@ -118,17 +118,13 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
   onOpenGitPanel,
   onOpenBottomTerminal,
 }) => {
-  const [pinnedOpen, setPinnedOpen] = useState(false);
-  const [hoverOpen, setHoverOpen] = useState(false);
+  const [isOpen, setIsOpen] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const [fetchedBudget, setFetchedBudget] = useState<ContextWindowBreakdown | null>(null);
   const [fetchedCost, setFetchedCost] = useState<SessionCostSummary | null>(null);
 
   const anchorRef = useRef<HTMLDivElement | null>(null);
-  const hoverTimerRef = useRef<number | null>(null);
-  const leaveTimerRef = useRef<number | null>(null);
 
-  const isOpen = pinnedOpen || hoverOpen;
   const effectiveBudget = contextBudget ?? fetchedBudget;
   const effectiveCost = sessionCost ?? fetchedCost;
 
@@ -169,14 +165,12 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setPinnedOpen(false);
-        setHoverOpen(false);
+        setIsOpen(false);
       }
     };
     const onPointerDown = (e: PointerEvent) => {
       if (e.target instanceof Node && !anchorRef.current?.contains(e.target)) {
-        setPinnedOpen(false);
-        setHoverOpen(false);
+        setIsOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -186,13 +180,6 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
       document.removeEventListener("pointerdown", onPointerDown);
     };
   }, [isOpen]);
-
-  useEffect(() => {
-    return () => {
-      if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
-      if (leaveTimerRef.current !== null) window.clearTimeout(leaveTimerRef.current);
-    };
-  }, []);
 
   if (!sessionId) return null;
 
@@ -220,30 +207,6 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
     ? Math.min(100, Math.max(0, effectiveBudget.utilization_pct))
     : null;
 
-  const handleMouseEnter = () => {
-    if (leaveTimerRef.current !== null) {
-      window.clearTimeout(leaveTimerRef.current);
-      leaveTimerRef.current = null;
-    }
-    if (!isOpen) {
-      hoverTimerRef.current = window.setTimeout(() => {
-        setHoverOpen(true);
-      }, 150);
-    }
-  };
-
-  const handleMouseLeave = () => {
-    if (hoverTimerRef.current !== null) {
-      window.clearTimeout(hoverTimerRef.current);
-      hoverTimerRef.current = null;
-    }
-    if (!pinnedOpen) {
-      leaveTimerRef.current = window.setTimeout(() => {
-        setHoverOpen(false);
-      }, 180);
-    }
-  };
-
   const handleCopyId = () => {
     if (onCopySessionId) {
       onCopySessionId(sessionId);
@@ -269,8 +232,6 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
     <div
       ref={anchorRef}
       className={`nx-session-detail-anchor nx-session-detail-safe-band ${isOpen ? "is-open" : ""}`}
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
     >
       <button
         type="button"
@@ -278,8 +239,7 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
         aria-expanded={isOpen}
         aria-haspopup="dialog"
         onClick={() => {
-          setPinnedOpen((v) => !v);
-          setHoverOpen(false);
+          setIsOpen((v) => !v);
         }}
         {...axProps("nx-session-detail-trigger", dict.sessionDetail.pillAria)}
       >
@@ -472,8 +432,7 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
               disabled={!onOpenGitPanel}
               onClick={() => {
                 onOpenGitPanel?.();
-                setPinnedOpen(false);
-                setHoverOpen(false);
+                setIsOpen(false);
               }}
             >
               <GitBranch size={12} strokeWidth={1.85} aria-hidden="true" />
@@ -486,8 +445,7 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
               disabled={!onOpenBottomTerminal}
               onClick={() => {
                 onOpenBottomTerminal?.();
-                setPinnedOpen(false);
-                setHoverOpen(false);
+                setIsOpen(false);
               }}
             >
               <Terminal size={12} strokeWidth={1.85} aria-hidden="true" />

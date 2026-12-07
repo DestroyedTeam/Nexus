@@ -140,6 +140,7 @@ fn collect_git_workspace_status(workspace_root: &Path) -> GitWorkspaceStatus {
     let mut unstaged_count = 0usize;
     let mut untracked_count = 0usize;
     let mut changed_files = Vec::new();
+    let mut changed_paths = HashSet::new();
     if let Ok(porcelain) = run_git_args(&repo_root, &["status", "--porcelain=v1", "-uall"]) {
         for line in porcelain.lines() {
             if line.len() < 4 {
@@ -151,27 +152,33 @@ fn collect_git_workspace_status(workspace_root: &Path) -> GitWorkspaceStatus {
             let path = line[3..].trim_matches('"').to_string();
             if x == '?' && y == '?' {
                 untracked_count += 1;
-                changed_files.push(GitChangedFile {
-                    path,
-                    status: "untracked".into(),
-                    staged: false,
-                });
+                if changed_paths.insert(path.clone()) {
+                    changed_files.push(GitChangedFile {
+                        path,
+                        status: "untracked".into(),
+                        staged: false,
+                    });
+                }
             } else {
                 if x != ' ' && x != '!' {
                     staged_count += 1;
-                    changed_files.push(GitChangedFile {
-                        path: path.clone(),
-                        status: git_status_label(x).into(),
-                        staged: true,
-                    });
+                    if changed_paths.insert(path.clone()) {
+                        changed_files.push(GitChangedFile {
+                            path: path.clone(),
+                            status: git_status_label(x).into(),
+                            staged: true,
+                        });
+                    }
                 }
                 if y != ' ' && y != '!' {
                     unstaged_count += 1;
-                    changed_files.push(GitChangedFile {
-                        path,
-                        status: git_status_label(y).into(),
-                        staged: false,
-                    });
+                    if changed_paths.insert(path.clone()) {
+                        changed_files.push(GitChangedFile {
+                            path,
+                            status: git_status_label(y).into(),
+                            staged: false,
+                        });
+                    }
                 }
             }
         }
@@ -2465,6 +2472,41 @@ fn encode_base64(input: &[u8]) -> String {
 #[cfg(test)]
 mod preview_and_icon_tests {
     use super::*;
+
+    #[test]
+    fn git_status_deduplicates_paths_with_staged_and_unstaged_changes() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let git = resolve_git_bin();
+        let run = |args: &[&str]| {
+            let status = Command::new(&git)
+                .current_dir(tmp.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(status.status.success(), "git {args:?}: {:?}", status.stderr);
+        };
+        run(&["init", "-q"]);
+        std::fs::write(tmp.path().join("tracked.txt"), "base\n").unwrap();
+        run(&["add", "tracked.txt"]);
+        run(&[
+            "-c",
+            "user.email=nexus@example.invalid",
+            "-c",
+            "user.name=Nexus",
+            "commit",
+            "-qm",
+            "base",
+        ]);
+        std::fs::write(tmp.path().join("tracked.txt"), "staged\n").unwrap();
+        run(&["add", "tracked.txt"]);
+        std::fs::write(tmp.path().join("tracked.txt"), "staged and unstaged\n").unwrap();
+
+        let status = collect_git_workspace_status(tmp.path());
+        assert_eq!(status.staged_count, 1);
+        assert_eq!(status.unstaged_count, 1);
+        assert_eq!(status.changed_files.len(), 1);
+        assert_eq!(status.changed_files[0].path, "tracked.txt");
+    }
 
     #[test]
     fn workspace_file_preview_reads_infers_language_truncates_and_blocks_escape_and_secrets() {

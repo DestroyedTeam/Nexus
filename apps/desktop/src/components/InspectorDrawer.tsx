@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
+import { formatStagedBatchLabel } from "../lib/toolPresentation";
 import type {
   ArtifactKind,
   ArtifactRecord,
@@ -266,6 +267,9 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
     stagedBatches.find((b) => b.batch_id === selectedBatchId) ?? stagedBatches[0] ?? null;
   const activeBatchFile =
     activeBatch?.files.find((f) => f.path === selectedFilePath) ?? activeBatch?.files[0] ?? null;
+  const activeBatchDiffs = activeBatch
+    ? diffs.filter((file) => file.fileKey.startsWith(`${activeBatch.batch_id}:`))
+    : [];
 
   const tabs: ReadonlyArray<{
     id: InspectorTab;
@@ -470,7 +474,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                           setSelectedFilePath(b.files[0]?.path ?? null);
                         }}
                       >
-                        <span>{b.label}</span>
+                        <span>{formatStagedBatchLabel(b.label, b.batch_id)}</span>
                       </button>
                     ))}
                   </div>
@@ -545,75 +549,81 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                   </div>
                 )}
 
-                {/* Color-Coded Unified Diff Viewer (+ emerald / - rose) */}
-                {activeBatchFile && (
-                  <div className="nx-batch-diff-viewer">
-                    <div className="nx-batch-diff-file-head">
-                      {onOpenFilePreview ? (
-                        <button
-                          type="button"
-                          className="nx-diff-file-path-btn"
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "5px",
-                            border: "none",
-                            background: "transparent",
-                            color: "inherit",
-                            padding: 0,
-                            cursor: "pointer",
-                            minWidth: 0,
-                          }}
-                          title={dict.canvas.openFilePreviewAria(
-                            activeBatchFile.path,
-                            extractFirstUnifiedDiffLine(activeBatchFile.unified_diff)
-                          )}
-                          onClick={() =>
-                            onOpenFilePreview(
-                              activeBatchFile.path,
-                              extractFirstUnifiedDiffLine(activeBatchFile.unified_diff)
-                            )
-                          }
-                        >
-                          <code className="nx-mono-path">{activeBatchFile.path}</code>
-                          <ExternalLink size={11} strokeWidth={1.85} aria-hidden="true" />
-                        </button>
-                      ) : (
-                        <code className="nx-mono-path">{activeBatchFile.path}</code>
-                      )}
-                      <span className="nx-rwi-mono">
-                        {activeBatchFile.before_sha256
-                          ? `${activeBatchFile.before_sha256.slice(0, 8)} → `
-                          : ""}
-                        {activeBatchFile.after_sha256?.slice(0, 8) ?? "deleted"}
-                      </span>
-                    </div>
-                    <pre className="nx-unified-diff-pre">
-                      {activeBatchFile.unified_diff.split("\n").map((line, i) => {
-                        const cls =
-                          line.startsWith("+") && !line.startsWith("+++")
-                            ? "is-add"
-                            : line.startsWith("-") && !line.startsWith("---")
-                              ? "is-del"
-                              : line.startsWith("@@")
-                                ? "is-hunk"
-                                : "is-ctx";
-                        return (
-                          <div key={i} className={`nx-udiff-line ${cls}`}>
-                            {line || " "}
-                          </div>
-                        );
-                      })}
-                    </pre>
-                  </div>
-                )}
-                {diffs.length > 0 && (
+                {/* Single Crisp Diff Viewer: interactive hunk viewer when available, else color-coded unified diff */}
+                {activeBatchDiffs.length > 0 ? (
                   <VirtualizedDiffPanel
                     dict={dict}
-                    files={diffs.filter((file) => file.fileKey.startsWith(`${activeBatch.batch_id}:`))}
+                    files={
+                      activeBatchFile &&
+                      activeBatchDiffs.some((file) => file.path === activeBatchFile.path)
+                        ? activeBatchDiffs.filter((file) => file.path === activeBatchFile.path)
+                        : activeBatchDiffs
+                    }
                     onHunkDecision={onHunkDecision}
                     onOpenFilePreview={onOpenFilePreview}
                   />
+                ) : (
+                  activeBatchFile && (
+                    <div className="nx-batch-diff-viewer">
+                      <div className="nx-batch-diff-file-head">
+                        {onOpenFilePreview ? (
+                          <button
+                            type="button"
+                            className="nx-diff-file-path-btn"
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "5px",
+                              border: "none",
+                              background: "transparent",
+                              color: "inherit",
+                              padding: 0,
+                              cursor: "pointer",
+                              minWidth: 0,
+                            }}
+                            title={dict.canvas.openFilePreviewAria(
+                              activeBatchFile.path,
+                              extractFirstUnifiedDiffLine(activeBatchFile.unified_diff)
+                            )}
+                            onClick={() =>
+                              onOpenFilePreview(
+                                activeBatchFile.path,
+                                extractFirstUnifiedDiffLine(activeBatchFile.unified_diff)
+                              )
+                            }
+                          >
+                            <code className="nx-mono-path">{activeBatchFile.path}</code>
+                            <ExternalLink size={11} strokeWidth={1.85} aria-hidden="true" />
+                          </button>
+                        ) : (
+                          <code className="nx-mono-path">{activeBatchFile.path}</code>
+                        )}
+                        <span className="nx-rwi-mono">
+                          {activeBatchFile.before_sha256
+                            ? `${activeBatchFile.before_sha256.slice(0, 8)} → `
+                            : ""}
+                          {activeBatchFile.after_sha256?.slice(0, 8) ?? "deleted"}
+                        </span>
+                      </div>
+                      <pre className="nx-unified-diff-pre">
+                        {activeBatchFile.unified_diff.split("\n").map((line, i) => {
+                          const cls =
+                            line.startsWith("+") && !line.startsWith("+++")
+                              ? "is-add"
+                              : line.startsWith("-") && !line.startsWith("---")
+                                ? "is-del"
+                                : line.startsWith("@@")
+                                  ? "is-hunk"
+                                  : "is-ctx";
+                          return (
+                            <div key={i} className={`nx-udiff-line ${cls}`}>
+                              {line || " "}
+                            </div>
+                          );
+                        })}
+                      </pre>
+                    </div>
+                  )
                 )}
               </>
             ) : (

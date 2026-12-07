@@ -2,8 +2,9 @@
 
 use nexus_protocol::{SemanticEvent, SemanticEventPayload, ServerResponse};
 use nexus_types::{
-    ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactRecord, BackgroundTaskSummary, OutputDisclosureLevel,
+    ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactRecord, BackgroundTaskSummary, ConfigRiskLevel,
     ContextWindowBreakdown, DiffBatchId, GoalSpec, GraphNodeStatus, ModelRole, PermissionMode,
+    OutputDisclosureLevel,
     PlanDraftRecord, PlanId, PlanStatus, QuestionId, QueuedPromptRecord, RewindScope,
     SessionAnnotation, SessionCostSummary, SessionId, SessionStatus, SessionSummary, SkillSummary,
     StagedDiffBatchSummary, SubAgentRunId, SubAgentRunSummary, TodoStepItem, ToolCallStatus,
@@ -1606,7 +1607,14 @@ impl TuiState {
                 } else {
                     let items: Vec<String> = rules
                         .iter()
-                        .map(|r| format!("{} -> {:?} ({})", r.tool_pattern, r.decision, r.scope))
+                        .map(|r| {
+                            format!(
+                                "{} -> {} ({})",
+                                r.tool_pattern,
+                                self.locale.permission_decision_label(r.decision),
+                                r.scope
+                            )
+                        })
                         .collect();
                     format!("Permission rules: {}", items.join(" · "))
                 };
@@ -2840,9 +2848,19 @@ fn parse_git_head_content(head: &str) -> Option<String> {
 
 fn synthesize_approval_diff(req: &ApprovalRequest) -> String {
     format!(
-        "--- a/nexus.policy.json\n+++ b/nexus.policy.json\n@@ -4,3 +4,5 @@\n   \"risk_tier\": \"{:?}\",\n-  \"pending_gate\": null\n+  \"approval_id\": \"{}\",\n+  \"summary\": \"{}\"\n",
-        req.risk_level, req.approval_id, req.summary
+        "--- a/nexus.policy.json\n+++ b/nexus.policy.json\n@@ -4,3 +4,5 @@\n   \"risk_tier\": \"{}\",\n-  \"pending_gate\": null\n+  \"approval_id\": \"{}\",\n+  \"summary\": \"{}\"\n",
+        risk_level_key(req.risk_level),
+        req.approval_id,
+        req.summary
     )
+}
+
+fn risk_level_key(risk: ConfigRiskLevel) -> &'static str {
+    match risk {
+        ConfigRiskLevel::L0Safe => "l0_safe",
+        ConfigRiskLevel::L1Sensitive => "l1_sensitive",
+        ConfigRiskLevel::L2Forbidden => "l2_forbidden",
+    }
 }
 
 #[cfg(test)]

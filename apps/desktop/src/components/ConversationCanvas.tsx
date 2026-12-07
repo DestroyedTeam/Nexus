@@ -60,6 +60,7 @@ import { useWkWebViewImeGuard } from "../lib/imeGuard";
 import {
   formatDurationMsCompact,
   formatPrettyJson,
+  formatStagedBatchLabel,
   formatToolStepPresentation,
   formatTurnDurationSummary,
   resolveEffectiveToolStatus,
@@ -140,6 +141,62 @@ interface InlineSelectionAnchor {
   below: boolean;
 }
 
+export interface SessionModelOptions {
+  reasoning_effort: string;
+  service_tier: string;
+  verbosity: string;
+}
+
+export const DEFAULT_SESSION_MODEL_OPTIONS: SessionModelOptions = {
+  reasoning_effort: "medium",
+  service_tier: "default",
+  verbosity: "medium",
+};
+
+function formatEffortOptionLabel(option: string, isEn: boolean): string {
+  const lower = option.trim().toLowerCase();
+  if (isEn) {
+    if (lower === "low") return "Low";
+    if (lower === "medium") return "Medium";
+    if (lower === "high") return "High";
+    if (lower === "xhigh") return "XHigh";
+    return option;
+  }
+  switch (lower) {
+    case "low":
+      return "低";
+    case "medium":
+      return "中";
+    case "high":
+      return "高";
+    case "xhigh":
+    case "max":
+      return "极高";
+    default:
+      return option;
+  }
+}
+
+function formatVerbosityOptionLabel(option: string, isEn: boolean): string {
+  const lower = option.trim().toLowerCase();
+  if (isEn) {
+    if (lower === "low") return "Low";
+    if (lower === "medium") return "Medium";
+    if (lower === "high") return "High";
+    return option;
+  }
+  switch (lower) {
+    case "low":
+      return "简略";
+    case "medium":
+      return "适中";
+    case "high":
+      return "详尽";
+    default:
+      return option;
+  }
+}
+
 export interface ConversationCanvasProps {
   dict: Dictionary;
   sessionId: string;
@@ -153,12 +210,16 @@ export interface ConversationCanvasProps {
   stagedBatches: StagedDiffBatchSummary[];
   pendingQuestions: UserQuestionRequest[];
   answeredQuestionIds: string[];
+  answeredQuestionsById?: Record<string, UserQuestionAnswer[]>;
   plugins: PluginStatusSummary[];
   skills: SkillSummary[];
   queuedPrompts: QueuedPromptRecord[];
   activePlan: PlanDraftRecord | null;
   todoSteps: TodoStepItem[];
   selectedModel: string;
+  modelOptions?: SessionModelOptions;
+  onChangeModelOptions?: (next: SessionModelOptions) => void;
+  promptXRayOpenNonce?: number;
   permissionMode: PermissionMode;
   fontSizePx: number;
   rwiModeEnabled: boolean;
@@ -940,6 +1001,7 @@ interface AssistantMessageBlockProps {
   thinkingOpen: boolean;
   copied: boolean;
   pinned: boolean;
+  canUndo: boolean;
   onToggleThinking: (msgId: string) => void;
   onCopyMessage: (msgId: string, content: string) => void;
   onForkAtMessage: (ledgerSeq?: number) => void;
@@ -957,6 +1019,7 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
     thinkingOpen,
     copied,
     pinned,
+    canUndo,
     onToggleThinking,
     onCopyMessage,
     onForkAtMessage,
@@ -1078,7 +1141,7 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
             <GitFork size={13} strokeWidth={1.75} aria-hidden="true" />
           </button>
 
-          {sessionId && (
+          {canUndo && (
             <button
               type="button"
               className="nx-msg-action-btn"
@@ -1580,12 +1643,16 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   stagedBatches,
   pendingQuestions,
   answeredQuestionIds,
+  answeredQuestionsById,
   plugins,
   skills,
   queuedPrompts,
   activePlan,
   todoSteps,
   selectedModel,
+  modelOptions: controlledModelOptions,
+  onChangeModelOptions,
+  promptXRayOpenNonce = 0,
   permissionMode,
   fontSizePx,
   rwiModeEnabled,
@@ -1634,7 +1701,32 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const [fullAccessConfirmOpen, setFullAccessConfirmOpen] = useState(false);
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [modelCapabilities, setModelCapabilities] = useState<import("../lib/wireProtocol").ModelOptionSchema[]>([]);
-  const [modelOptions, setModelOptions] = useState({ reasoning_effort: "medium", service_tier: "default", verbosity: "medium" });
+  const [localModelOptionsBySession, setLocalModelOptionsBySession] = useState<
+    Record<string, SessionModelOptions>
+  >({});
+  const modelOptions: SessionModelOptions =
+    controlledModelOptions ??
+    (sessionId ? localModelOptionsBySession[sessionId] : undefined) ??
+    DEFAULT_SESSION_MODEL_OPTIONS;
+  const handleModelOptionPatch = useCallback(
+    (patch: Partial<SessionModelOptions>) => {
+      const next: SessionModelOptions = {
+        ...modelOptions,
+        ...patch,
+      };
+      if (onChangeModelOptions) {
+        onChangeModelOptions(next);
+      } else {
+        const key = sessionId || "__default__";
+        setLocalModelOptionsBySession((prev) => ({ ...prev, [key]: next }));
+        if (sessionId) {
+          void nexusBridge.setSessionModelOptions(sessionId, next).catch(() => {});
+        }
+      }
+    },
+    [modelOptions, onChangeModelOptions, sessionId]
+  );
+  const lastPromptXRayNonceRef = useRef(0);
   const [disclosure, setDisclosure] = useState<"compact" | "balanced" | "verbose">("balanced");
   const [disclosureOpen, setDisclosureOpen] = useState(false);
   const [scheduledTasksOpen, setScheduledTasksOpen] = useState(false);
@@ -1854,8 +1946,18 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   }, [scheduledTasksOpen]);
 
   useEffect(() => {
-    void nexusBridge.setSessionModelOptions(sessionId, modelOptions).catch(() => {});
-  }, [sessionId, modelOptions]);
+    if (!promptXRayOpenNonce || promptXRayOpenNonce === lastPromptXRayNonceRef.current) return;
+    lastPromptXRayNonceRef.current = promptXRayOpenNonce;
+    setPromptXRayOpen(true);
+    if (sessionId) {
+      void nexusBridge
+        .getPromptXRay(sessionId)
+        .then((response) => {
+          if (response.kind === "prompt_x_ray") setPromptXRay(response.report);
+        })
+        .catch(() => {});
+    }
+  }, [promptXRayOpenNonce, sessionId]);
 
   const hasConversationActivity =
     messages.length > 0 ||
@@ -2876,13 +2978,10 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                       value={modelOptions.reasoning_effort}
                       options={reasoningOptions.map((option) => ({
                         value: option,
-                        label: option,
+                        label: formatEffortOptionLabel(option, isEn),
                       }))}
                       onChange={(next) =>
-                        setModelOptions((current) => ({
-                          ...current,
-                          reasoning_effort: next,
-                        }))
+                        handleModelOptionPatch({ reasoning_effort: next })
                       }
                     />
                   </label>
@@ -2909,10 +3008,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                         })
                       )}
                       onChange={(next) =>
-                        setModelOptions((current) => ({
-                          ...current,
-                          service_tier: next,
-                        }))
+                        handleModelOptionPatch({ service_tier: next })
                       }
                     />
                   </label>
@@ -2930,13 +3026,10 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                         }
                         options={verbosityOptions.map((option) => ({
                           value: option,
-                          label: option,
+                          label: formatVerbosityOptionLabel(option, isEn),
                         }))}
                         onChange={(next) =>
-                          setModelOptions((current) => ({
-                            ...current,
-                            verbosity: next,
-                          }))
+                          handleModelOptionPatch({ verbosity: next })
                         }
                       />
                     </label>
@@ -3473,68 +3566,79 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                 onMouseUp={syncSelectionAnchor}
                 onKeyUp={syncSelectionAnchor}
               >
-                {conversationTurns.map((turn) => (
-                  <section
-                    key={turn.id}
-                    className={`nx-turn-group ${turn.isActive ? "is-active" : ""}`}
-                    data-turn-index={turn.turnIndex}
-                  >
-                    {turn.userMessage && (
-                      <article
-                        data-minimap-id={`msg:${turn.userMessage.id}`}
-                        className="nx-msg-row is-user"
-                      >
-                        <div className="nx-user-bubble">
-                          {conversationTurns.length > 1 && (
-                            <span className="nx-turn-index-badge" aria-hidden="true">
-                              #{turn.turnIndex}
-                            </span>
-                          )}
-                          <span>{renderInlineMarkdown(turn.userMessage.content, inlineCtx)}</span>
-                        </div>
-                      </article>
-                    )}
+                {(() => {
+                  let latestAssistantMsgId: string | null = null;
+                  for (let i = conversationTurns.length - 1; i >= 0; i -= 1) {
+                    const msgs = conversationTurns[i].assistantMessages;
+                    if (msgs.length > 0) {
+                      latestAssistantMsgId = msgs[msgs.length - 1].id;
+                      break;
+                    }
+                  }
+                  return conversationTurns.map((turn) => (
+                    <section
+                      key={turn.id}
+                      className={`nx-turn-group ${turn.isActive ? "is-active" : ""}`}
+                      data-turn-index={turn.turnIndex}
+                    >
+                      {turn.userMessage && (
+                        <article
+                          data-minimap-id={`msg:${turn.userMessage.id}`}
+                          className="nx-msg-row is-user"
+                        >
+                          <div className="nx-user-bubble">
+                            {conversationTurns.length > 1 && (
+                              <span className="nx-turn-index-badge" aria-hidden="true">
+                                #{turn.turnIndex}
+                              </span>
+                            )}
+                            <span>{renderInlineMarkdown(turn.userMessage.content, inlineCtx)}</span>
+                          </div>
+                        </article>
+                      )}
 
-                    {turn.traces.length > 0 && (
-                      <TurnActivityAccordion
-                        turnId={turn.id}
-                        turnIndex={turn.turnIndex}
-                        traces={turn.traces}
-                        isActive={turn.isActive}
-                        disclosure={disclosure}
-                        dict={dict}
-                        isEn={isEn}
-                        projectRootPath={projectRootPath}
-                        resolvedToolIcons={resolvedToolIcons}
-                        expandedOverride={expandedTurnActivity[turn.id]}
-                        expandedToolIds={expandedToolIds}
-                        onToggleAccordion={handleToggleTurnActivity}
-                        onToggleToolId={handleToggleToolId}
-                        onOpenFilePreview={onOpenFilePreview}
-                        onOpenUrlPreview={onOpenUrlPreview}
-                      />
-                    )}
+                      {turn.traces.length > 0 && (
+                        <TurnActivityAccordion
+                          turnId={turn.id}
+                          turnIndex={turn.turnIndex}
+                          traces={turn.traces}
+                          isActive={turn.isActive}
+                          disclosure={disclosure}
+                          dict={dict}
+                          isEn={isEn}
+                          projectRootPath={projectRootPath}
+                          resolvedToolIcons={resolvedToolIcons}
+                          expandedOverride={expandedTurnActivity[turn.id]}
+                          expandedToolIds={expandedToolIds}
+                          onToggleAccordion={handleToggleTurnActivity}
+                          onToggleToolId={handleToggleToolId}
+                          onOpenFilePreview={onOpenFilePreview}
+                          onOpenUrlPreview={onOpenUrlPreview}
+                        />
+                      )}
 
-                    {turn.assistantMessages.map((msg) => (
-                      <AssistantMessageBlock
-                        key={msg.id}
-                        msg={msg}
-                        dict={dict}
-                        sessionId={sessionId}
-                        inlineCtx={inlineCtx}
-                        thinkingOpen={Boolean(expandedThinking[msg.id])}
-                        copied={copiedMsgId === msg.id}
-                        pinned={Boolean(pinnedMessageIds[msg.id])}
-                        onToggleThinking={handleToggleThinking}
-                        onCopyMessage={handleCopyMessage}
-                        onForkAtMessage={onForkAtMessage}
-                        onPinMessage={handlePinMessage}
-                        onUndoLastTurn={onUndoLastTurn}
-                        onCopyCliRelay={onCopyCliRelay}
-                      />
-                    ))}
-                  </section>
-                ))}
+                      {turn.assistantMessages.map((msg) => (
+                        <AssistantMessageBlock
+                          key={msg.id}
+                          msg={msg}
+                          dict={dict}
+                          sessionId={sessionId}
+                          inlineCtx={inlineCtx}
+                          thinkingOpen={Boolean(expandedThinking[msg.id])}
+                          copied={copiedMsgId === msg.id}
+                          pinned={Boolean(pinnedMessageIds[msg.id])}
+                          canUndo={Boolean(sessionId) && msg.id === latestAssistantMsgId}
+                          onToggleThinking={handleToggleThinking}
+                          onCopyMessage={handleCopyMessage}
+                          onForkAtMessage={onForkAtMessage}
+                          onPinMessage={handlePinMessage}
+                          onUndoLastTurn={onUndoLastTurn}
+                          onCopyCliRelay={onCopyCliRelay}
+                        />
+                      ))}
+                    </section>
+                  ));
+                })()}
 
                 {/* Interactive Plan Approval Card (`PlanProposed`) */}
                 {activePlan && (
@@ -3685,7 +3789,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                         <div className="nx-inline-diff-ident">
                           <FileDiff size={14} strokeWidth={1.75} aria-hidden="true" />
                           <span className="nx-inline-diff-label">
-                            {batch.label || dict.canvas.diffCardTitle}
+                            {formatStagedBatchLabel(batch.label, dict.canvas.diffCardTitle)}
                           </span>
                           <span className="nx-diff-stat-add">+{totalAdd}</span>
                           <span className="nx-diff-stat-del">-{totalDel}</span>
@@ -3741,6 +3845,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                     dict={dict}
                     request={req}
                     answered={answeredQuestionIds.includes(req.question_id)}
+                    submittedAnswers={answeredQuestionsById?.[req.question_id]}
                     onSubmitAnswers={onAnswerUserQuestion}
                   />
                 ))}

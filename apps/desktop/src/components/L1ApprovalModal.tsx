@@ -22,7 +22,9 @@ function deriveBeforeAfterLines(diffText: string, fallbackBefore: string, fallba
     .map((ln) => ln.slice(1).replace(/`+/g, "").trim())
     .filter(Boolean);
 
+  const hasDiff = beforeLines.length > 0 || afterLines.length > 0;
   return {
+    hasDiff,
     before: beforeLines.length > 0 ? beforeLines : [fallbackBefore],
     after: afterLines.length > 0 ? afterLines : [fallbackAfter],
   };
@@ -95,26 +97,31 @@ export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
         <h2 className="nx-dialog-title">{localizedTitle}</h2>
         <p className="nx-dialog-summary">{request.summary}</p>
 
-        <div className="nx-before-after-grid">
-          <div className="nx-ba-col is-before">
-            <span className="nx-ba-label">{dict.approval.beforeLabel}</span>
-            {comparison.before.map((line, idx) => (
-              <code key={idx} className="nx-ba-val">
-                {line}
-              </code>
-            ))}
+        {comparison.hasDiff && (
+          <div className="nx-before-after-grid">
+            <div className="nx-ba-col is-before">
+              <span className="nx-ba-label">{dict.approval.beforeLabel}</span>
+              {comparison.before.map((line, idx) => (
+                <code key={idx} className="nx-ba-val">
+                  {line}
+                </code>
+              ))}
+            </div>
+            <div className="nx-ba-col is-after">
+              <span className="nx-ba-label">{dict.approval.afterLabel}</span>
+              {comparison.after.map((line, idx) => (
+                <code key={idx} className="nx-ba-val">
+                  {line}
+                </code>
+              ))}
+            </div>
           </div>
-          <div className="nx-ba-col is-after">
-            <span className="nx-ba-label">{dict.approval.afterLabel}</span>
-            {comparison.after.map((line, idx) => (
-              <code key={idx} className="nx-ba-val">
-                {line}
-              </code>
-            ))}
-          </div>
-        </div>
+        )}
 
-        {diffText && <pre className="nx-approval-diff-pre">{diffText}</pre>}
+        {diffText.trim() &&
+          (comparison.hasDiff || diffText.trim() !== request.summary.trim()) && (
+            <pre className="nx-approval-diff-pre">{diffText}</pre>
+          )}
 
         <footer className="nx-dialog-footer">
           <div className="nx-dialog-decision-btns">

@@ -56,6 +56,7 @@ import {
   type QueuedPromptRecord,
   type RagHitSummary,
   type RagIndexStats,
+  type RewindScope,
   type ScheduledTaskEnriched,
   type ScheduledTaskRecord,
   type SecretSidecarSummary,
@@ -89,7 +90,9 @@ import type { InspectorTab } from "./lib/types";
 import {
   type ConversationMessage,
   type PendingInlineAnnotation,
+  type SessionModelOptions,
   ConversationCanvas,
+  DEFAULT_SESSION_MODEL_OPTIONS,
   formatInlineAnnotationGuidance,
 } from "./components/ConversationCanvas";
 import { type FilePreviewState, InspectorDrawer } from "./components/InspectorDrawer";
@@ -710,6 +713,9 @@ export const App: React.FC = () => {
     Record<string, UserQuestionRequest[]>
   >({});
   const [answeredQuestionIds, setAnsweredQuestionIds] = useState<string[]>([]);
+  const [questionAnswersById, setQuestionAnswersById] = useState<
+    Record<string, UserQuestionAnswer[]>
+  >({});
   const [artifactsBySession, setArtifactsBySession] = useState<
     Record<string, ArtifactRecord[]>
   >({});
@@ -722,7 +728,19 @@ export const App: React.FC = () => {
     Record<string, SubAgentRunRecord[]>
   >({});
 
-  const [stagedDiffs, setStagedDiffs] = useState<StagedFileDiff[]>([]);
+  const [stagedDiffsBySession, setStagedDiffsBySession] = useState<
+    Record<string, StagedFileDiff[]>
+  >({});
+  const stagedBatchLedgerSeqRef = useRef<Record<string, number>>({});
+  const [modelOptionsBySession, setModelOptionsBySession] = useState<
+    Record<string, SessionModelOptions>
+  >({});
+  const [promptXRayOpenNonce, setPromptXRayOpenNonce] = useState(0);
+  const transportModeRef = useRef(bootstrap.transportMode);
+  transportModeRef.current = bootstrap.transportMode;
+  const knownSessionIdsRef = useRef<Set<string>>(new Set());
+  knownSessionIdsRef.current = new Set(sessions.map((s) => s.session_id));
+  const liveSessionRefreshTimerRef = useRef<number | null>(null);
   const [ptyTabsBySession, setPtyTabsBySession] = useState<Record<string, SessionPtyTab[]>>({});
   const [activePtyIdsBySession, setActivePtyIdsBySession] = useState<Record<string, number | null>>({});
   const ptyTabsRef = useRef(ptyTabsBySession);
@@ -1019,6 +1037,60 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const refreshSessionsAndMeta = useCallback(async () => {
+    const [projResp, listResp, metaResp] = await Promise.all([
+      nexusBridge.listProjects().catch(() => null),
+      nexusBridge.listSessions().catch(() => null),
+      nexusBridge.listSessionMeta().catch(() => null),
+    ]);
+    if (projResp?.kind === "project_list") {
+      setProjects(projResp.projects);
+    }
+    if (listResp?.kind === "session_list") {
+      setSessions(listResp.sessions);
+    }
+    if (metaResp?.kind === "session_meta_list") {
+      const map: Record<string, SessionOrganizationMeta> = {};
+      for (const item of metaResp.items) {
+        map[item.session_id] = item;
+      }
+      setSessionMetaById(map);
+    }
+  }, []);
+
+  const scheduleLiveSessionsRefresh = useCallback(() => {
+    if (transportModeRef.current !== "live_uds") return;
+    if (typeof window === "undefined") {
+      void refreshSessionsAndMeta();
+      return;
+    }
+    if (liveSessionRefreshTimerRef.current !== null) {
+      window.clearTimeout(liveSessionRefreshTimerRef.current);
+    }
+    liveSessionRefreshTimerRef.current = window.setTimeout(() => {
+      liveSessionRefreshTimerRef.current = null;
+      void refreshSessionsAndMeta();
+    }, 200);
+  }, [refreshSessionsAndMeta]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "hidden") return;
+      scheduleLiveSessionsRefresh();
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    return () => {
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+      if (liveSessionRefreshTimerRef.current !== null) {
+        window.clearTimeout(liveSessionRefreshTimerRef.current);
+        liveSessionRefreshTimerRef.current = null;
+      }
+    };
+  }, [scheduleLiveSessionsRefresh]);
+
   const refreshScheduledTasks = useCallback(async () => {
     try {
       const resp = await nexusBridge.listScheduledTasksEx();
@@ -1180,6 +1252,90 @@ export const App: React.FC = () => {
       return buffered;
     },
     []
+  );
+
+  const pruneSessionAfterRewind = useCallback(
+    (sessionId: string, targetLedgerSeq: number, scope: RewindScope) => {
+      if (!sessionId) return;
+      popPendingStreamForSession(sessionId);
+
+      if (scope !== "code_only") {
+        setMessagesBySession((prev) => {
+          const list = prev[sessionId];
+          if (!list || list.length === 0) return prev;
+          let nextList: ConversationMessage[];
+          if (targetLedgerSeq <= 0) {
+            nextList = [];
+          } else if (list.some((m) => typeof m.ledgerSeq === "number" && m.ledgerSeq > 0)) {
+            nextList = list.filter(
+              (m) =>
+                typeof m.ledgerSeq === "number" &&
+                m.ledgerSeq > 0 &&
+                m.ledgerSeq <= targetLedgerSeq
+            );
+          } else {
+            let lastUserIdx = -1;
+            for (let i = list.length - 1; i >= 0; i -= 1) {
+              if (list[i].role === "user") {
+                lastUserIdx = i;
+                break;
+              }
+            }
+            nextList = lastUserIdx >= 0 ? list.slice(0, lastUserIdx) : [];
+          }
+          userTurnCountBySessionRef.current[sessionId] = nextList.filter(
+            (m) => m.role === "user"
+          ).length;
+          return { ...prev, [sessionId]: nextList };
+        });
+
+        setToolTracesBySession((prev) => {
+          const list = prev[sessionId];
+          if (!list || list.length === 0) return prev;
+          const nextList =
+            targetLedgerSeq <= 0
+              ? []
+              : list.filter(
+                  (t) =>
+                    typeof t.ledgerSeq === "number" &&
+                    t.ledgerSeq > 0 &&
+                    t.ledgerSeq <= targetLedgerSeq
+                );
+          return { ...prev, [sessionId]: nextList };
+        });
+      }
+
+      if (scope !== "conversation_only") {
+        const droppedBatchIds = new Set<string>();
+        setStagedBatchesBySession((prev) => {
+          const list = prev[sessionId];
+          if (!list || list.length === 0) return prev;
+          const nextList = list.filter((batch) => {
+            const seq = stagedBatchLedgerSeqRef.current[batch.batch_id] ?? 0;
+            const keep = targetLedgerSeq > 0 && (seq === 0 || seq <= targetLedgerSeq);
+            if (!keep) droppedBatchIds.add(batch.batch_id);
+            return keep;
+          });
+          return { ...prev, [sessionId]: nextList };
+        });
+
+        setStagedDiffsBySession((prev) => {
+          const list = prev[sessionId];
+          if (!list || list.length === 0) return prev;
+          if (targetLedgerSeq <= 0) {
+            return { ...prev, [sessionId]: [] };
+          }
+          const nextList = list.filter((file) => {
+            const batchId = file.fileKey.slice(0, file.fileKey.indexOf(":"));
+            const seq = stagedBatchLedgerSeqRef.current[batchId] ?? 0;
+            if (droppedBatchIds.has(batchId)) return false;
+            return seq === 0 || seq <= targetLedgerSeq;
+          });
+          return { ...prev, [sessionId]: nextList };
+        });
+      }
+    },
+    [popPendingStreamForSession]
   );
 
   const flushAllPendingStreamsImmediate = useCallback(() => {
@@ -1344,6 +1500,12 @@ export const App: React.FC = () => {
       }
 
       appliedLedgerSeqRef.current = Math.max(appliedLedgerSeqRef.current, ev.ledger_seq);
+      if (
+        ev.payload.event === "session_created" ||
+        (Boolean(ev.session_id) && !knownSessionIdsRef.current.has(ev.session_id))
+      ) {
+        scheduleLiveSessionsRefresh();
+      }
       setSessions((prev) =>
         prev.map((s) =>
           s.session_id === ev.session_id
@@ -1564,7 +1726,11 @@ export const App: React.FC = () => {
         }
         case "user_question_answered": {
           const qid = ev.payload.question_id;
+          const submitted = ev.payload.answers;
           setAnsweredQuestionIds((prev) => (prev.includes(qid) ? prev : [...prev, qid]));
+          if (Array.isArray(submitted) && submitted.length > 0) {
+            setQuestionAnswersById((prev) => ({ ...prev, [qid]: submitted }));
+          }
           break;
         }
         case "graph_node_transition": {
@@ -1648,16 +1814,27 @@ export const App: React.FC = () => {
         }
         case "staged_diff_batch": {
           const batch = ev.payload.batch;
+          if (ev.ledger_seq > 0) {
+            stagedBatchLedgerSeqRef.current[batch.batch_id] = ev.ledger_seq;
+          }
           setStagedBatchesBySession((prev) => {
             const list = prev[ev.session_id] ?? [];
             const filtered = list.filter((b) => b.batch_id !== batch.batch_id);
             return { ...prev, [ev.session_id]: [batch, ...filtered] };
           });
           const converted = stagedBatchToFileDiffs(batch);
-          setStagedDiffs((prev) => [
-            ...converted,
-            ...prev.filter((file) => !converted.some((next) => next.fileKey === file.fileKey)),
-          ]);
+          setStagedDiffsBySession((prev) => {
+            const existing = prev[ev.session_id] ?? [];
+            return {
+              ...prev,
+              [ev.session_id]: [
+                ...converted,
+                ...existing.filter(
+                  (file) => !converted.some((next) => next.fileKey === file.fileKey)
+                ),
+              ],
+            };
+          });
           void refreshGitStatus();
           break;
         }
@@ -1780,8 +1957,17 @@ export const App: React.FC = () => {
           break;
         }
         case "session_model_switched": {
-          const { new_model } = ev.payload;
+          const { new_model, reasoning_effort } = ev.payload;
           setModelRoles((prev) => ({ ...prev, session_primary: new_model }));
+          if (reasoning_effort && ev.session_id) {
+            setModelOptionsBySession((prev) => ({
+              ...prev,
+              [ev.session_id]: {
+                ...(prev[ev.session_id] ?? DEFAULT_SESSION_MODEL_OPTIONS),
+                reasoning_effort,
+              },
+            }));
+          }
           showToast(dictRef.current.v3.toastModelSwitched(new_model));
           break;
         }
@@ -1813,6 +1999,11 @@ export const App: React.FC = () => {
           break;
         }
         case "turn_rewound": {
+          pruneSessionAfterRewind(
+            ev.session_id,
+            ev.payload.target_ledger_seq,
+            ev.payload.scope
+          );
           showToast(dictRef.current.v3.toastTurnRewound(ev.payload.restored_files.length));
           void refreshGitStatus();
           break;
@@ -1858,6 +2049,8 @@ export const App: React.FC = () => {
     },
     [
       popPendingStreamForSession,
+      pruneSessionAfterRewind,
+      scheduleLiveSessionsRefresh,
       showToast,
       refreshVaultAndEcosystem,
       refreshGitStatus,
@@ -2651,6 +2844,16 @@ export const App: React.FC = () => {
         delete next[sessionId];
         return next;
       });
+      setStagedDiffsBySession((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setModelOptionsBySession((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
       setQuestionsBySession((prev) => {
         const next = { ...prev };
         delete next[sessionId];
@@ -2820,7 +3023,7 @@ export const App: React.FC = () => {
 
   const handleCopyCliRelay = useCallback(
     (sessionId: string) => {
-      const cmd = `nexus --session ${sessionId}`;
+      const cmd = `nexus attach ${sessionId}`;
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
         void navigator.clipboard.writeText(cmd).catch(() => {});
       }
@@ -3164,23 +3367,6 @@ export const App: React.FC = () => {
     },
     [activeWorkspaceRoot, refreshGitStatus, showToast]
   );
-
-  const refreshSessionsAndMeta = useCallback(async () => {
-    const [listResp, metaResp] = await Promise.all([
-      nexusBridge.listSessions().catch(() => null),
-      nexusBridge.listSessionMeta().catch(() => null),
-    ]);
-    if (listResp?.kind === "session_list") {
-      setSessions(listResp.sessions);
-    }
-    if (metaResp?.kind === "session_meta_list") {
-      const map: Record<string, SessionOrganizationMeta> = {};
-      for (const item of metaResp.items) {
-        map[item.session_id] = item;
-      }
-      setSessionMetaById(map);
-    }
-  }, []);
 
   const handleGitMergeWorktree = useCallback(
     async (
@@ -4137,7 +4323,14 @@ export const App: React.FC = () => {
     if (!activeSession) return;
     const resp = await nexusBridge.undoLastTurn(activeSession.session_id);
     if (resp.kind === "turn_rewound_report") {
+      pruneSessionAfterRewind(
+        activeSession.session_id,
+        resp.target_ledger_seq,
+        resp.scope
+      );
       showToast(dictRef.current.v3.toastTurnRewound(resp.restored_files.length));
+      void refreshGitStatus();
+      refreshContextAndCost(activeSession.session_id);
     } else if (resp.kind === "error") {
       showToast(`${resp.code}: ${resp.message}`);
     }
@@ -4216,6 +4409,7 @@ export const App: React.FC = () => {
     const resp = await nexusBridge.answerUserQuestion(sessionId, questionId, answers);
     if (resp.kind === "command_applied") {
       setAnsweredQuestionIds((prev) => (prev.includes(questionId) ? prev : [...prev, questionId]));
+      setQuestionAnswersById((prev) => ({ ...prev, [questionId]: answers }));
       showToast(dictRef.current.toasts.questionSubmitted);
     } else if (resp.kind === "error") {
       showToast(`${resp.code}: ${resp.message}`);
@@ -4574,11 +4768,14 @@ export const App: React.FC = () => {
     hunkId: string,
     disposition: "accepted" | "rejected"
   ) => {
-    const file = stagedDiffs.find((item) => item.fileKey === fileKey);
+    if (!activeSessionId) return;
+    const sessionDiffs = stagedDiffsBySession[activeSessionId] ?? [];
+    const file = sessionDiffs.find((item) => item.fileKey === fileKey);
     const hunkIndex = file?.hunks.findIndex((hunk) => hunk.hunkId === hunkId) ?? -1;
-    if (!file || hunkIndex < 0 || !activeSessionId) return;
+    if (!file || hunkIndex < 0) return;
+    const targetSessionId = activeSessionId;
     void nexusBridge.applyDiffHunkDecision({
-      session_id: activeSessionId,
+      session_id: targetSessionId,
       batch_id: fileKey.slice(0, fileKey.indexOf(":")),
       file_path: file.path,
       hunk_index: hunkIndex,
@@ -4586,9 +4783,18 @@ export const App: React.FC = () => {
       persist_to_disk: true,
     }).then((response) => {
       if (response.kind === "diff_hunk_decision_applied") {
-        setStagedDiffs((prev) => prev.map((item) => item.fileKey !== fileKey ? item : {
-          ...item,
-          hunks: item.hunks.map((hunk) => hunk.hunkId === hunkId ? { ...hunk, disposition } : hunk),
+        setStagedDiffsBySession((prev) => ({
+          ...prev,
+          [targetSessionId]: (prev[targetSessionId] ?? []).map((item) =>
+            item.fileKey !== fileKey
+              ? item
+              : {
+                  ...item,
+                  hunks: item.hunks.map((hunk) =>
+                    hunk.hunkId === hunkId ? { ...hunk, disposition } : hunk
+                  ),
+                }
+          ),
         }));
       }
     }).catch((error) => showToast(String(error)));
@@ -4965,6 +5171,22 @@ export const App: React.FC = () => {
   const activeMessages = sid ? (messagesBySession[sid] ?? []) : [];
   const activeToolTraces = sid ? (toolTracesBySession[sid] ?? []) : [];
   const activeStagedBatches = sid ? (stagedBatchesBySession[sid] ?? []) : [];
+  const activeStagedDiffs = sid ? (stagedDiffsBySession[sid] ?? []) : [];
+  const activeModelOptions =
+    (sid ? modelOptionsBySession[sid] : undefined) ??
+    modelOptionsBySession.__default__ ??
+    DEFAULT_SESSION_MODEL_OPTIONS;
+  const handleChangeSessionModelOptions = useCallback(
+    (next: SessionModelOptions) => {
+      const targetSid = activeSessionRef.current.id || sid;
+      const key = targetSid || "__default__";
+      setModelOptionsBySession((prev) => ({ ...prev, [key]: next }));
+      if (targetSid) {
+        void nexusBridge.setSessionModelOptions(targetSid, next).catch(() => {});
+      }
+    },
+    [sid]
+  );
   const activePtyTabs = sid ? (ptyTabsBySession[sid] ?? []) : [];
   const activePtyId = sid ? (activePtyIdsBySession[sid] ?? activePtyTabs[0]?.ptyId ?? null) : null;
   const activeQuestions = sid ? (questionsBySession[sid] ?? []) : [];
@@ -5141,7 +5363,11 @@ export const App: React.FC = () => {
             inspectorOpen={inspectorOpen}
             inspectorTab={inspectorTab}
             terminalActive={isTerminalVisible}
-            diffCount={activeStagedBatches.length + stagedDiffs.length}
+            diffCount={
+              activeStagedBatches.length > 0
+                ? activeStagedBatches.reduce((sum, b) => sum + Math.max(1, b.files.length), 0)
+                : activeStagedDiffs.length
+            }
             artifactCount={activeArtifacts.length}
             subagentCount={activeSubAgentTreeStats.activeCount}
             contextPopoverOpen={contextPopoverOpen}
@@ -5149,7 +5375,11 @@ export const App: React.FC = () => {
             sessionCost={activeSessionCost}
             selectedModel={modelRoles.session_primary}
             btwOpen={btwOpen}
-            gitChangedCount={gitStatus?.is_git_repo ? gitStatus.changed_files.length : undefined}
+            gitChangedCount={
+              gitStatus?.is_git_repo
+                ? new Set(gitStatus.changed_files.map((f) => f.path)).size
+                : undefined
+            }
             worktreeCount={gitStatus?.is_git_repo ? gitStatus.worktrees.length : undefined}
             onOpenGitPanel={() => {
               setInspectorTab("git");
@@ -5177,6 +5407,10 @@ export const App: React.FC = () => {
             onSwitchSessionModel={handleSwitchSessionModel}
             onToggleBtw={() => setBtwOpen((v) => !v)}
             onOpenScheduledTasks={() => setScheduledTasksViewOpen(true)}
+            onOpenPromptXRay={() => {
+              setActiveMainView("chat");
+              setPromptXRayOpenNonce((n) => n + 1);
+            }}
             pendingRestartCount={pendingRestartKeys.length}
             onOpenRestartSettings={() => openSettingsOnTab("daemon_mcp")}
             onOpenFeedback={() => handleOpenFeedbackModal()}
@@ -5363,12 +5597,16 @@ export const App: React.FC = () => {
                   stagedBatches={activeStagedBatches}
                   pendingQuestions={activeQuestions}
                   answeredQuestionIds={answeredQuestionIds}
+                  answeredQuestionsById={questionAnswersById}
                   plugins={plugins}
                   skills={skills}
                   queuedPrompts={activeQueuedPrompts}
                   activePlan={activePlan}
                   todoSteps={activeTodos}
                   selectedModel={modelRoles.session_primary}
+                  modelOptions={activeModelOptions}
+                  onChangeModelOptions={handleChangeSessionModelOptions}
+                  promptXRayOpenNonce={promptXRayOpenNonce}
                   permissionMode={activePermissionMode}
                   fontSizePx={fontSizePx}
                   rwiModeEnabled={rwiModeEnabled}
@@ -5492,7 +5730,7 @@ export const App: React.FC = () => {
               filePreview={filePreview}
               requestedPreviewUrl={requestedPreviewUrl}
               stagedBatches={activeStagedBatches}
-              diffs={stagedDiffs}
+              diffs={activeStagedDiffs}
               rwiStatus={rwiStatus}
               graphTransitions={activeGraphTransitions}
               subAgentRuns={activeSubAgentRuns}
