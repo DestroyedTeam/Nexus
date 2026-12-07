@@ -97,6 +97,64 @@ export function parseWorkspaceFileRef(raw: string): { path: string; line?: numbe
  * Safely closes any unclosed CommonMark fenced code block (``` or ~~~) at EOF
  * so live streaming output never leaks raw backticks or breaks subsequent layout.
  */
+const CJK_PUNCT_BEFORE_CLOSE_RE =
+  /([：:。，、！？；》）】」』”’"'）\]])(\*{1,3}|~~)(?=[^\s\p{P}])/gu;
+const CJK_PUNCT_AFTER_OPEN_RE =
+  /(?<=[^\s\p{P}])(\*{1,3}|~~)([（(【《「『“‘"'\[]+)/gu;
+
+/**
+ * CommonMark strict flanking rules reject closing `**` when preceded by CJK/fullwidth
+ * punctuation and immediately followed by CJK text (e.g. `**澄清提问：**收到问题时`),
+ * and reject opening `**` when preceded by CJK text and followed by fullwidth opening
+ * punctuation (e.g. `查看**（说明）**`). Inserting a U+200A hair space (Unicode Zs)
+ * outside fenced and inline code spans satisfies CommonMark flanking cleanly.
+ */
+export function normalizeCjkEmphasisBoundaries(markdown: string): string {
+  const lines = markdown.split("\n");
+  let openChar: "`" | "~" | null = null;
+  let openLen = 0;
+
+  return lines
+    .map((line) => {
+      if (openChar === null) {
+        const openMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+        if (openMatch) {
+          const fence = openMatch[1];
+          const info = openMatch[2] ?? "";
+          const char = fence[0] as "`" | "~";
+          if (!(char === "`" && info.includes("`"))) {
+            openChar = char;
+            openLen = fence.length;
+            return line;
+          }
+        }
+      } else {
+        const closeMatch = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+        if (closeMatch && closeMatch[1][0] === openChar && closeMatch[1].length >= openLen) {
+          openChar = null;
+          openLen = 0;
+        }
+        return line;
+      }
+
+      if (!line.includes("*") && !line.includes("~")) {
+        return line;
+      }
+
+      // Preserve inline code spans untouched
+      return line
+        .split(/(`+[^`]*`+)/g)
+        .map((segment, idx) => {
+          if (idx % 2 === 1) return segment;
+          return segment
+            .replace(CJK_PUNCT_BEFORE_CLOSE_RE, "$1$2\u200A")
+            .replace(CJK_PUNCT_AFTER_OPEN_RE, "\u200A$1$2");
+        })
+        .join("");
+    })
+    .join("\n");
+}
+
 export function closeUnclosedCodeFences(markdown: string): string {
   const lines = markdown.split("\n");
   let openChar: "`" | "~" | null = null;
@@ -330,7 +388,7 @@ export const MarkdownProse: React.FC<MarkdownProseProps> = React.memo(
   ({ body, ctx, blockPrefix = "md", streaming = false, highlightCode }) => {
     const preparedMarkdown = useMemo(() => {
       const cleaned = sanitizeAssistantText(body);
-      return closeUnclosedCodeFences(cleaned);
+      return normalizeCjkEmphasisBoundaries(closeUnclosedCodeFences(cleaned));
     }, [body]);
 
     const components = useMemo<Components>(() => {

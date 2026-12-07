@@ -599,4 +599,18 @@ describe("Track B: Flagship MarkdownProse, Smart Auto-Follow, Calm Streaming & C
     expect(css).toMatch(/\.nx-inline-link[\s\S]*?vertical-align:\s*baseline;/);
     expect(css).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.nx-stream-dot[\s\S]*?\.nx-stream-status-text/);
   });
+
+  it("UX-2 CJK emphasis: renders bold spans cleanly when CJK punctuation precedes closing ** before CJK text", () => {
+    const md = [
+      "- **纠偏 / 排队 / 中断：**运行中按 `⌘+Enter` 纠偏",
+      "- **澄清提问：**收到问题时显示交互卡片",
+      "- 查看**（完整说明）**以及行内代码 `**不要修改：**测试`",
+    ].join("\n");
+    const { container } = render(<MarkdownProse body={md} />);
+    const strongs = Array.from(container.querySelectorAll("strong")).map((el) => el.textContent);
+    expect(strongs).toEqual(["纠偏 / 排队 / 中断：", "澄清提问：", "（完整说明）"]);
+    expect(container.querySelector("code")?.textContent).toContain("⌘+Enter");
+    const codes = Array.from(container.querySelectorAll("code")).map((el) => el.textContent);
+    expect(codes).toContain("**不要修改：**测试");
+  });
 });
