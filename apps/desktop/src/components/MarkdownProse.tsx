@@ -1,0 +1,522 @@
+import React, { useMemo, useState } from "react";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
+import remarkBreaks from "remark-breaks";
+import remarkGfm from "remark-gfm";
+import { Check, Copy, ExternalLink, FileCode2, Globe } from "lucide-react";
+import { axProps } from "../lib/axContract";
+import type { Dictionary } from "../lib/i18n";
+import {
+  formatCodeLangLabel,
+  highlightCodeLines,
+  HighlightedTokenLine,
+  normalizeCodeLang,
+} from "./FilePreviewPane";
+
+export interface MarkdownInlineContext {
+  dict: Dictionary;
+  onOpenFilePreview?: (filePath: string, line?: number) => void;
+  onOpenUrlPreview?: (url: string) => void;
+}
+
+export interface MarkdownProseProps {
+  body: string;
+  ctx?: MarkdownInlineContext;
+  /** Optional prefix used for stable copy-button automation IDs. */
+  blockPrefix?: string;
+  /** Enables streaming tolerance (auto-closes unclosed code fences cleanly mid-stream). */
+  streaming?: boolean;
+  /**
+   * Optional syntax highlighter plug-in hook (e.g. Track C highlight.js engine).
+   * Return sanitized HTML string of syntax-highlighted spans, or null to fall back
+   * to the built-in line-numbered highlighter.
+   */
+  highlightCode?: (code: string, language?: string) => string | null;
+}
+
+const KNOWN_FILE_EXT_RE =
+  /\.(?:tsx?|jsx?|mjs|cjs|rs|py|pyi|json|jsonc|css|scss|less|html?|md|mdx|toml|ya?ml|sh|bash|zsh|sql|swift|kt|go|c|h|cc|cpp|hpp|xml|svg|lock|env|txt|ini|cfg)$/i;
+
+const KNOWN_ROOT_FILES = new Set([
+  "Cargo.toml",
+  "Cargo.lock",
+  "package.json",
+  "tsconfig.json",
+  "README.md",
+  "CHANGELOG.md",
+  "Makefile",
+  "Dockerfile",
+  "CLAUDE.md",
+  "AGENTS.md",
+]);
+
+const BARE_FILE_REF_RE =
+  /((?:[a-zA-Z0-9._-]+\/)+[a-zA-Z0-9._-]+\.(?:tsx?|jsx?|mjs|cjs|rs|py|pyi|json|jsonc|css|scss|less|html?|md|mdx|toml|ya?ml|sh|bash|zsh|sql|swift|kt|go|c|h|cc|cpp|hpp|xml|svg|lock|txt)(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?)/gi;
+
+const REMARK_PLUGINS = [remarkGfm, remarkBreaks];
+
+export function sanitizeAssistantText(raw: string): string {
+  return raw.replace(/\[ComputerUse=[^\]]*\]\s*/g, "");
+}
+
+export function parseWorkspaceFileRef(raw: string): { path: string; line?: number } | null {
+  const trimmed = raw
+    .trim()
+    .replace(/^['"`(<\[]+/, "")
+    .replace(/['"`>\].,;!?)]+$/, "");
+  if (!trimmed || trimmed.length > 260) return null;
+  if (/^https?:\/\//i.test(trimmed) || trimmed.includes("://") || trimmed.includes("@")) {
+    return null;
+  }
+
+  let filePath = trimmed;
+  let line: number | undefined;
+
+  const hashLine = /^(.*?)(?:#L(\d+)(?:-L?\d+)?)$/i.exec(filePath);
+  if (hashLine) {
+    filePath = hashLine[1];
+    line = Number.parseInt(hashLine[2], 10);
+  } else {
+    const colonLine = /^(.*?):(\d+)(?::\d+)?$/.exec(filePath);
+    if (colonLine) {
+      filePath = colonLine[1];
+      line = Number.parseInt(colonLine[2], 10);
+    }
+  }
+
+  if (!filePath || /\s/.test(filePath)) return null;
+  if (KNOWN_ROOT_FILES.has(filePath)) {
+    return { path: filePath, line: Number.isFinite(line) ? line : undefined };
+  }
+  if (!filePath.includes("/")) return null;
+  if (!KNOWN_FILE_EXT_RE.test(filePath)) return null;
+  if (!/^[a-zA-Z0-9._/@-]+$/.test(filePath)) return null;
+  return { path: filePath, line: Number.isFinite(line) ? line : undefined };
+}
+
+/**
+ * Safely closes any unclosed CommonMark fenced code block (``` or ~~~) at EOF
+ * so live streaming output never leaks raw backticks or breaks subsequent layout.
+ */
+export function closeUnclosedCodeFences(markdown: string): string {
+  const lines = markdown.split("\n");
+  let openChar: "`" | "~" | null = null;
+  let openLen = 0;
+
+  for (const line of lines) {
+    if (openChar === null) {
+      const openMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch) {
+        const fence = openMatch[1];
+        const info = openMatch[2] ?? "";
+        const char = fence[0] as "`" | "~";
+        // Per CommonMark: info strings for backtick code blocks cannot contain backticks
+        if (char === "`" && info.includes("`")) {
+          continue;
+        }
+        openChar = char;
+        openLen = fence.length;
+      }
+    } else {
+      const closeMatch = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (closeMatch && closeMatch[1][0] === openChar && closeMatch[1].length >= openLen) {
+        openChar = null;
+        openLen = 0;
+      }
+    }
+  }
+
+  if (openChar !== null) {
+    const closingFence = openChar.repeat(openLen);
+    return markdown.endsWith("\n") ? `${markdown}${closingFence}` : `${markdown}\n${closingFence}`;
+  }
+  return markdown;
+}
+
+function safeMarkdownUrlTransform(url: string): string {
+  if (parseWorkspaceFileRef(url)) {
+    return url;
+  }
+  return defaultUrlTransform(url);
+}
+
+function extractNodeText(node: React.ReactNode): string {
+  if (typeof node === "string") return node;
+  if (typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractNodeText).join("");
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
+    return extractNodeText(node.props.children);
+  }
+  return "";
+}
+
+function renderTextSegmentWithFileRefs(
+  segment: string,
+  keyPrefix: string,
+  ctx?: MarkdownInlineContext
+): React.ReactNode {
+  if (!segment.includes("/")) return segment;
+  BARE_FILE_REF_RE.lastIndex = 0;
+  let match: RegExpExecArray | null = null;
+  let lastIdx = 0;
+  let out: React.ReactNode[] | null = null;
+  let k = 0;
+
+  while ((match = BARE_FILE_REF_RE.exec(segment)) !== null) {
+    const candidate = match[1];
+    // Skip paths that are actually part of a URL (e.g., https://example.com/a/b.ts)
+    const before = segment.slice(Math.max(0, match.index - 8), match.index);
+    if (/(?:https?:\/\/|file:\/\/|[a-zA-Z0-9._%+-]+@)$/i.test(before)) {
+      continue;
+    }
+    const parsed = parseWorkspaceFileRef(candidate);
+    if (!parsed) continue;
+
+    if (!out) out = [];
+    if (match.index > lastIdx) {
+      out.push(segment.slice(lastIdx, match.index));
+    }
+    const aria = ctx?.dict.canvas.openFilePreviewAria(parsed.path, parsed.line);
+    out.push(
+      <button
+        key={`${keyPrefix}-fp-${k++}`}
+        type="button"
+        className="nx-file-ref-chip"
+        title={aria}
+        aria-label={aria}
+        onClick={() => ctx?.onOpenFilePreview?.(parsed.path, parsed.line)}
+      >
+        <FileCode2 size={11} strokeWidth={1.85} aria-hidden="true" />
+        <span>{candidate}</span>
+      </button>
+    );
+    lastIdx = match.index + candidate.length;
+  }
+
+  if (!out) return segment;
+  if (lastIdx < segment.length) {
+    out.push(segment.slice(lastIdx));
+  }
+  return out;
+}
+
+function enhanceChildrenWithFileRefs(
+  children: React.ReactNode,
+  ctx?: MarkdownInlineContext
+): React.ReactNode {
+  if (typeof children === "string") {
+    return renderTextSegmentWithFileRefs(children, "s", ctx);
+  }
+  if (!Array.isArray(children)) {
+    return children;
+  }
+  let changed = false;
+  const mapped = children.map((child, idx) => {
+    if (typeof child === "string") {
+      const enhanced = renderTextSegmentWithFileRefs(child, `c${idx}`, ctx);
+      if (enhanced !== child) {
+        changed = true;
+        return <React.Fragment key={`fr-${idx}`}>{enhanced}</React.Fragment>;
+      }
+    }
+    return child;
+  });
+  return changed ? mapped : children;
+}
+
+interface MarkdownCodeBlockProps {
+  lang: string;
+  code: string;
+  blockId: string;
+  dict?: Dictionary;
+  highlightCode?: (code: string, language?: string) => string | null;
+}
+
+const MarkdownCodeBlock: React.FC<MarkdownCodeBlockProps> = React.memo(
+  ({ lang, code, blockId, dict, highlightCode }) => {
+    const [copied, setCopied] = useState(false);
+
+    const normalizedLang = useMemo(() => normalizeCodeLang(lang), [lang]);
+    const langLabel = useMemo(
+      () => formatCodeLangLabel(normalizedLang, lang),
+      [normalizedLang, lang]
+    );
+    const customHighlightedHtml = useMemo(() => {
+      if (!highlightCode) return null;
+      try {
+        return highlightCode(code, lang === "code" ? undefined : lang);
+      } catch {
+        return null;
+      }
+    }, [highlightCode, code, lang]);
+
+    const highlightedLines = useMemo(
+      () => (customHighlightedHtml === null ? highlightCodeLines(code, normalizedLang) : []),
+      [customHighlightedHtml, code, normalizedLang]
+    );
+
+    const lineCount = useMemo(
+      () => (customHighlightedHtml === null ? highlightedLines.length : code.split("\n").length),
+      [customHighlightedHtml, highlightedLines.length, code]
+    );
+
+    const copyLabel = dict?.canvas.copyCode ?? "Copy";
+    const copiedLabel = dict?.canvas.copiedCode ?? "Copied";
+    const linesLabel = dict
+      ? dict.canvas.codeLinesCount(lineCount)
+      : `${lineCount} line${lineCount === 1 ? "" : "s"}`;
+
+    const handleCopy = () => {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(code).catch(() => {});
+      }
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    };
+
+    return (
+      <div className="nx-code-block" data-lang={normalizedLang}>
+        <div className="nx-code-block-header">
+          <div className="nx-code-header-meta">
+            <span className="nx-code-lang-badge">{langLabel}</span>
+            <span className="nx-code-line-count">{linesLabel}</span>
+          </div>
+          <button
+            type="button"
+            className="nx-code-copy-btn"
+            onClick={handleCopy}
+            {...axProps(`nx-code-btn-copy-${blockId}`, `${copyLabel} (${langLabel})`)}
+          >
+            {copied ? (
+              <>
+                <Check size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+                <span>{copiedLabel}</span>
+              </>
+            ) : (
+              <>
+                <Copy size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+                <span>{copyLabel}</span>
+              </>
+            )}
+          </button>
+        </div>
+        <pre className="nx-code-pre">
+          {customHighlightedHtml !== null ? (
+            <code
+              className={`nx-code-highlighted language-${normalizedLang}`}
+              dangerouslySetInnerHTML={{ __html: customHighlightedHtml }}
+            />
+          ) : (
+            <code>
+              {highlightedLines.map((tokens, idx) => (
+                <div key={idx} className="nx-code-line">
+                  <span className="nx-code-line-num" aria-hidden="true">
+                    {idx + 1}
+                  </span>
+                  <span className="nx-code-line-content">
+                    <HighlightedTokenLine tokens={tokens} />
+                  </span>
+                </div>
+              ))}
+            </code>
+          )}
+        </pre>
+      </div>
+    );
+  }
+);
+MarkdownCodeBlock.displayName = "MarkdownCodeBlock";
+
+export const MarkdownProse: React.FC<MarkdownProseProps> = React.memo(
+  ({ body, ctx, blockPrefix = "md", streaming = false, highlightCode }) => {
+    const preparedMarkdown = useMemo(() => {
+      const cleaned = sanitizeAssistantText(body);
+      return closeUnclosedCodeFences(cleaned);
+    }, [body]);
+
+    const components = useMemo<Components>(() => {
+      return {
+        h1: ({ children }) => (
+          <h1 className="nx-prose-h1">{enhanceChildrenWithFileRefs(children, ctx)}</h1>
+        ),
+        h2: ({ children }) => (
+          <h2 className="nx-prose-h2">{enhanceChildrenWithFileRefs(children, ctx)}</h2>
+        ),
+        h3: ({ children }) => (
+          <h3 className="nx-prose-h3">{enhanceChildrenWithFileRefs(children, ctx)}</h3>
+        ),
+        h4: ({ children }) => (
+          <h4 className="nx-prose-h4">{enhanceChildrenWithFileRefs(children, ctx)}</h4>
+        ),
+        h5: ({ children }) => (
+          <h5 className="nx-prose-h5">{enhanceChildrenWithFileRefs(children, ctx)}</h5>
+        ),
+        h6: ({ children }) => (
+          <h6 className="nx-prose-h6">{enhanceChildrenWithFileRefs(children, ctx)}</h6>
+        ),
+        p: ({ children }) => (
+          <p className="nx-prose-p">{enhanceChildrenWithFileRefs(children, ctx)}</p>
+        ),
+        ul: ({ children, className }) => (
+          <ul className={className ? `nx-prose-ul ${className}` : "nx-prose-ul"}>{children}</ul>
+        ),
+        ol: ({ children, start, className }) => (
+          <ol start={start} className={className ? `nx-prose-ol ${className}` : "nx-prose-ol"}>
+            {children}
+          </ol>
+        ),
+        li: ({ children, className }) => (
+          <li className={className ? `nx-prose-li ${className}` : "nx-prose-li"}>
+            {enhanceChildrenWithFileRefs(children, ctx)}
+          </li>
+        ),
+        blockquote: ({ children }) => (
+          <blockquote className="nx-prose-blockquote">{children}</blockquote>
+        ),
+        hr: () => <hr className="nx-prose-hr" />,
+        strong: ({ children }) => <strong>{enhanceChildrenWithFileRefs(children, ctx)}</strong>,
+        em: ({ children }) => <em>{enhanceChildrenWithFileRefs(children, ctx)}</em>,
+        del: ({ children }) => (
+          <del className="nx-prose-del">{enhanceChildrenWithFileRefs(children, ctx)}</del>
+        ),
+        table: ({ children }) => (
+          <div className="nx-md-table-wrap">
+            <table className="nx-md-table">{children}</table>
+          </div>
+        ),
+        th: ({ children, style }) => (
+          <th style={style}>{enhanceChildrenWithFileRefs(children, ctx)}</th>
+        ),
+        td: ({ children, style }) => (
+          <td style={style}>{enhanceChildrenWithFileRefs(children, ctx)}</td>
+        ),
+        input: ({ type, checked, ...rest }) => {
+          if (type === "checkbox") {
+            return (
+              <input
+                type="checkbox"
+                className="nx-prose-task-checkbox"
+                checked={Boolean(checked)}
+                readOnly
+                disabled
+                tabIndex={-1}
+                aria-hidden="true"
+              />
+            );
+          }
+          return <input type={type} checked={checked} {...rest} />;
+        },
+        a: ({ href, children }) => {
+          const targetHref = typeof href === "string" ? href : "";
+          if (!targetHref) {
+            return <span>{children}</span>;
+          }
+          const parsedRef = parseWorkspaceFileRef(targetHref);
+          if (parsedRef) {
+            const aria = ctx?.dict.canvas.openFilePreviewAria(parsedRef.path, parsedRef.line);
+            const labelText = extractNodeText(children) || targetHref;
+            return (
+              <button
+                type="button"
+                className="nx-file-ref-chip"
+                title={aria}
+                aria-label={aria}
+                onClick={() => ctx?.onOpenFilePreview?.(parsedRef.path, parsedRef.line)}
+              >
+                <FileCode2 size={11} strokeWidth={1.85} aria-hidden="true" />
+                <span>{labelText}</span>
+              </button>
+            );
+          }
+          const labelText = extractNodeText(children);
+          const isBareUrl = labelText === targetHref && /^https?:\/\//i.test(targetHref);
+          return (
+            <a
+              href={targetHref}
+              className="nx-inline-link"
+              rel="noopener noreferrer"
+              target="_blank"
+              aria-label={ctx?.dict.canvas.openUrlPreviewAria(targetHref)}
+              onClick={(e) => {
+                if (ctx?.onOpenUrlPreview) {
+                  e.preventDefault();
+                  ctx.onOpenUrlPreview(targetHref);
+                }
+              }}
+            >
+              {isBareUrl && <Globe size={11} strokeWidth={1.9} aria-hidden="true" />}
+              <span>{children}</span>
+              <ExternalLink size={10} strokeWidth={1.9} aria-hidden="true" />
+            </a>
+          );
+        },
+        pre: ({ node, children }) => {
+          const childArray = React.Children.toArray(children);
+          const firstChild = childArray[0];
+          if (
+            childArray.length === 1 &&
+            React.isValidElement<{ className?: string; children?: React.ReactNode }>(firstChild)
+          ) {
+            const className = firstChild.props.className ?? "";
+            const langMatch = /language-([^\s]+)/.exec(className);
+            const lang = langMatch?.[1] || "code";
+            const rawCode = extractNodeText(firstChild.props.children).replace(/\n$/, "");
+            const offset = node?.position?.start?.offset ?? node?.position?.start?.line ?? 0;
+            return (
+              <MarkdownCodeBlock
+                lang={lang}
+                code={rawCode}
+                blockId={`${blockPrefix}-${offset}`}
+                dict={ctx?.dict}
+                highlightCode={highlightCode}
+              />
+            );
+          }
+          return <pre className="nx-code-pre">{children}</pre>;
+        },
+        code: ({ children }) => {
+          const inner = extractNodeText(children);
+          const parsedRef = parseWorkspaceFileRef(inner);
+          if (parsedRef) {
+            const aria = ctx?.dict.canvas.openFilePreviewAria(parsedRef.path, parsedRef.line);
+            return (
+              <button
+                type="button"
+                className="nx-file-ref-chip"
+                title={aria}
+                aria-label={aria}
+                onClick={() => ctx?.onOpenFilePreview?.(parsedRef.path, parsedRef.line)}
+              >
+                <FileCode2 size={11} strokeWidth={1.85} aria-hidden="true" />
+                <span>{inner}</span>
+              </button>
+            );
+          }
+          return <code className="nx-inline-code">{children}</code>;
+        },
+        img: ({ src, alt }) => (
+          <img className="nx-prose-img" src={src} alt={alt ?? ""} loading="lazy" />
+        ),
+      };
+    }, [ctx, blockPrefix, highlightCode]);
+
+    if (!preparedMarkdown.trim()) {
+      return null;
+    }
+
+    return (
+      <div
+        className={`nx-prose-text nx-markdown-prose ${streaming ? "is-streaming" : ""}`}
+        data-streaming={streaming ? "true" : undefined}
+      >
+        <ReactMarkdown
+          remarkPlugins={REMARK_PLUGINS}
+          urlTransform={safeMarkdownUrlTransform}
+          components={components}
+        >
+          {preparedMarkdown}
+        </ReactMarkdown>
+      </div>
+    );
+  }
+);
+MarkdownProse.displayName = "MarkdownProse";

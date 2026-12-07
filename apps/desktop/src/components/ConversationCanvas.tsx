@@ -88,11 +88,11 @@ import type {
 import { AskUserQuestionCard } from "./AskUserQuestionCard";
 import { EntityMonogramTile, resolveEntityMonogram } from "./EntityMonogramTile";
 import {
-  formatCodeLangLabel,
-  highlightCodeLines,
-  HighlightedTokenLine,
-  normalizeCodeLang,
-} from "./FilePreviewPane";
+  MarkdownProse,
+  parseWorkspaceFileRef,
+  sanitizeAssistantText,
+  type MarkdownInlineContext,
+} from "./MarkdownProse";
 import { GlassSelect } from "./GlassSelect";
 import { NexusLogo } from "./NexusLogo";
 import { SessionDetailCard } from "./SessionDetailCard";
@@ -266,13 +266,6 @@ export interface ConversationCanvasProps {
   sessionCost?: SessionCostSummary | null;
 }
 
-interface ContentBlock {
-  type: "text" | "code" | "table";
-  lang?: string;
-  body: string;
-  rows?: string[][];
-}
-
 const PERMISSION_MODES: ReadonlyArray<PermissionMode> = [
   "plan",
   "ask",
@@ -294,59 +287,10 @@ function bridgeHtmlTheme(html: string, theme: "dark" | "light"): string {
   return /<head(?:\s[^>]*)?>/i.test(html) ? html.replace(/<head(?:\s[^>]*)?>/i, (tag) => `${tag}${style}`) : `<!doctype html><html><head>${style}</head><body>${html}</body></html>`;
 }
 
-interface InlineRenderContext {
-  dict: Dictionary;
-  onOpenFilePreview?: (filePath: string, line?: number) => void;
-  onOpenUrlPreview?: (url: string) => void;
-}
+type InlineRenderContext = MarkdownInlineContext;
 
 const KNOWN_FILE_EXT_RE =
   /\.(?:tsx?|jsx?|mjs|cjs|rs|py|pyi|json|jsonc|css|scss|less|html?|md|mdx|toml|ya?ml|sh|bash|zsh|sql|swift|kt|go|c|h|cc|cpp|hpp|xml|svg|lock|env|txt|ini|cfg)$/i;
-
-const KNOWN_ROOT_FILES = new Set([
-  "Cargo.toml",
-  "Cargo.lock",
-  "package.json",
-  "tsconfig.json",
-  "README.md",
-  "CHANGELOG.md",
-  "Makefile",
-  "Dockerfile",
-  "CLAUDE.md",
-  "AGENTS.md",
-]);
-
-function parseWorkspaceFileRef(raw: string): { path: string; line?: number } | null {
-  const trimmed = raw.trim().replace(/^['"`(<\[]+/, "").replace(/['"`>\].,;!?)]+$/, "");
-  if (!trimmed || trimmed.length > 260) return null;
-  if (/^https?:\/\//i.test(trimmed) || trimmed.includes("://") || trimmed.includes("@")) {
-    return null;
-  }
-
-  let filePath = trimmed;
-  let line: number | undefined;
-
-  const hashLine = /^(.*?)(?:#L(\d+)(?:-L?\d+)?)$/i.exec(filePath);
-  if (hashLine) {
-    filePath = hashLine[1];
-    line = Number.parseInt(hashLine[2], 10);
-  } else {
-    const colonLine = /^(.*?):(\d+)(?::\d+)?$/.exec(filePath);
-    if (colonLine) {
-      filePath = colonLine[1];
-      line = Number.parseInt(colonLine[2], 10);
-    }
-  }
-
-  if (!filePath || /\s/.test(filePath)) return null;
-  if (KNOWN_ROOT_FILES.has(filePath)) {
-    return { path: filePath, line: Number.isFinite(line) ? line : undefined };
-  }
-  if (!filePath.includes("/")) return null;
-  if (!KNOWN_FILE_EXT_RE.test(filePath)) return null;
-  if (!/^[a-zA-Z0-9._/@-]+$/.test(filePath)) return null;
-  return { path: filePath, line: Number.isFinite(line) ? line : undefined };
-}
 
 function extractToolFileRef(trace: ToolCallTrace): { path: string; line?: number } | null {
   const args = trace.arguments_preview ?? "";
@@ -575,10 +519,6 @@ const BUILTIN_SLASH_COMMANDS: ReadonlyArray<{ id: string; descZh: string; descEn
   { id: "/test", descZh: "运行工作区测试并诊断失败原因", descEn: "Run workspace test suite & diagnose failures" },
 ];
 
-function sanitizeAssistantText(raw: string): string {
-  return raw.replace(/\[ComputerUse=[^\]]*\]\s*/g, "");
-}
-
 function renderPlainSegmentWithRefs(
   segment: string,
   keyPrefix: string,
@@ -718,180 +658,34 @@ function renderInlineMarkdown(text: string, ctx?: InlineRenderContext): React.Re
   return nodes;
 }
 
-function parseContentBlocks(raw: string): ContentBlock[] {
-  const cleaned = sanitizeAssistantText(raw);
-  const blocks: ContentBlock[] = [];
-  const regex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
-  let lastIdx = 0;
-  let match: RegExpExecArray | null = null;
-
-  const pushTextSegment = (segment: string) => {
-    const lines = segment.split("\n");
-    let textAcc: string[] = [];
-    let i = 0;
-    while (i < lines.length) {
-      const line = lines[i];
-      const next = lines[i + 1];
-      if (
-        line.trim().startsWith("|") &&
-        next &&
-        /^\s*\|?\s*[-:]+(\s*\|\s*[-:]+)+\s*\|?\s*$/.test(next)
-      ) {
-        if (textAcc.length > 0) {
-          blocks.push({ type: "text", body: textAcc.join("\n") });
-          textAcc = [];
-        }
-        const tableRows: string[][] = [];
-        const parseRow = (r: string) =>
-          r
-            .trim()
-            .replace(/^\||\|$/g, "")
-            .split("|")
-            .map((c) => c.trim());
-        tableRows.push(parseRow(line));
-        i += 2;
-        while (i < lines.length && lines[i].trim().startsWith("|")) {
-          tableRows.push(parseRow(lines[i]));
-          i += 1;
-        }
-        blocks.push({ type: "table", body: "", rows: tableRows });
-      } else {
-        textAcc.push(line);
-        i += 1;
-      }
-    }
-    if (textAcc.length > 0) {
-      blocks.push({ type: "text", body: textAcc.join("\n") });
-    }
-  };
-
-  while ((match = regex.exec(cleaned)) !== null) {
-    if (match.index > lastIdx) {
-      pushTextSegment(cleaned.slice(lastIdx, match.index));
-    }
-    blocks.push({ type: "code", lang: match[1] || "code", body: match[2].replace(/\n$/, "") });
-    lastIdx = regex.lastIndex;
-  }
-
-  if (lastIdx < cleaned.length) {
-    pushTextSegment(cleaned.slice(lastIdx));
-  }
-  return blocks.length > 0 ? blocks : [{ type: "text", body: cleaned }];
+interface LiveStreamStatusPillProps {
+  phase: "waiting" | "thinking" | "tool" | "generating";
+  isEn: boolean;
 }
 
-const ProseTextView: React.FC<{ body: string; ctx?: InlineRenderContext }> = ({ body, ctx }) => {
-  const lines = body.split("\n");
-  return (
-    <div className="nx-prose-text">
-      {lines.map((line, idx) => {
-        const trimmed = line.trim();
-        if (!trimmed) return <div key={idx} className="nx-prose-gap" />;
-        if (trimmed.startsWith("### ")) {
-          return (
-            <h4 key={idx} className="nx-prose-h3">
-              {renderInlineMarkdown(trimmed.slice(4), ctx)}
-            </h4>
-          );
-        }
-        if (trimmed.startsWith("## ")) {
-          return (
-            <h3 key={idx} className="nx-prose-h2">
-              {renderInlineMarkdown(trimmed.slice(3), ctx)}
-            </h3>
-          );
-        }
-        if (trimmed.startsWith("# ")) {
-          return (
-            <h2 key={idx} className="nx-prose-h1">
-              {renderInlineMarkdown(trimmed.slice(2), ctx)}
-            </h2>
-          );
-        }
-        if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
-          return (
-            <div key={idx} className="nx-prose-li">
-              <span className="nx-prose-bullet" aria-hidden="true">
-                •
-              </span>
-              <span>{renderInlineMarkdown(trimmed.slice(2), ctx)}</span>
-            </div>
-          );
-        }
-        return (
-          <p key={idx} className="nx-prose-p">
-            {renderInlineMarkdown(line, ctx)}
-          </p>
-        );
-      })}
-    </div>
-  );
-};
-
-const CodeBlockView: React.FC<{
-  lang: string;
-  code: string;
-  blockId: string;
-  dict: Dictionary;
-}> = ({ lang, code, blockId, dict }) => {
-  const [copied, setCopied] = useState(false);
-
-  const normalizedLang = useMemo(() => normalizeCodeLang(lang), [lang]);
-  const langLabel = useMemo(() => formatCodeLangLabel(normalizedLang, lang), [normalizedLang, lang]);
-  const highlightedLines = useMemo(
-    () => highlightCodeLines(code, normalizedLang),
-    [code, normalizedLang]
-  );
-
-  const handleCopy = () => {
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(code).catch(() => {});
-    }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
-  };
+const LiveStreamStatusPill: React.FC<LiveStreamStatusPillProps> = ({ phase, isEn }) => {
+  const label =
+    phase === "tool"
+      ? isEn
+        ? "Running tools…"
+        : "执行工具中…"
+      : phase === "generating"
+        ? isEn
+          ? "Generating…"
+          : "正在生成…"
+        : isEn
+          ? "Thinking…"
+          : "思考中…";
 
   return (
-    <div className="nx-code-block" data-lang={normalizedLang}>
-      <div className="nx-code-block-header">
-        <div className="nx-code-header-meta">
-          <span className="nx-code-lang-badge">{langLabel}</span>
-          <span className="nx-code-line-count">
-            {dict.canvas.codeLinesCount(highlightedLines.length)}
-          </span>
-        </div>
-        <button
-          type="button"
-          className="nx-code-copy-btn"
-          onClick={handleCopy}
-          {...axProps(`nx-code-btn-copy-${blockId}`, `${dict.canvas.copyCode} (${langLabel})`)}
-        >
-          {copied ? (
-            <>
-              <Check size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-              <span>{dict.canvas.copiedCode}</span>
-            </>
-          ) : (
-            <>
-              <Copy size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-              <span>{dict.canvas.copyCode}</span>
-            </>
-          )}
-        </button>
-      </div>
-      <pre className="nx-code-pre">
-        <code>
-          {highlightedLines.map((tokens, idx) => (
-            <div key={idx} className="nx-code-line">
-              <span className="nx-code-line-num" aria-hidden="true">
-                {idx + 1}
-              </span>
-              <span className="nx-code-line-content">
-                <HighlightedTokenLine tokens={tokens} />
-              </span>
-            </div>
-          ))}
-        </code>
-      </pre>
+    <div
+      className="nx-stream-tail"
+      role="status"
+      aria-live="polite"
+      data-stream-phase={phase}
+    >
+      <span className="nx-stream-dot" aria-hidden="true" />
+      <span className="nx-stream-status-text">{label}</span>
     </div>
   );
 };
@@ -996,6 +790,8 @@ function buildConversationTurns(
 interface AssistantMessageBlockProps {
   msg: ConversationMessage;
   dict: Dictionary;
+  isEn: boolean;
+  hasRunningTool: boolean;
   sessionId: string;
   inlineCtx: InlineRenderContext;
   thinkingOpen: boolean;
@@ -1014,6 +810,8 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
   ({
     msg,
     dict,
+    isEn,
+    hasRunningTool,
     sessionId,
     inlineCtx,
     thinkingOpen,
@@ -1028,8 +826,14 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
     onCopyCliRelay,
   }) => {
     const slug = msg.id.toLowerCase().replace(/[^a-z0-9-]/g, "-");
-    const blocks = useMemo(() => parseContentBlocks(msg.content), [msg.content]);
     const hasText = sanitizeAssistantText(msg.content).trim().length > 0;
+    const streamPhase: LiveStreamStatusPillProps["phase"] = hasRunningTool
+      ? "tool"
+      : hasText
+        ? "generating"
+        : msg.thinking?.trim()
+          ? "thinking"
+          : "waiting";
 
     return (
       <article
@@ -1059,114 +863,99 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
         )}
 
         <div className="nx-assistant-prose">
-          {blocks.map((blk, idx) =>
-            blk.type === "code" ? (
-              <CodeBlockView
-                key={`${msg.id}-code-${idx}`}
-                lang={blk.lang ?? "code"}
-                code={blk.body}
-                blockId={`${slug}-${idx}`}
-                dict={dict}
-              />
-            ) : blk.type === "table" && blk.rows ? (
-              <div key={`${msg.id}-tbl-${idx}`} className="nx-md-table-wrap">
-                <table className="nx-md-table">
-                  <thead>
-                    <tr>
-                      {blk.rows[0].map((cell, ci) => (
-                        <th key={ci}>{renderInlineMarkdown(cell, inlineCtx)}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {blk.rows.slice(1).map((row, ri) => (
-                      <tr key={ri}>
-                        {row.map((cell, ci) => (
-                          <td key={ci}>{renderInlineMarkdown(cell, inlineCtx)}</td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <ProseTextView key={`${msg.id}-txt-${idx}`} body={blk.body} ctx={inlineCtx} />
-            )
-          )}
-          {msg.streaming && (
-            <span className="nx-stream-tail" aria-live="off">
-              <span className="nx-stream-caret" aria-hidden="true" />
-              {!hasText && <span className="nx-streaming-hint">{dict.canvas.streamingStatus}</span>}
-            </span>
-          )}
+          <MarkdownProse
+            body={msg.content}
+            ctx={inlineCtx}
+            blockPrefix={slug}
+            streaming={Boolean(msg.streaming)}
+          />
         </div>
 
-        {/* Quiet Flagship Icon-Only Message Action Bar (Hover Micro-Tooltips, Zero Inline Text Clutter) */}
-        <div className="nx-msg-actions" role="toolbar">
-          <button
-            type="button"
-            className={`nx-msg-action-btn ${copied ? "is-active" : ""}`}
-            data-tooltip={copied ? dict.canvas.actionCopied : dict.canvas.actionCopy}
-            title={copied ? dict.canvas.actionCopied : dict.canvas.actionCopy}
-            onClick={() => onCopyMessage(msg.id, msg.content)}
-            {...axProps(`nx-msg-copy-${slug}`, dict.canvas.actionCopy)}
-          >
-            {copied ? (
-              <Check size={13} strokeWidth={2} aria-hidden="true" />
-            ) : (
-              <Copy size={13} strokeWidth={1.75} aria-hidden="true" />
+        {/* Calm live status bar while streaming (with quiet Pin support); cleanly replaced by full action bar on completion */}
+        {msg.streaming ? (
+          <div className="nx-stream-footer">
+            <LiveStreamStatusPill phase={streamPhase} isEn={isEn} />
+            <div className="nx-msg-actions is-streaming-minimal" role="toolbar">
+              <button
+                type="button"
+                className={`nx-msg-action-btn ${pinned ? "is-active" : ""}`}
+                aria-pressed={pinned}
+                data-tooltip={pinned ? dict.canvas.actionPinned : dict.v3.actionPinAnnotation}
+                title={pinned ? dict.canvas.actionPinned : dict.v3.actionPinAnnotation}
+                onClick={() => onPinMessage(msg.id, msg.content)}
+                {...axProps(`nx-msg-pin-${slug}`, dict.v3.actionPinAnnotation)}
+              >
+                <Pin size={13} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="nx-msg-actions" role="toolbar">
+            <button
+              type="button"
+              className={`nx-msg-action-btn ${copied ? "is-active" : ""}`}
+              data-tooltip={copied ? dict.canvas.actionCopied : dict.canvas.actionCopy}
+              title={copied ? dict.canvas.actionCopied : dict.canvas.actionCopy}
+              onClick={() => onCopyMessage(msg.id, msg.content)}
+              {...axProps(`nx-msg-copy-${slug}`, dict.canvas.actionCopy)}
+            >
+              {copied ? (
+                <Check size={13} strokeWidth={2} aria-hidden="true" />
+              ) : (
+                <Copy size={13} strokeWidth={1.75} aria-hidden="true" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={`nx-msg-action-btn ${pinned ? "is-active" : ""}`}
+              aria-pressed={pinned}
+              data-tooltip={pinned ? dict.canvas.actionPinned : dict.v3.actionPinAnnotation}
+              title={pinned ? dict.canvas.actionPinned : dict.v3.actionPinAnnotation}
+              onClick={() => onPinMessage(msg.id, msg.content)}
+              {...axProps(`nx-msg-pin-${slug}`, dict.v3.actionPinAnnotation)}
+            >
+              <Pin size={13} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              className="nx-msg-action-btn"
+              data-tooltip={dict.canvas.actionForkHere}
+              title={dict.canvas.actionForkHere}
+              onClick={() => onForkAtMessage(msg.ledgerSeq)}
+              {...axProps(`nx-msg-fork-${slug}`, dict.canvas.actionForkHere)}
+            >
+              <GitFork size={13} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+
+            {canUndo && (
+              <button
+                type="button"
+                className="nx-msg-action-btn"
+                data-tooltip={dict.v3.actionUndoTurn}
+                title={dict.v3.actionUndoTurn}
+                onClick={() => void onUndoLastTurn()}
+                {...axProps(`nx-msg-undo-${slug}`, dict.v3.actionUndoTurn)}
+              >
+                <Undo2 size={13} strokeWidth={1.75} aria-hidden="true" />
+              </button>
             )}
-          </button>
 
-          <button
-            type="button"
-            className={`nx-msg-action-btn ${pinned ? "is-active" : ""}`}
-            aria-pressed={pinned}
-            data-tooltip={pinned ? dict.canvas.actionPinned : dict.v3.actionPinAnnotation}
-            title={pinned ? dict.canvas.actionPinned : dict.v3.actionPinAnnotation}
-            onClick={() => onPinMessage(msg.id, msg.content)}
-            {...axProps(`nx-msg-pin-${slug}`, dict.v3.actionPinAnnotation)}
-          >
-            <Pin size={13} strokeWidth={1.75} aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            className="nx-msg-action-btn"
-            data-tooltip={dict.canvas.actionForkHere}
-            title={dict.canvas.actionForkHere}
-            onClick={() => onForkAtMessage(msg.ledgerSeq)}
-            {...axProps(`nx-msg-fork-${slug}`, dict.canvas.actionForkHere)}
-          >
-            <GitFork size={13} strokeWidth={1.75} aria-hidden="true" />
-          </button>
-
-          {canUndo && (
-            <button
-              type="button"
-              className="nx-msg-action-btn"
-              data-tooltip={dict.v3.actionUndoTurn}
-              title={dict.v3.actionUndoTurn}
-              onClick={() => void onUndoLastTurn()}
-              {...axProps(`nx-msg-undo-${slug}`, dict.v3.actionUndoTurn)}
-            >
-              <Undo2 size={13} strokeWidth={1.75} aria-hidden="true" />
-            </button>
-          )}
-
-          {sessionId && (
-            <button
-              type="button"
-              className="nx-msg-action-btn"
-              data-tooltip={dict.canvas.actionCliRelay}
-              title={dict.canvas.actionCliRelay}
-              onClick={onCopyCliRelay}
-              {...axProps(`nx-msg-cli-relay-${slug}`, dict.canvas.actionCliRelay)}
-            >
-              <Terminal size={13} strokeWidth={1.75} aria-hidden="true" />
-            </button>
-          )}
-        </div>
+            {sessionId && (
+              <button
+                type="button"
+                className="nx-msg-action-btn"
+                data-tooltip={dict.canvas.actionCliRelay}
+                title={dict.canvas.actionCliRelay}
+                onClick={onCopyCliRelay}
+                {...axProps(`nx-msg-cli-relay-${slug}`, dict.canvas.actionCliRelay)}
+              >
+                <Terminal size={13} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
       </article>
     );
   }
@@ -1766,6 +1555,14 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const canvasScrollRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const isPinnedToBottomRef = useRef(true);
+  const userScrolledUpRef = useRef(false);
+  const programmaticScrollUntilRef = useRef(0);
+  const programmaticScrollModeRef = useRef<"instant" | "smooth" | null>(null);
+  const lastScrollTopRef = useRef(0);
+  const touchStartYRef = useRef<number | null>(null);
+  const pointerDownOnScrollbarRef = useRef(false);
+  const isStreamingActiveRef = useRef(false);
+  const prevUserMsgCountRef = useRef(0);
   const modelPopoverRef = useRef<HTMLDivElement | null>(null);
   const permMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -1975,6 +1772,12 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   // Reset sticky scroll state & selection overlays when switching sessions
   useEffect(() => {
     isPinnedToBottomRef.current = true;
+    userScrolledUpRef.current = false;
+    programmaticScrollUntilRef.current = 0;
+    programmaticScrollModeRef.current = null;
+    lastScrollTopRef.current = 0;
+    pointerDownOnScrollbarRef.current = false;
+    prevUserMsgCountRef.current = messages.reduce((acc, m) => acc + (m.role === "user" ? 1 : 0), 0);
     setShowScrollToBottom(false);
     setExpandedTurnActivity({});
     setSelectionAnchor(null);
@@ -2175,33 +1978,227 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const lastMessage = messages[messages.length - 1];
   const lastMessageStreamLen =
     (lastMessage?.content.length ?? 0) + (lastMessage?.thinking?.length ?? 0);
+  const userMessageCount = useMemo(
+    () => messages.reduce((acc, m) => acc + (m.role === "user" ? 1 : 0), 0),
+    [messages]
+  );
+  const isStreamingActive =
+    isRunning ||
+    Boolean(lastMessage?.streaming) ||
+    toolTraces.some((tr) => tr.status === "running" || tr.status === "pending");
+  isStreamingActiveRef.current = isStreamingActive;
 
-  // Track user scroll intent so we never yank them back while reading history
-  useEffect(() => {
-    const scroller = canvasScrollRef.current;
-    if (!scroller || !hasConversationActivity) return;
-    const onScroll = () => {
-      const distFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-      const pinned = distFromBottom < 96;
-      isPinnedToBottomRef.current = pinned;
-      setShowScrollToBottom((prev) => (prev === !pinned ? prev : !pinned));
-      if (!annotComposerOpenRef.current) {
-        setSelectionAnchor(null);
-      }
-    };
-    scroller.addEventListener("scroll", onScroll, { passive: true });
-    return () => scroller.removeEventListener("scroll", onScroll);
-  }, [hasConversationActivity, sessionId]);
-
-  // Smoothly stick to bottom during streaming text growth & new messages without WKWebView smooth-scroll stutter
-  useEffect(() => {
-    if (!hasConversationActivity || !isPinnedToBottomRef.current) return;
-    const scroller = canvasScrollRef.current;
-    if (scroller && scroller.scrollHeight > 0) {
+  const scrollToBottomInstant = useCallback((scroller: HTMLDivElement | null) => {
+    if (!scroller) return;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    programmaticScrollModeRef.current = "instant";
+    programmaticScrollUntilRef.current = Math.max(programmaticScrollUntilRef.current, now + 180);
+    if (scroller.scrollHeight > 0) {
       scroller.scrollTop = scroller.scrollHeight;
+      lastScrollTopRef.current = scroller.scrollTop;
     } else {
       scrollEndRef.current?.scrollIntoView({ block: "end" });
     }
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(() => {
+        if (canvasScrollRef.current === scroller) {
+          lastScrollTopRef.current = scroller.scrollTop;
+        }
+      });
+    }
+  }, []);
+
+  const repinAndScrollToBottom = useCallback(() => {
+    userScrolledUpRef.current = false;
+    isPinnedToBottomRef.current = true;
+    setShowScrollToBottom(false);
+    scrollToBottomInstant(canvasScrollRef.current);
+  }, [scrollToBottomInstant]);
+
+  // Auto-relock whenever a new user prompt is added to the session
+  useEffect(() => {
+    if (userMessageCount > prevUserMsgCountRef.current) {
+      repinAndScrollToBottom();
+    }
+    prevUserMsgCountRef.current = userMessageCount;
+  }, [userMessageCount, repinAndScrollToBottom]);
+
+  // Smart sticky-bottom scroll controller:
+  // Distinguishes explicit user scroll-up intent from programmatic scroll & sudden DOM height growth (>=96px).
+  useEffect(() => {
+    const scroller = canvasScrollRef.current;
+    if (!scroller || !hasConversationActivity) return;
+
+    const AUTO_RESUME_PX = 48;
+    const nowMs = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+    lastScrollTopRef.current = scroller.scrollTop;
+
+    const markUserScrolledUp = () => {
+      if (scroller.scrollHeight <= scroller.clientHeight + 4) return;
+      programmaticScrollUntilRef.current = 0;
+      programmaticScrollModeRef.current = null;
+      userScrolledUpRef.current = true;
+      isPinnedToBottomRef.current = false;
+      const dist = Math.max(0, scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight);
+      if (dist > AUTO_RESUME_PX) {
+        setShowScrollToBottom(true);
+      }
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY < 0) {
+        markUserScrolledUp();
+      }
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      touchStartYRef.current = e.touches[0]?.clientY ?? null;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const startY = touchStartYRef.current;
+      const currY = e.touches[0]?.clientY;
+      if (startY !== null && typeof currY === "number" && currY - startY > 6) {
+        markUserScrolledUp();
+      }
+    };
+
+    const onTouchEnd = () => {
+      touchStartYRef.current = null;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target;
+      if (
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLInputElement ||
+        (target instanceof HTMLElement && target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "PageUp" || e.key === "ArrowUp" || e.key === "Home") {
+        markUserScrolledUp();
+      }
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (scroller.scrollHeight <= scroller.clientHeight + 4) return;
+      const rect = scroller.getBoundingClientRect();
+      // Pointer down on the right scrollbar track/thumb area
+      if (rect.width > 0 && e.clientX >= rect.right - 20 && e.clientX <= rect.right + 2) {
+        pointerDownOnScrollbarRef.current = true;
+        programmaticScrollUntilRef.current = 0;
+        programmaticScrollModeRef.current = null;
+      }
+    };
+
+    const onPointerUp = () => {
+      pointerDownOnScrollbarRef.current = false;
+    };
+
+    const onScroll = () => {
+      const distFromBottom = Math.max(
+        0,
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
+      );
+      const prevTop = lastScrollTopRef.current;
+      const currTop = scroller.scrollTop;
+      lastScrollTopRef.current = currTop;
+
+      if (!annotComposerOpenRef.current) {
+        setSelectionAnchor(null);
+      }
+
+      const isProgrammatic = nowMs() < programmaticScrollUntilRef.current;
+      if (isProgrammatic) {
+        if (distFromBottom <= AUTO_RESUME_PX) {
+          programmaticScrollUntilRef.current = 0;
+          programmaticScrollModeRef.current = null;
+          isPinnedToBottomRef.current = true;
+          userScrolledUpRef.current = false;
+          setShowScrollToBottom(false);
+          return;
+        }
+        // During idle smooth Jump-to-Bottom animation, stay pinned without interrupting smooth motion
+        if (programmaticScrollModeRef.current === "smooth") {
+          return;
+        }
+        // During instant live streaming follow, if DOM grew further, snap immediately to new bottom
+        if (isPinnedToBottomRef.current && !userScrolledUpRef.current) {
+          scrollToBottomInstant(scroller);
+        }
+        return;
+      }
+
+      // Smooth auto-resume: user scrolled back within 48px of bottom -> re-pin automatically
+      if (distFromBottom <= AUTO_RESUME_PX) {
+        isPinnedToBottomRef.current = true;
+        userScrolledUpRef.current = false;
+        setShowScrollToBottom(false);
+        return;
+      }
+
+      // Explicit upward scroll movement or user-intent signal -> unpin and show Jump-to-Bottom pill
+      const movedUp = currTop < prevTop - 2;
+      if (movedUp || userScrolledUpRef.current || pointerDownOnScrollbarRef.current) {
+        userScrolledUpRef.current = true;
+        isPinnedToBottomRef.current = false;
+        setShowScrollToBottom(true);
+        return;
+      }
+
+      // Pure DOM height growth while pinned (scrollTop did not decrease & no user scroll-up intent):
+      // NEVER unpin auto-follow; immediately snap back to bottom!
+      if (isPinnedToBottomRef.current && !userScrolledUpRef.current) {
+        scrollToBottomInstant(scroller);
+      }
+    };
+
+    scroller.addEventListener("wheel", onWheel, { passive: true });
+    scroller.addEventListener("touchstart", onTouchStart, { passive: true });
+    scroller.addEventListener("touchmove", onTouchMove, { passive: true });
+    scroller.addEventListener("touchend", onTouchEnd, { passive: true });
+    scroller.addEventListener("keydown", onKeyDown);
+    scroller.addEventListener("pointerdown", onPointerDown, { passive: true });
+    window.addEventListener("pointerup", onPointerUp, { passive: true });
+    window.addEventListener("pointercancel", onPointerUp, { passive: true });
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+
+    return () => {
+      scroller.removeEventListener("wheel", onWheel);
+      scroller.removeEventListener("touchstart", onTouchStart);
+      scroller.removeEventListener("touchmove", onTouchMove);
+      scroller.removeEventListener("touchend", onTouchEnd);
+      scroller.removeEventListener("keydown", onKeyDown);
+      scroller.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      scroller.removeEventListener("scroll", onScroll);
+    };
+  }, [hasConversationActivity, sessionId, scrollToBottomInstant]);
+
+  // ResizeObserver on inner .nx-message-stream: immediately follow content height growth while pinned
+  useEffect(() => {
+    const streamEl = messageStreamRef.current;
+    const scroller = canvasScrollRef.current;
+    if (!streamEl || !scroller || !hasConversationActivity) return;
+    if (typeof ResizeObserver === "undefined") return;
+
+    const observer = new ResizeObserver(() => {
+      if (isPinnedToBottomRef.current && !userScrolledUpRef.current) {
+        scrollToBottomInstant(scroller);
+      }
+    });
+    observer.observe(streamEl);
+    return () => observer.disconnect();
+  }, [hasConversationActivity, sessionId, scrollToBottomInstant]);
+
+  // Belt-and-suspenders immediate bottom follow on React state commits while pinned
+  useEffect(() => {
+    if (!hasConversationActivity || !isPinnedToBottomRef.current || userScrolledUpRef.current) {
+      return;
+    }
+    scrollToBottomInstant(canvasScrollRef.current);
   }, [
     messages.length,
     lastMessageStreamLen,
@@ -2209,19 +2206,37 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     stagedBatches.length,
     pendingQuestions.length,
     hasConversationActivity,
+    isRunning,
+    scrollToBottomInstant,
   ]);
 
   const handleScrollToBottom = useCallback(() => {
     const scroller = canvasScrollRef.current;
+    userScrolledUpRef.current = false;
     isPinnedToBottomRef.current = true;
     setShowScrollToBottom(false);
     if (!scroller) return;
-    if (typeof scroller.scrollTo === "function") {
-      scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
-    } else {
-      scroller.scrollTop = scroller.scrollHeight;
+
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    if (
+      isStreamingActiveRef.current ||
+      prefersReducedMotion ||
+      typeof scroller.scrollTo !== "function"
+    ) {
+      scrollToBottomInstant(scroller);
+      return;
     }
-  }, []);
+
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    // Keep programmatic lock active across smooth animation so mid-flight onScroll never unpins
+    programmaticScrollModeRef.current = "smooth";
+    programmaticScrollUntilRef.current = now + 700;
+    scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
+  }, [scrollToBottomInstant]);
 
   useEffect(() => {
     const el = composerInputRef.current;
@@ -2371,6 +2386,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const handleSend = async () => {
     const trimmed = draft.trim();
     if ((!trimmed && attachments.length === 0) || submitting) return;
+    repinAndScrollToBottom();
     setSubmitting(true);
     const pendingAttachments = [...attachments];
     draftRef.current = "";
@@ -2420,6 +2436,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
 
   const handleStarterClick = async (item: StarterPromptItem) => {
     if (submitting) return;
+    repinAndScrollToBottom();
     setSubmitting(true);
     try {
       await onSubmitPrompt(item.prompt, { enableRwi: item.enableRwi });
@@ -3658,6 +3675,10 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                           key={msg.id}
                           msg={msg}
                           dict={dict}
+                          isEn={isEn}
+                          hasRunningTool={turn.traces.some(
+                            (tr) => tr.status === "running" || tr.status === "pending"
+                          )}
                           sessionId={sessionId}
                           inlineCtx={inlineCtx}
                           thinkingOpen={Boolean(expandedThinking[msg.id])}
@@ -3672,6 +3693,19 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                           onCopyCliRelay={onCopyCliRelay}
                         />
                       ))}
+
+                      {turn.isActive && !turn.assistantMessages.some((m) => Boolean(m.streaming)) && (
+                        <LiveStreamStatusPill
+                          phase={
+                            turn.traces.some(
+                              (tr) => tr.status === "running" || tr.status === "pending"
+                            )
+                              ? "tool"
+                              : "waiting"
+                          }
+                          isEn={isEn}
+                        />
+                      )}
                     </section>
                   ));
                 })()}
@@ -3693,7 +3727,11 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                     </header>
 
                     <div className="nx-plan-card-body">
-                      <ProseTextView body={activePlan.markdown} ctx={inlineCtx} />
+                      <MarkdownProse
+                        body={activePlan.markdown}
+                        ctx={inlineCtx}
+                        blockPrefix={`plan-${activePlan.plan_id}`}
+                      />
                     </div>
 
                     {activePlan.status === "awaiting_approval" || activePlan.status === "draft" ? (

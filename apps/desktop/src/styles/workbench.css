@@ -6351,11 +6351,12 @@ select:focus-visible {
 .nx-read-capsule summary {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   max-width: 100%;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  min-width: 0;
+  overflow: visible;
+  white-space: normal;
 }
 
 .nx-read-capsule .nx-inline-file-chip {
@@ -11146,32 +11147,117 @@ select:disabled {
   font-size: 11.5px;
 }
 
-/* Live Streaming Caret */
+/* ==========================================================================
+   Track B: Calm Cohesive Live Streaming Status Pill (UX-1)
+   ========================================================================== */
+.nx-stream-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.nx-stream-footer .nx-stream-tail {
+  margin-top: 0;
+}
+
+.nx-stream-footer .nx-msg-actions.is-streaming-minimal {
+  margin-top: 0;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.nx-msg-row.is-assistant:hover .nx-msg-actions.is-streaming-minimal,
+.nx-msg-actions.is-streaming-minimal:focus-within {
+  opacity: 0.72;
+}
+
 .nx-stream-tail {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  vertical-align: middle;
-  margin-top: 2px;
+  align-self: flex-start;
+  gap: 7px;
+  margin-top: 4px;
+  padding: 3px 10px 3px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--nx-border) 78%, transparent);
+  background: color-mix(in srgb, var(--nx-surface-subtle) 80%, transparent);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--nx-fg-muted);
+  user-select: none;
+  animation: nx-stream-tail-enter 160ms var(--nx-ease-out);
 }
 
-.nx-stream-caret {
-  display: inline-block;
-  width: 2px;
-  height: 1.05em;
-  border-radius: 1px;
+.nx-stream-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
   background: var(--nx-accent);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--nx-accent) 55%, transparent);
-  animation: nx-caret-pulse 900ms ease-in-out infinite;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--nx-accent) 18%, transparent);
+  animation: nx-stream-breathe 2.2s ease-in-out infinite;
 }
 
-@keyframes nx-caret-pulse {
-  0%,
-  100% {
+.nx-stream-status-text {
+  font-weight: 450;
+  letter-spacing: 0.01em;
+  color: var(--nx-fg-muted);
+  background: linear-gradient(
+    90deg,
+    var(--nx-fg-muted) 0%,
+    var(--nx-fg-secondary) 38%,
+    var(--nx-fg-primary) 50%,
+    var(--nx-fg-secondary) 62%,
+    var(--nx-fg-muted) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: nx-stream-shimmer 2.6s ease-in-out infinite;
+}
+
+@keyframes nx-stream-tail-enter {
+  from {
+    opacity: 0;
+  }
+  to {
     opacity: 1;
   }
+}
+
+@keyframes nx-stream-breathe {
+  0%,
+  100% {
+    opacity: 0.42;
+    transform: scale(0.92);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--nx-accent) 12%, transparent);
+  }
   50% {
-    opacity: 0.25;
+    opacity: 0.95;
+    transform: scale(1.06);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--nx-accent) 24%, transparent);
+  }
+}
+
+@keyframes nx-stream-shimmer {
+  0% {
+    background-position: 110% 0;
+  }
+  100% {
+    background-position: -110% 0;
+  }
+}
+
+@keyframes nx-msg-actions-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 0.42;
+    transform: translateY(0);
   }
 }
 
@@ -11981,3 +12067,294 @@ select:disabled {
 :root[data-theme="light"] .nx-udiff-line.is-add .nx-diff-prefix { color: #15803d; }
 :root[data-theme="light"] .nx-diff-line.kind-del .nx-diff-prefix,
 :root[data-theme="light"] .nx-udiff-line.is-del .nx-diff-prefix { color: #b91c1c; }
+/* ==========================================================================
+   Track B: Flagship GFM Markdown Prose, Inline Baseline Alignment,
+   Read Capsule Wrap Specificity & Sidebar Search Double-X Fix (UX-2 & UX-1)
+   ========================================================================== */
+
+/* Suppress duplicate native WebKit search cancel '×' when custom clear button is rendered */
+.nx-sidebar-search-input::-webkit-search-cancel-button,
+.nx-sidebar-search-input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+
+/* Ensure .nx-read-capsule summary wraps cleanly with proper specificity */
+.nx-read-capsule > summary.nx-read-capsule-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
+}
+
+.nx-read-capsule > summary.nx-read-capsule-summary .nx-read-capsule-chips {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Flagship CommonMark + GFM Markdown Prose Typography */
+.nx-markdown-prose {
+  min-width: 0;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.nx-markdown-prose > :first-child {
+  margin-top: 0;
+}
+
+.nx-markdown-prose > :last-child {
+  margin-bottom: 0;
+}
+
+.nx-markdown-prose .nx-prose-p {
+  margin: 0 0 8px;
+  line-height: 1.68;
+}
+
+.nx-markdown-prose .nx-prose-h1,
+.nx-markdown-prose .nx-prose-h2,
+.nx-markdown-prose .nx-prose-h3,
+.nx-markdown-prose .nx-prose-h4,
+.nx-markdown-prose .nx-prose-h5,
+.nx-markdown-prose .nx-prose-h6 {
+  color: var(--nx-fg-primary);
+  font-weight: 600;
+  line-height: 1.36;
+  letter-spacing: -0.012em;
+}
+
+.nx-markdown-prose .nx-prose-h1 {
+  margin: 16px 0 8px;
+  font-size: 1.28em;
+}
+
+.nx-markdown-prose .nx-prose-h2 {
+  margin: 14px 0 6px;
+  font-size: 1.15em;
+}
+
+.nx-markdown-prose .nx-prose-h3 {
+  margin: 11px 0 5px;
+  font-size: 1.04em;
+}
+
+.nx-markdown-prose .nx-prose-h4 {
+  margin: 9px 0 4px;
+  font-size: 0.96em;
+}
+
+.nx-markdown-prose .nx-prose-h5 {
+  margin: 8px 0 3px;
+  font-size: 0.9em;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-markdown-prose .nx-prose-h6 {
+  margin: 8px 0 3px;
+  font-size: 0.85em;
+  color: var(--nx-fg-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+/* Semantic Ordered & Unordered Lists with Real Nested Indentation & Baseline Alignment */
+.nx-markdown-prose .nx-prose-ul,
+.nx-markdown-prose .nx-prose-ol {
+  margin: 6px 0 10px;
+  padding-inline-start: 1.5em;
+}
+
+.nx-markdown-prose .nx-prose-ul {
+  list-style-type: disc;
+}
+
+.nx-markdown-prose .nx-prose-ul .nx-prose-ul {
+  list-style-type: circle;
+  margin: 3px 0 4px;
+}
+
+.nx-markdown-prose .nx-prose-ul .nx-prose-ul .nx-prose-ul {
+  list-style-type: square;
+}
+
+.nx-markdown-prose .nx-prose-ol {
+  list-style-type: decimal;
+}
+
+.nx-markdown-prose .nx-prose-ol .nx-prose-ol,
+.nx-markdown-prose .nx-prose-ol .nx-prose-ul,
+.nx-markdown-prose .nx-prose-ul .nx-prose-ol {
+  margin: 3px 0 4px;
+}
+
+.nx-markdown-prose .nx-prose-li {
+  display: list-item;
+  align-items: baseline;
+  margin: 3px 0;
+  padding-inline-start: 2px;
+  line-height: 1.65;
+}
+
+.nx-markdown-prose .nx-prose-li::marker {
+  color: var(--nx-fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-markdown-prose .nx-prose-li > .nx-prose-p {
+  margin: 0 0 4px;
+}
+
+.nx-markdown-prose .nx-prose-li > .nx-prose-p:last-child {
+  margin-bottom: 0;
+}
+
+/* GFM Task Lists */
+.nx-markdown-prose .nx-prose-ul.contains-task-list {
+  list-style: none;
+  padding-inline-start: 0.2em;
+}
+
+.nx-markdown-prose .nx-prose-li.task-list-item {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  list-style: none;
+}
+
+.nx-prose-task-checkbox {
+  margin: 0;
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  accent-color: var(--nx-accent);
+  vertical-align: baseline;
+  transform: translateY(1.5px);
+}
+
+/* Blockquote Left Accent Bar */
+.nx-markdown-prose .nx-prose-blockquote {
+  margin: 8px 0 10px;
+  padding: 6px 12px;
+  border-left: 3px solid color-mix(in srgb, var(--nx-accent) 48%, var(--nx-border-strong));
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--nx-surface-subtle) 65%, transparent);
+  color: var(--nx-fg-secondary);
+}
+
+.nx-markdown-prose .nx-prose-blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+/* Horizontal Rule & Strikethrough */
+.nx-markdown-prose .nx-prose-hr {
+  border: none;
+  border-top: 1px solid var(--nx-border);
+  margin: 12px 0;
+}
+
+.nx-markdown-prose .nx-prose-del {
+  opacity: 0.68;
+  text-decoration: line-through;
+}
+
+.nx-markdown-prose .nx-prose-img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 8px 0;
+  border-radius: 8px;
+}
+
+/* Clean Table Overflow-X Wrapper & Last-Row Hairline */
+.nx-markdown-prose .nx-md-table-wrap {
+  margin: 10px 0;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--nx-border);
+  border-radius: 8px;
+}
+
+.nx-markdown-prose .nx-md-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.nx-markdown-prose .nx-md-table th,
+.nx-markdown-prose .nx-md-table td {
+  vertical-align: baseline;
+  line-height: 1.52;
+}
+
+/* Unified Inline Box-Model & Baseline Alignment:
+   .nx-inline-code, .nx-file-ref-chip, and .nx-inline-link share identical baseline & compact height */
+.nx-inline-code {
+  display: inline;
+  box-sizing: border-box;
+  font-family: var(--nx-font-mono);
+  font-size: 0.86em;
+  line-height: 1.38;
+  padding: 1px 5px;
+  margin: 0 1px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--nx-border) 72%, transparent);
+  background: var(--nx-surface-subtle);
+  vertical-align: baseline;
+}
+
+.nx-file-ref-chip {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 5px;
+  margin: 0 1px;
+  border-radius: 5px;
+  font-size: 0.86em;
+  line-height: 1.38;
+  vertical-align: baseline;
+}
+
+.nx-inline-link {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 2px;
+  line-height: 1.38;
+  vertical-align: baseline;
+}
+
+/* Smooth reveal of message action bar after turn completion */
+.nx-msg-row.is-assistant:not(.is-streaming) .nx-msg-actions {
+  animation: nx-msg-actions-reveal 180ms var(--nx-ease-out);
+}
+
+/* Light theme clarity for Track B live status pill */
+:root[data-theme="light"] .nx-stream-tail {
+  background: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.09);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nx-stream-tail,
+  .nx-stream-dot,
+  .nx-stream-status-text,
+  .nx-msg-row.is-assistant:not(.is-streaming) .nx-msg-actions {
+    animation: none;
+  }
+  .nx-stream-dot {
+    opacity: 0.8;
+    transform: none;
+  }
+  .nx-stream-status-text {
+    background: none;
+    -webkit-text-fill-color: currentColor;
+    color: var(--nx-fg-muted);
+  }
+}
