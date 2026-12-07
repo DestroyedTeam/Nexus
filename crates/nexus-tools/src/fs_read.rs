@@ -453,7 +453,7 @@ impl FsReadEngine {
                         .collect();
                     digits.parse::<usize>().ok()
                 })
-                .last()
+                .next_back()
                 .unwrap_or_else(|| s.saturating_sub(1))
         } else {
             e

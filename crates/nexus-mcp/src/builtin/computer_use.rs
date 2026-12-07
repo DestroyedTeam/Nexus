@@ -867,17 +867,16 @@ impl LiveRwiBackend {
                 "rwi_payload": resp,
                 "structured_payload": parsed,
             });
-            if code == Some("invalid_arguments") {
-                if let Some(descriptor) = handle
+            if code == Some("invalid_arguments")
+                && let Some(descriptor) = handle
                     .tool_descriptors
                     .iter()
                     .find(|descriptor| descriptor.get("name").and_then(Value::as_str) == Some(tool_name))
-                {
-                    enriched["inputSchema"] = descriptor
-                        .get("inputSchema")
-                        .cloned()
-                        .unwrap_or_else(|| json!({ "type": "object" }));
-                }
+            {
+                enriched["inputSchema"] = descriptor
+                    .get("inputSchema")
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "type": "object" }));
             }
             if code == Some("resource_unknown") {
                 enriched["target_handles"] = json!(self.target_handles.lock().clone());
@@ -1000,7 +999,7 @@ fn collect_top_windows(value: &Value, out: &mut Vec<Value>) {
 }
 
 fn compact_target_capabilities(payload: &mut Value) {
-    if serde_json::to_vec(payload).map_or(false, |bytes| bytes.len() <= 6 * 1024) {
+    if serde_json::to_vec(payload).is_ok_and(|bytes| bytes.len() <= 6 * 1024) {
         return;
     }
     let Some(targets) = payload.get_mut("targets").and_then(Value::as_array_mut) else {

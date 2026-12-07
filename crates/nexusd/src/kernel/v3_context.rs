@@ -1299,10 +1299,19 @@ impl NexusEcosystemHub {
             }
         }
         for ev in &compacted {
-            if let SemanticEventPayload::TurnSteered { guidance, .. } = &ev.payload {
-                if !guidance.trim().is_empty() {
-                    preserved.push(format!("[User Annotation] {}", guidance.trim()));
-                }
+            if let SemanticEventPayload::TurnSteered { guidance, .. } = &ev.payload
+                && !guidance.trim().is_empty()
+            {
+                let trimmed = guidance.trim();
+                let formatted = if trimmed.starts_with("[User Annotation]")
+                    || trimmed.starts_with("[用户划词批注]")
+                    || trimmed.starts_with("[行进间附注]")
+                {
+                    trimmed.to_string()
+                } else {
+                    format!("[User Annotation] {trimmed}")
+                };
+                preserved.push(formatted);
             }
         }
 

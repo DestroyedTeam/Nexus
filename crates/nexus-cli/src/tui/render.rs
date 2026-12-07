@@ -2702,24 +2702,6 @@ fn hairline_header_line(
     ])
 }
 
-#[cfg(test)]
-mod tests {
-    use super::localized_recommended_label;
-    use crate::tui::i18n::TuiLocale;
-
-    #[test]
-    fn recommended_option_labels_render_as_localized_badges() {
-        assert_eq!(
-            localized_recommended_label("Use RWI (Recommended)", TuiLocale::EnUs),
-            "Use RWI [Recommended]"
-        );
-        assert_eq!(
-            localized_recommended_label("使用 RWI (Recommended)", TuiLocale::ZhCn),
-            "使用 RWI [推荐]"
-        );
-    }
-}
-
 fn compact_workspace_label(raw: &str, max_cols: usize) -> String {
     if display_width(raw) <= max_cols {
         return raw.to_string();
@@ -2736,4 +2718,22 @@ fn compact_workspace_label(raw: &str, max_cols: usize) -> String {
         return truncate_to_cols(&candidate, max_cols, "…");
     }
     truncate_to_cols(raw, max_cols, "…")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::localized_recommended_label;
+    use crate::tui::i18n::TuiLocale;
+
+    #[test]
+    fn recommended_option_labels_render_as_localized_badges() {
+        assert_eq!(
+            localized_recommended_label("Use RWI (Recommended)", TuiLocale::EnUs),
+            "Use RWI [Recommended]"
+        );
+        assert_eq!(
+            localized_recommended_label("使用 RWI (Recommended)", TuiLocale::ZhCn),
+            "使用 RWI [推荐]"
+        );
+    }
 }

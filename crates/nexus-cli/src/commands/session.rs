@@ -468,18 +468,6 @@ pub async fn execute_session_command(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::format_btw_guidance;
-
-    #[test]
-    fn btw_guidance_uses_clean_english_annotation_framing() {
-        let formatted = format_btw_guidance("tighten the answer");
-        assert_eq!(formatted, "[User Annotation] tighten the answer");
-        assert!(!formatted.contains('用'));
-    }
-}
-
 pub fn parse_model_role(raw: &str) -> Result<ModelRole, TransportError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "primary" | "session_primary" => Ok(ModelRole::SessionPrimary),
@@ -520,4 +508,16 @@ pub fn parse_file_span(spec: &str) -> Result<FileSpanRef, TransportError> {
         start_line: None,
         end_line: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_btw_guidance;
+
+    #[test]
+    fn btw_guidance_uses_clean_english_annotation_framing() {
+        let formatted = format_btw_guidance("tighten the answer");
+        assert_eq!(formatted, "[User Annotation] tighten the answer");
+        assert!(!formatted.contains('用'));
+    }
 }
