@@ -116,7 +116,9 @@ export function useWkWebViewImeGuard() {
     }): boolean => {
       const suppressed =
         controllerRef.current?.shouldSuppressKeyAction(e.nativeEvent, performance.now()) ?? false;
-      if (suppressed) {
+      const activeComposition =
+        e.nativeEvent.isComposing === true || controllerRef.current?.isComposing() === true;
+      if (suppressed && !activeComposition) {
         e.preventDefault?.();
         e.stopPropagation?.();
       }

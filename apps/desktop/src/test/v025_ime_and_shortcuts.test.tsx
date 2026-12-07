@@ -1,4 +1,4 @@
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { createEvent, fireEvent, render, waitFor } from "@testing-library/react";
 import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { ConversationCanvas, type ConversationCanvasProps } from "../components/ConversationCanvas";
@@ -72,6 +72,14 @@ describe("UX-8 empty-composer IME and UX-7 shortcut contract", () => {
     expect(controller.shouldSuppressKeyAction({ key: "a" }, 20)).toBe(false);
     expect(preventDefault).not.toHaveBeenCalled();
     expect(stopPropagation).not.toHaveBeenCalled();
+  });
+
+  it("does not prevent the native IME candidate commit Enter while composing", () => {
+    const { container } = render(<ConversationCanvas {...canvasProps()} />);
+    const textarea = container.querySelector("textarea.nx-composer-textarea") as HTMLTextAreaElement;
+    const event = createEvent.keyDown(textarea, { key: "Enter", isComposing: true });
+    textarea.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
   });
 
   it("resets composition on blur and keeps empty textarea text stable across composition end", async () => {

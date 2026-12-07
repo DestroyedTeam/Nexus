@@ -127,6 +127,7 @@ export type TurnTimelineItem =
       text: string;
       superstep?: number;
       segmentId?: string;
+      isFinal?: boolean;
       streaming?: boolean;
     }
   | {
@@ -1652,6 +1653,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const programmaticScrollUntilRef = useRef(0);
   const programmaticScrollModeRef = useRef<"instant" | "smooth" | null>(null);
   const lastScrollTopRef = useRef(0);
+  const recentUpwardIntentAtRef = useRef(0);
   const touchStartYRef = useRef<number | null>(null);
   const pointerDownOnScrollbarRef = useRef(false);
   const isStreamingActiveRef = useRef(false);
@@ -2130,6 +2132,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
       if (scroller.scrollHeight <= scroller.clientHeight + 4) return;
       programmaticScrollUntilRef.current = 0;
       programmaticScrollModeRef.current = null;
+      recentUpwardIntentAtRef.current = nowMs();
       userScrolledUpRef.current = true;
       isPinnedToBottomRef.current = false;
       const dist = Math.max(0, scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight);
@@ -2197,6 +2200,13 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
       const prevTop = lastScrollTopRef.current;
       const currTop = scroller.scrollTop;
       lastScrollTopRef.current = currTop;
+      const movedUp = currTop < prevTop - 2;
+      const movedDown = currTop > prevTop + 2;
+      if (movedDown) recentUpwardIntentAtRef.current = 0;
+      const recentUpwardIntent =
+        !movedDown &&
+        recentUpwardIntentAtRef.current > 0 &&
+        nowMs() - recentUpwardIntentAtRef.current <= 250;
 
       if (!annotComposerOpenRef.current) {
         setSelectionAnchor(null);
@@ -2223,7 +2233,17 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
         return;
       }
 
-      // Smooth auto-resume: user scrolled back within 48px of bottom -> re-pin automatically
+      // Explicit upward scroll movement or user-intent signal -> unpin and show Jump-to-Bottom pill
+      if (movedUp || recentUpwardIntent) {
+        userScrolledUpRef.current = true;
+        isPinnedToBottomRef.current = false;
+        setShowScrollToBottom(true);
+        return;
+      }
+
+      // Smooth auto-resume is allowed only after a downward move (or a settled
+      // scroll event with no outstanding upward intent), never on the first
+      // event caused by a slow upward gesture near the threshold.
       if (distFromBottom <= AUTO_RESUME_PX) {
         isPinnedToBottomRef.current = true;
         userScrolledUpRef.current = false;
@@ -2231,10 +2251,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
         return;
       }
 
-      // Explicit upward scroll movement or user-intent signal -> unpin and show Jump-to-Bottom pill
-      const movedUp = currTop < prevTop - 2;
-      if (movedUp || userScrolledUpRef.current || pointerDownOnScrollbarRef.current) {
-        userScrolledUpRef.current = true;
+      if (userScrolledUpRef.current || pointerDownOnScrollbarRef.current) {
         isPinnedToBottomRef.current = false;
         setShowScrollToBottom(true);
         return;
@@ -2417,6 +2434,13 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     }
   };
 
+  const resizeComposer = () => {
+    const el = composerInputRef.current;
+    if (!el || isComposingRef.current) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  };
+
   const handleComposerCompositionStart = () => {
     isComposingRef.current = true;
     ime.onCompositionStart();
@@ -2431,6 +2455,11 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     ime.onCompositionEnd();
     isComposingRef.current = false;
     scheduleComposerDomSync();
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(resizeComposer);
+    } else {
+      setTimeout(resizeComposer, 0);
+    }
   };
 
   const insertToken = (replacement: string, triggerChar: "@" | "/") => {
@@ -4176,6 +4205,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                 onCompositionStart={annotIme.onCompositionStart}
                 onCompositionUpdate={annotIme.onCompositionUpdate}
                 onCompositionEnd={annotIme.onCompositionEnd}
+                onBlur={annotIme.reset}
                 onKeyDown={(e) => {
                   if (annotIme.shouldSuppressKeyDown(e)) {
                     return;

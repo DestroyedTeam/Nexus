@@ -2,8 +2,17 @@ import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { ConversationCanvas, type ConversationCanvasProps } from "../components/ConversationCanvas";
+import {
+  applyTimelineDelta,
+  applyTimelineSegment,
+  applyTimelineTool,
+  failCurrentTurn,
+  sealCancelledTurn,
+  sealCurrentTurn,
+} from "../App";
 import { DICTIONARIES } from "../lib/i18n";
 import type { PermissionMode, ToolCallTrace } from "../lib/wireProtocol";
+import type { ConversationMessage } from "../components/ConversationCanvas";
 
 function props(overrides: Partial<ConversationCanvasProps> = {}): ConversationCanvasProps {
   return {
@@ -124,5 +133,91 @@ describe("v0.2.5 chronological timeline and collapsed UX", () => {
     expect(screen.getByRole("button", { name: /推理过程/ })).toHaveAttribute("aria-expanded", "false");
     expect(document.querySelector(".nx-turn-activity-header")).toHaveAttribute("aria-expanded", "false");
     expect(document.querySelector(".nx-thinking-scroll")).toBeNull();
+  });
+
+  it("UX-9 closes streaming timeline races, summary duplication, cancellation sealing, and turn_failed", () => {
+    const base: ConversationMessage[] = [
+      { id: "u1", role: "user", content: "Inspect", stateRev: 1 },
+      {
+        id: "a1",
+        role: "assistant",
+        content: "",
+        stateRev: 2,
+        streaming: true,
+        timeline: [],
+      },
+    ];
+
+    // (a) A delayed RAF chunk is flushed before the structural segment and can
+    // never append after that segment is committed.
+    let reasoning = applyTimelineDelta(base, "ses_v025_timeline", "thinking", "Step 1", 2, "seg-race");
+    reasoning = applyTimelineSegment(reasoning, "ses_v025_timeline", "thinking", "Step 1 committed", 2, "seg-race");
+    const afterReasoningRace = applyTimelineDelta(
+      reasoning,
+      "ses_v025_timeline",
+      "thinking",
+      " stale RAF",
+      2,
+      "seg-race"
+    );
+    expect(afterReasoningRace).toBe(reasoning);
+    expect(afterReasoningRace[1].timeline).toHaveLength(1);
+
+    let assistant = applyTimelineDelta(base, "ses_v025_timeline", "assistant", "Part 1", 2, "seg-a");
+    assistant = applyTimelineSegment(assistant, "ses_v025_timeline", "assistant_text", "Part 1 committed", 2, "seg-a", undefined, false);
+    const afterAssistantRace = applyTimelineDelta(assistant, "ses_v025_timeline", "assistant", " stale RAF", 2, "seg-a");
+    expect(afterAssistantRace).toBe(assistant);
+    expect(afterAssistantRace[1].timeline).toHaveLength(1);
+    expect(afterAssistantRace[1].streaming).toBe(true);
+
+    const tool = applyTimelineTool(
+      applyTimelineDelta(base, "ses_v025_timeline", "assistant", "before tool", 2, "seg-tool"),
+      "ses_v025_timeline",
+      trace,
+      2
+    );
+    expect(tool[1].timeline?.map((item) => item.kind)).toEqual(["assistant_text", "tool_group"]);
+    expect(tool[1].timeline?.[0]).toMatchObject({ text: "before tool", streaming: false });
+
+    // (b) hot_catch_up replay for a sealed durable segment is ignored.
+    const replay = applyTimelineDelta(assistant, "ses_v025_timeline", "assistant", "duplicate", 2, "seg-a");
+    expect(replay[1].timeline?.filter((item) => item.kind !== "tool_group" && item.segmentId === "seg-a")).toHaveLength(1);
+
+    // (c) A summary that is the normalized join of multiple assistant segments
+    // is not materialized a second time.
+    const multi: ConversationMessage[] = [{
+      id: "a-multi",
+      role: "assistant",
+      content: "Part 1Part 2",
+      stateRev: 2,
+      streaming: true,
+      timeline: [
+        { kind: "assistant_text", id: "p1", text: "Part 1", segmentId: "p1", streaming: false },
+        { kind: "assistant_text", id: "p2", text: "Part 2", segmentId: "p2", streaming: false },
+      ],
+    }];
+    const sealed = sealCurrentTurn(multi, "ses_v025_timeline", "Part 1\n\nPart 2", 3, 30);
+    expect(sealed[0].timeline).toHaveLength(2);
+
+    // (d) Intermediate assistant segments keep the action bar streaming, while
+    // cancellation seals every timeline item.
+    expect(assistant[1].streaming).toBe(true);
+    const cancelled = sealCancelledTurn(tool);
+    expect(cancelled[1].streaming).toBe(false);
+    expect(cancelled[1].timeline?.every((item) => item.kind === "tool_group" || item.streaming === false)).toBe(true);
+
+    const failed = failCurrentTurn(
+      assistant,
+      "ses_v025_timeline",
+      "provider_error",
+      "Provider disconnected",
+      "Partial answer",
+      4,
+      40
+    );
+    expect(failed[1].streaming).toBe(false);
+    expect(failed[1].content).toContain("Partial answer");
+    expect(failed[1].content).toContain("Provider disconnected");
+    expect(failed[1].timeline?.every((item) => item.kind === "tool_group" || item.streaming === false)).toBe(true);
   });
 });

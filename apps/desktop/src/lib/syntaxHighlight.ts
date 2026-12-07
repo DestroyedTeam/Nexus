@@ -230,10 +230,14 @@ function decodeEntities(text: string): string {
       default: {
         if (entity.startsWith("&#x") || entity.startsWith("&#X")) {
           const cp = Number.parseInt(entity.slice(3, -1), 16);
-          return Number.isFinite(cp) ? String.fromCodePoint(cp) : entity;
+          return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff
+            ? String.fromCodePoint(cp)
+            : entity;
         }
         const cp = Number.parseInt(entity.slice(2, -1), 10);
-        return Number.isFinite(cp) ? String.fromCodePoint(cp) : entity;
+        return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff
+          ? String.fromCodePoint(cp)
+          : entity;
       }
     }
   });

@@ -757,6 +757,7 @@ export type SemanticEventPayload =
       resolved_by: string;
     }
   | { event: "turn_completed"; summary: string; usage?: { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_creation_tokens: number; estimated_cost_usd: number } | null }
+  | { event: "turn_failed"; code: string; message: string; partial_summary?: string | null }
   | {
       event: "reasoning_segment";
       superstep: number;

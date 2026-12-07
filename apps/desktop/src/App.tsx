@@ -575,7 +575,7 @@ function ensureCurrentAssistant(
   return { list: next, index: next.length - 1 };
 }
 
-function applyTimelineDelta(
+export function applyTimelineDelta(
   list: ConversationMessage[],
   sessionId: string,
   lane: TimelineStreamLane,
@@ -589,33 +589,49 @@ function applyTimelineDelta(
   const message = next[ensured.index];
   const timeline = [...(message.timeline ?? legacyTimelineForMessage(message))];
   const kind = lane === "assistant" ? "assistant_text" : "thinking";
-  const last = timeline[timeline.length - 1];
-  if (last?.kind === kind && segmentMatches(last.segmentId, segmentId)) {
-    const updated = { ...last, text: `${last.text}${delta}`, streaming: true } as TurnTimelineItem;
-    timeline[timeline.length - 1] = updated;
+  const existingSegmentIndex = segmentId
+    ? timeline.findIndex((item) => item.kind !== "tool_group" && item.segmentId === segmentId)
+    : -1;
+  if (existingSegmentIndex >= 0) {
+    const existing = timeline[existingSegmentIndex];
+    // A reconnect can replay buffered token frames after the durable segment event.
+    // Once that segment is sealed, the replay is stale and must not create a duplicate.
+    if (existing.kind !== kind || existing.streaming === false) return list;
+    timeline[existingSegmentIndex] = {
+      ...existing,
+      text: `${existing.text}${delta}`,
+      streaming: true,
+    } as TurnTimelineItem;
   } else {
-    const sealed = timeline.map((item) =>
-      item.kind === "tool_group" ? item : { ...item, streaming: false }
-    );
-    timeline.splice(0, timeline.length, ...sealed);
-    timeline.push(
-      lane === "assistant"
-        ? { kind: "assistant_text", id: `${message.id}:text:${timeline.length}`, text: delta, superstep, segmentId, streaming: true }
-        : { kind: "thinking", id: `${message.id}:thinking:${timeline.length}`, text: delta, superstep, segmentId, streaming: true }
-    );
+    const last = timeline[timeline.length - 1];
+    if (last?.kind === kind && segmentMatches(last.segmentId, segmentId)) {
+      const updated = { ...last, text: `${last.text}${delta}`, streaming: true } as TurnTimelineItem;
+      timeline[timeline.length - 1] = updated;
+    } else {
+      const sealed = timeline.map((item) =>
+        item.kind === "tool_group" ? item : { ...item, streaming: false }
+      );
+      timeline.splice(0, timeline.length, ...sealed);
+      timeline.push(
+        lane === "assistant"
+          ? { kind: "assistant_text", id: `${message.id}:text:${timeline.length}`, text: delta, superstep, segmentId, streaming: true }
+          : { kind: "thinking", id: `${message.id}:thinking:${timeline.length}`, text: delta, superstep, segmentId, streaming: true }
+      );
+    }
   }
   next[ensured.index] = syncTimelineLegacyFields(message, timeline, true);
   return next;
 }
 
-function applyTimelineSegment(
+export function applyTimelineSegment(
   list: ConversationMessage[],
   sessionId: string,
   kind: "thinking" | "assistant_text",
   text: string,
   superstep: number,
   segmentId: string,
-  durationMs?: number | null
+  durationMs?: number | null,
+  isFinal = false
 ): ConversationMessage[] {
   const ensured = ensureCurrentAssistant(list, sessionId, superstep);
   const next = [...ensured.list];
@@ -630,14 +646,22 @@ function applyTimelineSegment(
   }
   const item: TurnTimelineItem = kind === "thinking"
     ? { kind, id: found >= 0 ? timeline[found].id : `${message.id}:thinking:${segmentId}`, text, superstep, segmentId, durationMs: durationMs ?? undefined, streaming: false }
-    : { kind, id: found >= 0 ? timeline[found].id : `${message.id}:text:${segmentId}`, text, superstep, segmentId, streaming: false };
+    : { kind, id: found >= 0 ? timeline[found].id : `${message.id}:text:${segmentId}`, text, superstep, segmentId, isFinal, streaming: false };
   if (found >= 0) timeline[found] = item;
   else timeline.push(item);
-  next[ensured.index] = syncTimelineLegacyFields(message, timeline, false);
+  next[ensured.index] = syncTimelineLegacyFields(
+    message,
+    timeline,
+    kind === "assistant_text" && isFinal ? false : message.streaming
+  );
   return next;
 }
 
-function applyTimelineTool(
+function normalizeTurnText(text: string): string {
+  return text.replace(/\r\n?/g, "\n").replace(/\s+/g, " ").trim();
+}
+
+export function applyTimelineTool(
   list: ConversationMessage[],
   sessionId: string,
   trace: ToolCallTrace,
@@ -671,7 +695,7 @@ function applyTimelineTool(
   return next;
 }
 
-function sealCurrentTurn(
+export function sealCurrentTurn(
   list: ConversationMessage[],
   sessionId: string,
   summary: string,
@@ -693,14 +717,73 @@ function sealCurrentTurn(
   const timeline = (message.timeline ?? legacyTimelineForMessage(message)).map((item) =>
     item.kind === "tool_group" ? item : { ...item, streaming: false }
   );
+  const assistantTexts = timeline
+    .filter((item) => item.kind === "assistant_text")
+    .map((item) => item.text);
+  const normalizedSummary = normalizeTurnText(summary);
+  const normalizedLastText = normalizeTurnText(assistantTexts[assistantTexts.length - 1] ?? "");
+  const normalizedJoinedText = normalizeTurnText(assistantTexts.join("\n\n"));
   const hasFinalSummary = timeline.some(
-    (item) => item.kind === "assistant_text" && item.text.trim() === summary.trim()
+    (item) => item.kind === "assistant_text" && (
+      item.isFinal === true ||
+      normalizeTurnText(item.text) === normalizedSummary ||
+      normalizedLastText === normalizedSummary ||
+      normalizedJoinedText === normalizedSummary ||
+      (normalizedSummary.length > 0 && normalizedJoinedText.includes(normalizedSummary))
+    )
   );
   if (summary.trim() && !hasFinalSummary) {
     timeline.push({ kind: "assistant_text", id: `${message.id}:summary:${ledgerSeq}`, text: summary, streaming: false });
   }
   next[existingIndex] = { ...syncTimelineLegacyFields(message, timeline, false), ledgerSeq, stateRev };
   return next;
+}
+
+export function failCurrentTurn(
+  list: ConversationMessage[],
+  sessionId: string,
+  code: string,
+  errorMessage: string,
+  partialSummary: string | null | undefined,
+  stateRev: number,
+  ledgerSeq: number
+): ConversationMessage[] {
+  let next = sealCurrentTurn(list, sessionId, partialSummary ?? "", stateRev, ledgerSeq);
+  const ensured = ensureCurrentAssistant(next, sessionId, stateRev);
+  const message = ensured.list[ensured.index];
+  const timeline = [...(message.timeline ?? legacyTimelineForMessage(message))].map((item) =>
+    item.kind === "tool_group" ? item : { ...item, streaming: false }
+  );
+  const errorText = `${code ? `${code}: ` : ""}${errorMessage}`.trim();
+  const hasError = timeline.some(
+    (item) => item.kind === "assistant_text" && normalizeTurnText(item.text).includes(normalizeTurnText(errorMessage))
+  );
+  if (errorText && !hasError) {
+    timeline.push({
+      kind: "assistant_text",
+      id: `${message.id}:failure:${ledgerSeq}`,
+      text: errorText,
+      streaming: false,
+      isFinal: true,
+    });
+  }
+  next = [...ensured.list];
+  next[ensured.index] = {
+    ...syncTimelineLegacyFields(message, timeline, false),
+    ledgerSeq,
+    stateRev,
+  };
+  return next;
+}
+
+export function sealCancelledTurn(list: ConversationMessage[]): ConversationMessage[] {
+  return list.map((message) => ({
+    ...message,
+    streaming: false,
+    timeline: message.timeline?.map((item) =>
+      item.kind === "tool_group" ? item : { ...item, streaming: false }
+    ),
+  }));
 }
 
 function shouldFlushStreamImmediately(reduceMotionPref: boolean): boolean {
@@ -1686,7 +1769,8 @@ export const App: React.FC = () => {
                         ev.payload.event === "user_question_answered"
                       ? "running"
                       : ev.payload.event === "turn_completed" ||
-                          ev.payload.event === "turn_cancelled"
+                          ev.payload.event === "turn_cancelled" ||
+                          ev.payload.event === "turn_failed"
                         ? "idle"
                         : s.status,
               }
@@ -1796,35 +1880,97 @@ export const App: React.FC = () => {
           void refreshScheduledTasks();
           break;
         }
+        case "turn_failed": {
+          const failed = ev.payload;
+          const flushed = popPendingStreamForSession(ev.session_id);
+          setMessagesBySession((prev) => {
+            let list = [...(prev[ev.session_id] ?? [])];
+            for (const item of flushed) {
+              list = applyTimelineDelta(
+                list,
+                ev.session_id,
+                item.lane,
+                item.delta,
+                item.superstep,
+                item.segmentId
+              );
+            }
+            return {
+              ...prev,
+              [ev.session_id]: failCurrentTurn(
+                list,
+                ev.session_id,
+                failed.code,
+                failed.message,
+                failed.partial_summary,
+                ev.state_rev,
+                ev.ledger_seq
+              ),
+            };
+          });
+          showToast(`Turn failed: ${failed.message}`);
+          void refreshScheduledTasks();
+          break;
+        }
         case "reasoning_segment": {
           const segment = ev.payload;
-          setMessagesBySession((prev) => ({
-            ...prev,
-            [ev.session_id]: applyTimelineSegment(
-              prev[ev.session_id] ?? [],
-              ev.session_id,
-              "thinking",
-              segment.text,
-              segment.superstep,
-              segment.segment_id,
-              segment.duration_ms
-            ),
-          }));
+          const flushed = popPendingStreamForSession(ev.session_id);
+          setMessagesBySession((prev) => {
+            let list = [...(prev[ev.session_id] ?? [])];
+            for (const item of flushed) {
+              list = applyTimelineDelta(
+                list,
+                ev.session_id,
+                item.lane,
+                item.delta,
+                item.superstep,
+                item.segmentId
+              );
+            }
+            return {
+              ...prev,
+              [ev.session_id]: applyTimelineSegment(
+                list,
+                ev.session_id,
+                "thinking",
+                segment.text,
+                segment.superstep,
+                segment.segment_id,
+                segment.duration_ms
+              ),
+            };
+          });
           break;
         }
         case "assistant_segment": {
           const segment = ev.payload;
-          setMessagesBySession((prev) => ({
-            ...prev,
-            [ev.session_id]: applyTimelineSegment(
-              prev[ev.session_id] ?? [],
-              ev.session_id,
-              "assistant_text",
-              segment.text,
-              segment.superstep,
-              segment.segment_id
-            ),
-          }));
+          const flushed = popPendingStreamForSession(ev.session_id);
+          setMessagesBySession((prev) => {
+            let list = [...(prev[ev.session_id] ?? [])];
+            for (const item of flushed) {
+              list = applyTimelineDelta(
+                list,
+                ev.session_id,
+                item.lane,
+                item.delta,
+                item.superstep,
+                item.segmentId
+              );
+            }
+            return {
+              ...prev,
+              [ev.session_id]: applyTimelineSegment(
+                list,
+                ev.session_id,
+                "assistant_text",
+                segment.text,
+                segment.superstep,
+                segment.segment_id,
+                undefined,
+                segment.is_final === true
+              ),
+            };
+          });
           break;
         }
         case "observer_intervention":
@@ -1834,6 +1980,7 @@ export const App: React.FC = () => {
           showToast(`Stream stalled · ${ev.payload.idle_ms}ms idle`);
           break;
         case "tool_call_observed": {
+          const flushed = popPendingStreamForSession(ev.session_id);
           const rawTrace = ev.payload.trace;
           const observedTurnIndex = userTurnCountBySessionRef.current[ev.session_id] ?? 0;
           setToolTracesBySession((prev) => {
@@ -1859,15 +2006,28 @@ export const App: React.FC = () => {
             };
             return { ...prev, [ev.session_id]: [...existing, enriched] };
           });
-          setMessagesBySession((prev) => ({
-            ...prev,
-            [ev.session_id]: applyTimelineTool(
-              prev[ev.session_id] ?? [],
-              ev.session_id,
-              { ...rawTrace, superstep: rawTrace.superstep ?? ev.state_rev },
-              ev.state_rev
-            ),
-          }));
+          setMessagesBySession((prev) => {
+            let list = [...(prev[ev.session_id] ?? [])];
+            for (const item of flushed) {
+              list = applyTimelineDelta(
+                list,
+                ev.session_id,
+                item.lane,
+                item.delta,
+                item.superstep,
+                item.segmentId
+              );
+            }
+            return {
+              ...prev,
+              [ev.session_id]: applyTimelineTool(
+                list,
+                ev.session_id,
+                { ...rawTrace, superstep: rawTrace.superstep ?? ev.state_rev },
+                ev.state_rev
+              ),
+            };
+          });
           break;
         }
         case "user_question_pending": {
@@ -2036,7 +2196,7 @@ export const App: React.FC = () => {
             if (list.length === 0) return prev;
             return {
               ...prev,
-              [ev.session_id]: list.map((m) => (m.streaming ? { ...m, streaming: false } : m)),
+              [ev.session_id]: sealCancelledTurn(list),
             };
           });
           showToast(dictRef.current.v3.toastTurnCancelled);

@@ -1138,6 +1138,7 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   position: relative;
+  container-type: inline-size;
 }
 
 .nx-focal-empty {
@@ -11321,10 +11322,6 @@ select:disabled {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nx-stream-caret {
-    animation: none;
-    opacity: 0.9;
-  }
   .nx-turn-activity-header,
   .nx-scroll-bottom-btn,
   .nx-composer-send-btn,
@@ -11334,6 +11331,26 @@ select:disabled {
   .nx-inline-annot-chip {
     transition: none;
     animation: none;
+  }
+}
+
+@container (max-width: 900px) {
+  .nx-session-minimap {
+    left: 6px;
+  }
+
+  .nx-message-stream {
+    padding-left: 48px;
+  }
+}
+
+@container (max-width: 640px) {
+  .nx-session-minimap {
+    display: none;
+  }
+
+  .nx-message-stream {
+    padding-left: 0;
   }
 }
 

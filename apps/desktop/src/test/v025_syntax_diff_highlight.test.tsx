@@ -88,6 +88,10 @@ describe("v0.2.5 unified offline syntax highlighting", () => {
     expect(line.highlightedContent).toBeTruthy();
   });
 
+  it("leaves malformed numeric HTML entities literal instead of throwing RangeError", () => {
+    expect(() => highlightCodeToHtml("const malformed = '&#99999999;'", "typescript")).not.toThrow();
+  });
+
   it("renders syntax tokens in VirtualizedDiffPanel, InspectorDrawer, ArtifactsPanel, L1ApprovalModal, and FilePreviewPane", () => {
     const onHunkDecision = vi.fn();
     const virtualized = render(

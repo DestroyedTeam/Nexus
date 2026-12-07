@@ -339,6 +339,34 @@ describe("Track B: Flagship MarkdownProse, Smart Auto-Follow, Calm Streaming & C
     expect(metrics.scrollTop).toBe(1300);
   });
 
+  it("UX-5.1a: a slow 20px upward scroll within 48px of bottom stays unpinned", async () => {
+    const { container } = render(
+      <ConversationCanvas
+        {...buildCanvasProps({
+          sessionStatus: "running",
+          messages: [
+            { id: "u1", role: "user", content: "Keep following", stateRev: 1 },
+            { id: "a1", role: "assistant", content: "Streaming", stateRev: 2, streaming: true },
+          ],
+        })}
+      />
+    );
+    const scroller = container.querySelector(".nx-canvas-scroll") as HTMLDivElement;
+    const metrics = attachMockScrollMetrics(scroller, {
+      scrollHeight: 1400,
+      clientHeight: 500,
+      scrollTop: 900,
+    });
+    fireEvent.scroll(scroller);
+
+    fireEvent.wheel(scroller, { deltaY: -8 });
+    metrics.scrollTop = 880; // 20px upward; distance from bottom is still 20px
+    fireEvent.scroll(scroller);
+
+    expect(await screen.findByRole("button", { name: "回到底部" })).toBeInTheDocument();
+    expect(metrics.scrollTop).toBe(880);
+  });
+
   it("UX-5.2: user scroll-up unpins cleanly, Jump-to-Bottom sticks during streaming, auto-resume works within 48px, and new prompt relocks", async () => {
     const onSubmitPrompt = vi.fn(async () => {});
     const { container, rerender } = render(
