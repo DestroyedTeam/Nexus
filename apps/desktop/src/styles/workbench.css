@@ -6424,6 +6424,78 @@ select:focus-visible {
   font-size: 11px;
 }
 
+/* M-Desktop dynamic model catalog */
+.nx-model-picker-label,
+.nx-model-picker-tools,
+.nx-model-settings-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.nx-model-picker-label { justify-content: space-between; }
+.nx-model-picker-tools { width: 100%; }
+.nx-model-search-input,
+.nx-model-settings-toolbar .nx-text-input {
+  min-width: 0;
+  flex: 1 1 auto;
+  height: 27px;
+  padding: 0 8px;
+  border: 1px solid var(--nx-border-strong);
+  border-radius: 7px;
+  color: var(--nx-fg-primary);
+  background: var(--nx-surface-elevated);
+  font-size: 11px;
+}
+.nx-model-search-input:focus,
+.nx-model-settings-toolbar .nx-text-input:focus {
+  outline: 2px solid color-mix(in srgb, var(--nx-accent) 38%, transparent);
+  outline-offset: 1px;
+}
+.nx-model-catalog-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: .01em;
+  color: var(--nx-fg-secondary);
+  background: var(--nx-surface-soft);
+  border: 1px solid var(--nx-border-subtle);
+}
+.nx-model-catalog-badge.is-live {
+  color: var(--nx-success, #39c58a);
+  border-color: color-mix(in srgb, var(--nx-success, #39c58a) 35%, transparent);
+}
+.nx-model-catalog-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 5px 0 2px;
+}
+.nx-model-catalog-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  color: var(--nx-fg-secondary);
+  background: color-mix(in srgb, var(--nx-surface-soft) 78%, transparent);
+  font-size: 10px;
+}
+.nx-model-catalog-owner { font-weight: 650; }
+.nx-model-catalog-count { opacity: .68; font-variant-numeric: tabular-nums; }
+.nx-model-refresh-btn { flex: none; }
+.is-spinning { animation: nx-model-spin .75s linear infinite; }
+@keyframes nx-model-spin { to { transform: rotate(360deg); } }
+.nx-model-settings-toolbar { margin-top: 8px; }
+@media (prefers-reduced-motion: reduce) {
+  .is-spinning { animation: none; }
+}
+
 .nx-terminal-tabs {
   display: flex;
   align-items: center;

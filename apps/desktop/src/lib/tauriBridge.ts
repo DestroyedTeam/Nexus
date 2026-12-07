@@ -87,6 +87,7 @@ import {
   normalizeRepoSlug,
   sanitizeDiagnosticText,
 } from "./feedbackDiagnostics";
+import { MODEL_OPTIONS } from "./i18n";
 
 export interface UiTelemetryPayload {
   appliedStreamSeq: number;
@@ -610,7 +611,7 @@ class BrowserPreviewFallbackDaemon {
     "network.proxy_url": "",
     "security.sandbox_enabled": true,
     "permissions.default_mode": "ask",
-    "providers.magpie.base_url": "http://127.0.0.1:8787/v1",
+    "providers.magpie.base_url": "http://127.0.0.1:3333/v1",
     "routing.session_primary": "auto/deepseek-v4-pro",
     "routing.subagent_explore": "auto/deepseek-v4.1-flash",
     "routing.subagent_implement": "codex/gpt-6-luna",
@@ -4249,6 +4250,52 @@ export const nexusBridge = {
       { model_id: "group/chatgpt-auto", provider: "OpenAI", context_window: 200000, max_output_tokens: 16384, reasoning_efforts: ["low", "medium", "high"], service_tiers: ["default", "priority"], verbosities: ["low", "medium", "high"], supports_thinking_budget: true, supports_vision: true, supports_pdf: true, supports_prompt_caching: true },
       { model_id: "codex/gpt-6-luna", provider: "OpenAI", context_window: 200000, max_output_tokens: 16384, reasoning_efforts: ["low", "medium", "high"], service_tiers: ["default", "priority"], verbosities: ["low", "medium", "high"], supports_thinking_budget: true, supports_vision: true, supports_pdf: true, supports_prompt_caching: true },
     ];
+  },
+
+  async listAvailableModels(forceRefresh = false): Promise<{
+    items: ModelOptionSchema[];
+    source: "live" | "fallback";
+    gatewayUrl?: string | null;
+    etag?: string | null;
+    fetchedAtMs: number;
+  }> {
+    const fallback = MODEL_OPTIONS.map((opt) => ({
+      model_id: opt.id,
+      provider: opt.provider,
+      display_name: opt.label,
+      owned_by: opt.provider,
+      context_window: 128000,
+      max_output_tokens: 8192,
+      reasoning_efforts: ["low", "medium", "high"],
+      service_tiers: ["default", "priority"],
+      verbosities: ["low", "medium", "high"],
+      supports_thinking_budget: true,
+      supports_vision: false,
+      supports_pdf: false,
+      supports_prompt_caching: false,
+      catalog_source: "fallback" as const,
+    }));
+    if (!isTauriRuntime()) {
+      return { items: fallback, source: "fallback", fetchedAtMs: Date.now() };
+    }
+    try {
+      const response = await invoke<ServerResponse>("list_available_models", {
+        forceRefresh,
+      });
+      if (response.kind === "available_models") {
+        return {
+          items: response.items,
+          source: response.source === "live" ? "live" : "fallback",
+          gatewayUrl: response.gateway_url,
+          etag: response.etag,
+          fetchedAtMs: response.fetched_at_ms,
+        };
+      }
+      const legacyItems = response.kind === "model_capabilities" ? response.items : await this.listModelCapabilities();
+      return { items: legacyItems, source: "fallback", fetchedAtMs: Date.now() };
+    } catch {
+      return { items: fallback, source: "fallback", fetchedAtMs: Date.now() };
+    }
   },
 
   async setSessionModelOptions(sessionId: string, options: ModelRuntimeOptions): Promise<ServerResponse> {

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AppWindow,
   ArrowDown,
@@ -70,6 +71,7 @@ import { nexusBridge } from "../lib/tauriBridge";
 import type {
   ComputerUseSubstrateStatus,
   ContextWindowBreakdown,
+  ModelOptionSchema,
   PermissionMode,
   PlanDraftRecord,
   PluginStatusSummary,
@@ -302,6 +304,10 @@ export interface ConversationCanvasProps {
   onCopySessionId?: (sessionId: string) => void;
   contextBudget?: ContextWindowBreakdown | null;
   sessionCost?: SessionCostSummary | null;
+  availableModels?: ModelOptionSchema[];
+  modelCatalogSource?: "live" | "fallback";
+  modelCatalogLoading?: boolean;
+  onRefreshModels?: () => Promise<void> | void;
 }
 
 const PERMISSION_MODES: ReadonlyArray<PermissionMode> = [
@@ -318,6 +324,11 @@ function buildToolIconCacheKey(trace: ToolCallTrace, workspaceRoot: string | nul
   const argsSlice = (trace.arguments_preview ?? "").slice(0, 180);
   const summarySlice = (trace.summary ?? "").slice(0, 120);
   return `${trace.tool_name}::${workspaceRoot ?? ""}::${argsSlice}::${summarySlice}`;
+}
+function formatModelContextWindow(tokens: number): string {
+  if (tokens >= 1_000_000) return `${Math.round(tokens / 1_000_000)}M`;
+  if (tokens >= 1000) return `${Math.round(tokens / 1000)}K`;
+  return String(tokens);
 }
 function bridgeHtmlTheme(html: string, theme: "dark" | "light"): string {
   const dark = theme === "dark";
@@ -1571,6 +1582,10 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   onCopySessionId,
   contextBudget = null,
   sessionCost = null,
+  availableModels = [],
+  modelCatalogSource = "fallback",
+  modelCatalogLoading = false,
+  onRefreshModels,
 }) => {
   const [draft, setDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -1583,6 +1598,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const [permMenuOpen, setPermMenuOpen] = useState(false);
   const [fullAccessConfirmOpen, setFullAccessConfirmOpen] = useState(false);
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
+  const [modelSearch, setModelSearch] = useState("");
   const [modelCapabilities, setModelCapabilities] = useState<import("../lib/wireProtocol").ModelOptionSchema[]>([]);
   const [localModelOptionsBySession, setLocalModelOptionsBySession] = useState<
     Record<string, SessionModelOptions>
@@ -1677,7 +1693,8 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   const hasComposerContent = Boolean(draft.trim()) || attachments.length > 0;
   const effectiveInlineAnnotations = pendingInlineAnnotations ?? localInlineAnnotations;
 
-  const activeModelCapabilities = modelCapabilities.find((capability) => capability.model_id === selectedModel);
+  const catalogModels = availableModels.length > 0 ? availableModels : modelCapabilities;
+  const activeModelCapabilities = catalogModels.find((capability) => capability.model_id === selectedModel);
   const reasoningOptions = activeModelCapabilities?.reasoning_efforts.length
     ? activeModelCapabilities.reasoning_efforts
     : ["low", "medium", "high"];
@@ -1685,6 +1702,17 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
     ? activeModelCapabilities.service_tiers
     : ["default", "priority"];
   const verbosityOptions = activeModelCapabilities?.verbosities ?? [];
+  const filteredCatalogModels = catalogModels.filter((model) => {
+    const query = modelSearch.trim().toLowerCase();
+    if (!query) return true;
+    return [model.display_name, model.model_id, model.owned_by, model.provider]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(query));
+  });
+  const modelSelectOptions = filteredCatalogModels.map((model) => ({
+    value: model.model_id,
+    label: `${model.display_name ?? model.model_id} · ${model.owned_by ?? model.provider} · ${formatModelContextWindow(model.context_window)}${model.supports_vision ? " · Vision" : ""}${model.supports_reasoning || model.reasoning_efforts.length > 0 ? " · Reasoning" : ""}${(model.owned_by ?? "").toLowerCase().includes("free") ? " · Free" : ""}`,
+  }));
 
   useEffect(() => {
     setPlanFullAutoConfirmOpen(false);
@@ -1693,7 +1721,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   useEffect(() => {
     setPromptXRay(null);
     setPromptXRayOpen(false);
-    void nexusBridge.listModelCapabilities().then(setModelCapabilities).catch(() => setModelCapabilities([]));
+    void nexusBridge.listAvailableModels(false).then((result) => setModelCapabilities(result.items)).catch(() => setModelCapabilities([]));
     const unsubscribe = nexusBridge.listenSemanticEvents((event) => {
       if (event.session_id !== sessionId) return;
       if (event.payload.event === "html_card_rendered") {
@@ -3149,13 +3177,45 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                   </div>
 
                   <label className="nx-model-option-control">
-                    <span>{dict.canvas.modelPopoverModelLabel}</span>
+                    <span className="nx-model-picker-label">
+                      {dict.canvas.modelPopoverModelLabel}
+                      <span className={`nx-model-catalog-badge is-${modelCatalogSource}`}>
+                        {modelCatalogSource === "live" ? `Magpie · ${catalogModels.length}` : "离线兜底"}
+                      </span>
+                    </span>
+                    <div className="nx-model-picker-tools">
+                      <input
+                        type="search"
+                        value={modelSearch}
+                        placeholder={isEn ? "Search models" : "搜索模型"}
+                        aria-label={isEn ? "Search models" : "搜索模型"}
+                        className="nx-model-search-input"
+                        onChange={(event) => setModelSearch(event.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="nx-icon-btn nx-model-refresh-btn"
+                        aria-label={isEn ? "Refresh models" : "刷新模型"}
+                        title={isEn ? "Refresh models" : "刷新模型"}
+                        disabled={modelCatalogLoading}
+                        onClick={() => void onRefreshModels?.()}
+                      >
+                        <RotateCcw size={12} className={modelCatalogLoading ? "is-spinning" : ""} aria-hidden="true" />
+                      </button>
+                    </div>
+                    <div className="nx-model-catalog-groups" aria-live="polite">
+                      {[...new Set(filteredCatalogModels.map((model) => model.owned_by ?? model.provider))].map((owner) => (
+                        <div key={owner} className="nx-model-catalog-group">
+                          <span className="nx-model-catalog-owner">{owner}</span>
+                          <span className="nx-model-catalog-count">
+                            {filteredCatalogModels.filter((model) => (model.owned_by ?? model.provider) === owner).length}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                     <GlassSelect
                       value={selectedModel}
-                      options={MODEL_OPTIONS.map((opt) => ({
-                        value: opt.id,
-                        label: opt.label,
-                      }))}
+                      options={modelSelectOptions.length > 0 ? modelSelectOptions : MODEL_OPTIONS.map((opt) => ({ value: opt.id, label: opt.label }))}
                       onChange={(next) => onSelectModel(next)}
                       className="nx-model-select"
                       size="sm"
@@ -4251,7 +4311,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
         </>
       )}
 
-      {scheduledTasksOpen && (
+      {scheduledTasksOpen && typeof document !== "undefined" && createPortal(
         <section
           className="nx-scheduled-tasks-drawer"
           role="dialog"
@@ -4323,9 +4383,10 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
             </div>
           ))}
         </section>
+        , document.body
       )}
 
-      {promptXRayOpen && (
+      {promptXRayOpen && typeof document !== "undefined" && createPortal(
         <section
           className="nx-prompt-xray-drawer"
           role="dialog"
@@ -4353,6 +4414,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
             <p key={warning}>{warning}</p>
           ))}
         </section>
+        , document.body
       )}
     </main>
   );

@@ -44,6 +44,7 @@ import {
   type McpResourceDescriptor,
   type McpServerStatusSummary,
   type ModelRole,
+  type ModelOptionSchema,
   type PermissionMode,
   type PlanDraftRecord,
   type PluginStatusSummary,
@@ -1019,7 +1020,10 @@ export const App: React.FC = () => {
     subagent_review: "group/kimi-k3.1-pro",
     background_utility: "auto/deepseek-v4.1-flash",
   });
-  const [magpieBaseUrl, setMagpieBaseUrl] = useState("http://127.0.0.1:8787/v1");
+  const [magpieBaseUrl, setMagpieBaseUrl] = useState("http://127.0.0.1:3333/v1");
+  const [availableModels, setAvailableModels] = useState<ModelOptionSchema[]>([]);
+  const [modelCatalogSource, setModelCatalogSource] = useState<"live" | "fallback">("fallback");
+  const [modelCatalogLoading, setModelCatalogLoading] = useState(false);
   const [fallbackChain, setFallbackChain] = useState(
     "auto/deepseek-v4-pro, group/glm-5.4, group/kimi-k3.1-pro, ollama/qwen3-coder"
   );
@@ -1122,6 +1126,25 @@ export const App: React.FC = () => {
     setToastMessage(msg);
   }, []);
 
+  const refreshAvailableModels = useCallback(async (forceRefresh = false) => {
+    setModelCatalogLoading(true);
+    try {
+      const result = await nexusBridge.listAvailableModels(forceRefresh);
+      setAvailableModels(result.items);
+      setModelCatalogSource(result.source);
+      if (forceRefresh) {
+        showToast(
+          result.source === "live"
+            ? `${locale === "en-US" ? "Synced" : "已从 Magpie 同步"} ${result.items.length} ${locale === "en-US" ? "live models from Magpie" : "个可用模型"}`
+            : locale === "en-US"
+              ? "Magpie unavailable; using offline model catalog"
+              : "Magpie 暂不可用，已使用离线模型目录"
+        );
+      }
+    } finally {
+      setModelCatalogLoading(false);
+    }
+  }, [locale, showToast]);
   useEffect(() => {
     if (!toastMessage) return;
     const timer = window.setTimeout(() => setToastMessage(null), 3200);
@@ -2519,6 +2542,7 @@ export const App: React.FC = () => {
         breakerResp,
         autoPromptCrashResp,
         feedbackRepoResp,
+        availableModelsResp,
         ...roleResps
       ] = await Promise.all([
         nexusBridge.listProjects().catch(() => null),
@@ -2534,6 +2558,7 @@ export const App: React.FC = () => {
         nexusBridge.getConfig("routing.circuit_breaker_threshold").catch(() => null),
         nexusBridge.getConfig("feedback.auto_prompt_on_crash").catch(() => null),
         nexusBridge.getConfig("feedback.github_repo").catch(() => null),
+        nexusBridge.listAvailableModels(false).catch(() => null),
         ...MODEL_ROLE_SLOTS.map((slot) =>
           nexusBridge.getConfig(slot.configKey).catch(() => null)
         ),
@@ -2596,6 +2621,10 @@ export const App: React.FC = () => {
         feedbackRepoResp.value.trim()
       ) {
         setFeedbackRepoSlug(normalizeRepoSlug(feedbackRepoResp.value));
+      }
+      if (availableModelsResp) {
+        setAvailableModels(availableModelsResp.items);
+        setModelCatalogSource(availableModelsResp.source);
       }
 
       setModelRoles((prev) => {
@@ -4797,6 +4826,7 @@ export const App: React.FC = () => {
   const handleSaveMagpieBaseUrl = async (url: string) => {
     setMagpieBaseUrl(url);
     await nexusBridge.setConfig("providers.magpie.base_url", url);
+    await refreshAvailableModels(true);
     showToast(dictRef.current.toasts.configSaved("providers.magpie.base_url"));
   };
 
@@ -5985,6 +6015,10 @@ export const App: React.FC = () => {
                   onCopySessionId={handleCopySessionId}
                   contextBudget={activeContextBreakdown}
                   sessionCost={activeSessionCost}
+                  availableModels={availableModels}
+                  modelCatalogSource={modelCatalogSource}
+                  modelCatalogLoading={modelCatalogLoading}
+                  onRefreshModels={() => refreshAvailableModels(true)}
                 />
               )}
 
@@ -6177,6 +6211,10 @@ export const App: React.FC = () => {
         onSelectDensity={setDensity}
         onSelectRoleModel={handleSelectRoleModel}
         onSaveMagpieBaseUrl={handleSaveMagpieBaseUrl}
+        availableModels={availableModels}
+        modelCatalogSource={modelCatalogSource}
+        modelCatalogLoading={modelCatalogLoading}
+        onRefreshModels={() => refreshAvailableModels(true)}
         onSaveResilience={handleSaveResilience}
         onSelectDefaultPermissionMode={handleSelectDefaultPermissionMode}
         onUpsertPermissionRule={handleUpsertPermissionRule}

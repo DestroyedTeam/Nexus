@@ -1,8 +1,9 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Coins, FileText, Gauge, Minimize2, Sparkles, X } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import { MODEL_OPTIONS, type Dictionary } from "../lib/i18n";
-import type { ContextWindowBreakdown, SessionCostSummary } from "../lib/wireProtocol";
+import { nexusBridge } from "../lib/tauriBridge";
+import type { ContextWindowBreakdown, ModelOptionSchema, SessionCostSummary } from "../lib/wireProtocol";
 import { GlassSelect } from "./GlassSelect";
 
 export interface ContextBudgetPopoverProps {
@@ -14,6 +15,7 @@ export interface ContextBudgetPopoverProps {
   onClose: () => void;
   onCompact: () => Promise<void>;
   onSwitchModel: (modelId: string) => Promise<void>;
+  availableModels?: ModelOptionSchema[];
 }
 
 export const ContextBudgetPopover: React.FC<ContextBudgetPopoverProps> = ({
@@ -25,14 +27,26 @@ export const ContextBudgetPopover: React.FC<ContextBudgetPopoverProps> = ({
   onClose,
   onCompact,
   onSwitchModel,
+  availableModels = [],
 }) => {
   const [compacting, setCompacting] = useState(false);
+  const [bridgeModels, setBridgeModels] = useState<ModelOptionSchema[]>([]);
+
+  useEffect(() => {
+    if (!open || availableModels.length > 0) return;
+    void nexusBridge.listAvailableModels(false).then((result) => setBridgeModels(result.items)).catch(() => setBridgeModels([]));
+  }, [availableModels, open]);
 
   if (!open) return null;
 
   const hasTelemetry = breakdown !== null && breakdown !== undefined;
   const modelId = breakdown?.model_id || selectedModel;
-  const maxTokens = Math.max(1, breakdown?.max_context_tokens ?? 200_000);
+  const catalogModels = availableModels.length > 0 ? availableModels : bridgeModels;
+  const modelMeta = catalogModels.find((model) => model.model_id === modelId) ?? MODEL_OPTIONS.find((model) => model.id === modelId);
+  const modelDisplayName = modelMeta && "model_id" in modelMeta
+    ? modelMeta.display_name ?? modelMeta.model_id
+    : modelMeta?.label;
+  const maxTokens = Math.max(1, breakdown?.max_context_tokens ?? (modelMeta && "context_window" in modelMeta ? modelMeta.context_window : 200_000));
   const sysTokens = breakdown?.system_prompt_tokens ?? 0;
   const instructionsEstimate =
     (breakdown?.instruction_sources?.length ?? 0) > 0
@@ -122,7 +136,7 @@ export const ContextBudgetPopover: React.FC<ContextBudgetPopoverProps> = ({
 
       <div className="nx-context-meter-wrap">
         <div className="nx-context-meter-meta">
-          <span className="nx-rwi-mono">{modelId}</span>
+          <span className="nx-rwi-mono" title={modelId}>{modelDisplayName || modelId}</span>
           <span className="nx-rwi-mono">
             {totalAccounted.toLocaleString()} / {maxTokens.toLocaleString()} ({pct.toFixed(1)}%)
           </span>
@@ -201,10 +215,10 @@ export const ContextBudgetPopover: React.FC<ContextBudgetPopoverProps> = ({
             className="nx-model-select"
             size="sm"
             value={modelId}
-            options={MODEL_OPTIONS.map((opt) => ({
-              value: opt.id,
-              label: opt.label,
-            }))}
+            options={(catalogModels.length > 0 ? catalogModels.map((opt) => ({
+              value: opt.model_id,
+              label: `${opt.display_name ?? opt.model_id} · ${opt.owned_by ?? opt.provider}`,
+            })) : MODEL_OPTIONS.map((opt) => ({ value: opt.id, label: opt.label })))}
             onChange={(next) => void onSwitchModel(next)}
             {...axProps("nx-context-select-model", dict.v3.contextSwitchModelLabel)}
           />

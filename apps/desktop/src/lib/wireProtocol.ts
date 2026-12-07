@@ -196,6 +196,15 @@ export interface ModelOptionSchema {
   supports_vision: boolean;
   supports_pdf: boolean;
   supports_prompt_caching: boolean;
+  display_name?: string | null;
+  owned_by?: string | null;
+  modalities?: string[] | null;
+  supports_reasoning?: boolean | null;
+  supports_tool_call?: boolean | null;
+  pricing_prompt?: string | null;
+  pricing_completion?: string | null;
+  pricing_cache_read?: string | null;
+  catalog_source?: "live" | "fallback" | string | null;
 }
 
 export interface ModelRuntimeOptions {
@@ -1072,6 +1081,9 @@ export interface ComputerUseRouteDecision {
   policy_summary: string;
 }
 
+export type ClientRequest =
+  | { op: "list_available_models"; force_refresh?: boolean };
+
 export type ServerResponse =
   | {
       kind: "hello_ack";
@@ -1162,6 +1174,14 @@ export type ServerResponse =
   | { kind: "annotation_list"; annotations: SessionAnnotation[] }
   | { kind: "annotation_upserted"; annotation: SessionAnnotation; new_state_rev?: number }
   | { kind: "model_capabilities"; items: ModelOptionSchema[] }
+  | {
+      kind: "available_models";
+      items: ModelOptionSchema[];
+      source: "live" | "fallback" | string;
+      gateway_url?: string | null;
+      etag?: string | null;
+      fetched_at_ms: number;
+    }
   | { kind: "session_model_options_set"; session_id: string }
   | { kind: "output_disclosure_set"; level: "compact" | "balanced" | "verbose" }
   | { kind: "tool_icon_upserted"; tool_name: string }

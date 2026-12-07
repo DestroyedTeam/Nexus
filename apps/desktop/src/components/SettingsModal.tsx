@@ -76,6 +76,7 @@ import type {
   ConfigFieldMeta,
   ConfigRevisionSummary,
   L2SecurityPolicyState,
+  ModelOptionSchema,
   ModelRole,
   PermissionDecision,
   PermissionMode,
@@ -171,6 +172,10 @@ export interface SettingsModalProps {
   onSaveSubagentGovernance?: (cfg: SettingsSubagentGovernance) => Promise<void> | void;
   onOpenAbout?: () => void;
   onOpenFeedback?: () => void;
+  availableModels?: ModelOptionSchema[];
+  modelCatalogSource?: "live" | "fallback";
+  modelCatalogLoading?: boolean;
+  onRefreshModels?: () => Promise<void> | void;
 }
 
 const FONT_SIZES = [12, 13, 14, 15, 16, 18, 20];
@@ -231,6 +236,12 @@ const COLD_START_POLICY_KEYS = new Set<string>([
 function clampInt(val: number, min: number, max: number): number {
   if (!Number.isFinite(val)) return min;
   return Math.max(min, Math.min(max, Math.round(val)));
+}
+
+function formatModelContextWindow(tokens: number): string {
+  if (tokens >= 1_000_000) return `${Math.round(tokens / 1_000_000)}M`;
+  if (tokens >= 1000) return `${Math.round(tokens / 1000)}K`;
+  return String(tokens);
 }
 
 interface InlineNoticeState {
@@ -385,6 +396,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSaveSubagentGovernance,
   onOpenAbout,
   onOpenFeedback,
+  availableModels = [],
+  modelCatalogSource = "fallback",
+  modelCatalogLoading = false,
+  onRefreshModels,
 }) => {
   const isEn = locale === "en-US";
   const appearance = useAppearance();
@@ -420,6 +435,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [fallbackDraft, setFallbackDraft] = useState(fallbackChain);
   const [retriesDraft, setRetriesDraft] = useState(maxRetries);
   const [breakerDraft, setBreakerDraft] = useState(circuitBreakerThreshold);
+  const [modelSearch, setModelSearch] = useState("");
+  const catalogModels = availableModels.length > 0
+    ? availableModels
+    : MODEL_OPTIONS.map((opt) => ({
+        model_id: opt.id,
+        provider: opt.provider,
+        display_name: opt.label,
+        owned_by: opt.provider,
+        context_window: 128000,
+        max_output_tokens: 8192,
+        reasoning_efforts: ["low", "medium", "high"],
+        service_tiers: ["default", "priority"],
+        verbosities: ["low", "medium", "high"],
+        supports_thinking_budget: true,
+        supports_reasoning: true,
+        supports_vision: false,
+        supports_pdf: false,
+        supports_prompt_caching: false,
+      }));
+  const filteredCatalogModels = catalogModels.filter((model) => {
+    const query = modelSearch.trim().toLowerCase();
+    return !query || [model.display_name, model.model_id, model.owned_by, model.provider]
+      .filter(Boolean).some((value) => String(value).toLowerCase().includes(query));
+  });
 
   // Permission rules drafts
   const [newRuleTool, setNewRuleTool] = useState("");
@@ -1901,7 +1940,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <input
                           type="url"
                           value={magpieUrlDraft}
-                          placeholder="http://127.0.0.1:8787/v1"
+                          placeholder="http://127.0.0.1:3333/v1"
                           className="nx-text-input"
                           onChange={(e) => setMagpieUrlDraft(e.target.value)}
                           {...axProps(
@@ -1912,7 +1951,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <button type="submit" className="nx-secondary-btn">
                           {dict.settings.modelsSaveUrlBtn}
                         </button>
+                        <button
+                          type="button"
+                          className="nx-icon-btn"
+                          aria-label={isEn ? "Refresh models" : "刷新模型"}
+                          title={isEn ? "Refresh models" : "刷新模型"}
+                          disabled={modelCatalogLoading}
+                          onClick={() => void onRefreshModels?.()}
+                        >
+                          <RefreshCw size={13} className={modelCatalogLoading ? "is-spinning" : ""} aria-hidden="true" />
+                        </button>
                       </form>
+                      <div className="nx-model-settings-toolbar">
+                        <input
+                          type="search"
+                          value={modelSearch}
+                          onChange={(event) => setModelSearch(event.target.value)}
+                          placeholder={isEn ? "Search model, owner, or id" : "搜索模型、提供方或 ID"}
+                          aria-label={isEn ? "Search available models" : "搜索可用模型"}
+                          className="nx-text-input"
+                        />
+                        <span className={`nx-model-catalog-badge is-${modelCatalogSource}`}>
+                          {modelCatalogSource === "live" ? `Magpie · ${availableModels.length}` : "离线兜底"}
+                        </span>
+                      </div>
                     </div>
 
                     <div className="nx-settings-group">
@@ -1931,9 +1993,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               id={`nx-role-${slot.role}`}
                               aria-label={isEn ? slot.labelEn : slot.labelZh}
                               value={modelRoles[slot.role]}
-                              options={MODEL_OPTIONS.map((opt) => ({
-                                value: opt.id,
-                                label: opt.label,
+                              options={filteredCatalogModels.map((opt) => ({
+                                value: opt.model_id,
+                                label: `${opt.display_name ?? opt.model_id} · ${opt.owned_by ?? opt.provider} · ${formatModelContextWindow(opt.context_window)}${opt.supports_vision ? " · Vision" : ""}${opt.supports_reasoning || opt.reasoning_efforts.length > 0 ? " · Reasoning" : ""}${(opt.owned_by ?? "").toLowerCase().includes("free") ? " · Free" : ""}`,
                               }))}
                               onChange={(next) => onSelectRoleModel(slot.role, next)}
                               className="nx-compact-select nx-uios-select"

@@ -87,7 +87,7 @@ function buildBaseSettingsProps() {
       subagent_review: "group/kimi-k3.1-pro",
       background_utility: "auto/deepseek-v4.1-flash",
     },
-    magpieBaseUrl: "http://127.0.0.1:8787/v1",
+    magpieBaseUrl: "http://127.0.0.1:3333/v1",
     fallbackChain: "auto/deepseek-v4-pro, group/glm-5.4",
     maxRetries: 3,
     circuitBreakerThreshold: 4,
