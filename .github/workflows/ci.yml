@@ -74,7 +74,7 @@ jobs:
         run: cargo clippy -p nexus-cli --all-targets -- -D warnings
 
       - name: Cargo workspace test suite
-        run: cargo test --workspace --quiet
+        run: cargo test --workspace --quiet -- --test-threads=2
 
   desktop-and-tauri:
     name: Desktop Frontend & Tauri Native Tests

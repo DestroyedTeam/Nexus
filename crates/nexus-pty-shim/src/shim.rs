@@ -249,6 +249,8 @@ impl PtySessionManager {
         let reader_entry = entry.clone();
         let reader_done = Arc::new(Notify::new());
         let reader_done_clone = reader_done.clone();
+        let reader_eof = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let reader_eof_writer = reader_eof.clone();
         std::thread::Builder::new()
             .name(format!("pty-read-{pty_id}"))
             .spawn(move || {
@@ -260,6 +262,10 @@ impl PtySessionManager {
                     let slice = &chunk[..n];
                     reader_entry.buffer.lock().push(slice);
                     let _ = reader_entry.output_tx.send(slice.to_vec());
+                }
+                if let Ok(mut done) = reader_eof_writer.0.lock() {
+                    *done = true;
+                    reader_eof_writer.1.notify_all();
                 }
                 reader_done_clone.notify_waiters();
             })
@@ -274,8 +280,12 @@ impl PtySessionManager {
                     Ok(status) => status.exit_code(),
                     Err(_) => 1,
                 };
-                // Give reader thread a brief window to drain trailing kernel PTY buffer
-                std::thread::sleep(Duration::from_millis(15));
+                // Wake immediately once reader drains PTY EOF (bounded at 15ms max).
+                if let Ok(done) = reader_eof.0.lock() {
+                    let _ = reader_eof
+                        .1
+                        .wait_timeout_while(done, Duration::from_millis(15), |eof| !*eof);
+                }
                 *wait_entry.exit_code.lock() = Some(code);
                 wait_entry.exit_notify.notify_waiters();
             })
