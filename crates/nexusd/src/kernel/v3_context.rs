@@ -13,7 +13,7 @@ use crate::kernel::bounded_preview;
 use nexus_protocol::{ClientRequest, SemanticEvent, SemanticEventPayload, ServerResponse};
 use nexus_providers::{
     CanonicalContentPart, CanonicalMessageIR, CanonicalRequest, CanonicalRole, CanonicalToolSpec,
-    StreamAccumulator, TokenUsage, estimate_text_tokens,
+    ProviderError, StreamAccumulator, TokenUsage, estimate_text_tokens,
 };
 use nexus_session::SessionManager;
 use nexus_storage::SessionDocKind;
@@ -26,7 +26,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::future::Future;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) const RUNTIME_MODEL_KEY: &str = "model";
 pub(crate) const RUNTIME_COST_KEY: &str = "cost";
@@ -38,6 +39,16 @@ const STAGE1_KEEP_RECENT_TOOL_MESSAGES: usize = 6;
 const STAGE1_MIN_MASK_CHARS: usize = 512;
 const MAX_INSTRUCTION_FILE_BYTES: usize = 16 * 1024;
 const MAX_COMPACTION_TRANSCRIPT_CHARS: usize = 64 * 1024;
+const COMPACTION_STREAM_STALL_TIMEOUT: Duration = Duration::from_secs(90);
+
+async fn next_with_stall_timeout<F, T>(next: F, timeout: Duration) -> Result<T, ProviderError>
+where
+    F: Future<Output = T>,
+{
+    tokio::time::timeout(timeout, next).await.map_err(|_| {
+        ProviderError::Transport(format!("compaction upstream stream stalled after {}s", timeout.as_secs()))
+    })
+}
 
 /// Durable rolling compaction checkpoint (`session_compactions`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -617,6 +628,8 @@ pub(crate) fn replay_history(
             SemanticEventPayload::TurnCompleted { summary, .. } => {
                 out.push((ev.ledger_seq, CanonicalMessageIR::assistant_text(summary.clone())));
             }
+            SemanticEventPayload::ReasoningSegment { .. }
+            | SemanticEventPayload::AssistantSegment { .. } => {}
             SemanticEventPayload::TurnCancelled {
                 partial_summary, ..
             } => {
@@ -1173,7 +1186,10 @@ impl NexusEcosystemHub {
         let router = self.router();
         let mut routed = router.route_stream(req).await.map_err(|e| e.to_string())?;
         let mut acc = StreamAccumulator::new();
-        while let Some(chunk) = routed.next_chunk().await {
+        while let Some(chunk) = next_with_stall_timeout(routed.next_chunk(), COMPACTION_STREAM_STALL_TIMEOUT)
+            .await
+            .map_err(|e| e.to_string())?
+        {
             acc.push(chunk.map_err(|e| e.to_string())?);
         }
         let (msg, usage, _) = acc.finish();

@@ -1372,6 +1372,20 @@ pub enum SemanticEventPayload {
         #[serde(default)]
         usage: Option<TurnUsageSummary>,
     },
+    ReasoningSegment {
+        superstep: u32,
+        segment_id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
+    AssistantSegment {
+        superstep: u32,
+        segment_id: String,
+        text: String,
+        #[serde(default)]
+        is_final: bool,
+    },
     HtmlCardRendered {
         title: String,
         html: String,

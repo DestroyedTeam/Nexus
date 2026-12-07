@@ -1954,6 +1954,32 @@ impl TuiState {
                     SemanticMilestone::TurnCompleted { summary },
                 ));
             }
+            SemanticEventPayload::ReasoningSegment { text, .. } => {
+                let mut merged = false;
+                if let Some(TranscriptEntry::Reasoning { text: current, streaming }) = view.messages.last_mut()
+                    && *streaming
+                {
+                    *current = text.clone();
+                    *streaming = false;
+                    merged = true;
+                }
+                if !merged && !text.trim().is_empty() {
+                    view.messages.push(TranscriptEntry::Reasoning { text, streaming: false });
+                }
+            }
+            SemanticEventPayload::AssistantSegment { text, .. } => {
+                let mut merged = false;
+                if let Some(TranscriptEntry::Assistant { text: current, streaming }) = view.messages.last_mut()
+                    && *streaming
+                {
+                    *current = text.clone();
+                    *streaming = false;
+                    merged = true;
+                }
+                if !merged && !text.trim().is_empty() {
+                    view.messages.push(TranscriptEntry::Assistant { text, streaming: false });
+                }
+            }
             SemanticEventPayload::HtmlCardRendered { .. } => {}
             SemanticEventPayload::ObserverIntervention { .. } | SemanticEventPayload::StreamStalled { .. } => {}
             SemanticEventPayload::ToolCallObserved { trace } => {
@@ -2930,6 +2956,7 @@ mod tests {
             output_preview: Some(r#"{"isError":true}"#.into()),
             status: nexus_types::ToolCallStatus::Succeeded,
             duration_ms: None,
+            superstep: None,
         };
         assert!(super::tool_call_is_failed(&trace));
 

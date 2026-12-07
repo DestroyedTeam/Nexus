@@ -388,6 +388,14 @@ pub async fn execute_run_with_options(
                                 serde_json::json!({ "prompt": prompt }),
                             );
                         }
+                        SemanticEventPayload::ReasoningSegment { superstep, segment_id, text, duration_ms } => {
+                            emit_event(&mut out_seq, &session_id, opts.json_mode, "reasoning_segment", Some(ev.state_rev), Some(ev.ledger_seq), None,
+                                serde_json::json!({ "superstep": superstep, "segment_id": segment_id, "text": text, "duration_ms": duration_ms }));
+                        }
+                        SemanticEventPayload::AssistantSegment { superstep, segment_id, text, is_final } => {
+                            emit_event(&mut out_seq, &session_id, opts.json_mode, "assistant_segment", Some(ev.state_rev), Some(ev.ledger_seq), None,
+                                serde_json::json!({ "superstep": superstep, "segment_id": segment_id, "text": text, "is_final": is_final }));
+                        }
                         SemanticEventPayload::ApprovalPending { request } => {
                             awaiting_approval = true;
                             emit_event(

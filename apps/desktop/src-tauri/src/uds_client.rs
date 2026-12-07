@@ -1207,6 +1207,7 @@ mod tests {
                     output_preview: Some("ok".into()),
                     status: ToolCallStatus::Succeeded,
                     duration_ms: Some(12),
+                    superstep: None,
                 },
             },
             SemanticEventPayload::UserQuestionPending {

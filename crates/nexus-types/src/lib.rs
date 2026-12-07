@@ -772,6 +772,8 @@ pub struct ToolCallTrace {
     pub output_preview: Option<String>,
     pub status: ToolCallStatus,
     pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superstep: Option<u32>,
 }
 
 /// Per-file unified diff & CAS hash pair inside a 2PC `StagedDiffBatchSummary`.

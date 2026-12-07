@@ -134,6 +134,7 @@ fn zero_box_borders_user_surface_tint_markdown_code_and_all_v2_semantic_cards() 
                 output_preview: Some("Read 640 lines (UTF-8)".into()),
                 status: ToolCallStatus::Running,
                 duration_ms: None,
+                superstep: None,
             },
         },
     });
@@ -174,6 +175,7 @@ fn zero_box_borders_user_surface_tint_markdown_code_and_all_v2_semantic_cards() 
                 output_preview: Some("Read 640 lines (UTF-8)".into()),
                 status: ToolCallStatus::Succeeded,
                 duration_ms: Some(12),
+                superstep: None,
             },
         },
     });
@@ -190,6 +192,7 @@ fn zero_box_borders_user_surface_tint_markdown_code_and_all_v2_semantic_cards() 
                 output_preview: Some("Blocked by Seatbelt L2 policy".into()),
                 status: ToolCallStatus::Denied,
                 duration_ms: Some(1),
+                superstep: None,
             },
         },
     });

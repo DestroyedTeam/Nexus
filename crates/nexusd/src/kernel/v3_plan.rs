@@ -487,6 +487,7 @@ impl NexusEcosystemHub {
                     ToolCallStatus::Succeeded
                 },
                 duration_ms: Some(started.elapsed().as_millis() as u64),
+                superstep: Some(exec.superstep.min(u64::from(u32::MAX)) as u32),
             },
         )
         .await;

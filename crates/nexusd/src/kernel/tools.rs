@@ -583,6 +583,7 @@ impl NexusEcosystemHub {
                 output_preview: None,
                 status: ToolCallStatus::Running,
                 duration_ms: None,
+                superstep: Some(ctx.superstep.min(u64::from(u32::MAX)) as u32),
             },
         )
         .await;
@@ -618,6 +619,7 @@ impl NexusEcosystemHub {
                 output_preview: Some(bounded_preview(content, 400)),
                 status,
                 duration_ms: Some(started.elapsed().as_millis() as u64),
+                superstep: Some(ctx.superstep.min(u64::from(u32::MAX)) as u32),
             },
         )
         .await;

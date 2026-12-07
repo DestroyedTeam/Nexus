@@ -36,6 +36,7 @@ fn state_with_multiline_tool() -> TuiState {
             output_preview: Some("one\ntwo\nthree\nfour\nfive".into()),
             status: ToolCallStatus::Succeeded,
             duration_ms: Some(12),
+            superstep: None,
         }));
     state
 }

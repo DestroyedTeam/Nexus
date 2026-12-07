@@ -15,7 +15,7 @@ use nexus_graph::GraphError;
 use nexus_protocol::{SemanticEventPayload, ServerResponse};
 use nexus_providers::{
     CanonicalContentPart, CanonicalMessageIR, CanonicalRequest, CanonicalRole, CanonicalToolSpec,
-    StreamAccumulator,
+    ProviderError, StreamAccumulator,
 };
 use nexus_session::SessionManager;
 use nexus_tools::{FsReadEngine, FsReadRequest, FsReadResponse};
@@ -23,10 +23,21 @@ use nexus_types::{
     ContextSlice, FileSpanRef, ModelRole, SubAgentRequest, SubAgentResult, SubAgentRunId,
 };
 use serde_json::{Value, json};
-use std::time::Instant;
+use std::future::Future;
+use std::time::{Duration, Instant};
 
 const SUBAGENT_MAX_STEPS: usize = 4;
 const READ_TOOLS: [&str; 2] = ["fs_read", "code_intel"];
+const SUBAGENT_STREAM_STALL_TIMEOUT: Duration = Duration::from_secs(90);
+
+async fn next_with_stall_timeout<F, T>(next: F, timeout: Duration) -> Result<T, ProviderError>
+where
+    F: Future<Output = T>,
+{
+    tokio::time::timeout(timeout, next).await.map_err(|_| {
+        ProviderError::Transport(format!("subagent upstream stream stalled after {}s", timeout.as_secs()))
+    })
+}
 
 pub(crate) fn parse_model_role(raw: &str) -> Option<ModelRole> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -374,7 +385,10 @@ impl NexusEcosystemHub {
                 .await
                 .map_err(|e| GraphError::JoinFailure(format!("SubAgent routing failed: {e}")))?;
             let mut acc = StreamAccumulator::new();
-            while let Some(chunk) = routed.next_chunk().await {
+            while let Some(chunk) = next_with_stall_timeout(routed.next_chunk(), SUBAGENT_STREAM_STALL_TIMEOUT)
+                .await
+                .map_err(|e| GraphError::JoinFailure(format!("SubAgent stream: {e}")))?
+            {
                 let chunk =
                     chunk.map_err(|e| GraphError::JoinFailure(format!("SubAgent stream: {e}")))?;
                 acc.push(chunk);

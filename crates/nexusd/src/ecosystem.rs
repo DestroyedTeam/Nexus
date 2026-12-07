@@ -64,42 +64,54 @@ const JSON_SPILL_FIELD_THRESHOLD_BYTES: usize = 8 * 1024;
 const JSON_SPILL_FIELDS: &[&str] = &["output_head_tail", "stdout", "stderr", "rendered", "output", "content"];
 
 fn spill_text_for_output(raw_output: &str) -> String {
-    let Ok(mut object) = serde_json::from_str::<Value>(raw_output) else {
+    let Ok(mut value) = serde_json::from_str::<Value>(raw_output) else {
         return raw_output.to_string();
     };
-    let Value::Object(ref mut fields) = object else {
-        return raw_output.to_string();
-    };
-
-    for field_name in JSON_SPILL_FIELDS {
-        let Some(Value::String(value)) = fields.get(*field_name) else {
-            continue;
-        };
-        if !value.contains('\n') && value.len() <= JSON_SPILL_FIELD_THRESHOLD_BYTES {
-            continue;
+    if let Value::Object(fields) = &mut value {
+        let selected = JSON_SPILL_FIELDS
+            .iter()
+            .filter_map(|name| match fields.get(*name) {
+                Some(Value::String(text))
+                    if text.contains('\n') || text.len() > JSON_SPILL_FIELD_THRESHOLD_BYTES =>
+                {
+                    Some((*name, text.len()))
+                }
+                _ => None,
+            })
+            .max_by_key(|(_, len)| *len);
+        if let Some((field_name, _)) = selected {
+            let text = match fields.remove(field_name) {
+                Some(Value::String(text)) => text,
+                _ => unreachable!("selected JSON spill field disappeared"),
+            };
+            let metadata = serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string());
+            let field_text = if text.contains('\n') {
+                text
+            } else {
+                let mut wrapped = String::with_capacity(
+                    text.len() + text.len() / JSON_SPILL_FIELD_THRESHOLD_BYTES + 1,
+                );
+                let mut start = 0;
+                while start < text.len() {
+                    let mut end = (start + JSON_SPILL_FIELD_THRESHOLD_BYTES).min(text.len());
+                    while end < text.len() && !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    wrapped.push_str(&text[start..end]);
+                    if end < text.len() {
+                        wrapped.push('\n');
+                    }
+                    start = end;
+                }
+                wrapped
+            };
+            return format!("{metadata}\n--- {field_name} ---\n{field_text}");
         }
-        let value = value.clone();
-        fields.remove(*field_name);
-        let metadata = serde_json::to_string(&object).unwrap_or_else(|_| "{}".to_string());
-        let field_text = if value.contains('\n') {
-            value
-        } else {
-            let mut wrapped = String::with_capacity(value.len() + value.len() / JSON_SPILL_FIELD_THRESHOLD_BYTES + 1);
-            let mut start = 0;
-            while start < value.len() {
-                let mut end = (start + JSON_SPILL_FIELD_THRESHOLD_BYTES).min(value.len());
-                while end < value.len() && !value.is_char_boundary(end) {
-                    end -= 1;
-                }
-                wrapped.push_str(&value[start..end]);
-                if end < value.len() {
-                    wrapped.push('\n');
-                }
-                start = end;
-            }
-            wrapped
-        };
-        return format!("{metadata}\n--- {field_name} ---\n{field_text}");
+        if fields.get("matches").is_some_and(Value::is_array) {
+            return serde_json::to_string_pretty(&value).unwrap_or_else(|_| raw_output.to_string());
+        }
+    } else if value.is_array() {
+        return serde_json::to_string_pretty(&value).unwrap_or_else(|_| raw_output.to_string());
     }
     raw_output.to_string()
 }
@@ -139,19 +151,22 @@ pub(crate) fn bound_tool_output_for_llm(tool_name: &str, call_id: &str, raw_outp
     let spill_text = spill_text_for_output(raw_output);
     let _ = std::fs::write(&path, spill_text.as_bytes());
 
+    if spill_text.len() <= MAX_TOOL_OUTPUT_BYTES {
+        return spill_text;
+    }
+
     let head_target = MAX_TOOL_OUTPUT_BYTES * 20 / 100;
     let tail_target = MAX_TOOL_OUTPUT_BYTES.saturating_sub(head_target);
     let mut head_end = head_target.min(spill_text.len());
     while head_end > 0 && !spill_text.is_char_boundary(head_end) { head_end -= 1; }
     let mut tail_start = spill_text.len().saturating_sub(tail_target);
     while tail_start < spill_text.len() && !spill_text.is_char_boundary(tail_start) { tail_start += 1; }
-    let total_lines = spill_text.lines().count();
-    let head_end_line = spill_text[..head_end].lines().count().max(1);
-    let tail_start_line = spill_text[..tail_start]
-        .lines()
-        .count()
-        .saturating_add(1)
-        .min(total_lines.max(1));
+    let total_lines = if spill_text.is_empty() { 0 } else { spill_text.lines().count() };
+    let line_at = |offset: usize| {
+        spill_text[..offset].bytes().filter(|b| *b == b'\n').count() + 1
+    };
+    let head_end_line = line_at(head_end).min(total_lines.max(1));
+    let tail_start_line = line_at(tail_start).min(total_lines.max(1));
     let notice = format!(
         "[Output truncated: source_bytes={}, spill_bytes={}, total_lines={}, omitted_byte_range={}..{}; full output saved to {}. Read a slice with fs_read {{\"path\":\"{}\",\"start_line\":1,\"end_line\":{}}} or continue with start_line={} end_line={}.]",
         raw_output.len(),
@@ -188,6 +203,45 @@ pub(crate) fn now_epoch_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+struct TurnExecutionGuard {
+    sessions: SessionManager,
+    session_id: SessionId,
+    armed: bool,
+}
+
+impl TurnExecutionGuard {
+    fn new(sessions: SessionManager, session_id: SessionId) -> Self {
+        Self { sessions, session_id, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TurnExecutionGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let sessions = self.sessions.clone();
+        let session_id = self.session_id.clone();
+        drop(tokio::spawn(async move {
+            let Ok(actor) = sessions.get_actor(&session_id) else { return; };
+            let Ok(summary) = actor.summary().await else { return; };
+            if summary.status == nexus_types::SessionStatus::Running {
+                let _ = actor.commit_event(
+                    SemanticEventPayload::TurnCancelled {
+                        reason: "turn_execution_aborted".into(),
+                        partial_summary: None,
+                    },
+                    Some(nexus_types::SessionStatus::Idle),
+                ).await;
+            }
+        }));
+    }
 }
 
 pub(crate) fn host_seatbelt_available() -> bool {
@@ -2212,7 +2266,9 @@ impl NexusEcosystemHub {
     ) {
         let hub = self.clone();
         tokio::spawn(async move {
+            let mut recovery = TurnExecutionGuard::new(sessions.clone(), session_id.clone());
             hub.execute_turn(sessions, memory, session_id, prompt).await;
+            recovery.disarm();
         });
     }
 
@@ -3683,6 +3739,7 @@ impl NexusEcosystemHub {
                         )),
                         status: nexus_types::ToolCallStatus::Succeeded,
                         duration_ms: Some(0),
+                        superstep: None,
                     },
                 )
                 .await;
@@ -3831,9 +3888,24 @@ pub(crate) async fn emit_lane_delta(
     lane: &str,
     delta: &str,
 ) {
+    emit_lane_delta_segmented(actor, session_id, turn_anchor_rev, None, None, lane, delta).await;
+}
+
+pub(crate) async fn emit_lane_delta_segmented(
+    actor: &SessionActorHandle,
+    session_id: &SessionId,
+    turn_anchor_rev: u64,
+    step_index: Option<u32>,
+    segment_id: Option<&str>,
+    lane: &str,
+    delta: &str,
+) {
     let payload = json!({
         "session_id": session_id,
-        "superstep": turn_anchor_rev,
+        "superstep": step_index.map(u64::from).unwrap_or(turn_anchor_rev),
+        "turn_anchor_rev": turn_anchor_rev,
+        "step_index": step_index,
+        "segment_id": segment_id,
         "lane": lane,
         "delta": delta,
     });
@@ -4738,6 +4810,59 @@ mod persistence_tests {
             FsReadResponse::Text { rendered, .. } => assert!(rendered.contains("NEEDLE_R1")),
             other => panic!("expected text slice, got {other:?}"),
         }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn json_spill_scans_past_short_stdout_for_large_stderr() {
+        let call_id = format!("r1-short-stdout-{}", Ulid::new());
+        let stderr = (0..3_000).map(|line| format!("stderr-{line}: STDERR_NEEDLE")).collect::<Vec<_>>().join("\n");
+        let raw = json!({ "stdout": "ok", "stderr": stderr }).to_string();
+        let _ = bound_tool_output_for_llm("pty_exec", &call_id, &raw);
+        let path = managed_tool_output_dir().join(format!("{call_id}.txt"));
+        let spilled = std::fs::read_to_string(&path).unwrap();
+        assert!(spilled.contains("--- stderr ---\nstderr-0"));
+        assert!(spilled.contains("STDERR_NEEDLE"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn json_spill_pretty_prints_large_matches_arrays() {
+        let call_id = format!("r1-matches-{}", Ulid::new());
+        let matches = (0..6_000).map(|n| format!("src/file-{n}.rs")).collect::<Vec<_>>();
+        let raw = json!({ "ok": true, "matches": matches }).to_string();
+        let _ = bound_tool_output_for_llm("glob", &call_id, &raw);
+        let path = managed_tool_output_dir().join(format!("{call_id}.txt"));
+        let spilled = std::fs::read_to_string(&path).unwrap();
+        assert!(spilled.contains("\n  \"matches\": ["));
+        assert!(spilled.contains("src/file-0.rs") && spilled.contains("src/file-5999.rs"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn json_spill_pretty_prints_top_level_arrays() {
+        let call_id = format!("r1-array-{}", Ulid::new());
+        let raw = serde_json::to_string(&(0..8_000).map(|n| format!("match-{n}")).collect::<Vec<_>>()).unwrap();
+        let _ = bound_tool_output_for_llm("grep", &call_id, &raw);
+        let path = managed_tool_output_dir().join(format!("{call_id}.txt"));
+        let spilled = std::fs::read_to_string(&path).unwrap();
+        assert!(spilled.starts_with("[\n  \"match-0\""));
+        assert!(spilled.contains("\"match-7999\""));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn escaped_json_under_unescaped_limit_has_no_inverted_omission_range() {
+        let call_id = format!("r1-boundary-{}", Ulid::new());
+        let stderr = (0..5_000).map(|n| format!("line-{n}")).collect::<Vec<_>>().join("\n");
+        let raw = json!({ "stdout": "ok", "stderr": stderr }).to_string();
+        assert!(raw.len() > MAX_TOOL_OUTPUT_BYTES);
+        let bounded = bound_tool_output_for_llm("pty_exec", &call_id, &raw);
+        assert!(!bounded.contains("omitted_byte_range="));
+        let path = managed_tool_output_dir().join(format!("{call_id}.txt"));
+        let spilled = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(spilled.lines().count(), 5_002);
+        assert!(spilled.contains("line-0") && spilled.contains("line-4999"));
         let _ = std::fs::remove_file(path);
     }
 

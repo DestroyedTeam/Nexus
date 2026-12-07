@@ -16,7 +16,7 @@
 
 use crate::ecosystem::{
     MAX_AGENT_TOOL_ITERATIONS, NexusEcosystemHub, build_agent_system_prompt, emit_lane_delta,
-    now_epoch_ms,
+    emit_lane_delta_segmented, now_epoch_ms,
 };
 use crate::kernel::bounded_preview;
 use crate::kernel::tools::{TOOL_ASK_USER_QUESTION, TOOL_DISPATCH_SUBAGENT, ToolExecCtx};
@@ -80,6 +80,34 @@ where
             "upstream LLM stream stalled after {label}; retryable transport failure"
         ))
     })
+}
+
+async fn persist_step_segments(
+    actor: &SessionActorHandle,
+    superstep: u64,
+    turn_anchor_rev: u64,
+    reasoning: &str,
+    assistant: &str,
+    duration_ms: u64,
+    is_final: bool,
+) {
+    let step = superstep.min(u64::from(u32::MAX)) as u32;
+    if !reasoning.trim().is_empty() {
+        let _ = actor.commit_event(SemanticEventPayload::ReasoningSegment {
+            superstep: step,
+            segment_id: format!("t{turn_anchor_rev}-s{superstep}-reasoning"),
+            text: reasoning.trim().to_string(),
+            duration_ms: Some(duration_ms),
+        }, None).await;
+    }
+    if !assistant.trim().is_empty() {
+        let _ = actor.commit_event(SemanticEventPayload::AssistantSegment {
+            superstep: step,
+            segment_id: format!("t{turn_anchor_rev}-s{superstep}-assistant"),
+            text: assistant.trim().to_string(),
+            is_final,
+        }, None).await;
+    }
 }
 
 /// Emits `GraphNodeTransition` events onto the session ledger (awaited → strictly ordered).
@@ -382,6 +410,7 @@ impl NexusEcosystemHub {
                     output_preview: Some("cancelled by user".into()),
                     status: ToolCallStatus::Failed,
                     duration_ms: None,
+                    superstep: None,
                 },
             )
             .await;
@@ -803,6 +832,10 @@ impl NexusEcosystemHub {
         offline_local_only: bool,
         is_en: bool,
     ) -> Result<ReasonStepDecision, GraphError> {
+        let step_started = Instant::now();
+        let step_u32 = superstep.min(u64::from(u32::MAX)) as u32;
+        let reasoning_segment_id = format!("t{turn_anchor_rev}-s{superstep}-reasoning");
+        let assistant_segment_id = format!("t{turn_anchor_rev}-s{superstep}-assistant");
         {
             let mut g = ctx.lock().await;
             g.usage.supersteps = g
@@ -914,7 +947,7 @@ impl NexusEcosystemHub {
             } else {
                 format!("已停止：同一工具错误重复出现，触发熔断（{reason}）。")
             };
-            emit_lane_delta(actor, session_id, turn_anchor_rev, "assistant", &text).await;
+            emit_lane_delta_segmented(actor, session_id, turn_anchor_rev, Some(step_u32), Some(&assistant_segment_id), "assistant", &text).await;
             let mut g = ctx.lock().await;
             g.failed = true;
             g.final_text = text.clone();
@@ -957,7 +990,7 @@ impl NexusEcosystemHub {
                 let mut g = ctx.lock().await;
                 g.failed = true;
                 g.final_text = text.clone();
-                emit_lane_delta(actor, session_id, turn_anchor_rev, "assistant", &text).await;
+                emit_lane_delta_segmented(actor, session_id, turn_anchor_rev, Some(step_u32), Some(&assistant_segment_id), "assistant", &text).await;
                 return Ok(ReasonStepDecision::Complete { response: text });
             }
         }
@@ -1004,7 +1037,7 @@ impl NexusEcosystemHub {
                     } else {
                         format!("第 {superstep} 步模型路由调用失败：{err}")
                     };
-                    emit_lane_delta(actor, session_id, turn_anchor_rev, "assistant", &text).await;
+                    emit_lane_delta_segmented(actor, session_id, turn_anchor_rev, Some(step_u32), Some(&assistant_segment_id), "assistant", &text).await;
                     let mut g = ctx.lock().await;
                     g.failed = true;
                     g.final_text = text.clone();
@@ -1076,11 +1109,11 @@ impl NexusEcosystemHub {
                             CanonicalStreamChunk::ReasoningDelta { text, .. }
                                 if !text.is_empty() =>
                             {
-                                emit_lane_delta(actor, session_id, turn_anchor_rev, "reasoning", text).await
+                                emit_lane_delta_segmented(actor, session_id, turn_anchor_rev, Some(step_u32), Some(&reasoning_segment_id), "reasoning", text).await
                             }
                             CanonicalStreamChunk::TextDelta { text, .. } if !text.is_empty() => {
                                 ctx.lock().await.partial_text.push_str(text);
-                                emit_lane_delta(actor, session_id, turn_anchor_rev, "assistant", text).await;
+                                emit_lane_delta_segmented(actor, session_id, turn_anchor_rev, Some(step_u32), Some(&assistant_segment_id), "assistant", text).await;
                             }
                             _ => {}
                         }
@@ -1109,7 +1142,7 @@ impl NexusEcosystemHub {
                 ctx.lock().await.partial_text.clear();
                 continue;
             }
-            if stream_err.is_some() && !saw_text_or_tool && stream_retry_count < 2 {
+            if stream_err.is_some() && !stalled && !saw_text_or_tool && stream_retry_count < 2 {
                 let delay_ms = if stream_retry_count == 0 { 300 } else { 800 };
                 stream_retry_count += 1;
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
@@ -1129,7 +1162,7 @@ impl NexusEcosystemHub {
                 } else {
                     format!("模型流式响应中断：{detail}")
                 };
-                emit_lane_delta(actor, session_id, turn_anchor_rev, "assistant", &text).await;
+                emit_lane_delta_segmented(actor, session_id, turn_anchor_rev, Some(step_u32), Some(&assistant_segment_id), "assistant", &text).await;
                 let mut g = ctx.lock().await;
                 g.failed = true;
                 g.final_text = text.clone();
@@ -1155,6 +1188,7 @@ impl NexusEcosystemHub {
             break (assistant_msg, finish_reason);
         };
         let reasoning = assistant_msg.display_reasoning_blocks().join("\n");
+        let assistant_text = assistant_msg.plain_text();
         let calls: Vec<PendingCall> = assistant_msg
             .parts
             .iter()
@@ -1201,6 +1235,16 @@ impl NexusEcosystemHub {
             } else {
                 None
             };
+            persist_step_segments(
+                actor,
+                superstep,
+                turn_anchor_rev,
+                &reasoning,
+                &assistant_text,
+                step_started.elapsed().as_millis() as u64,
+                nudge.is_none(),
+            )
+            .await;
             if let Some(nudge) = nudge {
                 if !text.trim().is_empty() {
                     append_continuation_text(&mut g.final_text, &text);
@@ -1241,6 +1285,16 @@ impl NexusEcosystemHub {
             .join(", ");
         g.messages.push(assistant_msg);
         g.pending_calls = calls;
+        persist_step_segments(
+            actor,
+            superstep,
+            turn_anchor_rev,
+            &reasoning,
+            &assistant_text,
+            step_started.elapsed().as_millis() as u64,
+            false,
+        )
+        .await;
         Ok(ReasonStepDecision::Act {
             thought: reasoning,
             action_plan: plan,
