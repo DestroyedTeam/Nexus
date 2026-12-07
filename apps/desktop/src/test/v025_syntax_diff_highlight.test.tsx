@@ -197,5 +197,18 @@ describe("v0.2.5 unified offline syntax highlighting", () => {
       />
     );
     expect(preview.container.querySelectorAll(".nx-file-line .hljs-keyword").length).toBeGreaterThan(0);
+    preview.unmount();
+
+    // Regression: highlight.js encodes single quotes as &#x27;; must decode cleanly without raw entities.
+    const rustPreview = render(
+      <FilePreviewPane
+        dict={dict}
+        filePath="crates/nexus-cli/src/cli.rs"
+        content={"#[arg(short = 'p', long)]\npub project: Option<String>, // &lt;kept&gt;"}
+      />
+    );
+    expect(rustPreview.container.textContent).toContain("short = 'p'");
+    expect(rustPreview.container.textContent).not.toContain("&#x27;");
+    expect(rustPreview.container.textContent).toContain("&lt;kept&gt;");
   });
 });

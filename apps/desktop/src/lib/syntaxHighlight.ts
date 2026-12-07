@@ -215,12 +215,28 @@ export function highlightCodeToHtml(code: string, langOrPath?: string | null): s
 }
 
 function decodeEntities(text: string): string {
-  return text
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'");
+  return text.replace(/&(?:amp|lt|gt|quot|apos|#x[0-9a-fA-F]+|#\d+);/g, (entity) => {
+    switch (entity) {
+      case "&amp;":
+        return "&";
+      case "&lt;":
+        return "<";
+      case "&gt;":
+        return ">";
+      case "&quot;":
+        return '"';
+      case "&apos;":
+        return "'";
+      default: {
+        if (entity.startsWith("&#x") || entity.startsWith("&#X")) {
+          const cp = Number.parseInt(entity.slice(3, -1), 16);
+          return Number.isFinite(cp) ? String.fromCodePoint(cp) : entity;
+        }
+        const cp = Number.parseInt(entity.slice(2, -1), 10);
+        return Number.isFinite(cp) ? String.fromCodePoint(cp) : entity;
+      }
+    }
+  });
 }
 
 function htmlToReactNodes(html: string): React.ReactNode[] {
