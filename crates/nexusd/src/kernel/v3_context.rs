@@ -1205,6 +1205,7 @@ impl NexusEcosystemHub {
 
     /// Summarizes ledger history up to a boundary (keeping `keep_recent_turns` raw turns),
     /// preserving every pinned constraint and high-weight annotation verbatim.
+    #[allow(clippy::result_large_err)]
     pub(crate) async fn compact_session(
         &self,
         sessions: &SessionManager,

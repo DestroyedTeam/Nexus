@@ -645,7 +645,7 @@ impl NexusEcosystemHub {
 
             if let Some(mut state) = checkpoint_state {
                 let leftovers: Vec<GraphTurnItem> =
-                    ctx.lock().await.graph_items.drain(..).collect();
+                    std::mem::take(&mut ctx.lock().await.graph_items);
                 if !leftovers.is_empty()
                     && let Some(ref storage) = self.storage
                 {
