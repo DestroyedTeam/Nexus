@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import { Check, ExternalLink, FileCode2, FileDiff, X } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
+import { highlightUnifiedDiffLine } from "../lib/syntaxHighlight";
 import type { StagedFileDiff } from "../lib/wireProtocol";
 
 export interface VirtualizedDiffPanelProps {
@@ -223,9 +224,22 @@ export const VirtualizedDiffPanel: React.FC<VirtualizedDiffPanelProps> = ({
               </div>
               <div className="nx-diff-lines">
                 {hunk.lines.map((line) => (
-                  <div key={line.rowId} className={`nx-diff-line kind-${line.kind}`}>
-                    <code>{line.content}</code>
-                  </div>
+                  (() => {
+                    const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
+                    const highlighted = highlightUnifiedDiffLine(`${prefix}${line.content}`, activeFile.path);
+                    return (
+                      <div key={line.rowId} className={`nx-diff-line kind-${line.kind}`}>
+                        <span className="nx-diff-line-number" aria-hidden="true">
+                          {line.oldLine ?? ""}
+                        </span>
+                        <span className="nx-diff-line-number" aria-hidden="true">
+                          {line.newLine ?? ""}
+                        </span>
+                        <span className="nx-diff-prefix" aria-hidden="true">{highlighted.prefix || " "}</span>
+                        <code className="nx-diff-line-content">{highlighted.highlightedContent}</code>
+                      </div>
+                    );
+                  })()
                 ))}
               </div>
             </div>

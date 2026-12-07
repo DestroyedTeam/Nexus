@@ -16,6 +16,11 @@ import {
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
+import {
+  extractUnifiedDiffPath,
+  highlightCodeLine,
+  highlightUnifiedDiffLine,
+} from "../lib/syntaxHighlight";
 import type { ArtifactKind, ArtifactRecord } from "../lib/wireProtocol";
 import { GlassSelect } from "./GlassSelect";
 
@@ -196,19 +201,24 @@ function renderSanitizedMarkdown(content: string): React.ReactNode {
 }
 
 function renderUnifiedDiffLines(content: string): React.ReactNode {
+  const filePath = extractUnifiedDiffPath(content);
   return (
     <pre className="nx-unified-diff-pre">
       {content.split("\n").map((line, idx) => {
-        const cls = line.startsWith("+") && !line.startsWith("+++")
+        const highlighted = highlightUnifiedDiffLine(line, filePath);
+        const cls = highlighted.kind === "add"
           ? "is-add"
-          : line.startsWith("-") && !line.startsWith("---")
+          : highlighted.kind === "del"
             ? "is-del"
-            : line.startsWith("@@")
+            : highlighted.kind === "hunk"
               ? "is-hunk"
-              : "is-ctx";
+              : highlighted.kind === "meta"
+                ? "is-meta"
+                : "is-ctx";
         return (
           <div key={idx} className={`nx-udiff-line ${cls}`}>
-            {line || " "}
+            <span className="nx-diff-prefix" aria-hidden="true">{highlighted.kind === "add" || highlighted.kind === "del" || highlighted.kind === "context" ? highlighted.prefix : ""}</span>
+            <code className="nx-diff-line-content">{highlighted.highlightedContent || " "}</code>
           </div>
         );
       })}
@@ -462,7 +472,13 @@ export const ArtifactsPanel: React.FC<ArtifactsPanelProps> = ({
                   </div>
                 ) : (
                   <pre className="nx-code-pre">
-                    <code>{activeArtifact.content}</code>
+                    <code>
+                      {activeArtifact.content.split("\n").map((line, idx) => (
+                        <div key={idx} className="nx-code-line">
+                          {highlightCodeLine(line, activeArtifact.language ?? activeArtifact.title)}
+                        </div>
+                      ))}
+                    </code>
                   </pre>
                 )}
               </div>

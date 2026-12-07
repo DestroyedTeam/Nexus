@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
+import { highlightUnifiedDiffLine } from "../lib/syntaxHighlight";
 import { formatStagedBatchLabel } from "../lib/toolPresentation";
 import type {
   ArtifactKind,
@@ -607,17 +608,20 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                       </div>
                       <pre className="nx-unified-diff-pre">
                         {activeBatchFile.unified_diff.split("\n").map((line, i) => {
-                          const cls =
-                            line.startsWith("+") && !line.startsWith("+++")
-                              ? "is-add"
-                              : line.startsWith("-") && !line.startsWith("---")
-                                ? "is-del"
-                                : line.startsWith("@@")
-                                  ? "is-hunk"
+                          const highlighted = highlightUnifiedDiffLine(line, activeBatchFile.path);
+                          const cls = highlighted.kind === "add"
+                            ? "is-add"
+                            : highlighted.kind === "del"
+                              ? "is-del"
+                              : highlighted.kind === "hunk"
+                                ? "is-hunk"
+                                : highlighted.kind === "meta"
+                                  ? "is-meta"
                                   : "is-ctx";
                           return (
                             <div key={i} className={`nx-udiff-line ${cls}`}>
-                              {line || " "}
+                              <span className="nx-diff-prefix" aria-hidden="true">{highlighted.kind === "add" || highlighted.kind === "del" || highlighted.kind === "context" ? highlighted.prefix : ""}</span>
+                              <code className="nx-diff-line-content">{highlighted.highlightedContent || " "}</code>
                             </div>
                           );
                         })}

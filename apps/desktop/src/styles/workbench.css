@@ -11754,3 +11754,280 @@ select:disabled {
     transition: none;
   }
 }
+
+/* ============================================================================
+ * Unified offline syntax-highlighted diff surfaces (UX-6 / Rubric G4)
+ * Keep diff backgrounds on the row shell so hljs token foregrounds remain
+ * readable in both added and removed lines.
+ * ============================================================================ */
+.nx-diff-pane,
+.nx-diff-2pc-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--nx-surface);
+}
+
+.nx-diff-file-tabs,
+.nx-batch-chips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 34px;
+  padding: 4px 8px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--nx-border);
+  background: var(--nx-surface-subtle);
+}
+
+.nx-diff-file-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: max-content;
+  height: 25px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--nx-fg-muted);
+  font-family: var(--nx-font-mono);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.nx-diff-file-tab:hover,
+.nx-diff-file-tab.is-selected {
+  color: var(--nx-fg-primary);
+  background: var(--nx-surface-elevated);
+  border-color: var(--nx-border-strong);
+}
+
+.nx-diff-active-file-bar,
+.nx-batch-diff-file-head {
+  flex: 0 0 auto;
+}
+
+.nx-diff-body,
+.nx-batch-diff-viewer,
+.nx-unified-diff-pre {
+  min-height: 0;
+  overflow: auto;
+}
+
+.nx-diff-body {
+  padding: 8px;
+}
+
+.nx-diff-hunk {
+  overflow: hidden;
+  margin-bottom: 10px;
+  border: 1px solid var(--nx-border);
+  border-radius: 8px;
+  background: var(--nx-code-bg);
+}
+
+.nx-diff-hunk-bar,
+.nx-batch-selector-bar,
+.nx-batch-diff-file-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--nx-border);
+  background: var(--nx-surface-subtle);
+}
+
+.nx-diff-hunk-header {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--nx-accent);
+  font-family: var(--nx-font-mono);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-diff-hunk-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.nx-diff-lines {
+  overflow: auto;
+}
+
+.nx-diff-line,
+.nx-udiff-line {
+  display: grid;
+  grid-template-columns: 48px 48px 18px minmax(0, 1fr);
+  align-items: baseline;
+  min-height: 21px;
+  padding: 0 9px 0 0;
+  border-left: 2px solid transparent;
+  font-family: var(--nx-font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre;
+}
+
+.nx-udiff-line {
+  grid-template-columns: 18px minmax(0, 1fr);
+  padding-left: 9px;
+}
+
+.nx-diff-line:hover,
+.nx-udiff-line:hover {
+  background: color-mix(in srgb, var(--nx-surface-hover) 55%, transparent);
+}
+
+.nx-diff-line.kind-add,
+.nx-udiff-line.is-add {
+  background: var(--nx-diff-add-bg);
+  border-left-color: var(--nx-diff-add-fg);
+}
+
+.nx-diff-line.kind-del,
+.nx-udiff-line.is-del {
+  background: var(--nx-diff-del-bg);
+  border-left-color: var(--nx-diff-del-fg);
+}
+
+.nx-udiff-line.is-hunk,
+.nx-udiff-line.is-meta {
+  grid-template-columns: 18px minmax(0, 1fr);
+  color: var(--nx-fg-muted);
+  background: color-mix(in srgb, var(--nx-accent-soft) 45%, transparent);
+}
+
+.nx-diff-line-number {
+  padding-right: 8px;
+  color: var(--nx-fg-muted);
+  font-size: 10px;
+  text-align: right;
+  user-select: none;
+}
+
+.nx-diff-prefix {
+  color: var(--nx-fg-muted);
+  font-weight: 700;
+  text-align: center;
+  user-select: none;
+}
+
+.nx-diff-line.kind-add .nx-diff-prefix,
+.nx-udiff-line.is-add .nx-diff-prefix {
+  color: var(--nx-diff-add-fg);
+}
+
+.nx-diff-line.kind-del .nx-diff-prefix,
+.nx-udiff-line.is-del .nx-diff-prefix {
+  color: var(--nx-diff-del-fg);
+}
+
+.nx-diff-line-content {
+  min-width: 0;
+  overflow: visible;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-unified-diff-pre,
+.nx-approval-diff-pre {
+  margin: 0;
+  padding: 8px 0;
+  border: 1px solid var(--nx-border);
+  border-radius: 8px;
+  background: var(--nx-code-bg);
+}
+
+/* Dark token theme. Token foregrounds intentionally have no diff-status override. */
+.hljs,
+.hljs-plain,
+.nx-hl-plain { color: #d7dee9; }
+.hljs-keyword,
+.hljs-selector-tag,
+.nx-hl-keyword { color: #ff7ab2; }
+.hljs-string,
+.hljs-regexp,
+.nx-hl-string { color: #a8e6a3; }
+.hljs-number,
+.hljs-literal,
+.nx-hl-number,
+.nx-hl-literal { color: #c7a8ff; }
+.hljs-comment,
+.nx-hl-comment { color: #7f8b9d; font-style: italic; }
+.hljs-title,
+.hljs-title.function_,
+.nx-hl-title { color: #7dd3fc; }
+.hljs-attr,
+.hljs-attribute,
+.nx-hl-attr { color: #f8c66d; }
+.hljs-type,
+.hljs-built_in,
+.nx-hl-type,
+.nx-hl-built_in { color: #8be9fd; }
+.hljs-variable,
+.hljs-template-variable,
+.nx-hl-variable { color: #f0abfc; }
+.hljs-meta,
+.nx-hl-meta { color: #b7c7ff; }
+.hljs-operator,
+.nx-hl-operator { color: #fda4af; }
+.hljs-punctuation,
+.nx-hl-punctuation { color: #cbd5e1; }
+.hljs-section,
+.nx-hl-section { color: #fbbf24; font-weight: 600; }
+.hljs-addition,
+.hljs-deletion { background: transparent; }
+
+/* Light token theme */
+:root[data-theme="light"] .hljs,
+:root[data-theme="light"] .hljs-plain,
+:root[data-theme="light"] .nx-hl-plain { color: #1e293b; }
+:root[data-theme="light"] .hljs-keyword,
+:root[data-theme="light"] .hljs-selector-tag,
+:root[data-theme="light"] .nx-hl-keyword { color: #a21caf; }
+:root[data-theme="light"] .hljs-string,
+:root[data-theme="light"] .hljs-regexp,
+:root[data-theme="light"] .nx-hl-string { color: #166534; }
+:root[data-theme="light"] .hljs-number,
+:root[data-theme="light"] .hljs-literal,
+:root[data-theme="light"] .nx-hl-number,
+:root[data-theme="light"] .nx-hl-literal { color: #6d28d9; }
+:root[data-theme="light"] .hljs-comment,
+:root[data-theme="light"] .nx-hl-comment { color: #64748b; }
+:root[data-theme="light"] .hljs-title,
+:root[data-theme="light"] .hljs-title.function_,
+:root[data-theme="light"] .nx-hl-title { color: #0369a1; }
+:root[data-theme="light"] .hljs-attr,
+:root[data-theme="light"] .hljs-attribute,
+:root[data-theme="light"] .nx-hl-attr { color: #9a3412; }
+:root[data-theme="light"] .hljs-type,
+:root[data-theme="light"] .hljs-built_in,
+:root[data-theme="light"] .nx-hl-type,
+:root[data-theme="light"] .nx-hl-built_in { color: #0f766e; }
+:root[data-theme="light"] .hljs-variable,
+:root[data-theme="light"] .hljs-template-variable,
+:root[data-theme="light"] .nx-hl-variable { color: #86198f; }
+:root[data-theme="light"] .hljs-meta,
+:root[data-theme="light"] .nx-hl-meta { color: #3730a3; }
+:root[data-theme="light"] .hljs-operator,
+:root[data-theme="light"] .nx-hl-operator { color: #be123c; }
+:root[data-theme="light"] .hljs-punctuation,
+:root[data-theme="light"] .nx-hl-punctuation { color: #475569; }
+:root[data-theme="light"] .hljs-section,
+:root[data-theme="light"] .nx-hl-section { color: #92400e; }
+
+:root[data-theme="light"] .nx-diff-line.kind-add,
+:root[data-theme="light"] .nx-udiff-line.is-add { background: rgba(22, 163, 74, 0.1); }
+:root[data-theme="light"] .nx-diff-line.kind-del,
+:root[data-theme="light"] .nx-udiff-line.is-del { background: rgba(220, 38, 38, 0.1); }
+:root[data-theme="light"] .nx-diff-line.kind-add .nx-diff-prefix,
+:root[data-theme="light"] .nx-udiff-line.is-add .nx-diff-prefix { color: #15803d; }
+:root[data-theme="light"] .nx-diff-line.kind-del .nx-diff-prefix,
+:root[data-theme="light"] .nx-udiff-line.is-del .nx-diff-prefix { color: #b91c1c; }

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef } from "react";
 import { CheckCircle2, ShieldAlert, ShieldCheck, X, XCircle } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
+import { extractUnifiedDiffPath, highlightUnifiedDiffLine } from "../lib/syntaxHighlight";
 import type { ApprovalDecision, ApprovalRequest } from "../lib/wireProtocol";
 
 export interface L1ApprovalModalProps {
@@ -45,6 +46,7 @@ export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
   }, [request]);
 
   const diffText = useMemo(() => request?.diff_preview ?? "", [request?.diff_preview]);
+  const diffPath = useMemo(() => extractUnifiedDiffPath(diffText), [diffText]);
   const localizedTitle = useMemo(() => {
     const title = request?.title ?? "";
     const normalized = title.toLowerCase();
@@ -120,7 +122,26 @@ export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
 
         {diffText.trim() &&
           (comparison.hasDiff || diffText.trim() !== request.summary.trim()) && (
-            <pre className="nx-approval-diff-pre">{diffText}</pre>
+            <pre className="nx-approval-diff-pre">
+              {diffText.split("\n").map((line, idx) => {
+                const highlighted = highlightUnifiedDiffLine(line, diffPath);
+                const cls = highlighted.kind === "add"
+                  ? "is-add"
+                  : highlighted.kind === "del"
+                    ? "is-del"
+                    : highlighted.kind === "hunk"
+                      ? "is-hunk"
+                      : highlighted.kind === "meta"
+                        ? "is-meta"
+                        : "is-ctx";
+                return (
+                  <div key={idx} className={`nx-udiff-line ${cls}`}>
+                    <span className="nx-diff-prefix" aria-hidden="true">{highlighted.kind === "add" || highlighted.kind === "del" || highlighted.kind === "context" ? highlighted.prefix : ""}</span>
+                    <code className="nx-diff-line-content">{highlighted.highlightedContent || " "}</code>
+                  </div>
+                );
+              })}
+            </pre>
           )}
 
         <footer className="nx-dialog-footer">

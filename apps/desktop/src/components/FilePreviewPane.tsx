@@ -17,467 +17,75 @@ import {
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
+import {
+  detectLanguageFromPath as detectSyntaxLanguageFromPath,
+  highlightCodeLineTokens,
+  normalizeLanguageAlias,
+} from "../lib/syntaxHighlight";
 
-export type CodeLanguage =
-  | "rust"
-  | "typescript"
-  | "javascript"
-  | "python"
-  | "json"
-  | "css"
-  | "shell"
-  | "markdown"
-  | "plain";
+export type CodeLanguage = string;
 
-export type SyntaxTokenKind =
-  | "plain"
-  | "keyword"
-  | "type"
-  | "string"
-  | "number"
-  | "comment"
-  | "fn"
-  | "attr"
-  | "op"
-  | "md-heading"
-  | "md-code"
-  | "md-link";
+export type SyntaxTokenKind = string;
 
 export interface SyntaxToken {
   kind: SyntaxTokenKind;
   text: string;
 }
 
-const LANG_KEYWORDS: Record<Exclude<CodeLanguage, "json" | "css" | "markdown" | "plain">, Set<string>> = {
-  rust: new Set([
-    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
-    "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod",
-    "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super",
-    "trait", "true", "type", "unsafe", "use", "where", "while", "macro_rules",
-  ]),
-  typescript: new Set([
-    "abstract", "as", "async", "await", "break", "case", "catch", "class", "const",
-    "continue", "debugger", "declare", "default", "delete", "do", "else", "enum", "export",
-    "extends", "false", "finally", "for", "from", "function", "get", "if", "implements",
-    "import", "in", "infer", "instanceof", "interface", "is", "keyof", "let", "module",
-    "namespace", "new", "null", "of", "override", "package", "private", "protected",
-    "public", "readonly", "return", "satisfies", "set", "static", "super", "switch",
-    "this", "throw", "true", "try", "type", "typeof", "undefined", "var", "void", "while",
-    "with", "yield",
-  ]),
-  javascript: new Set([
-    "async", "await", "break", "case", "catch", "class", "const", "continue", "debugger",
-    "default", "delete", "do", "else", "export", "extends", "false", "finally", "for",
-    "from", "function", "get", "if", "import", "in", "instanceof", "let", "new", "null",
-    "of", "return", "set", "static", "super", "switch", "this", "throw", "true", "try",
-    "typeof", "undefined", "var", "void", "while", "with", "yield",
-  ]),
-  python: new Set([
-    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "case",
-    "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from",
-    "global", "if", "import", "in", "is", "lambda", "match", "nonlocal", "not", "or",
-    "pass", "raise", "return", "try", "while", "with", "yield",
-  ]),
-  shell: new Set([
-    "case", "do", "done", "elif", "else", "esac", "export", "fi", "for", "function", "if",
-    "in", "local", "readonly", "return", "select", "set", "shift", "source", "then",
-    "unset", "until", "while", "cd", "echo", "exit", "eval", "exec", "true", "false",
-  ]),
-};
-
-const BUILTIN_TYPES: Record<"rust" | "typescript" | "python", Set<string>> = {
-  rust: new Set([
-    "bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32",
-    "i64", "i128", "isize", "f32", "f64", "String", "Vec", "Option", "Result", "Box",
-    "Arc", "Rc", "HashMap", "BTreeMap", "HashSet", "Path", "PathBuf", "Pin", "Future",
-  ]),
-  typescript: new Set([
-    "string", "number", "boolean", "unknown", "any", "never", "object", "symbol", "bigint",
-    "Record", "Partial", "Required", "Readonly", "Pick", "Omit", "Promise", "Array", "Map",
-    "Set", "Uint8Array", "React", "HTMLElement", "HTMLDivElement", "HTMLInputElement",
-  ]),
-  python: new Set([
-    "int", "float", "str", "bool", "bytes", "list", "dict", "set", "tuple", "object",
-    "Any", "Optional", "Union", "Callable", "Iterable", "Sequence", "Mapping", "Path",
-  ]),
-};
-
 export function normalizeCodeLang(raw?: string | null): CodeLanguage {
-  const key = (raw ?? "").trim().toLowerCase();
-  if (!key || key === "code" || key === "text" || key === "txt" || key === "plaintext") {
-    return "plain";
-  }
-  if (key === "rs" || key === "rust") return "rust";
-  if (key === "ts" || key === "tsx" || key === "typescript" || key === "mts" || key === "cts") {
-    return "typescript";
-  }
-  if (key === "js" || key === "jsx" || key === "javascript" || key === "mjs" || key === "cjs") {
-    return "javascript";
-  }
-  if (key === "py" || key === "python" || key === "pyi") return "python";
-  if (key === "json" || key === "jsonc" || key === "json5") return "json";
-  if (key === "css" || key === "scss" || key === "less" || key === "sass") return "css";
-  if (key === "sh" || key === "bash" || key === "zsh" || key === "shell" || key === "fish" || key === "console") {
-    return "shell";
-  }
-  if (key === "md" || key === "markdown" || key === "mdx") return "markdown";
-  return "plain";
+  return normalizeLanguageAlias(raw) ?? "plain";
 }
 
 export function detectLanguageFromPath(filePath?: string | null): CodeLanguage {
-  if (!filePath) return "plain";
-  const base = filePath.split(/[\\/]/).pop() ?? "";
-  const lowerBase = base.toLowerCase();
-  if (lowerBase === "makefile" || lowerBase === "dockerfile" || lowerBase.endsWith(".bashrc") || lowerBase.endsWith(".zshrc")) {
-    return "shell";
-  }
-  const dot = lowerBase.lastIndexOf(".");
-  if (dot < 0) return "plain";
-  const ext = lowerBase.slice(dot + 1);
-  return normalizeCodeLang(ext);
+  return detectSyntaxLanguageFromPath(filePath) ?? "plain";
 }
 
 export function formatCodeLangLabel(lang: CodeLanguage, raw?: string | null): string {
-  switch (lang) {
-    case "rust":
-      return "Rust";
-    case "typescript":
-      return raw?.toLowerCase() === "tsx" ? "TSX" : "TypeScript";
-    case "javascript":
-      return raw?.toLowerCase() === "jsx" ? "JSX" : "JavaScript";
-    case "python":
-      return "Python";
-    case "json":
-      return "JSON";
-    case "css":
-      return "CSS";
-    case "shell":
-      return "Shell";
-    case "markdown":
-      return "Markdown";
-    default: {
-      const cleaned = (raw ?? "").trim();
-      if (cleaned && cleaned.toLowerCase() !== "code" && cleaned.toLowerCase() !== "plain") {
-        return cleaned.toUpperCase();
-      }
-      return "Text";
-    }
-  }
-}
-
-function tokenizeMarkdownLine(line: string): SyntaxToken[] {
-  if (/^\s{0,3}#{1,6}\s+/.test(line)) {
-    return [{ kind: "md-heading", text: line }];
-  }
-  if (/^\s*```/.test(line)) {
-    return [{ kind: "keyword", text: line }];
-  }
-  if (/^\s*>\s?/.test(line)) {
-    return [{ kind: "comment", text: line }];
-  }
-  const tokens: SyntaxToken[] = [];
-  const re = /(`[^`]+`|\[[^\]]+\]\([^)]+\)|https?:\/\/[^\s)]+|\*\*[^*]+\*\*)/g;
-  let last = 0;
-  let match: RegExpExecArray | null = null;
-  while ((match = re.exec(line)) !== null) {
-    if (match.index > last) {
-      tokens.push({ kind: "plain", text: line.slice(last, match.index) });
-    }
-    const hit = match[0];
-    if (hit.startsWith("`")) {
-      tokens.push({ kind: "md-code", text: hit });
-    } else if (hit.startsWith("**")) {
-      tokens.push({ kind: "keyword", text: hit });
-    } else {
-      tokens.push({ kind: "md-link", text: hit });
-    }
-    last = re.lastIndex;
-  }
-  if (last < line.length) {
-    tokens.push({ kind: "plain", text: line.slice(last) });
-  }
-  return tokens.length > 0 ? tokens : [{ kind: "plain", text: line }];
-}
-
-function tokenizeJsonLine(line: string): SyntaxToken[] {
-  const tokens: SyntaxToken[] = [];
-  const re = /(\/\/.*$|"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}\[\]:,])/g;
-  let last = 0;
-  let match: RegExpExecArray | null = null;
-  while ((match = re.exec(line)) !== null) {
-    if (match.index > last) {
-      tokens.push({ kind: "plain", text: line.slice(last, match.index) });
-    }
-    const hit = match[0];
-    if (hit.startsWith("//")) {
-      tokens.push({ kind: "comment", text: hit });
-    } else if (hit.startsWith('"')) {
-      const rest = line.slice(re.lastIndex);
-      const isKey = /^\s*:/.test(rest);
-      tokens.push({ kind: isKey ? "attr" : "string", text: hit });
-    } else if (hit === "true" || hit === "false" || hit === "null") {
-      tokens.push({ kind: "keyword", text: hit });
-    } else if (/^[{}\[\]:,]$/.test(hit)) {
-      tokens.push({ kind: "op", text: hit });
-    } else {
-      tokens.push({ kind: "number", text: hit });
-    }
-    last = re.lastIndex;
-  }
-  if (last < line.length) {
-    tokens.push({ kind: "plain", text: line.slice(last) });
-  }
-  return tokens.length > 0 ? tokens : [{ kind: "plain", text: line }];
-}
-
-function tokenizeCssLine(line: string, inBlockComment: boolean): { tokens: SyntaxToken[]; inBlockComment: boolean } {
-  const tokens: SyntaxToken[] = [];
-  let idx = 0;
-  let block = inBlockComment;
-
-  while (idx < line.length) {
-    if (block) {
-      const end = line.indexOf("*/", idx);
-      if (end < 0) {
-        tokens.push({ kind: "comment", text: line.slice(idx) });
-        return { tokens, inBlockComment: true };
-      }
-      tokens.push({ kind: "comment", text: line.slice(idx, end + 2) });
-      idx = end + 2;
-      block = false;
-      continue;
-    }
-
-    const rest = line.slice(idx);
-    if (rest.startsWith("/*")) {
-      const end = rest.indexOf("*/", 2);
-      if (end < 0) {
-        tokens.push({ kind: "comment", text: rest });
-        return { tokens, inBlockComment: true };
-      }
-      tokens.push({ kind: "comment", text: rest.slice(0, end + 2) });
-      idx += end + 2;
-      continue;
-    }
-
-    const match =
-      /^(?:@[a-zA-Z-]+|--[a-zA-Z0-9_-]+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#[0-9a-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:px|rem|em|vh|vw|%|ms|s|deg|fr)?\b|[a-zA-Z-]+(?=\s*:)|[.#][a-zA-Z_-][a-zA-Z0-9_-]*|[a-zA-Z_-][a-zA-Z0-9_-]*(?=\()|!important)/.exec(
-        rest
-      );
-    if (match) {
-      const hit = match[0];
-      let kind: SyntaxTokenKind = "plain";
-      if (hit.startsWith("@") || hit === "!important") kind = "keyword";
-      else if (hit.startsWith("--")) kind = "attr";
-      else if (hit.startsWith('"') || hit.startsWith("'")) kind = "string";
-      else if (hit.startsWith("#") && /^#[0-9a-fA-F]{3,8}$/.test(hit)) kind = "number";
-      else if (/^\d/.test(hit)) kind = "number";
-      else if (hit.startsWith(".") || hit.startsWith("#")) kind = "type";
-      else if (rest.slice(hit.length).startsWith("(")) kind = "fn";
-      else kind = "attr";
-      tokens.push({ kind, text: hit });
-      idx += hit.length;
-      continue;
-    }
-
-    tokens.push({ kind: "plain", text: line[idx] });
-    idx += 1;
-  }
-
-  return { tokens: mergeAdjacentPlain(tokens), inBlockComment: block };
-}
-
-function mergeAdjacentPlain(tokens: SyntaxToken[]): SyntaxToken[] {
-  if (tokens.length <= 1) return tokens;
-  const out: SyntaxToken[] = [];
-  for (const tok of tokens) {
-    const prev = out[out.length - 1];
-    if (prev && prev.kind === tok.kind) {
-      prev.text += tok.text;
-    } else {
-      out.push({ ...tok });
-    }
-  }
-  return out;
-}
-
-function tokenizeCodeLine(
-  line: string,
-  lang: CodeLanguage,
-  inBlockComment: boolean
-): { tokens: SyntaxToken[]; inBlockComment: boolean } {
-  if (lang === "plain") {
-    return { tokens: [{ kind: "plain", text: line }], inBlockComment: false };
-  }
-  if (lang === "markdown") {
-    return { tokens: tokenizeMarkdownLine(line), inBlockComment: false };
-  }
-  if (lang === "json") {
-    return { tokens: tokenizeJsonLine(line), inBlockComment: false };
-  }
-  if (lang === "css") {
-    return tokenizeCssLine(line, inBlockComment);
-  }
-
-  const keywords = LANG_KEYWORDS[lang];
-  const types =
-    lang === "rust"
-      ? BUILTIN_TYPES.rust
-      : lang === "typescript"
-        ? BUILTIN_TYPES.typescript
-        : lang === "python"
-          ? BUILTIN_TYPES.python
-          : null;
-  const supportsSlashComment = lang === "rust" || lang === "typescript" || lang === "javascript";
-  const supportsHashComment = lang === "python" || lang === "shell";
-
-  const tokens: SyntaxToken[] = [];
-  let idx = 0;
-  let block = inBlockComment;
-
-  while (idx < line.length) {
-    if (block) {
-      const end = line.indexOf("*/", idx);
-      if (end < 0) {
-        tokens.push({ kind: "comment", text: line.slice(idx) });
-        return { tokens: mergeAdjacentPlain(tokens), inBlockComment: true };
-      }
-      tokens.push({ kind: "comment", text: line.slice(idx, end + 2) });
-      idx = end + 2;
-      block = false;
-      continue;
-    }
-
-    const rest = line.slice(idx);
-
-    if (supportsSlashComment && rest.startsWith("//")) {
-      tokens.push({ kind: "comment", text: rest });
-      break;
-    }
-    if (supportsSlashComment && rest.startsWith("/*")) {
-      const end = rest.indexOf("*/", 2);
-      if (end < 0) {
-        tokens.push({ kind: "comment", text: rest });
-        return { tokens: mergeAdjacentPlain(tokens), inBlockComment: true };
-      }
-      tokens.push({ kind: "comment", text: rest.slice(0, end + 2) });
-      idx += end + 2;
-      continue;
-    }
-    if (supportsHashComment && rest.startsWith("#")) {
-      tokens.push({ kind: "comment", text: rest });
-      break;
-    }
-
-    // Rust attributes #[...] / #![...] or Python/TS decorators @foo
-    if (lang === "rust" && /^#!?\[[^\]]*\]/.test(rest)) {
-      const m = /^#!?\[[^\]]*\]/.exec(rest)!;
-      tokens.push({ kind: "attr", text: m[0] });
-      idx += m[0].length;
-      continue;
-    }
-    if ((lang === "python" || lang === "typescript") && /^@[A-Za-z_][A-Za-z0-9_.]*/.test(rest)) {
-      const m = /^@[A-Za-z_][A-Za-z0-9_.]*/.exec(rest)!;
-      tokens.push({ kind: "attr", text: m[0] });
-      idx += m[0].length;
-      continue;
-    }
-
-    // Shell variables $VAR / ${VAR}
-    if (lang === "shell" && /^\$(?:\{[^}]+\}|[A-Za-z_][A-Za-z0-9_]*|[0-9?*@#$-])/.test(rest)) {
-      const m = /^\$(?:\{[^}]+\}|[A-Za-z_][A-Za-z0-9_]*|[0-9?*@#$-])/.exec(rest)!;
-      tokens.push({ kind: "attr", text: m[0] });
-      idx += m[0].length;
-      continue;
-    }
-
-    // Strings (double, single, template backtick)
-    if (rest[0] === '"' || rest[0] === "'" || (rest[0] === "`" && (lang === "typescript" || lang === "javascript" || lang === "shell"))) {
-      const quote = rest[0];
-      // Rust lifetime like 'a or 'static (not a char literal)
-      if (lang === "rust" && quote === "'") {
-        const life = /^'(?:static|[a-z_][a-z0-9_]*)(?!')/.exec(rest);
-        if (life) {
-          tokens.push({ kind: "attr", text: life[0] });
-          idx += life[0].length;
-          continue;
-        }
-      }
-      let end = 1;
-      while (end < rest.length) {
-        if (rest[end] === "\\") {
-          end += 2;
-          continue;
-        }
-        if (rest[end] === quote) {
-          end += 1;
-          break;
-        }
-        end += 1;
-      }
-      tokens.push({ kind: "string", text: rest.slice(0, end) });
-      idx += end;
-      continue;
-    }
-
-    // Numbers
-    const numMatch = /^(?:0x[0-9a-fA-F_]+|0b[01_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?)/.exec(rest);
-    if (numMatch && (idx === 0 || !/[A-Za-z0-9_$]/.test(line[idx - 1]))) {
-      tokens.push({ kind: "number", text: numMatch[0] });
-      idx += numMatch[0].length;
-      continue;
-    }
-
-    // Identifiers, keywords, types, function calls & Rust macros
-    const identMatch = /^[A-Za-z_][A-Za-z0-9_]*/.exec(rest);
-    if (identMatch) {
-      const word = identMatch[0];
-      const after = rest.slice(word.length);
-      if (lang === "rust" && after.startsWith("!")) {
-        tokens.push({ kind: "fn", text: `${word}!` });
-        idx += word.length + 1;
-        continue;
-      }
-      if (keywords.has(word)) {
-        tokens.push({ kind: "keyword", text: word });
-      } else if (types?.has(word) || (/^[A-Z][A-Za-z0-9_]*$/.test(word) && lang !== "shell")) {
-        tokens.push({ kind: "type", text: word });
-      } else if (/^\s*\(/.test(after)) {
-        tokens.push({ kind: "fn", text: word });
-      } else {
-        tokens.push({ kind: "plain", text: word });
-      }
-      idx += word.length;
-      continue;
-    }
-
-    // Shell flags like --dry-run, -la
-    if (lang === "shell" && (idx === 0 || /\s/.test(line[idx - 1]))) {
-      const flagMatch = /^--?[A-Za-z0-9][A-Za-z0-9_-]*/.exec(rest);
-      if (flagMatch) {
-        tokens.push({ kind: "attr", text: flagMatch[0] });
-        idx += flagMatch[0].length;
-        continue;
-      }
-    }
-
-    tokens.push({ kind: "plain", text: line[idx] });
-    idx += 1;
-  }
-
-  return { tokens: mergeAdjacentPlain(tokens), inBlockComment: block };
+  const normalized = normalizeLanguageAlias(lang) ?? lang;
+  const labels: Record<string, string> = {
+    rust: "Rust",
+    typescript: raw?.toLowerCase() === "tsx" ? "TSX" : "TypeScript",
+    javascript: raw?.toLowerCase() === "jsx" ? "JSX" : "JavaScript",
+    python: "Python",
+    go: "Go",
+    swift: "Swift",
+    c: "C",
+    cpp: "C++",
+    csharp: "C#",
+    kotlin: "Kotlin",
+    ruby: "Ruby",
+    php: "PHP",
+    sql: "SQL",
+    graphql: "GraphQL",
+    css: "CSS",
+    scss: "SCSS",
+    less: "Less",
+    markdown: "Markdown",
+    json: "JSON",
+    ini: "TOML / INI",
+    yaml: "YAML",
+    xml: "XML",
+    dockerfile: "Dockerfile",
+    makefile: "Makefile",
+    nginx: "Nginx",
+    properties: "Properties",
+    bash: "Shell",
+    powershell: "PowerShell",
+    dos: "Batch",
+    diff: "Diff",
+    text: "Text",
+    plain: "Text",
+  };
+  return labels[normalized] ?? (raw?.trim() || "Text").toUpperCase();
 }
 
 export function highlightCodeLines(source: string, lang: CodeLanguage): SyntaxToken[][] {
-  const lines = source.split("\n");
-  const result: SyntaxToken[][] = [];
-  let inBlockComment = false;
-  for (const line of lines) {
-    const { tokens, inBlockComment: nextBlock } = tokenizeCodeLine(line, lang, inBlockComment);
-    result.push(tokens);
-    inBlockComment = nextBlock;
-  }
-  return result;
+  return source.split("\n").map((line) =>
+    highlightCodeLineTokens(line, lang).map((token) => ({
+      kind: token.kind === "plain" ? "plain" : token.kind.replace(/^hljs-/, ""),
+      text: token.text,
+    }))
+  );
 }
 
 export const HighlightedTokenLine: React.FC<{ tokens: SyntaxToken[] }> = React.memo(({ tokens }) => {
@@ -488,7 +96,7 @@ export const HighlightedTokenLine: React.FC<{ tokens: SyntaxToken[] }> = React.m
         tok.kind === "plain" ? (
           <React.Fragment key={i}>{tok.text}</React.Fragment>
         ) : (
-          <span key={i} className={`nx-hl-${tok.kind}`}>
+          <span key={i} className={`hljs-${tok.kind} nx-hl-${tok.kind}`}>
             {tok.text}
           </span>
         )
