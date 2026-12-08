@@ -738,15 +738,21 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                 (projectIdx === 0 && !knownProjectIds.has(s.project_id)))
           );
 
-          const pinnedSessions = projectRootSessions.filter(
-            (s) =>
-              Boolean(sessionMetaById[s.session_id]?.pinned) &&
-              sessionMatchesQuery(s, project, dict.sidebar.pinnedSection)
-          );
+          const sortByRecentActivity = (a: SessionSummary, b: SessionSummary) =>
+            (b.updated_at_ms || 0) - (a.updated_at_ms || 0) ||
+            b.session_id.localeCompare(a.session_id);
 
-          const nonPinnedSessions = projectRootSessions.filter(
-            (s) => !sessionMetaById[s.session_id]?.pinned
-          );
+          const pinnedSessions = projectRootSessions
+            .filter(
+              (s) =>
+                Boolean(sessionMetaById[s.session_id]?.pinned) &&
+                sessionMatchesQuery(s, project, dict.sidebar.pinnedSection)
+            )
+            .sort(sortByRecentActivity);
+
+          const nonPinnedSessions = projectRootSessions
+            .filter((s) => !sessionMetaById[s.session_id]?.pinned)
+            .sort(sortByRecentActivity);
 
           const sectionGroups = projectSections.map((sec) => ({
             section: sec,

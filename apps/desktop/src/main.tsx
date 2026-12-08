@@ -6,7 +6,7 @@ import "./styles/workbench.css";
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <ErrorBoundary appVersion="0.2.4">
+    <ErrorBoundary appVersion="0.2.5">
       <App />
     </ErrorBoundary>
   </React.StrictMode>

@@ -991,6 +991,7 @@ export const App: React.FC = () => {
     Record<string, SessionOrganizationMeta>
   >({});
   const [sessionCreatedAtMsById, setSessionCreatedAtMsById] = useState<Record<string, number>>({});
+  const timelineMetaLoadedSessionsRef = useRef<Set<string>>(new Set());
   const [activeSessionId, setActiveSessionId] = useState<string>("");
   const activeSessionRef = useRef<{ id: string; stateRev: number }>({ id: "", stateRev: 1 });
   useEffect(() => {
@@ -2486,6 +2487,7 @@ export const App: React.FC = () => {
       timelineMeta?: Extract<ServerResponse, { kind: "session_timeline_meta" }> | null
     ) => {
       if (timelineMeta && timelineMeta.kind === "session_timeline_meta") {
+        timelineMetaLoadedSessionsRef.current.add(sessionId);
         if (timelineMeta.created_at_ms > 0) {
           setSessionCreatedAtMsById((prev) =>
             prev[sessionId] === timelineMeta.created_at_ms
@@ -2559,7 +2561,48 @@ export const App: React.FC = () => {
   const hydrateSessionIfNeeded = useCallback(
     async (sessionId: string) => {
       if (!sessionId) return;
-      if ((messagesBySessionRef.current[sessionId]?.length ?? 0) > 0) return;
+      const alreadyHydrated = (messagesBySessionRef.current[sessionId]?.length ?? 0) > 0;
+      if (alreadyHydrated) {
+        if (!timelineMetaLoadedSessionsRef.current.has(sessionId)) {
+          try {
+            const timelineMeta = await nexusBridge
+              .getSessionTimelineMeta(sessionId, 0)
+              .catch(() => null);
+            if (timelineMeta?.kind === "session_timeline_meta") {
+              timelineMetaLoadedSessionsRef.current.add(sessionId);
+              if (timelineMeta.created_at_ms > 0) {
+                setSessionCreatedAtMsById((prev) =>
+                  prev[sessionId] === timelineMeta.created_at_ms
+                    ? prev
+                    : { ...prev, [sessionId]: timelineMeta.created_at_ms }
+                );
+              }
+              const tsMap = new Map<number, number>();
+              for (const item of timelineMeta.event_timestamps) {
+                if (item.created_at_ms > 0) tsMap.set(item.ledger_seq, item.created_at_ms);
+              }
+              if (tsMap.size > 0) {
+                setMessagesBySession((prev) => {
+                  const list = prev[sessionId];
+                  if (!list || list.length === 0) return prev;
+                  let changed = false;
+                  const next = list.map((msg) => {
+                    if (msg.createdAtMs || !msg.ledgerSeq) return msg;
+                    const ts = tsMap.get(msg.ledgerSeq);
+                    if (!ts || ts <= 0) return msg;
+                    changed = true;
+                    return { ...msg, createdAtMs: ts };
+                  });
+                  return changed ? { ...prev, [sessionId]: next } : prev;
+                });
+              }
+            }
+          } catch {
+            // Ignore transient timeline-meta fetch errors
+          }
+        }
+        return;
+      }
       try {
         const [attached, timelineMeta] = await Promise.all([
           nexusBridge.attachSession(sessionId, 0, 0),
@@ -5639,8 +5682,8 @@ export const App: React.FC = () => {
     const markdown =
       collected?.markdown_summary ||
       buildClientFallbackDiagnosticsMarkdown({
-        appVersion: "0.2.4",
-        daemonVersion: "0.2.4",
+        appVersion: "0.2.5",
+        daemonVersion: "0.2.5",
         transportMode: bootstrap.transportMode,
         daemonBootId: bootstrap.daemonBootId,
         repoSlug: feedbackRepoSlug,
@@ -6476,8 +6519,8 @@ export const App: React.FC = () => {
         open={aboutOpen}
         onClose={() => setAboutOpen(false)}
         locale={locale}
-        appVersion="0.2.4"
-        daemonVersion="0.2.4"
+        appVersion="0.2.5"
+        daemonVersion="0.2.5"
         transportMode={bootstrap.transportMode}
         daemonBootId={bootstrap.daemonBootId}
         repoUrl={`https://github.com/${feedbackRepoSlug}`}
@@ -6489,7 +6532,7 @@ export const App: React.FC = () => {
         open={feedbackOpen}
         onClose={() => setFeedbackOpen(false)}
         locale={locale}
-        appVersion="0.2.4"
+        appVersion="0.2.5"
         defaultRepoSlug={feedbackRepoSlug}
         initialCategory={feedbackDraft.category}
         initialTitle={feedbackDraft.title}

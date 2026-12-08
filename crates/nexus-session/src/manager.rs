@@ -464,6 +464,11 @@ impl SessionManager {
                 for h in handles {
                     sessions.push(h.summary().await?);
                 }
+                sessions.sort_by(|a, b| {
+                    b.updated_at_ms
+                        .cmp(&a.updated_at_ms)
+                        .then_with(|| b.session_id.0.cmp(&a.session_id.0))
+                });
                 Ok(ServerResponse::SessionList { sessions })
             }
             ClientRequest::GetSessionTimelineMeta {

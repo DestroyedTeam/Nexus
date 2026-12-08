@@ -47,7 +47,12 @@ pub async fn execute_session_command(
         SessionCommand::List => {
             let resp = client.request(ClientRequest::ListSessions).await?;
             match resp {
-                ServerResponse::SessionList { sessions } => {
+                ServerResponse::SessionList { mut sessions } => {
+                    sessions.sort_by(|a, b| {
+                        b.updated_at_ms
+                            .cmp(&a.updated_at_ms)
+                            .then_with(|| b.session_id.0.cmp(&a.session_id.0))
+                    });
                     if json_mode {
                         println!(
                             "{}",
