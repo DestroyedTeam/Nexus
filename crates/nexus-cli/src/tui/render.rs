@@ -20,7 +20,7 @@ use super::diff_highlight::render_compact_diff_localized;
 use super::markdown::render_markdown_prose;
 use super::state::{
     ActiveQuestionCard, DrawerSlot, PaneFocus, SessionViewProjection, ToastTone, TranscriptEntry,
-    TuiState, tool_call_is_failed,
+    TuiState, format_local_time_ms, tool_call_is_failed,
 };
 use super::text_width::{
     compute_input_viewport, compute_multiline_input_viewport, display_width, sanitize_single_line,
@@ -927,6 +927,13 @@ pub fn render_transcript_entry_lines(
         }
     }
 
+    if let Some(timestamp_ms) = state.event_timestamps.get(&((entry_idx + 1) as u64))
+        && *timestamp_ms > 0
+        && let Some(first) = lines.first_mut()
+    {
+        let stamp = format!("[{}] ", super::state::format_local_time_ms(*timestamp_ms));
+        first.spans.insert(0, Span::styled(stamp, pal.muted_text()));
+    }
     lines
 }
 
@@ -2273,11 +2280,13 @@ fn render_session_switcher_card(
                 .unwrap_or_default();
             let cursor_mark = if is_selected { "▸ " } else { "  " };
             let active_star = if is_active { " *" } else { "" };
+            let activity_tag = format!(" [{}]", format_local_time_ms(s.updated_at_ms));
 
             let fixed_w = display_width(cursor_mark)
                 + display_width(status_glyph)
                 + 1
                 + display_width(active_star)
+                + display_width(&activity_tag)
                 + display_width(&badge);
             let remaining = inner_w.saturating_sub(fixed_w);
             let branch_clipped = if remaining > 24 && !branch_tag.is_empty() {
@@ -2329,6 +2338,7 @@ fn render_session_switcher_card(
             if !active_star.is_empty() {
                 row.push(Span::styled(active_star, with_bg(pal.muted_text(), bg)));
             }
+            row.push(Span::styled(activity_tag, with_bg(pal.muted_text(), bg)));
             if !branch_clipped.is_empty() {
                 row.push(Span::styled(branch_clipped, with_bg(pal.muted_text(), bg)));
             }

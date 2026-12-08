@@ -194,6 +194,20 @@ pub async fn rpc_attach_session(
 }
 
 #[tauri::command]
+pub async fn rpc_get_session_timeline_meta(
+    session_id: String,
+    after_ledger_seq: Option<u64>,
+    state: State<'_, Arc<DesktopShellState>>,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::GetSessionTimelineMeta {
+        session_id: SessionId(session_id),
+        after_ledger_seq: after_ledger_seq.unwrap_or(0),
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn rpc_submit_prompt(
     session_id: String,
     expected_state_rev: u64,

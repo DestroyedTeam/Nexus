@@ -466,6 +466,32 @@ impl SessionManager {
                 }
                 Ok(ServerResponse::SessionList { sessions })
             }
+            ClientRequest::GetSessionTimelineMeta {
+                session_id,
+                after_ledger_seq,
+            } => {
+                let (created_at_ms, storage_updated_at_ms, timestamps) = self
+                    .storage
+                    .get_session_timeline_meta(&session_id, after_ledger_seq)?;
+                let updated_at_ms = match self.get_actor(&session_id) {
+                    Ok(actor) => actor.summary().await?.updated_at_ms.max(storage_updated_at_ms),
+                    Err(_) => storage_updated_at_ms,
+                };
+                Ok(ServerResponse::SessionTimelineMeta {
+                    session_id,
+                    created_at_ms,
+                    updated_at_ms,
+                    event_timestamps: timestamps
+                        .into_iter()
+                        .map(|(ledger_seq, created_at_ms)| {
+                            nexus_protocol::LedgerEventTimestamp {
+                                ledger_seq,
+                                created_at_ms,
+                            }
+                        })
+                        .collect(),
+                })
+            }
             ClientRequest::CreateSession {
                 command_id,
                 project_id,

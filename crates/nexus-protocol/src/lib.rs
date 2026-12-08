@@ -30,6 +30,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::sync::{RwLock, broadcast};
 
@@ -226,6 +227,11 @@ pub enum ClientRequest {
         client_version: String,
     },
     ListSessions,
+    GetSessionTimelineMeta {
+        session_id: SessionId,
+        #[serde(default)]
+        after_ledger_seq: u64,
+    },
     CreateSession {
         command_id: CommandId,
         project_id: ProjectId,
@@ -987,6 +993,12 @@ pub enum ServerResponse {
     SessionList {
         sessions: Vec<SessionSummary>,
     },
+    SessionTimelineMeta {
+        session_id: SessionId,
+        created_at_ms: i64,
+        updated_at_ms: i64,
+        event_timestamps: Vec<LedgerEventTimestamp>,
+    },
     SessionCreated {
         summary: SessionSummary,
     },
@@ -1371,6 +1383,12 @@ pub struct SemanticEvent {
     pub payload: SemanticEventPayload,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LedgerEventTimestamp {
+    pub ledger_seq: u64,
+    pub created_at_ms: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum SemanticEventPayload {
@@ -1540,8 +1558,24 @@ pub struct LoopbackDaemon {
 struct SessionRecord {
     summary: SessionSummary,
     ledger: Vec<SemanticEvent>,
+    created_at_ms: i64,
+    event_timestamps: BTreeMap<u64, i64>,
     pending_approvals: BTreeMap<ApprovalId, ApprovalRequest>,
     resolved_approvals: BTreeMap<ApprovalId, String>,
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn record_loopback_event(rec: &mut SessionRecord, event: SemanticEvent) {
+    let now = now_ms();
+    rec.summary.updated_at_ms = rec.summary.updated_at_ms.max(now);
+    rec.event_timestamps.insert(event.ledger_seq, now);
+    rec.ledger.push(event);
 }
 
 #[derive(Default)]
@@ -1592,6 +1626,31 @@ impl LoopbackDaemon {
                 let sessions = guard.sessions.values().map(|r| r.summary.clone()).collect();
                 Ok(ServerResponse::SessionList { sessions })
             }
+            ClientRequest::GetSessionTimelineMeta {
+                session_id,
+                after_ledger_seq,
+            } => {
+                let guard = self.state.read().await;
+                let rec = guard
+                    .sessions
+                    .get(&session_id)
+                    .ok_or_else(|| ProtocolError::SessionNotFound(session_id.clone()))?;
+                let event_timestamps = rec
+                    .event_timestamps
+                    .range(after_ledger_seq..)
+                    .filter(|(ledger_seq, _)| **ledger_seq > after_ledger_seq)
+                    .map(|(&ledger_seq, &created_at_ms)| LedgerEventTimestamp {
+                        ledger_seq,
+                        created_at_ms,
+                    })
+                    .collect();
+                Ok(ServerResponse::SessionTimelineMeta {
+                    session_id,
+                    created_at_ms: rec.created_at_ms,
+                    updated_at_ms: rec.summary.updated_at_ms,
+                    event_timestamps,
+                })
+            }
             ClientRequest::ListAvailableModels { .. } => Ok(ServerResponse::AvailableModels {
                 items: loopback_model_items(), source: "fallback".into(), gateway_url: None, etag: None, fetched_at_ms: 0,
             }),
@@ -1619,12 +1678,18 @@ impl LoopbackDaemon {
                     payload: SemanticEventPayload::SessionCreated { title },
                 };
                 summary.last_ledger_seq = ev.ledger_seq;
+                let created_at_ms = now_ms();
+                summary.updated_at_ms = created_at_ms;
+                let mut event_timestamps = BTreeMap::new();
+                event_timestamps.insert(ev.ledger_seq, created_at_ms);
                 let mut guard = self.state.write().await;
                 guard.sessions.insert(
                     session_id,
                     SessionRecord {
                         summary: summary.clone(),
                         ledger: vec![ev.clone()],
+                        created_at_ms,
+                        event_timestamps,
                         pending_approvals: BTreeMap::new(),
                         resolved_approvals: BTreeMap::new(),
                     },
@@ -1675,7 +1740,7 @@ impl LoopbackDaemon {
                     state_rev: rec.summary.state_rev,
                     payload: SemanticEventPayload::UserPromptCommitted { prompt },
                 };
-                rec.ledger.push(ev.clone());
+                record_loopback_event(rec, ev.clone());
                 let _ = self.events_tx.send(ev);
                 Ok(ServerResponse::CommandApplied {
                     command_id,
@@ -1726,7 +1791,7 @@ impl LoopbackDaemon {
                         resolved_by: client_label.to_string(),
                     },
                 };
-                rec.ledger.push(ev.clone());
+                record_loopback_event(rec, ev.clone());
                 let _ = self.events_tx.send(ev);
                 Ok(ServerResponse::CommandApplied {
                     command_id,
@@ -2058,6 +2123,7 @@ impl LoopbackDaemon {
                     })
                     .collect();
                 let last_seq = ledger.last().map(|e| e.ledger_seq).unwrap_or(0);
+                let parent_event_timestamps = parent.event_timestamps.clone();
                 let target_pid = target_project_id.unwrap_or_else(|| parent.summary.project_id.clone());
                 let same_project = target_pid == parent.summary.project_id;
                 let summary = SessionSummary {
@@ -2110,6 +2176,12 @@ impl LoopbackDaemon {
                     SessionRecord {
                         summary: summary.clone(),
                         ledger,
+                        created_at_ms: now_ms(),
+                        event_timestamps: parent_event_timestamps
+                            .iter()
+                            .filter(|(seq, _)| **seq <= cutoff)
+                            .map(|(&seq, &timestamp)| (seq, timestamp))
+                            .collect(),
                         pending_approvals: BTreeMap::new(),
                         resolved_approvals: BTreeMap::new(),
                     },
@@ -2139,7 +2211,7 @@ impl LoopbackDaemon {
                             changed_by: client_label.to_string(),
                         },
                     };
-                    rec.ledger.push(ev.clone());
+                    record_loopback_event(rec, ev.clone());
                     let _ = self.events_tx.send(ev);
                     (rec.summary.last_ledger_seq, rec.summary.state_rev)
                 };
@@ -2212,7 +2284,7 @@ impl LoopbackDaemon {
                         answered_by: client_label.to_string(),
                     },
                 };
-                rec.ledger.push(ev.clone());
+                record_loopback_event(rec, ev.clone());
                 let _ = self.events_tx.send(ev);
                 Ok(ServerResponse::CommandApplied {
                     command_id,
@@ -2262,7 +2334,7 @@ impl LoopbackDaemon {
                             artifact: artifact.clone(),
                         },
                     };
-                    rec.ledger.push(ev.clone());
+                    record_loopback_event(rec, ev.clone());
                     let _ = self.events_tx.send(ev);
                 }
                 Ok(ServerResponse::ArtifactCreated { artifact })
@@ -2339,7 +2411,7 @@ impl LoopbackDaemon {
                     state_rev: rec.summary.state_rev,
                     payload: SemanticEventPayload::UserPromptCommitted { prompt },
                 };
-                rec.ledger.push(ev.clone());
+                record_loopback_event(rec, ev.clone());
                 let _ = self.events_tx.send(ev);
                 Ok(ServerResponse::CommandApplied {
                     command_id,
@@ -2368,7 +2440,7 @@ impl LoopbackDaemon {
                         partial_summary: None,
                     },
                 };
-                rec.ledger.push(ev.clone());
+                record_loopback_event(rec, ev.clone());
                 let _ = self.events_tx.send(ev);
                 Ok(ServerResponse::TurnCancelAck {
                     command_id,
@@ -2927,7 +2999,7 @@ impl LoopbackDaemon {
                 request: req.clone(),
             },
         };
-        rec.ledger.push(ev.clone());
+        record_loopback_event(rec, ev.clone());
         let _ = self.events_tx.send(ev);
         Ok(req)
     }

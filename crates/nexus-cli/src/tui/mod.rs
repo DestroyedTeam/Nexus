@@ -901,7 +901,23 @@ async fn ensure_active_session(
         })
         .await?;
     state.apply_server_response(att);
+    refresh_timeline_meta(client, state, &created_sid).await?;
     Ok(created_sid)
+}
+
+async fn refresh_timeline_meta(
+    client: &NexusClient,
+    state: &mut TuiState,
+    session_id: &SessionId,
+) -> Result<(), TransportError> {
+    let response = client
+        .request(ClientRequest::GetSessionTimelineMeta {
+            session_id: session_id.clone(),
+            after_ledger_seq: 0,
+        })
+        .await?;
+    state.apply_server_response(response);
+    Ok(())
 }
 
 async fn persist_config_ops(
@@ -979,11 +995,12 @@ pub async fn dispatch_tui_action(
             if let Some(sid) = state.active_session_id.clone() {
                 let att = client
                     .request(ClientRequest::AttachSession {
-                        session_id: sid,
+                        session_id: sid.clone(),
                         cursor: AttachCursor::default(),
                     })
                     .await?;
                 state.apply_server_response(att);
+                refresh_timeline_meta(client, state, &sid).await?;
             }
         }
         TuiAction::AttachSession(sid) => {
@@ -998,11 +1015,12 @@ pub async fn dispatch_tui_action(
                 .unwrap_or_default();
             let resp = client
                 .request(ClientRequest::AttachSession {
-                    session_id: sid,
+                    session_id: sid.clone(),
                     cursor,
                 })
                 .await?;
             state.apply_server_response(resp);
+            refresh_timeline_meta(client, state, &sid).await?;
         }
         TuiAction::ForkActiveSession { title } => {
             let sid = ensure_active_session(client, state, "Session").await?;
@@ -1020,11 +1038,12 @@ pub async fn dispatch_tui_action(
             if let Some(new_sid) = state.active_session_id.clone() {
                 let att = client
                     .request(ClientRequest::AttachSession {
-                        session_id: new_sid,
+                        session_id: new_sid.clone(),
                         cursor: AttachCursor::default(),
                     })
                     .await?;
                 state.apply_server_response(att);
+                refresh_timeline_meta(client, state, &new_sid).await?;
             }
         }
         TuiAction::SetPermissionMode(mode) => {
@@ -1993,6 +2012,7 @@ pub async fn run_interactive_tui_with_mode(
                 })
                 .await?;
             state.apply_server_response(att);
+            refresh_timeline_meta(client, &mut state, &seeded_sid).await?;
             state.seed_demo_diff_and_branch(
                 &seeded_sid,
                 "feat/nexus-cli",
@@ -2016,11 +2036,12 @@ pub async fn run_interactive_tui_with_mode(
         if let Some(sid) = target {
             let att = client
                 .request(ClientRequest::AttachSession {
-                    session_id: sid,
+                    session_id: sid.clone(),
                     cursor: AttachCursor::default(),
                 })
                 .await?;
             state.apply_server_response(att);
+            refresh_timeline_meta(client, &mut state, &sid).await?;
         }
     }
 

@@ -76,6 +76,8 @@ pub struct StoredSession {
     pub rolling_summary: String,
 }
 
+pub type SessionTimelineMeta = (i64, i64, Vec<(u64, i64)>);
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredEffect {
     pub intent: EffectIntent,
@@ -646,6 +648,35 @@ impl SqliteStorage {
     ) -> Result<Vec<SemanticEvent>, StorageError> {
         let conn = self.inner.reader_pool.checkout()?;
         load_events_after_conn(&conn, session_id, after_ledger_seq)
+    }
+
+    /// Return session creation/update metadata and non-fabricated event timestamps after a
+    /// ledger cursor. Legacy rows retain their persisted `0` timestamp.
+    pub fn get_session_timeline_meta(
+        &self,
+        session_id: &SessionId,
+        after_ledger_seq: u64,
+    ) -> Result<SessionTimelineMeta, StorageError> {
+        let conn = self.inner.reader_pool.checkout()?;
+        let (session_created_at_ms, session_updated_at_ms) = conn.query_row(
+            "SELECT created_at_ms, updated_at_ms FROM sessions WHERE session_id = ?1",
+            params![session_id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT ledger_seq, created_at_ms
+             FROM semantic_ledger
+             WHERE session_id = ?1 AND ledger_seq > ?2
+             ORDER BY ledger_seq ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id.as_str(), after_ledger_seq as i64], |row| {
+            Ok((row.get::<_, i64>(0)? as u64, row.get(1)?))
+        })?;
+        let mut event_timestamps = Vec::new();
+        for row in rows {
+            event_timestamps.push(row?);
+        }
+        Ok((session_created_at_ms, session_updated_at_ms, event_timestamps))
     }
 
     pub fn verify_ledger_chain(&self, session_id: &SessionId) -> Result<u64, StorageError> {
@@ -1686,8 +1717,8 @@ fn execute_single_op(conn: &Connection, op: WriteOp) -> Result<WriteReply, Stora
                 "INSERT INTO sessions (
                      session_id, project_id, title, worktree_path, branch, status,
                      state_rev, last_ledger_seq, last_stream_seq, updated_at_ms,
-                     pinned_constraints_json, rolling_summary
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                     created_at_ms, pinned_constraints_json, rolling_summary
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT(session_id) DO UPDATE SET
                      project_id = excluded.project_id,
                      title = excluded.title,
@@ -1711,6 +1742,10 @@ fn execute_single_op(conn: &Connection, op: WriteOp) -> Result<WriteReply, Stora
                     summary.last_ledger_seq as i64,
                     summary.last_stream_seq as i64,
                     summary.updated_at_ms,
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|duration| duration.as_millis() as i64)
+                        .unwrap_or(0),
                     pinned_json,
                     rolling_summary,
                 ],

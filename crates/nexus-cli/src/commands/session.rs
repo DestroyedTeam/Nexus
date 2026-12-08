@@ -11,6 +11,29 @@ use crate::transport::{NexusClient, TransportError};
 
 pub const MAX_CLEAN_ROOM_SLICE_TOKENS: u32 = 4_000;
 
+pub fn format_local_timestamp_ms(timestamp_ms: i64) -> String {
+    if timestamp_ms <= 0 {
+        return "-".to_string();
+    }
+    let seconds = timestamp_ms / 1_000;
+    let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
+    // SAFETY: `localtime_r` initializes the provided tm on success.
+    let ok = unsafe { libc::localtime_r(&seconds, tm.as_mut_ptr()) };
+    if ok.is_null() {
+        return "-".to_string();
+    }
+    // SAFETY: localtime_r returned a non-null pointer to the initialized value.
+    let tm = unsafe { tm.assume_init() };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min
+    )
+}
+
 fn format_btw_guidance(guidance: &str) -> String {
     format!("[User Annotation] {guidance}")
 }
@@ -35,13 +58,17 @@ pub async fn execute_session_command(
                         println!("No active sessions.");
                     } else {
                         println!(
-                            "{:<30}  {:<12}  {:<8}  TITLE",
-                            "SESSION_ID", "STATUS", "REV"
+                            "{:<30}  {:<12}  {:<8}  {:<16}  TITLE",
+                            "SESSION_ID", "STATUS", "REV", "RECENT_ACTIVITY"
                         );
                         for s in sessions {
                             println!(
-                                "{:<30}  {:<12?}  rev#{:<4}  {}",
-                                s.session_id, s.status, s.state_rev, s.title
+                                "{:<30}  {:<12?}  rev#{:<4}  {:<16}  {}",
+                                s.session_id,
+                                s.status,
+                                s.state_rev,
+                                format_local_timestamp_ms(s.updated_at_ms),
+                                s.title
                             );
                         }
                     }

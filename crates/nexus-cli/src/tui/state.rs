@@ -13,8 +13,9 @@ use nexus_types::{
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::autocomplete::{AutocompletePopup, compute_autocomplete_with_models, scan_workspace_files};
 use super::i18n::TuiLocale;
@@ -26,6 +27,37 @@ use crate::transport::{
 };
 
 pub const BRAILLE_SPINNER_FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+pub fn format_local_timestamp_ms(timestamp_ms: i64) -> String {
+    if timestamp_ms <= 0 {
+        return "-".to_string();
+    }
+    let seconds = timestamp_ms / 1_000;
+    let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
+    // SAFETY: `localtime_r` initializes the provided tm on success.
+    let ok = unsafe { libc::localtime_r(&seconds, tm.as_mut_ptr()) };
+    if ok.is_null() {
+        return "-".to_string();
+    }
+    // SAFETY: localtime_r returned a non-null pointer to the initialized value.
+    let tm = unsafe { tm.assume_init() };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
+}
+
+pub fn format_local_time_ms(timestamp_ms: i64) -> String {
+    if timestamp_ms <= 0 {
+        return "-".to_string();
+    }
+    let full = format_local_timestamp_ms(timestamp_ms);
+    full.rsplit_once(' ').map(|(_, time)| time.to_string()).unwrap_or(full)
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
 
 pub fn next_permission_mode(mode: PermissionMode) -> PermissionMode {
     match mode {
@@ -636,6 +668,9 @@ pub struct TuiState {
     pub sessions: Vec<SessionSummary>,
     pub views: BTreeMap<SessionId, SessionViewProjection>,
     pub active_session_id: Option<SessionId>,
+    pub event_timestamps: HashMap<u64, i64>,
+    pub session_created_at_ms: Option<i64>,
+    pub session_updated_at_ms: i64,
     pub show_session_modal: bool,
     pub session_modal_idx: usize,
     pub sidebar_filter: String,
@@ -696,6 +731,9 @@ impl Default for TuiState {
             sessions: Vec::new(),
             views: BTreeMap::new(),
             active_session_id: None,
+            event_timestamps: HashMap::new(),
+            session_created_at_ms: None,
+            session_updated_at_ms: 0,
             show_session_modal: false,
             session_modal_idx: 0,
             sidebar_filter: String::new(),
@@ -1127,6 +1165,21 @@ impl TuiState {
                 let sid = summary.session_id.clone();
                 self.upsert_session_summary(summary);
                 self.switch_active_session(sid);
+            }
+            ServerResponse::SessionTimelineMeta {
+                session_id,
+                created_at_ms,
+                updated_at_ms,
+                event_timestamps,
+            } => {
+                if self.active_session_id.as_ref() == Some(&session_id) {
+                    self.event_timestamps = event_timestamps
+                        .into_iter()
+                        .map(|timestamp| (timestamp.ledger_seq, timestamp.created_at_ms))
+                        .collect();
+                    self.session_created_at_ms = Some(created_at_ms);
+                    self.session_updated_at_ms = updated_at_ms;
+                }
             }
             ServerResponse::SessionForked { summary, meta } => {
                 let sid = summary.session_id.clone();
@@ -1785,6 +1838,9 @@ impl TuiState {
 
     fn apply_semantic_event_inner(&mut self, ev: SemanticEvent, is_replay: bool) {
         let sid = ev.session_id.clone();
+        if self.active_session_id.as_ref() == Some(&sid) && !is_replay {
+            self.event_timestamps.entry(ev.ledger_seq).or_insert_with(now_ms);
+        }
         if !self.sessions.iter().any(|s| s.session_id == sid) {
             self.upsert_session_summary(SessionSummary {
                 session_id: sid.clone(),

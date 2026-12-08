@@ -184,6 +184,7 @@ pub fn run() {
             commands::rpc_list_sessions,
             commands::rpc_create_session,
             commands::rpc_attach_session,
+            commands::rpc_get_session_timeline_meta,
             commands::rpc_submit_prompt,
             commands::rpc_apply_diff_hunk_decision,
             commands::spawn_session_pty,

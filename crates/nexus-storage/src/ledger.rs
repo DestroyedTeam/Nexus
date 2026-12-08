@@ -5,10 +5,18 @@ use crate::schema::sanitize_fts5_query;
 use nexus_protocol::{SemanticEvent, SemanticEventPayload};
 use nexus_types::SessionId;
 use rusqlite::{Connection, OptionalExtension, params};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Genesis `prev_hash` anchor for `ledger_seq == 1` (or first event) of every session.
 pub const GENESIS_PREV_HASH: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
 
 /// Compute the deterministic BLAKE3 digest chaining `(session_id, ledger_seq, state_rev, prev_hash, payload_json)`.
 pub fn compute_ledger_event_hash(
@@ -194,11 +202,13 @@ pub(crate) fn append_event_in_tx(
         Some(custom) => custom.to_owned(),
         None => default_event_index_text(&event.payload),
     };
+    let now = now_ms();
 
     conn.execute(
         "INSERT INTO semantic_ledger (
-             session_id, ledger_seq, state_rev, payload_json, index_text, prev_hash, event_hash
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             session_id, ledger_seq, state_rev, payload_json, index_text, prev_hash, event_hash,
+             created_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             event.session_id.as_str(),
             event.ledger_seq as i64,
@@ -207,6 +217,7 @@ pub(crate) fn append_event_in_tx(
             text_to_index,
             prev_hash,
             event_hash,
+            now,
         ],
     )?;
 
@@ -228,12 +239,14 @@ pub(crate) fn append_event_in_tx(
     conn.execute(
         "UPDATE sessions
          SET last_ledger_seq = MAX(last_ledger_seq, ?2),
-             state_rev = MAX(state_rev, ?3)
+             state_rev = MAX(state_rev, ?3),
+             updated_at_ms = MAX(updated_at_ms, ?4)
          WHERE session_id = ?1",
         params![
             event.session_id.as_str(),
             event.ledger_seq as i64,
             event.state_rev as i64,
+            now,
         ],
     )?;
 

@@ -62,6 +62,7 @@ pub fn initialize_schema(conn: &Connection) -> Result<(), StorageError> {
              last_ledger_seq INTEGER NOT NULL,
              last_stream_seq INTEGER NOT NULL,
              updated_at_ms INTEGER NOT NULL,
+             created_at_ms INTEGER NOT NULL DEFAULT 0,
              pinned_constraints_json TEXT NOT NULL,
              rolling_summary TEXT NOT NULL
          );
@@ -78,6 +79,7 @@ pub fn initialize_schema(conn: &Connection) -> Result<(), StorageError> {
              index_text TEXT NOT NULL,
              prev_hash TEXT NOT NULL,
              event_hash TEXT NOT NULL,
+             created_at_ms INTEGER NOT NULL DEFAULT 0,
              PRIMARY KEY (session_id, ledger_seq)
          );
          CREATE VIRTUAL TABLE IF NOT EXISTS session_fts USING fts5(
@@ -253,6 +255,28 @@ pub fn initialize_schema(conn: &Connection) -> Result<(), StorageError> {
         && !table_has_column(conn, "session_meta", "archived")?
     {
         return Err(err.into());
+    }
+
+    // G11-H migration: preserve historical zero timestamps while adding real event/session
+    // creation timestamps to existing databases. The ALTERs are intentionally idempotent.
+    for (table, column, sql) in [
+        (
+            "semantic_ledger",
+            "created_at_ms",
+            "ALTER TABLE semantic_ledger ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "sessions",
+            "created_at_ms",
+            "ALTER TABLE sessions ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
+        ),
+    ] {
+        if !table_has_column(conn, table, column)?
+            && let Err(err) = conn.execute_batch(sql)
+            && !table_has_column(conn, table, column)?
+        {
+            return Err(err.into());
+        }
     }
 
     conn.execute(

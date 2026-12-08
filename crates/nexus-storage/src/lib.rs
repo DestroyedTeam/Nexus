@@ -23,7 +23,7 @@ pub use schema::{SCHEMA_VERSION, initialize_schema, sanitize_fts5_query};
 pub use storage::{
     AuditRowInsert, CheckpointRecord, CrossSessionDocRow, EffectRecordStatus, MailboxEnvelope,
     ProjectRecord, SessionDocKind, SessionFtsHit, SqliteStorage, StagedDiffBatchRecord,
-    StagedFileSnapshot, StorageConfig, StoredAuditRow, StoredEffect, StoredSession,
+    SessionTimelineMeta, StagedFileSnapshot, StorageConfig, StoredAuditRow, StoredEffect, StoredSession,
 };
 
 #[derive(Debug, Error)]
