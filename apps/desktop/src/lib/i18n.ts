@@ -751,6 +751,8 @@ export interface Dictionary {
     openBottomTerminal: string;
     estimatedCost: string;
     worktree: string;
+    lastActiveLabel: string;
+    createdAtLabel: string;
   };
   filePreview: {
     regionAria: string;
@@ -1736,6 +1738,8 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       openBottomTerminal: "打开底部终端",
       estimatedCost: "估算费用",
       worktree: "Worktree 隔离",
+      lastActiveLabel: "最近活动",
+      createdAtLabel: "创建时间",
     },
     filePreview: {
       regionAria: "工作区代码与文档预览",
@@ -2717,6 +2721,8 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       openBottomTerminal: "Open Bottom Terminal",
       estimatedCost: "Estimated Cost",
       worktree: "Worktree",
+      lastActiveLabel: "Last active",
+      createdAtLabel: "Created",
     },
     filePreview: {
       regionAria: "Workspace code and document preview",

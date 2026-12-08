@@ -40,6 +40,7 @@ import {
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import { nexusBridge } from "../lib/tauriBridge";
+import { formatFullDateTime, formatSessionRelativeTime } from "../lib/timeFormat";
 import type { Dictionary, Locale } from "../lib/i18n";
 import type { ThemePreference } from "../lib/useAppearance";
 import type {
@@ -191,6 +192,14 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   const [localArchivedMap, setLocalArchivedMap] = useState<Record<string, boolean>>({});
   const [localDeletedMap, setLocalDeletedMap] = useState<Record<string, boolean>>({});
   const [localTitleMap, setLocalTitleMap] = useState<Record<string, string>>({});
+  const [relativeNowMs, setRelativeNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setRelativeNowMs(Date.now());
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const closeMenu = () => {
     setOpenMenuSessionId(null);
@@ -447,6 +456,15 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     const activeSubagents = meta?.active_subagents ?? [];
     const childForks = isArchivedRow ? [] : (childrenByParent[session.session_id] ?? []);
     const menuOpen = openMenuSessionId === session.session_id;
+    const hasValidTime =
+      typeof session.updated_at_ms === "number" &&
+      Number.isFinite(session.updated_at_ms) &&
+      session.updated_at_ms > 0;
+    const relativeTimeLabel = hasValidTime
+      ? formatSessionRelativeTime(session.updated_at_ms, locale, relativeNowMs)
+      : "";
+    const fullTimeTitle = hasValidTime ? formatFullDateTime(session.updated_at_ms) : "";
+    const isoDateTime = hasValidTime ? new Date(session.updated_at_ms).toISOString() : undefined;
 
     const statusClass =
       session.status === "running"
@@ -526,6 +544,16 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               </span>
             )}
           </button>
+
+          {relativeTimeLabel && (
+            <time
+              className="nx-session-time"
+              dateTime={isoDateTime}
+              title={fullTimeTitle}
+            >
+              {relativeTimeLabel}
+            </time>
+          )}
 
           <div className="nx-thread-hover-actions">
             {isArchivedRow ? (

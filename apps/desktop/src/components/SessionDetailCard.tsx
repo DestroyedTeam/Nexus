@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
+  CalendarClock,
   Check,
   ChevronDown,
   Clock,
@@ -16,6 +17,7 @@ import {
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
 import { nexusBridge } from "../lib/tauriBridge";
+import { formatFullDateTime } from "../lib/timeFormat";
 import type {
   ContextWindowBreakdown,
   SessionCostSummary,
@@ -39,6 +41,8 @@ export interface SessionDetailCardProps {
   estimatedTokens: number;
   contextBudget?: ContextWindowBreakdown | null;
   sessionCost?: SessionCostSummary | null;
+  sessionUpdatedAtMs?: number;
+  sessionCreatedAtMs?: number;
   onCopySessionId?: (sessionId: string) => void;
   onOpenGitPanel?: () => void;
   onOpenBottomTerminal?: () => void;
@@ -114,6 +118,8 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
   estimatedTokens,
   contextBudget = null,
   sessionCost = null,
+  sessionUpdatedAtMs = 0,
+  sessionCreatedAtMs = 0,
   onCopySessionId,
   onOpenGitPanel,
   onOpenBottomTerminal,
@@ -396,6 +402,34 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
                     {effectiveCost.total_input_tokens.toLocaleString()} /{" "}
                     {effectiveCost.total_output_tokens.toLocaleString()}
                   </span>
+                </dd>
+              </div>
+            )}
+
+            {typeof sessionUpdatedAtMs === "number" && sessionUpdatedAtMs > 0 && (
+              <div className="nx-session-detail-row">
+                <dt>
+                  <Clock size={12} strokeWidth={1.85} aria-hidden="true" />
+                  <span>{dict.sessionDetail.lastActiveLabel ?? (isEn ? "Last active" : "最近活动")}</span>
+                </dt>
+                <dd className="nx-mono-path nx-session-detail-time">
+                  <time dateTime={new Date(sessionUpdatedAtMs).toISOString()}>
+                    {formatFullDateTime(sessionUpdatedAtMs)}
+                  </time>
+                </dd>
+              </div>
+            )}
+
+            {typeof sessionCreatedAtMs === "number" && sessionCreatedAtMs > 0 && (
+              <div className="nx-session-detail-row">
+                <dt>
+                  <CalendarClock size={12} strokeWidth={1.85} aria-hidden="true" />
+                  <span>{dict.sessionDetail.createdAtLabel ?? (isEn ? "Created" : "创建时间")}</span>
+                </dt>
+                <dd className="nx-mono-path nx-session-detail-time">
+                  <time dateTime={new Date(sessionCreatedAtMs).toISOString()}>
+                    {formatFullDateTime(sessionCreatedAtMs)}
+                  </time>
                 </dd>
               </div>
             )}

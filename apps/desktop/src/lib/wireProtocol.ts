@@ -900,10 +900,16 @@ export type SemanticEventPayload =
       last_action: string | null;
     };
 
+export interface LedgerEventTimestamp {
+  ledger_seq: number;
+  created_at_ms: number;
+}
+
 export interface SemanticEvent {
   session_id: string;
   ledger_seq: number;
   state_rev: number;
+  created_at_ms?: number;
   payload: SemanticEventPayload;
 }
 
@@ -1082,7 +1088,12 @@ export interface ComputerUseRouteDecision {
 }
 
 export type ClientRequest =
-  | { op: "list_available_models"; force_refresh?: boolean };
+  | { op: "list_available_models"; force_refresh?: boolean }
+  | {
+      method: "get_session_timeline_meta";
+      session_id: string;
+      after_ledger_seq?: number;
+    };
 
 export type ServerResponse =
   | {
@@ -1350,6 +1361,13 @@ export type ServerResponse =
     }
   | { kind: "diagnostic_bundle_result"; bundle: DiagnosticBundle }
   | { kind: "feedback_issue_submitted"; result: FeedbackIssueResult }
+  | {
+      kind: "session_timeline_meta";
+      session_id: string;
+      created_at_ms: number;
+      updated_at_ms: number;
+      event_timestamps: LedgerEventTimestamp[];
+    }
   | { kind: "error"; code: string; message: string };
 
 export interface BiometricCapabilityInfo {

@@ -59,6 +59,12 @@ import { axProps } from "../lib/axContract";
 import { MODEL_OPTIONS, type Dictionary, type StarterPromptItem } from "../lib/i18n";
 import { useWkWebViewImeGuard } from "../lib/imeGuard";
 import {
+  formatDateDividerLabel,
+  formatFullDateTime,
+  formatMessageTime,
+  getLocalDayKey,
+} from "../lib/timeFormat";
+import {
   formatDurationMsCompact,
   formatPrettyJson,
   formatStagedBatchLabel,
@@ -108,6 +114,7 @@ export interface ConversationMessage {
   thinking?: string;
   stateRev: number;
   ledgerSeq?: number;
+  createdAtMs?: number;
   streaming?: boolean;
   toolTraces?: ToolCallTrace[];
   timeline?: TurnTimelineItem[];
@@ -241,6 +248,8 @@ export interface ConversationCanvasProps {
   dict: Dictionary;
   sessionId: string;
   sessionStatus: SessionStatus;
+  sessionUpdatedAtMs?: number;
+  sessionCreatedAtMs?: number;
   projectName: string;
   projectRootPath: string | null;
   worktreePath?: string | null;
@@ -917,6 +926,10 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
     renderTimelineItem,
   }) => {
     const slug = msg.id.toLowerCase().replace(/[^a-z0-9-]/g, "-");
+    const assistantTs =
+      typeof msg.createdAtMs === "number" && Number.isFinite(msg.createdAtMs) && msg.createdAtMs > 0
+        ? msg.createdAtMs
+        : null;
     const hasText = sanitizeAssistantText(msg.content).trim().length > 0;
     const timeline = msg.timeline?.length ? msg.timeline : legacyTimelineForMessage(msg);
     const trailingItem = timeline[timeline.length - 1];
@@ -974,7 +987,49 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
         {msg.streaming ? (
           <div className="nx-stream-footer">
             <LiveStreamStatusPill phase={streamPhase} isEn={isEn} />
-            <div className="nx-msg-actions is-streaming-minimal" role="toolbar">
+            <div className="nx-stream-footer-right">
+              <div className="nx-msg-actions is-streaming-minimal" role="toolbar">
+                <button
+                  type="button"
+                  className={`nx-msg-action-btn ${pinned ? "is-active" : ""}`}
+                  aria-pressed={pinned}
+                  data-tooltip={pinned ? dict.canvas.actionPinned : dict.v3.actionPinAnnotation}
+                  title={pinned ? dict.canvas.actionPinned : dict.v3.actionPinAnnotation}
+                  onClick={() => onPinMessage(msg.id, msg.content)}
+                  {...axProps(`nx-msg-pin-${slug}`, dict.v3.actionPinAnnotation)}
+                >
+                  <Pin size={13} strokeWidth={1.75} aria-hidden="true" />
+                </button>
+              </div>
+              {assistantTs !== null && (
+                <time
+                  className="nx-msg-time"
+                  dateTime={new Date(assistantTs).toISOString()}
+                  title={formatFullDateTime(assistantTs, true)}
+                >
+                  {formatMessageTime(assistantTs)}
+                </time>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="nx-msg-footer">
+            <div className="nx-msg-actions" role="toolbar">
+              <button
+                type="button"
+                className={`nx-msg-action-btn ${copied ? "is-active" : ""}`}
+                data-tooltip={copied ? dict.canvas.actionCopied : dict.canvas.actionCopy}
+                title={copied ? dict.canvas.actionCopied : dict.canvas.actionCopy}
+                onClick={() => onCopyMessage(msg.id, msg.content)}
+                {...axProps(`nx-msg-copy-${slug}`, dict.canvas.actionCopy)}
+              >
+                {copied ? (
+                  <Check size={13} strokeWidth={2} aria-hidden="true" />
+                ) : (
+                  <Copy size={13} strokeWidth={1.75} aria-hidden="true" />
+                )}
+              </button>
+
               <button
                 type="button"
                 className={`nx-msg-action-btn ${pinned ? "is-active" : ""}`}
@@ -986,72 +1041,52 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
               >
                 <Pin size={13} strokeWidth={1.75} aria-hidden="true" />
               </button>
-            </div>
-          </div>
-        ) : (
-          <div className="nx-msg-actions" role="toolbar">
-            <button
-              type="button"
-              className={`nx-msg-action-btn ${copied ? "is-active" : ""}`}
-              data-tooltip={copied ? dict.canvas.actionCopied : dict.canvas.actionCopy}
-              title={copied ? dict.canvas.actionCopied : dict.canvas.actionCopy}
-              onClick={() => onCopyMessage(msg.id, msg.content)}
-              {...axProps(`nx-msg-copy-${slug}`, dict.canvas.actionCopy)}
-            >
-              {copied ? (
-                <Check size={13} strokeWidth={2} aria-hidden="true" />
-              ) : (
-                <Copy size={13} strokeWidth={1.75} aria-hidden="true" />
+
+              <button
+                type="button"
+                className="nx-msg-action-btn"
+                data-tooltip={dict.canvas.actionForkHere}
+                title={dict.canvas.actionForkHere}
+                onClick={() => onForkAtMessage(msg.ledgerSeq)}
+                {...axProps(`nx-msg-fork-${slug}`, dict.canvas.actionForkHere)}
+              >
+                <GitFork size={13} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+
+              {canUndo && (
+                <button
+                  type="button"
+                  className="nx-msg-action-btn"
+                  data-tooltip={dict.v3.actionUndoTurn}
+                  title={dict.v3.actionUndoTurn}
+                  onClick={() => void onUndoLastTurn()}
+                  {...axProps(`nx-msg-undo-${slug}`, dict.v3.actionUndoTurn)}
+                >
+                  <Undo2 size={13} strokeWidth={1.75} aria-hidden="true" />
+                </button>
               )}
-            </button>
 
-            <button
-              type="button"
-              className={`nx-msg-action-btn ${pinned ? "is-active" : ""}`}
-              aria-pressed={pinned}
-              data-tooltip={pinned ? dict.canvas.actionPinned : dict.v3.actionPinAnnotation}
-              title={pinned ? dict.canvas.actionPinned : dict.v3.actionPinAnnotation}
-              onClick={() => onPinMessage(msg.id, msg.content)}
-              {...axProps(`nx-msg-pin-${slug}`, dict.v3.actionPinAnnotation)}
-            >
-              <Pin size={13} strokeWidth={1.75} aria-hidden="true" />
-            </button>
-
-            <button
-              type="button"
-              className="nx-msg-action-btn"
-              data-tooltip={dict.canvas.actionForkHere}
-              title={dict.canvas.actionForkHere}
-              onClick={() => onForkAtMessage(msg.ledgerSeq)}
-              {...axProps(`nx-msg-fork-${slug}`, dict.canvas.actionForkHere)}
-            >
-              <GitFork size={13} strokeWidth={1.75} aria-hidden="true" />
-            </button>
-
-            {canUndo && (
-              <button
-                type="button"
-                className="nx-msg-action-btn"
-                data-tooltip={dict.v3.actionUndoTurn}
-                title={dict.v3.actionUndoTurn}
-                onClick={() => void onUndoLastTurn()}
-                {...axProps(`nx-msg-undo-${slug}`, dict.v3.actionUndoTurn)}
+              {sessionId && (
+                <button
+                  type="button"
+                  className="nx-msg-action-btn"
+                  data-tooltip={dict.canvas.actionCliRelay}
+                  title={dict.canvas.actionCliRelay}
+                  onClick={onCopyCliRelay}
+                  {...axProps(`nx-msg-cli-relay-${slug}`, dict.canvas.actionCliRelay)}
+                >
+                  <Terminal size={13} strokeWidth={1.75} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            {assistantTs !== null && (
+              <time
+                className="nx-msg-time"
+                dateTime={new Date(assistantTs).toISOString()}
+                title={formatFullDateTime(assistantTs, true)}
               >
-                <Undo2 size={13} strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            )}
-
-            {sessionId && (
-              <button
-                type="button"
-                className="nx-msg-action-btn"
-                data-tooltip={dict.canvas.actionCliRelay}
-                title={dict.canvas.actionCliRelay}
-                onClick={onCopyCliRelay}
-                {...axProps(`nx-msg-cli-relay-${slug}`, dict.canvas.actionCliRelay)}
-              >
-                <Terminal size={13} strokeWidth={1.75} aria-hidden="true" />
-              </button>
+                {formatMessageTime(assistantTs)}
+              </time>
             )}
           </div>
         )}
@@ -1528,6 +1563,8 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
   dict,
   sessionId,
   sessionStatus,
+  sessionUpdatedAtMs = 0,
+  sessionCreatedAtMs = 0,
   projectName,
   projectRootPath,
   worktreePath = null,
@@ -3778,6 +3815,8 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
           estimatedTokens={sessionMetrics.estimatedTokens}
           contextBudget={contextBudget}
           sessionCost={sessionCost}
+          sessionUpdatedAtMs={sessionUpdatedAtMs}
+          sessionCreatedAtMs={sessionCreatedAtMs}
           onCopySessionId={onCopySessionId}
           onOpenGitPanel={onOpenGitPanel}
           onOpenBottomTerminal={onOpenBottomTerminal}
@@ -3851,6 +3890,20 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                 onKeyUp={syncSelectionAnchor}
               >
                 {(() => {
+                  const locale = isEn ? "en-US" : "zh-CN";
+                  const hasAnyMessageTimestamp = messages.some(
+                    (m) =>
+                      typeof m.createdAtMs === "number" &&
+                      Number.isFinite(m.createdAtMs) &&
+                      m.createdAtMs > 0
+                  );
+                  const showLegacyActivityPill =
+                    messages.length > 0 &&
+                    !hasAnyMessageTimestamp &&
+                    typeof sessionUpdatedAtMs === "number" &&
+                    Number.isFinite(sessionUpdatedAtMs) &&
+                    sessionUpdatedAtMs > 0;
+
                   let latestAssistantMsgId: string | null = null;
                   for (let i = conversationTurns.length - 1; i >= 0; i -= 1) {
                     const msgs = conversationTurns[i].assistantMessages;
@@ -3859,121 +3912,193 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                       break;
                     }
                   }
-                  return conversationTurns.map((turn) => (
-                    <section
-                      key={turn.id}
-                      className={`nx-turn-group ${turn.isActive ? "is-active" : ""}`}
-                      data-turn-index={turn.turnIndex}
-                    >
-                      {turn.userMessage && (
-                        <article
-                          data-minimap-id={`msg:${turn.userMessage.id}`}
-                          className="nx-msg-row is-user"
-                        >
-                          <div className="nx-user-bubble">
-                            {conversationTurns.length > 1 && (
-                              <span className="nx-turn-index-badge" aria-hidden="true">
-                                #{turn.turnIndex}
-                              </span>
-                            )}
-                            <span>{renderInlineMarkdown(turn.userMessage.content, inlineCtx)}</span>
+
+                  let lastRenderedDayKey: string | null = null;
+                  const maybeDateDivider = (ts: number | null, keySuffix: string) => {
+                    if (ts === null) return null;
+                    const dayKey = getLocalDayKey(ts);
+                    if (!dayKey || dayKey === lastRenderedDayKey) return null;
+                    lastRenderedDayKey = dayKey;
+                    const dateLabel = formatDateDividerLabel(ts, locale);
+                    if (!dateLabel) return null;
+                    return (
+                      <div
+                        key={`date-divider-${dayKey}-${keySuffix}`}
+                        className="nx-date-divider"
+                        role="separator"
+                        aria-label={dateLabel}
+                        data-day-key={dayKey}
+                      >
+                        <span className="nx-date-divider-pill">{dateLabel}</span>
+                      </div>
+                    );
+                  };
+
+                  return (
+                    <>
+                      {showLegacyActivityPill && (
+                        <div className="nx-legacy-activity-wrap">
+                          <div className="nx-legacy-activity-pill" role="note">
+                            <time dateTime={new Date(sessionUpdatedAtMs).toISOString()}>
+                              {isEn
+                                ? `Last active: ${formatFullDateTime(sessionUpdatedAtMs)}`
+                                : `最近活动：${formatFullDateTime(sessionUpdatedAtMs)}`}
+                            </time>
                           </div>
-                        </article>
+                        </div>
                       )}
+                      {conversationTurns.map((turn) => {
+                        const userTs =
+                          turn.userMessage &&
+                          typeof turn.userMessage.createdAtMs === "number" &&
+                          Number.isFinite(turn.userMessage.createdAtMs) &&
+                          turn.userMessage.createdAtMs > 0
+                            ? turn.userMessage.createdAtMs
+                            : null;
+                        const turnLeadDivider = maybeDateDivider(userTs, turn.id);
 
-                      {(() => {
-                        const mappedCallIds = new Set(
-                          turn.assistantMessages.flatMap((message) =>
-                            (message.timeline ?? []).flatMap((item) => item.kind === "tool_group" ? item.callIds : [])
-                          )
+                        return (
+                          <React.Fragment key={turn.id}>
+                            {turnLeadDivider}
+                            <section
+                              className={`nx-turn-group ${turn.isActive ? "is-active" : ""}`}
+                              data-turn-index={turn.turnIndex}
+                            >
+                              {turn.userMessage && (
+                                <article
+                                  data-minimap-id={`msg:${turn.userMessage.id}`}
+                                  className="nx-msg-row is-user"
+                                >
+                                  <div className="nx-user-bubble">
+                                    {conversationTurns.length > 1 && (
+                                      <span className="nx-turn-index-badge" aria-hidden="true">
+                                        #{turn.turnIndex}
+                                      </span>
+                                    )}
+                                    <span>{renderInlineMarkdown(turn.userMessage.content, inlineCtx)}</span>
+                                  </div>
+                                  {userTs !== null && (
+                                    <div className="nx-user-msg-meta">
+                                      <time
+                                        className="nx-msg-time"
+                                        dateTime={new Date(userTs).toISOString()}
+                                        title={formatFullDateTime(userTs, true)}
+                                      >
+                                        {formatMessageTime(userTs)}
+                                      </time>
+                                    </div>
+                                  )}
+                                </article>
+                              )}
+
+                              {(() => {
+                                const mappedCallIds = new Set(
+                                  turn.assistantMessages.flatMap((message) =>
+                                    (message.timeline ?? []).flatMap((item) => item.kind === "tool_group" ? item.callIds : [])
+                                  )
+                                );
+                                const orphanTraces = turn.traces.filter((trace) => !mappedCallIds.has(trace.call_id));
+                                return orphanTraces.length > 0 ? (
+                                <TurnActivityAccordion
+                                  turnId={turn.id}
+                                  turnIndex={turn.turnIndex}
+                                  traces={orphanTraces}
+                                  isActive={turn.isActive}
+                                  disclosure={disclosure}
+                                  dict={dict}
+                                  isEn={isEn}
+                                  projectRootPath={projectRootPath}
+                                  resolvedToolIcons={resolvedToolIcons}
+                                  expandedOverride={expandedTurnActivity[turn.id]}
+                                  expandedToolIds={expandedToolIds}
+                                  onToggleAccordion={handleToggleTurnActivity}
+                                  onToggleToolId={handleToggleToolId}
+                                  onOpenFilePreview={onOpenFilePreview}
+                                  onOpenUrlPreview={onOpenUrlPreview}
+                                />
+                                ) : null;
+                              })()}
+
+                              {turn.assistantMessages.map((msg) => {
+                                const assistantTs =
+                                  typeof msg.createdAtMs === "number" &&
+                                  Number.isFinite(msg.createdAtMs) &&
+                                  msg.createdAtMs > 0
+                                    ? msg.createdAtMs
+                                    : null;
+                                const assistantDivider = maybeDateDivider(assistantTs, msg.id);
+                                return (
+                                  <React.Fragment key={msg.id}>
+                                    {assistantDivider}
+                                    <AssistantMessageBlock
+                                      msg={msg}
+                                      dict={dict}
+                                      isEn={isEn}
+                                      hasRunningTool={turn.traces.some(
+                                        (tr) => tr.status === "running" || tr.status === "pending"
+                                      )}
+                                      sessionId={sessionId}
+                                      inlineCtx={inlineCtx}
+                                      thinkingOpen={Boolean(expandedThinking[msg.id])}
+                                      expandedThinking={expandedThinking}
+                                      copied={copiedMsgId === msg.id}
+                                      pinned={Boolean(pinnedMessageIds[msg.id])}
+                                      canUndo={Boolean(sessionId) && msg.id === latestAssistantMsgId}
+                                      onToggleThinking={handleToggleThinking}
+                                      onCopyMessage={handleCopyMessage}
+                                      onForkAtMessage={onForkAtMessage}
+                                      onPinMessage={handlePinMessage}
+                                      onUndoLastTurn={onUndoLastTurn}
+                                      onCopyCliRelay={onCopyCliRelay}
+                                      renderTimelineItem={(item) => {
+                                        if (item.kind !== "tool_group") return null;
+                                        const itemTraces = turn.traces.filter((trace) => item.callIds.includes(trace.call_id));
+                                        if (itemTraces.length === 0) return null;
+                                        const timelineTurnId = `${turn.id}:${item.id}`;
+                                        return (
+                                          <TurnActivityAccordion
+                                            key={timelineTurnId}
+                                            turnId={timelineTurnId}
+                                            turnIndex={turn.turnIndex}
+                                            traces={itemTraces}
+                                            isActive={turn.isActive}
+                                            disclosure={disclosure}
+                                            dict={dict}
+                                            isEn={isEn}
+                                            projectRootPath={projectRootPath}
+                                            resolvedToolIcons={resolvedToolIcons}
+                                            expandedOverride={expandedTurnActivity[timelineTurnId]}
+                                            expandedToolIds={expandedToolIds}
+                                            onToggleAccordion={handleToggleTurnActivity}
+                                            onToggleToolId={handleToggleToolId}
+                                            onOpenFilePreview={onOpenFilePreview}
+                                            onOpenUrlPreview={onOpenUrlPreview}
+                                          />
+                                        );
+                                      }}
+                                    />
+                                  </React.Fragment>
+                                );
+                              })}
+
+                              {turn.isActive && !turn.assistantMessages.some((m) => Boolean(m.streaming)) && (
+                                <LiveStreamStatusPill
+                                  phase={
+                                    turn.traces.some(
+                                      (tr) => tr.status === "running" || tr.status === "pending"
+                                    )
+                                      ? "tool"
+                                      : "waiting"
+                                  }
+                                  isEn={isEn}
+                                />
+                              )}
+                            </section>
+                          </React.Fragment>
                         );
-                        const orphanTraces = turn.traces.filter((trace) => !mappedCallIds.has(trace.call_id));
-                        return orphanTraces.length > 0 ? (
-                        <TurnActivityAccordion
-                          turnId={turn.id}
-                          turnIndex={turn.turnIndex}
-                          traces={orphanTraces}
-                          isActive={turn.isActive}
-                          disclosure={disclosure}
-                          dict={dict}
-                          isEn={isEn}
-                          projectRootPath={projectRootPath}
-                          resolvedToolIcons={resolvedToolIcons}
-                          expandedOverride={expandedTurnActivity[turn.id]}
-                          expandedToolIds={expandedToolIds}
-                          onToggleAccordion={handleToggleTurnActivity}
-                          onToggleToolId={handleToggleToolId}
-                          onOpenFilePreview={onOpenFilePreview}
-                          onOpenUrlPreview={onOpenUrlPreview}
-                        />
-                        ) : null;
-                      })()}
-
-                      {turn.assistantMessages.map((msg) => (
-                        <AssistantMessageBlock
-                          key={msg.id}
-                          msg={msg}
-                          dict={dict}
-                          isEn={isEn}
-                          hasRunningTool={turn.traces.some(
-                            (tr) => tr.status === "running" || tr.status === "pending"
-                          )}
-                          sessionId={sessionId}
-                          inlineCtx={inlineCtx}
-                          thinkingOpen={Boolean(expandedThinking[msg.id])}
-                          expandedThinking={expandedThinking}
-                          copied={copiedMsgId === msg.id}
-                          pinned={Boolean(pinnedMessageIds[msg.id])}
-                          canUndo={Boolean(sessionId) && msg.id === latestAssistantMsgId}
-                          onToggleThinking={handleToggleThinking}
-                          onCopyMessage={handleCopyMessage}
-                          onForkAtMessage={onForkAtMessage}
-                          onPinMessage={handlePinMessage}
-                          onUndoLastTurn={onUndoLastTurn}
-                          onCopyCliRelay={onCopyCliRelay}
-                          renderTimelineItem={(item) => {
-                            if (item.kind !== "tool_group") return null;
-                            const itemTraces = turn.traces.filter((trace) => item.callIds.includes(trace.call_id));
-                            if (itemTraces.length === 0) return null;
-                            const timelineTurnId = `${turn.id}:${item.id}`;
-                            return (
-                              <TurnActivityAccordion
-                                key={timelineTurnId}
-                                turnId={timelineTurnId}
-                                turnIndex={turn.turnIndex}
-                                traces={itemTraces}
-                                isActive={turn.isActive}
-                                disclosure={disclosure}
-                                dict={dict}
-                                isEn={isEn}
-                                projectRootPath={projectRootPath}
-                                resolvedToolIcons={resolvedToolIcons}
-                                expandedOverride={expandedTurnActivity[timelineTurnId]}
-                                expandedToolIds={expandedToolIds}
-                                onToggleAccordion={handleToggleTurnActivity}
-                                onToggleToolId={handleToggleToolId}
-                                onOpenFilePreview={onOpenFilePreview}
-                                onOpenUrlPreview={onOpenUrlPreview}
-                              />
-                            );
-                          }}
-                        />
-                      ))}
-
-                      {turn.isActive && !turn.assistantMessages.some((m) => Boolean(m.streaming)) && (
-                        <LiveStreamStatusPill
-                          phase={
-                            turn.traces.some(
-                              (tr) => tr.status === "running" || tr.status === "pending"
-                            )
-                              ? "tool"
-                              : "waiting"
-                          }
-                          isEn={isEn}
-                        />
-                      )}
-                    </section>
-                  ));
+                      })}
+                    </>
+                  );
                 })()}
 
                 {/* Interactive Plan Approval Card (`PlanProposed`) */}

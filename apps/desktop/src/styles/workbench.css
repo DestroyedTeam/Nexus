@@ -652,6 +652,7 @@ select:focus-visible {
 }
 
 .nx-thread-row {
+  position: relative;
   display: flex;
   align-items: center;
   height: var(--nx-row-h);
@@ -737,18 +738,62 @@ select:focus-visible {
   flex-shrink: 0;
 }
 
+.nx-session-time {
+  flex-shrink: 0;
+  margin-left: 6px;
+  padding-right: 4px;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--nx-fg-muted);
+  opacity: 0.72;
+  white-space: nowrap;
+  user-select: none;
+  transition: opacity 110ms ease;
+}
+
+.nx-thread-row.is-selected .nx-session-time {
+  color: var(--nx-fg-secondary);
+  opacity: 0.78;
+}
+
 .nx-thread-hover-actions {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
   display: flex;
   align-items: center;
   gap: 1px;
   opacity: 0;
+  pointer-events: none;
   transition: opacity 110ms ease;
 }
 
 .nx-thread-row:hover .nx-thread-hover-actions,
-.nx-thread-row.is-selected .nx-thread-hover-actions,
+.nx-thread-row.is-menu-open .nx-thread-hover-actions,
+.nx-thread-row:has(.nx-thread-hover-actions:focus-within) .nx-thread-hover-actions,
 .nx-thread-hover-actions:focus-within {
   opacity: 1;
+  pointer-events: auto;
+}
+
+.nx-thread-row:hover .nx-session-time,
+.nx-thread-row.is-menu-open .nx-session-time,
+.nx-thread-row:has(.nx-thread-hover-actions:focus-within) .nx-session-time {
+  opacity: 0;
+  pointer-events: none;
+  width: 0;
+  margin-left: 0;
+  padding-right: 0;
+  overflow: hidden;
+}
+
+.nx-thread-row:hover .nx-thread-select-btn,
+.nx-thread-row.is-menu-open .nx-thread-select-btn,
+.nx-thread-row:has(.nx-thread-hover-actions:focus-within) .nx-thread-select-btn {
+  padding-right: 48px;
 }
 
 .nx-thread-action-btn {
@@ -1258,7 +1303,16 @@ select:focus-visible {
 
 .nx-msg-row.is-user {
   display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.nx-user-msg-meta {
+  display: flex;
+  align-items: center;
   justify-content: flex-end;
+  padding-right: 4px;
 }
 
 .nx-user-bubble {
@@ -12549,4 +12603,105 @@ select:disabled {
 
 @media (prefers-reduced-motion: reduce) {
   .nx-thinking-state-dot.is-streaming { animation: none; opacity: 0.82; }
+}
+
+/* ============================================================================
+ * G11-H: Session Timeline Timestamps, Cross-Day Dividers & Legacy Honesty Pill
+ * ============================================================================ */
+
+.nx-date-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: 4px 0 -2px;
+  user-select: none;
+}
+
+.nx-date-divider::before,
+.nx-date-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--nx-border) 82%, transparent) 30%,
+    color-mix(in srgb, var(--nx-border) 82%, transparent) 70%,
+    transparent
+  );
+}
+
+.nx-date-divider-pill {
+  flex-shrink: 0;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--nx-border) 78%, transparent);
+  background: color-mix(in srgb, var(--nx-surface-subtle) 84%, transparent);
+  color: var(--nx-fg-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-legacy-activity-wrap {
+  display: flex;
+  justify-content: center;
+  margin: -4px 0 2px;
+}
+
+.nx-legacy-activity-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 12px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--nx-border) 74%, transparent);
+  background: color-mix(in srgb, var(--nx-surface-subtle) 76%, transparent);
+  color: var(--nx-fg-muted);
+  font-size: 11px;
+  font-weight: 450;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.nx-msg-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.nx-msg-footer .nx-msg-actions {
+  margin-top: 0;
+}
+
+.nx-stream-footer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nx-msg-time {
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--nx-fg-muted);
+  opacity: 0.68;
+  white-space: nowrap;
+  user-select: none;
+  transition: opacity 140ms ease;
+}
+
+.nx-msg-row:hover .nx-msg-time {
+  opacity: 0.92;
+}
+
+.nx-session-detail-time {
+  font-variant-numeric: tabular-nums;
+  color: var(--nx-fg-secondary);
 }

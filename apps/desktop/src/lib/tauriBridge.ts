@@ -26,6 +26,7 @@ import {
   type ModelRuntimeOptions,
   type GraphNodeStatus,
   type L2SecurityPolicyState,
+  type LedgerEventTimestamp,
   type McpPromptDescriptor,
   type McpResourceDescriptor,
   type McpServerStatusSummary,
@@ -515,6 +516,8 @@ class BrowserPreviewFallbackDaemon {
   ];
   private sessions: SessionSummary[] = [];
   private sessionMeta = new Map<string, SessionOrganizationMeta>();
+  private sessionCreatedAtMs = new Map<string, number>();
+  private sessionEventTimestamps = new Map<string, LedgerEventTimestamp[]>();
   private permissionRules: ToolPermissionRule[] = [
     {
       rule_id: "prm_01JNXS0000CARGOTEST000001",
@@ -1076,6 +1079,15 @@ class BrowserPreviewFallbackDaemon {
     };
     this.sessions = [summary, ...this.sessions];
     this.sessionMeta.set(sid, meta);
+    this.sessionCreatedAtMs.set(sid, summary.updated_at_ms);
+    const parentEvents = this.sessionEventTimestamps.get(parentSessionId);
+    if (parentEvents && parentEvents.length > 0) {
+      const maxSeq = atLedgerSeq ?? parent.last_ledger_seq;
+      this.sessionEventTimestamps.set(
+        sid,
+        parentEvents.filter((entry) => entry.ledger_seq <= maxSeq).map((entry) => ({ ...entry }))
+      );
+    }
     return {
       kind: "session_forked",
       summary: structuredClone(summary),
@@ -1343,6 +1355,36 @@ class BrowserPreviewFallbackDaemon {
     return { kind: "session_list", sessions: structuredClone(this.sessions) };
   }
 
+  private recordEventTimestamp(sessionId: string, ledgerSeq: number, timestampMs: number) {
+    if (!sessionId || ledgerSeq <= 0 || !Number.isFinite(timestampMs) || timestampMs <= 0) {
+      return;
+    }
+    const list = this.sessionEventTimestamps.get(sessionId) ?? [];
+    const existingIdx = list.findIndex((item) => item.ledger_seq === ledgerSeq);
+    if (existingIdx >= 0) {
+      list[existingIdx] = { ledger_seq: ledgerSeq, created_at_ms: timestampMs };
+    } else {
+      list.push({ ledger_seq: ledgerSeq, created_at_ms: timestampMs });
+    }
+    this.sessionEventTimestamps.set(sessionId, list);
+  }
+
+  getSessionTimelineMeta(sessionId: string, afterLedgerSeq = 0): ServerResponse {
+    const found = this.sessions.find((s) => s.session_id === sessionId);
+    const createdAt = this.sessionCreatedAtMs.get(sessionId) ?? 0;
+    const updatedAt = found?.updated_at_ms ?? 0;
+    const eventTimestamps = (this.sessionEventTimestamps.get(sessionId) ?? []).filter(
+      (entry) => entry.ledger_seq > afterLedgerSeq && entry.created_at_ms > 0
+    );
+    return {
+      kind: "session_timeline_meta",
+      session_id: sessionId,
+      created_at_ms: createdAt,
+      updated_at_ms: updatedAt,
+      event_timestamps: structuredClone(eventTimestamps),
+    };
+  }
+
   createSession(
     projectId: string,
     title: string,
@@ -1352,6 +1394,7 @@ class BrowserPreviewFallbackDaemon {
     const sid = `ses_01JNXS${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
     const project = this.projects.find((p) => p.project_id === projectId);
     const currentBranch = this.gitBranches.find((b) => b.is_current)?.name ?? "main";
+    const now = Date.now();
     const summary: SessionSummary = {
       session_id: sid,
       project_id: projectId,
@@ -1362,10 +1405,12 @@ class BrowserPreviewFallbackDaemon {
       state_rev: 1,
       last_ledger_seq: 1,
       last_stream_seq: 0,
-      updated_at_ms: Date.now(),
+      updated_at_ms: now,
       archived: false,
     };
     this.sessions = [summary, ...this.sessions];
+    this.sessionCreatedAtMs.set(sid, now);
+    this.recordEventTimestamp(sid, 1, now);
     this.sessionMeta.set(sid, {
       session_id: sid,
       section_id: null,
@@ -1379,6 +1424,7 @@ class BrowserPreviewFallbackDaemon {
       session_id: sid,
       ledger_seq: 1,
       state_rev: 1,
+      created_at_ms: now,
       payload: { event: "session_created", title },
     };
     this.broadcastSemanticEvent(ev);
@@ -1419,13 +1465,16 @@ class BrowserPreviewFallbackDaemon {
     s.state_rev += 1;
     s.last_ledger_seq += 1;
     s.status = "running";
-    s.updated_at_ms = Date.now();
+    const promptNow = Date.now();
+    s.updated_at_ms = promptNow;
+    this.recordEventTimestamp(sessionId, s.last_ledger_seq, promptNow);
     const turnRev = s.state_rev;
 
     this.broadcastSemanticEvent({
       session_id: sessionId,
       ledger_seq: s.last_ledger_seq,
       state_rev: turnRev,
+      created_at_ms: promptNow,
       payload: { event: "user_prompt_committed", prompt },
     });
 
@@ -1448,11 +1497,14 @@ class BrowserPreviewFallbackDaemon {
       };
       this.broadcast(FrameTag.TokenDelta, 0, utf8Encoder.encode(JSON.stringify(textPkt)));
 
+      const doneNow = Date.now();
       s.status = "idle";
+      s.updated_at_ms = doneNow;
       this.broadcastSemanticEvent({
         session_id: sessionId,
         ledger_seq: s.last_ledger_seq,
         state_rev: turnRev,
+        created_at_ms: doneNow,
         payload: { event: "turn_completed", summary: `Turn #${turnRev} completed` },
       });
     }, 15);
@@ -4199,6 +4251,26 @@ export const nexusBridge = {
       });
     }
     return previewFallback.attachSession(sessionId);
+  },
+
+  async getSessionTimelineMeta(
+    sessionId: string,
+    afterLedgerSeq = 0
+  ): Promise<Extract<ServerResponse, { kind: "session_timeline_meta" }> | null> {
+    if (!sessionId) return null;
+    if (isTauriRuntime()) {
+      try {
+        const resp = await invoke<ServerResponse>("rpc_get_session_timeline_meta", {
+          sessionId,
+          afterLedgerSeq,
+        });
+        return resp?.kind === "session_timeline_meta" ? resp : null;
+      } catch {
+        return null;
+      }
+    }
+    const resp = previewFallback.getSessionTimelineMeta(sessionId, afterLedgerSeq);
+    return resp.kind === "session_timeline_meta" ? resp : null;
   },
 
   async submitPrompt(

@@ -493,6 +493,7 @@ interface PendingTimelineDelta {
   superstep: number;
   stepIndex?: number;
   segmentId?: string;
+  createdAtMs?: number;
 }
 
 function segmentMatches(a?: string, b?: string): boolean {
@@ -560,16 +561,29 @@ function ensureCurrentAssistant(
   list: ConversationMessage[],
   sessionId: string,
   superstep: number,
-  createTimeline: TurnTimelineItem[] = []
+  createTimeline: TurnTimelineItem[] = [],
+  createdAtMs?: number
 ): { list: ConversationMessage[]; index: number } {
+  const validTs =
+    typeof createdAtMs === "number" && Number.isFinite(createdAtMs) && createdAtMs > 0
+      ? createdAtMs
+      : undefined;
   const existingIndex = assistantIndexForCurrentTurn(list);
-  if (existingIndex >= 0) return { list, index: existingIndex };
+  if (existingIndex >= 0) {
+    if (validTs && !list[existingIndex].createdAtMs) {
+      const patched = [...list];
+      patched[existingIndex] = { ...patched[existingIndex], createdAtMs: validTs };
+      return { list: patched, index: existingIndex };
+    }
+    return { list, index: existingIndex };
+  }
   const turnCount = list.filter((message) => message.role === "user").length;
   const next = [...list, {
     id: `msg-stream-${sessionId}-t${turnCount}-${superstep}-${list.length}`,
     role: "assistant" as const,
     content: "",
     stateRev: superstep,
+    ...(validTs ? { createdAtMs: validTs } : {}),
     streaming: true,
     timeline: createTimeline,
   }];
@@ -582,10 +596,11 @@ export function applyTimelineDelta(
   lane: TimelineStreamLane,
   delta: string,
   superstep: number,
-  segmentId?: string
+  segmentId?: string,
+  createdAtMs?: number
 ): ConversationMessage[] {
   if (!delta || lane === "subagent") return list;
-  const ensured = ensureCurrentAssistant(list, sessionId, superstep);
+  const ensured = ensureCurrentAssistant(list, sessionId, superstep, [], createdAtMs);
   const next = [...ensured.list];
   const message = next[ensured.index];
   const timeline = [...(message.timeline ?? legacyTimelineForMessage(message))];
@@ -632,9 +647,10 @@ export function applyTimelineSegment(
   superstep: number,
   segmentId: string,
   durationMs?: number | null,
-  isFinal = false
+  isFinal = false,
+  createdAtMs?: number
 ): ConversationMessage[] {
-  const ensured = ensureCurrentAssistant(list, sessionId, superstep);
+  const ensured = ensureCurrentAssistant(list, sessionId, superstep, [], createdAtMs);
   const next = [...ensured.list];
   const message = next[ensured.index];
   const timeline = [...(message.timeline ?? legacyTimelineForMessage(message))];
@@ -666,10 +682,11 @@ export function applyTimelineTool(
   list: ConversationMessage[],
   sessionId: string,
   trace: ToolCallTrace,
-  superstep: number
+  superstep: number,
+  createdAtMs?: number
 ): ConversationMessage[] {
   const existingIndex = assistantIndexForCurrentTurn(list);
-  const ensured = ensureCurrentAssistant(list, sessionId, superstep);
+  const ensured = ensureCurrentAssistant(list, sessionId, superstep, [], createdAtMs);
   const next = [...ensured.list];
   const message = next[existingIndex >= 0 ? existingIndex : ensured.index];
   const timeline = [...(message.timeline ?? legacyTimelineForMessage(message))];
@@ -701,16 +718,27 @@ export function sealCurrentTurn(
   sessionId: string,
   summary: string,
   stateRev: number,
-  ledgerSeq: number
+  ledgerSeq: number,
+  createdAtMs?: number
 ): ConversationMessage[] {
+  const validTs =
+    typeof createdAtMs === "number" && Number.isFinite(createdAtMs) && createdAtMs > 0
+      ? createdAtMs
+      : undefined;
   const existingIndex = assistantIndexForCurrentTurn(list);
   if (existingIndex < 0) {
     if (!summary.trim()) return list.map((item) => item.streaming ? { ...item, streaming: false } : item);
-    const ensured = ensureCurrentAssistant(list, sessionId, stateRev);
+    const ensured = ensureCurrentAssistant(list, sessionId, stateRev, [], validTs);
     const message = ensured.list[ensured.index];
     const timeline: TurnTimelineItem[] = [{ kind: "assistant_text", id: `${message.id}:summary`, text: summary, streaming: false }];
     const next = [...ensured.list];
-    next[ensured.index] = { ...syncTimelineLegacyFields(message, timeline, false), ledgerSeq, stateRev };
+    const finalTs = validTs ?? message.createdAtMs;
+    next[ensured.index] = {
+      ...syncTimelineLegacyFields(message, timeline, false),
+      ledgerSeq,
+      stateRev,
+      ...(finalTs && finalTs > 0 ? { createdAtMs: finalTs } : {}),
+    };
     return next;
   }
   const next = list.map((item) => item.streaming ? { ...item, streaming: false } : item);
@@ -736,7 +764,13 @@ export function sealCurrentTurn(
   if (summary.trim() && !hasFinalSummary) {
     timeline.push({ kind: "assistant_text", id: `${message.id}:summary:${ledgerSeq}`, text: summary, streaming: false });
   }
-  next[existingIndex] = { ...syncTimelineLegacyFields(message, timeline, false), ledgerSeq, stateRev };
+  const finalTs = validTs ?? message.createdAtMs;
+  next[existingIndex] = {
+    ...syncTimelineLegacyFields(message, timeline, false),
+    ledgerSeq,
+    stateRev,
+    ...(finalTs && finalTs > 0 ? { createdAtMs: finalTs } : {}),
+  };
   return next;
 }
 
@@ -747,10 +781,15 @@ export function failCurrentTurn(
   errorMessage: string,
   partialSummary: string | null | undefined,
   stateRev: number,
-  ledgerSeq: number
+  ledgerSeq: number,
+  createdAtMs?: number
 ): ConversationMessage[] {
-  let next = sealCurrentTurn(list, sessionId, partialSummary ?? "", stateRev, ledgerSeq);
-  const ensured = ensureCurrentAssistant(next, sessionId, stateRev);
+  const validTs =
+    typeof createdAtMs === "number" && Number.isFinite(createdAtMs) && createdAtMs > 0
+      ? createdAtMs
+      : undefined;
+  let next = sealCurrentTurn(list, sessionId, partialSummary ?? "", stateRev, ledgerSeq, validTs);
+  const ensured = ensureCurrentAssistant(next, sessionId, stateRev, [], validTs);
   const message = ensured.list[ensured.index];
   const timeline = [...(message.timeline ?? legacyTimelineForMessage(message))].map((item) =>
     item.kind === "tool_group" ? item : { ...item, streaming: false }
@@ -769,10 +808,12 @@ export function failCurrentTurn(
     });
   }
   next = [...ensured.list];
+  const finalTs = validTs ?? message.createdAtMs;
   next[ensured.index] = {
     ...syncTimelineLegacyFields(message, timeline, false),
     ledgerSeq,
     stateRev,
+    ...(finalTs && finalTs > 0 ? { createdAtMs: finalTs } : {}),
   };
   return next;
 }
@@ -949,6 +990,7 @@ export const App: React.FC = () => {
   const [sessionMetaById, setSessionMetaById] = useState<
     Record<string, SessionOrganizationMeta>
   >({});
+  const [sessionCreatedAtMsById, setSessionCreatedAtMsById] = useState<Record<string, number>>({});
   const [activeSessionId, setActiveSessionId] = useState<string>("");
   const activeSessionRef = useRef<{ id: string; stateRev: number }>({ id: "", stateRev: 1 });
   useEffect(() => {
@@ -1643,7 +1685,8 @@ export const App: React.FC = () => {
             item.lane,
             item.delta,
             item.superstep,
-            item.segmentId
+            item.segmentId,
+            item.createdAtMs
           );
         }
         if (updatedList !== curList) {
@@ -1706,7 +1749,8 @@ export const App: React.FC = () => {
               item.lane,
               item.delta,
               item.superstep,
-              item.segmentId
+              item.segmentId,
+              item.createdAtMs
             );
             if (updatedList !== curList) {
               nextMap[slice.sessionId] = updatedList;
@@ -1732,11 +1776,12 @@ export const App: React.FC = () => {
       delta: string,
       superstep: number,
       stepIndex?: number,
-      segmentId?: string
+      segmentId?: string,
+      createdAtMs?: number
     ) => {
       if (!sessionId || !delta) return;
       const existing = pendingDeltaQueueRef.current.get(sessionId) ?? [];
-      existing.push({ lane, delta, superstep, stepIndex, segmentId });
+      existing.push({ lane, delta, superstep, stepIndex, segmentId, createdAtMs });
       pendingDeltaQueueRef.current.set(sessionId, existing);
 
       if (shouldFlushStreamImmediately(reduceMotionRef.current)) {
@@ -1758,7 +1803,10 @@ export const App: React.FC = () => {
   }, []);
 
   const applySemanticEvent = useCallback(
-    (ev: SemanticEvent) => {
+    (
+      ev: SemanticEvent,
+      opts?: { isReplay?: boolean; eventTimestampMap?: Map<number, number> }
+    ) => {
       if (ev.ledger_seq > 0) {
         const dedupeKey =
           ev.payload.event === "tool_call_observed"
@@ -1770,12 +1818,32 @@ export const App: React.FC = () => {
         seenSemanticKeysRef.current.add(dedupeKey);
       }
 
+      const isReplay = Boolean(opts?.isReplay);
+      const mappedTs = opts?.eventTimestampMap?.get(ev.ledger_seq);
+      const wireTs =
+        typeof ev.created_at_ms === "number" &&
+        Number.isFinite(ev.created_at_ms) &&
+        ev.created_at_ms > 0
+          ? ev.created_at_ms
+          : undefined;
+      const exactTs = mappedTs && mappedTs > 0 ? mappedTs : wireTs;
+      // V6 zero-fabrication invariant: during historical replay, NEVER substitute Date.now()
+      // or session.updated_at_ms when an event lacks a real persisted timestamp.
+      const resolvedCreatedAtMs = isReplay ? exactTs : (exactTs ?? Date.now());
+
       appliedLedgerSeqRef.current = Math.max(appliedLedgerSeqRef.current, ev.ledger_seq);
       if (
         ev.payload.event === "session_created" ||
         (Boolean(ev.session_id) && !knownSessionIdsRef.current.has(ev.session_id))
       ) {
         scheduleLiveSessionsRefresh();
+      }
+      if (ev.payload.event === "session_created" && resolvedCreatedAtMs && resolvedCreatedAtMs > 0) {
+        setSessionCreatedAtMsById((prev) =>
+          prev[ev.session_id] && prev[ev.session_id] > 0
+            ? prev
+            : { ...prev, [ev.session_id]: resolvedCreatedAtMs }
+        );
       }
       setSessions((prev) =>
         prev.map((s) =>
@@ -1784,6 +1852,10 @@ export const App: React.FC = () => {
                 ...s,
                 state_rev: Math.max(s.state_rev, ev.state_rev),
                 last_ledger_seq: Math.max(s.last_ledger_seq, ev.ledger_seq),
+                updated_at_ms:
+                  !isReplay && resolvedCreatedAtMs && resolvedCreatedAtMs > 0
+                    ? Math.max(s.updated_at_ms || 0, resolvedCreatedAtMs)
+                    : s.updated_at_ms,
                 status:
                   ev.payload.event === "approval_pending"
                     ? "interrupted_awaiting_approval"
@@ -1845,6 +1917,9 @@ export const App: React.FC = () => {
                   content: promptText,
                   stateRev: ev.state_rev,
                   ledgerSeq: ev.ledger_seq,
+                  ...(resolvedCreatedAtMs && resolvedCreatedAtMs > 0
+                    ? { createdAtMs: resolvedCreatedAtMs }
+                    : {}),
                 },
               ],
             };
@@ -1873,7 +1948,8 @@ export const App: React.FC = () => {
                 ev.session_id,
                 completedSummary,
                 ev.state_rev,
-                ev.ledger_seq
+                ev.ledger_seq,
+                resolvedCreatedAtMs
               ),
             };
           });
@@ -1927,7 +2003,8 @@ export const App: React.FC = () => {
                 failed.message,
                 failed.partial_summary,
                 ev.state_rev,
-                ev.ledger_seq
+                ev.ledger_seq,
+                resolvedCreatedAtMs
               ),
             };
           });
@@ -1959,7 +2036,9 @@ export const App: React.FC = () => {
                 segment.text,
                 segment.superstep,
                 segment.segment_id,
-                segment.duration_ms
+                segment.duration_ms,
+                false,
+                resolvedCreatedAtMs
               ),
             };
           });
@@ -1990,7 +2069,8 @@ export const App: React.FC = () => {
                 segment.superstep,
                 segment.segment_id,
                 undefined,
-                segment.is_final === true
+                segment.is_final === true,
+                resolvedCreatedAtMs
               ),
             };
           });
@@ -2047,7 +2127,8 @@ export const App: React.FC = () => {
                 list,
                 ev.session_id,
                 { ...rawTrace, superstep: rawTrace.superstep ?? ev.state_rev },
-                ev.state_rev
+                ev.state_rev,
+                resolvedCreatedAtMs
               ),
             };
           });
@@ -2399,10 +2480,45 @@ export const App: React.FC = () => {
   );
 
   const applyAttachedSessionResponse = useCallback(
-    (sessionId: string, attached: ServerResponse) => {
+    (
+      sessionId: string,
+      attached: ServerResponse,
+      timelineMeta?: Extract<ServerResponse, { kind: "session_timeline_meta" }> | null
+    ) => {
+      if (timelineMeta && timelineMeta.kind === "session_timeline_meta") {
+        if (timelineMeta.created_at_ms > 0) {
+          setSessionCreatedAtMsById((prev) =>
+            prev[sessionId] === timelineMeta.created_at_ms
+              ? prev
+              : { ...prev, [sessionId]: timelineMeta.created_at_ms }
+          );
+        }
+        if (timelineMeta.updated_at_ms > 0) {
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.session_id === sessionId && timelineMeta.updated_at_ms > (s.updated_at_ms || 0)
+                ? { ...s, updated_at_ms: timelineMeta.updated_at_ms }
+                : s
+            )
+          );
+        }
+      }
       if (attached.kind !== "attached") return;
+      const eventTimestampMap = new Map<number, number>();
+      if (timelineMeta && timelineMeta.kind === "session_timeline_meta") {
+        for (const entry of timelineMeta.event_timestamps) {
+          if (
+            typeof entry.ledger_seq === "number" &&
+            entry.ledger_seq > 0 &&
+            typeof entry.created_at_ms === "number" &&
+            entry.created_at_ms > 0
+          ) {
+            eventTimestampMap.set(entry.ledger_seq, entry.created_at_ms);
+          }
+        }
+      }
       for (const ev of [...attached.missed_events].sort((a, b) => a.ledger_seq - b.ledger_seq)) {
-        applySemanticEvent(ev);
+        applySemanticEvent(ev, { isReplay: true, eventTimestampMap });
       }
       if (Array.isArray(attached.hot_catch_up) && attached.hot_catch_up.length > 0) {
         const fallbackRev = attached.summary?.state_rev ?? activeSessionRef.current.stateRev;
@@ -2445,8 +2561,11 @@ export const App: React.FC = () => {
       if (!sessionId) return;
       if ((messagesBySessionRef.current[sessionId]?.length ?? 0) > 0) return;
       try {
-        const attached = await nexusBridge.attachSession(sessionId, 0, 0);
-        applyAttachedSessionResponse(sessionId, attached);
+        const [attached, timelineMeta] = await Promise.all([
+          nexusBridge.attachSession(sessionId, 0, 0),
+          nexusBridge.getSessionTimelineMeta(sessionId, 0).catch(() => null),
+        ]);
+        applyAttachedSessionResponse(sessionId, attached, timelineMeta);
       } catch {
         // Ignore transient attach errors; live wire events will still populate
       }
@@ -2504,7 +2623,15 @@ export const App: React.FC = () => {
           activeSessionRef.current.stateRev
         );
         if (!pkt) return;
-        enqueueTokenDelta(pkt.sessionId, pkt.lane, pkt.delta, pkt.superstep, pkt.stepIndex, pkt.segmentId);
+        enqueueTokenDelta(
+          pkt.sessionId,
+          pkt.lane,
+          pkt.delta,
+          pkt.superstep,
+          pkt.stepIndex,
+          pkt.segmentId,
+          Date.now()
+        );
       }
     },
     [applySemanticEvent, enqueueTokenDelta]
@@ -2642,8 +2769,11 @@ export const App: React.FC = () => {
         setSessions(listResp.sessions);
         setActiveSessionId(listResp.sessions[0].session_id);
         for (const ses of [...listResp.sessions].reverse()) {
-          const attached = await nexusBridge.attachSession(ses.session_id, 0, 0);
-          applyAttachedSessionResponse(ses.session_id, attached);
+          const [attached, timelineMeta] = await Promise.all([
+            nexusBridge.attachSession(ses.session_id, 0, 0),
+            nexusBridge.getSessionTimelineMeta(ses.session_id, 0).catch(() => null),
+          ]);
+          applyAttachedSessionResponse(ses.session_id, attached, timelineMeta);
         }
       }
 
@@ -3007,6 +3137,12 @@ export const App: React.FC = () => {
       if (created.kind !== "session_created") return null;
       const sidCreated = created.summary.session_id;
       setSessions((prev) => [created.summary, ...prev]);
+      if (created.summary.updated_at_ms > 0) {
+        setSessionCreatedAtMsById((prev) => ({
+          ...prev,
+          [sidCreated]: created.summary.updated_at_ms,
+        }));
+      }
       setActiveSessionId(sidCreated);
       setSessionMetaById((prev) => ({
         ...prev,
@@ -3039,6 +3175,12 @@ export const App: React.FC = () => {
       if (resp.kind === "session_created") {
         const sidCreated = resp.summary.session_id;
         setSessions((prev) => [resp.summary, ...prev]);
+        if (resp.summary.updated_at_ms > 0) {
+          setSessionCreatedAtMsById((prev) => ({
+            ...prev,
+            [sidCreated]: resp.summary.updated_at_ms,
+          }));
+        }
         setActiveSessionId(sidCreated);
         activeSessionRef.current = {
           id: sidCreated,
@@ -3079,6 +3221,12 @@ export const App: React.FC = () => {
         };
         const sidCreated = summary.session_id;
         setSessions((prev) => [summary, ...prev]);
+        if (summary.updated_at_ms > 0) {
+          setSessionCreatedAtMsById((prev) => ({
+            ...prev,
+            [sidCreated]: summary.updated_at_ms,
+          }));
+        }
         setActiveSessionId(sidCreated);
         activeSessionRef.current = {
           id: sidCreated,
@@ -3124,6 +3272,12 @@ export const App: React.FC = () => {
         const sidForked = resp.summary.session_id;
         const sourceMsgs = messagesBySession[source.session_id] ?? [];
         setSessions((prev) => [resp.summary, ...prev]);
+        if (resp.summary.updated_at_ms > 0) {
+          setSessionCreatedAtMsById((prev) => ({
+            ...prev,
+            [sidForked]: resp.summary.updated_at_ms,
+          }));
+        }
         setSessionMetaById((prev) => ({ ...prev, [sidForked]: resp.meta }));
         setActiveSessionId(sidForked);
         activeSessionRef.current = {
@@ -3176,6 +3330,11 @@ export const App: React.FC = () => {
       const remaining = sessions.filter((s) => s.session_id !== sessionId);
       setSessions(remaining);
       setSessionMetaById((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setSessionCreatedAtMsById((prev) => {
         const next = { ...prev };
         delete next[sessionId];
         return next;
@@ -4413,10 +4572,16 @@ export const App: React.FC = () => {
         : await nexusBridge.submitPrompt(target.session_id, target.state_rev, prompt);
 
     if (resp.kind === "command_applied") {
+      const nowMs = Date.now();
       setSessions((prev) =>
         prev.map((s) =>
           s.session_id === target.session_id
-            ? { ...s, state_rev: resp.new_state_rev, status: "running" }
+            ? {
+                ...s,
+                state_rev: resp.new_state_rev,
+                status: "running",
+                updated_at_ms: Math.max(s.updated_at_ms || 0, nowMs),
+              }
             : s
         )
       );
@@ -5944,6 +6109,10 @@ export const App: React.FC = () => {
                   dict={dict}
                   sessionId={sid}
                   sessionStatus={activeSession?.status ?? "idle"}
+                  sessionUpdatedAtMs={activeSession?.updated_at_ms ?? 0}
+                  sessionCreatedAtMs={
+                    activeSession ? (sessionCreatedAtMsById[activeSession.session_id] ?? 0) : 0
+                  }
                   projectName={activeProject?.name ?? "nexus"}
                   projectRootPath={activeProject?.root_path ?? null}
                   worktreePath={activeSession?.worktree_path ?? null}
