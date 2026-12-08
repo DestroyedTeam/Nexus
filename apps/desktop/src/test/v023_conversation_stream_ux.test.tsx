@@ -1088,6 +1088,9 @@ describe("Nexus v0.2.3 Conversation Canvas Redesign & Smooth Streaming Engine", 
       removeAllRanges: vi.fn(),
     } as unknown as Selection);
 
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
     fireEvent.mouseUp(stream);
     const annotateBtn = await screen.findByRole("button", { name: "批注" });
     fireEvent.click(annotateBtn);
