@@ -627,6 +627,13 @@ async fn serve_connection(
     };
 
     if effective_origin == CallerOrigin::Untrusted {
+        tracing::warn!(
+            pid = creds.pid,
+            euid = creds.euid,
+            ancestry_len = creds.ancestry.len(),
+            ?surface,
+            "rejecting untrusted UDS peer"
+        );
         return Ok(());
     }
 

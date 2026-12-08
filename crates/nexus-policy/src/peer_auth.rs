@@ -228,28 +228,45 @@ fn extract_peer_audit_token(
     fd: libc::c_int,
 ) -> Result<(u32, u32, u32, i32, Option<String>), PolicyError> {
     let mut token = AuditToken { val: [0u32; 8] };
-    let mut len = std::mem::size_of::<AuditToken>() as libc::socklen_t;
-    let rc = unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_LOCAL,
-            libc::LOCAL_PEERTOKEN,
-            (&raw mut token).cast::<libc::c_void>(),
-            &raw mut len,
-        )
-    };
-    if rc != 0 || len as usize != std::mem::size_of::<AuditToken>() {
-        return Err(PolicyError::PeerAuthFailed(format!(
-            "getsockopt(LOCAL_PEERTOKEN) failed: {}",
-            std::io::Error::last_os_error()
-        )));
-    }
+    let mut last_err = None;
+    let mut pid_raw = 0;
 
-    let pid_raw = unsafe { audit_token_to_pid(token) };
-    if pid_raw <= 0 {
-        return Err(PolicyError::PeerAuthFailed(format!(
-            "invalid peer pid {pid_raw} in audit_token_t"
-        )));
+    for attempt in 0..5 {
+        token = AuditToken { val: [0u32; 8] };
+        let mut len = std::mem::size_of::<AuditToken>() as libc::socklen_t;
+        let rc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_LOCAL,
+                libc::LOCAL_PEERTOKEN,
+                (&raw mut token).cast::<libc::c_void>(),
+                &raw mut len,
+            )
+        };
+        if rc == 0 && len as usize == std::mem::size_of::<AuditToken>() {
+            pid_raw = unsafe { audit_token_to_pid(token) };
+            if pid_raw > 0 {
+                last_err = None;
+                break;
+            }
+            last_err = Some(format!("invalid peer pid {pid_raw} in audit_token_t"));
+        } else {
+            let err = std::io::Error::last_os_error();
+            let transient = matches!(
+                err.raw_os_error(),
+                Some(libc::EINTR | libc::EAGAIN | libc::ENOTCONN | libc::EINVAL)
+            );
+            last_err = Some(format!("getsockopt(LOCAL_PEERTOKEN) failed: {err}"));
+            if !transient {
+                break;
+            }
+        }
+        if attempt < 4 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    if let Some(msg) = last_err {
+        return Err(PolicyError::PeerAuthFailed(msg));
     }
     let euid = unsafe { audit_token_to_euid(token) };
     let ruid = unsafe { audit_token_to_ruid(token) };
@@ -276,20 +293,31 @@ fn extract_peer_audit_token(
 pub fn inspect_process_node(pid: u32) -> Result<ProcessNodeInfo, PolicyError> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let expected_size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    let ret = unsafe {
-        libc::proc_pidinfo(
-            pid as libc::c_int,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            (&raw mut info).cast::<libc::c_void>(),
-            expected_size,
-        )
-    };
-    if ret != expected_size {
-        return Err(PolicyError::PeerAuthFailed(format!(
-            "proc_pidinfo(PROC_PIDTBSDINFO, pid={pid}) returned {ret}: {}",
-            std::io::Error::last_os_error()
-        )));
+    for attempt in 0..5 {
+        info = unsafe { std::mem::zeroed() };
+        let ret = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&raw mut info).cast::<libc::c_void>(),
+                expected_size,
+            )
+        };
+        if ret == expected_size {
+            break;
+        }
+        let err = std::io::Error::last_os_error();
+        let transient = matches!(
+            err.raw_os_error(),
+            Some(libc::EINTR | libc::EAGAIN | libc::EBUSY)
+        );
+        if !transient || attempt == 4 {
+            return Err(PolicyError::PeerAuthFailed(format!(
+                "proc_pidinfo(PROC_PIDTBSDINFO, pid={pid}) returned {ret}: {err}"
+            )));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
 
     let comm = unsafe { CStr::from_ptr(info.pbi_comm.as_ptr()) }
