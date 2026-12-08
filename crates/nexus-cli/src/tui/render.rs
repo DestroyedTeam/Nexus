@@ -927,11 +927,15 @@ pub fn render_transcript_entry_lines(
         }
     }
 
-    if let Some(timestamp_ms) = state.event_timestamps.get(&((entry_idx + 1) as u64))
-        && *timestamp_ms > 0
+    if matches!(
+        entry,
+        TranscriptEntry::UserPrompt(_) | TranscriptEntry::Assistant { .. }
+    ) && let Some(&ledger_seq) = view.message_ledger_seqs.get(&entry_idx)
+        && let Some(&timestamp_ms) = state.event_timestamps.get(&ledger_seq)
+        && timestamp_ms > 0
         && let Some(first) = lines.first_mut()
     {
-        let stamp = format!("[{}] ", super::state::format_local_time_ms(*timestamp_ms));
+        let stamp = format!("[{}] ", format_local_time_ms(timestamp_ms));
         first.spans.insert(0, Span::styled(stamp, pal.muted_text()));
     }
     lines

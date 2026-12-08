@@ -591,6 +591,7 @@ pub struct SessionViewProjection {
     pub background_tasks: Vec<BackgroundTaskSummary>,
     pub subagent_runs: Vec<SubAgentRunSummary>,
     pub active_skills: Vec<String>,
+    pub message_ledger_seqs: HashMap<usize, u64>,
 }
 
 impl SessionViewProjection {
@@ -623,6 +624,7 @@ impl SessionViewProjection {
             background_tasks: Vec::new(),
             subagent_runs: Vec::new(),
             active_skills: Vec::new(),
+            message_ledger_seqs: HashMap::new(),
         }
     }
 
@@ -1177,7 +1179,7 @@ impl TuiState {
                         .into_iter()
                         .map(|timestamp| (timestamp.ledger_seq, timestamp.created_at_ms))
                         .collect();
-                    self.session_created_at_ms = Some(created_at_ms);
+                    self.session_created_at_ms = (created_at_ms > 0).then_some(created_at_ms);
                     self.session_updated_at_ms = updated_at_ms;
                 }
             }
@@ -1890,7 +1892,9 @@ impl TuiState {
                 }
                 view.telemetry.node_status = GraphNodeStatus::Running;
                 view.telemetry.metrics.input_tokens += (prompt.len().max(1) as u64).div_ceil(4);
+                let msg_idx = view.messages.len();
                 view.messages.push(TranscriptEntry::UserPrompt(prompt));
+                view.message_ledger_seqs.insert(msg_idx, ev.ledger_seq);
             }
             SemanticEventPayload::ApprovalPending { mut request } => {
                 if let Some(summary) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
@@ -2049,10 +2053,14 @@ impl TuiState {
                 {
                     *current = text.clone();
                     *streaming = false;
+                    let msg_idx = view.messages.len() - 1;
+                    view.message_ledger_seqs.entry(msg_idx).or_insert(ev.ledger_seq);
                     merged = true;
                 }
                 if !merged && !text.trim().is_empty() {
+                    let msg_idx = view.messages.len();
                     view.messages.push(TranscriptEntry::Assistant { text, streaming: false });
+                    view.message_ledger_seqs.insert(msg_idx, ev.ledger_seq);
                 }
             }
             SemanticEventPayload::HtmlCardRendered { .. } => {}
@@ -2729,6 +2737,16 @@ impl TuiState {
     }
 
     pub fn switch_active_session(&mut self, sid: SessionId) {
+        if self.active_session_id.as_ref() != Some(&sid) {
+            self.event_timestamps.clear();
+            self.session_created_at_ms = None;
+            self.session_updated_at_ms = self
+                .sessions
+                .iter()
+                .find(|s| s.session_id == sid)
+                .map(|s| s.updated_at_ms)
+                .unwrap_or(0);
+        }
         self.active_session_id = Some(sid.clone());
         self.ctrl_c_interrupt_pending = false;
         self.modal_diff_scroll = 0;

@@ -241,7 +241,14 @@ impl NexusEcosystemHub {
         cfg_view: &Value,
         model_id: &str,
     ) -> Option<String> {
-        if !is_magpie_model_slot(model_id) {
+        if self.kernel.manual_pools.load(Ordering::SeqCst) {
+            return None;
+        }
+        let offline_local_only = cfg_view
+            .pointer("/security/offline_local_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if offline_local_only || !is_magpie_model_slot(model_id) {
             return None;
         }
         let resolver = self.build_secret_resolver(cfg_view);
