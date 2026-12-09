@@ -1818,7 +1818,7 @@ pub(crate) fn is_narration_only_premature_stop(text: &str) -> bool {
     }).count();
     if bullet_count >= 3 { return false; }
     const ZH: &[&str] = &["我来读取", "我来查", "我来看", "我来检查", "我来核对", "我来运行", "我来执行", "我来分析", "我先", "接下来", "下面我", "现用", "现在我", "立刻", "马上", "继续", "再纠正", "并行发出", "我去", "让我", "正在读取", "正在检查", "正在核查", "先读取", "先查看", "先检查", "这就"];
-    const EN: &[&str] = &["let me ", "i'll now ", "i will now ", "i'll check", "i'll read", "i'll run", "next, i", "next i'll", "next i will", "checking ", "reading ", "running ", "going to read", "going to check", "going to run"];
+    const EN: &[&str] = &["let me ", "i'll now ", "i will now ", "i'll check", "i'll read", "i'll run", "next, i", "next i'll", "next i will", "checking ", "reading ", "running ", "retrying ", "fixing ", "going to read", "going to check", "going to run"];
     let lower = trimmed.to_ascii_lowercase();
     ZH.iter().any(|phrase| trimmed.contains(phrase))
         || EN.iter().any(|phrase| lower.contains(phrase))
@@ -1942,7 +1942,7 @@ fn verify_edit_targets(root: &Path, targets: &[EditVerifyTarget]) -> Verificatio
 
 #[cfg(test)]
 mod tests {
-    use super::{append_continuation_text, next_with_stall_timeout};
+    use super::{append_continuation_text, is_narration_only_premature_stop, next_with_stall_timeout};
     use std::time::Duration;
 
     #[test]
@@ -1951,6 +1951,12 @@ mod tests {
         append_continuation_text(&mut text, "continued");
         append_continuation_text(&mut text, "-final");
         assert_eq!(text, "partial-\n\ncontinued\n\n-final");
+    }
+
+    #[test]
+    fn repair_narration_is_not_treated_as_a_final_answer() {
+        assert!(is_narration_only_premature_stop("Fixing the test now."));
+        assert!(is_narration_only_premature_stop("Retrying with updated arguments."));
     }
 
     #[tokio::test]

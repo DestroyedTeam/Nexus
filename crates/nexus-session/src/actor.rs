@@ -61,6 +61,11 @@ enum ActorMsg {
         decision: ApprovalDecision,
         reply: oneshot::Sender<Result<ServerResponse, SessionError>>,
     },
+    ExpireApproval {
+        approval_id: ApprovalId,
+        reason: String,
+        reply: oneshot::Sender<Result<bool, SessionError>>,
+    },
     EmitTokenDelta {
         channel_id: u32,
         delta_utf8: Bytes,
@@ -218,6 +223,24 @@ impl SessionActorHandle {
                 approval_id,
                 expected_state_rev,
                 decision,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))?;
+        rx.await
+            .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))?
+    }
+
+    pub async fn expire_approval(
+        &self,
+        approval_id: ApprovalId,
+        reason: String,
+    ) -> Result<bool, SessionError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(ActorMsg::ExpireApproval {
+                approval_id,
+                reason,
                 reply: tx,
             })
             .await
@@ -409,6 +432,14 @@ pub(crate) fn spawn_session_actor(
         let mut resolved_approvals: BTreeMap<ApprovalId, ResolvedApprovalInfo> = BTreeMap::new();
         let mut applied_commands: BTreeMap<CommandId, u64> = BTreeMap::new();
 
+        if matches!(summary.status, SessionStatus::InterruptedAwaitingApproval | SessionStatus::Running) {
+            summary.status = SessionStatus::Idle;
+            summary.updated_at_ms = now_epoch_ms();
+            let _ = storage
+                .upsert_session(&summary, &pinned_constraints, &rolling_summary)
+                .await;
+        }
+
         while let Some(msg) = cmd_rx.recv().await {
             match msg {
                 ActorMsg::GetSummary { reply } => {
@@ -416,8 +447,37 @@ pub(crate) fn spawn_session_actor(
                 }
                 ActorMsg::Attach { cursor, reply } => {
                     let res = (|| -> Result<AttachSnapshot, SessionError> {
-                        let missed_ledger_events = storage
+                        let mut missed_ledger_events = storage
                             .load_events_after(&summary.session_id, cursor.last_ledger_seq)?;
+                        let mut pending_ids = BTreeMap::new();
+                        let mut resolved_ids = BTreeMap::new();
+                        for event in &missed_ledger_events {
+                            match &event.payload {
+                                SemanticEventPayload::ApprovalPending { request } => {
+                                    pending_ids.insert(request.approval_id.clone(), ());
+                                }
+                                SemanticEventPayload::ApprovalResolved { approval_id, .. } => {
+                                    resolved_ids.insert(approval_id.clone(), ());
+                                }
+                                _ => {}
+                            }
+                        }
+                        for approval_id in pending_ids.keys() {
+                            if !resolved_ids.contains_key(approval_id)
+                                && !pending_approvals.contains_key(approval_id)
+                            {
+                                missed_ledger_events.push(SemanticEvent {
+                                    session_id: summary.session_id.clone(),
+                                    ledger_seq: 0,
+                                    state_rev: summary.state_rev,
+                                    payload: SemanticEventPayload::ApprovalResolved {
+                                        approval_id: approval_id.clone(),
+                                        decision: ApprovalDecision::Deny,
+                                        resolved_by: "system:approval_expired".to_string(),
+                                    },
+                                });
+                            }
+                        }
                         let (chunks, evicted_gap, earliest, last_seq) = {
                             let (c, gap, e) = hot_ring.slices_after(cursor.last_stream_seq);
                             (c, gap, e, hot_ring.last_stream_seq())
@@ -697,6 +757,22 @@ pub(crate) fn spawn_session_actor(
                         }
                     }
                 }
+                ActorMsg::ExpireApproval { approval_id, reason, reply } => {
+                    let result = expire_pending_approval(
+                        &storage,
+                        &mut summary,
+                        &mut pending_approvals,
+                        &mut resolved_approvals,
+                        &pinned_constraints,
+                        &rolling_summary,
+                        &semantic_tx,
+                        &global_semantic_tx,
+                        approval_id,
+                        reason,
+                    )
+                    .await;
+                    let _ = reply.send(result.map(|event| event.is_some()));
+                }
                 ActorMsg::EmitTokenDelta {
                     channel_id,
                     delta_utf8,
@@ -727,6 +803,21 @@ pub(crate) fn spawn_session_actor(
                     usage,
                     reply,
                 } => {
+                    if let Err(e) = drain_pending_approvals(
+                        &storage,
+                        &mut summary,
+                        &mut pending_approvals,
+                        &mut resolved_approvals,
+                        &pinned_constraints,
+                        &rolling_summary,
+                        &semantic_tx,
+                        &global_semantic_tx,
+                    )
+                    .await
+                    {
+                        let _ = reply.send(Err(e));
+                        continue;
+                    }
                     summary.state_rev += 1;
                     summary.last_ledger_seq += 1;
                     summary.status = SessionStatus::Idle;
@@ -799,6 +890,22 @@ pub(crate) fn spawn_session_actor(
                     status,
                     reply,
                 } => {
+                    if matches!(&payload, SemanticEventPayload::TurnCompleted { .. } | SemanticEventPayload::TurnCancelled { .. } | SemanticEventPayload::TurnFailed { .. })
+                        && let Err(e) = drain_pending_approvals(
+                            &storage,
+                            &mut summary,
+                            &mut pending_approvals,
+                            &mut resolved_approvals,
+                            &pinned_constraints,
+                            &rolling_summary,
+                            &semantic_tx,
+                            &global_semantic_tx,
+                        )
+                        .await
+                    {
+                        let _ = reply.send(Err(e));
+                        continue;
+                    }
                     summary.state_rev += 1;
                     summary.last_ledger_seq += 1;
                     if let Some(st) = status {
@@ -853,9 +960,218 @@ async fn persist_turn_transition(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn expire_pending_approval(
+    storage: &SqliteStorage,
+    summary: &mut SessionSummary,
+    pending_approvals: &mut BTreeMap<ApprovalId, ApprovalRequest>,
+    resolved_approvals: &mut BTreeMap<ApprovalId, ResolvedApprovalInfo>,
+    pinned_constraints: &[String],
+    rolling_summary: &str,
+    semantic_tx: &broadcast::Sender<SemanticEvent>,
+    global_semantic_tx: &broadcast::Sender<SemanticEvent>,
+    approval_id: ApprovalId,
+    reason: String,
+) -> Result<Option<SemanticEvent>, SessionError> {
+    if pending_approvals.remove(&approval_id).is_none() {
+        return Ok(None);
+    }
+    resolved_approvals.insert(approval_id.clone(), ResolvedApprovalInfo {
+        resolved_by: reason.clone(),
+        decision: ApprovalDecision::Deny,
+    });
+    summary.state_rev += 1;
+    summary.last_ledger_seq += 1;
+    if pending_approvals.is_empty() && summary.status == SessionStatus::InterruptedAwaitingApproval {
+        summary.status = if matches!(reason.as_str(), "system:turn_ended" | "system:daemon_restarted" | "system:turn_cancelled") {
+            SessionStatus::Idle
+        } else {
+            SessionStatus::Running
+        };
+    }
+    summary.updated_at_ms = now_epoch_ms();
+    let event = SemanticEvent {
+        session_id: summary.session_id.clone(),
+        ledger_seq: summary.last_ledger_seq,
+        state_rev: summary.state_rev,
+        payload: SemanticEventPayload::ApprovalResolved {
+            approval_id,
+            decision: ApprovalDecision::Deny,
+            resolved_by: reason,
+        },
+    };
+    persist_turn_transition(storage, summary, pinned_constraints, rolling_summary, &event).await?;
+    let _ = semantic_tx.send(event.clone());
+    let _ = global_semantic_tx.send(event.clone());
+    Ok(Some(event))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn drain_pending_approvals(
+    storage: &SqliteStorage,
+    summary: &mut SessionSummary,
+    pending_approvals: &mut BTreeMap<ApprovalId, ApprovalRequest>,
+    resolved_approvals: &mut BTreeMap<ApprovalId, ResolvedApprovalInfo>,
+    pinned_constraints: &[String],
+    rolling_summary: &str,
+    semantic_tx: &broadcast::Sender<SemanticEvent>,
+    global_semantic_tx: &broadcast::Sender<SemanticEvent>,
+) -> Result<(), SessionError> {
+    let approval_ids: Vec<_> = pending_approvals.keys().cloned().collect();
+    for approval_id in approval_ids {
+        expire_pending_approval(
+            storage,
+            summary,
+            pending_approvals,
+            resolved_approvals,
+            pinned_constraints,
+            rolling_summary,
+            semantic_tx,
+            global_semantic_tx,
+            approval_id,
+            "system:turn_ended".to_string(),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 pub(crate) fn now_epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nexus_storage::{SqliteStorage, StorageConfig};
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn expiring_approval_persists_deny_and_is_idempotent() {
+        let tmp = TempDir::new().unwrap();
+        let storage = SqliteStorage::open(StorageConfig {
+            root_dir: tmp.path().join("db"),
+            group_commit_interval_ms: 10,
+            max_batch_size: 32,
+            enforce_apfs: true,
+        })
+        .unwrap();
+        let summary = SessionSummary {
+            session_id: SessionId("ses_expiry_test".into()),
+            project_id: ProjectId("prj_expiry_test".into()),
+            title: "Expiry".into(),
+            worktree_path: None,
+            branch: None,
+            status: SessionStatus::Idle,
+            state_rev: 1,
+            last_ledger_seq: 1,
+            last_stream_seq: 0,
+            updated_at_ms: now_epoch_ms(),
+        };
+        storage.upsert_session(&summary, &[], "").await.unwrap();
+        let (global_tx, _) = broadcast::channel(8);
+        let actor = spawn_session_actor(
+            storage.clone(),
+            summary,
+            Vec::new(),
+            String::new(),
+            None,
+            global_tx,
+        );
+        let mut events = actor.subscribe_semantic();
+        let request = actor
+            .inject_approval(ConfigRiskLevel::L1Sensitive, "Approve", "Review", None)
+            .await
+            .unwrap();
+        assert!(matches!(events.recv().await.unwrap().payload, SemanticEventPayload::ApprovalPending { .. }));
+        assert!(actor
+            .expire_approval(request.approval_id.clone(), "system:approval_timeout".into())
+            .await
+            .unwrap());
+        let resolved = events.recv().await.unwrap();
+        assert!(matches!(resolved.payload, SemanticEventPayload::ApprovalResolved {
+            decision: ApprovalDecision::Deny,
+            ref resolved_by,
+            ..
+        } if resolved_by == "system:approval_timeout"));
+        let ledger = storage.load_events_after(&request.session_id, 1).unwrap();
+        assert!(ledger.iter().any(|event| matches!(&event.payload, SemanticEventPayload::ApprovalResolved {
+            approval_id, decision: ApprovalDecision::Deny, resolved_by
+        } if approval_id == &request.approval_id && resolved_by == "system:approval_timeout")));
+        assert!(!actor
+            .expire_approval(request.approval_id, "system:approval_timeout".into())
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn attach_reconciles_orphaned_approval_and_boot_is_idle() {
+        let tmp = TempDir::new().unwrap();
+        let storage = SqliteStorage::open(StorageConfig {
+            root_dir: tmp.path().join("db"),
+            group_commit_interval_ms: 10,
+            max_batch_size: 32,
+            enforce_apfs: true,
+        })
+        .unwrap();
+        let sid = SessionId("ses_orphan_test".into());
+        let request = ApprovalRequest {
+            approval_id: ApprovalId("apr_orphan_test".into()),
+            session_id: sid.clone(),
+            expected_state_rev: 2,
+            risk_level: ConfigRiskLevel::L1Sensitive,
+            title: "Old approval".into(),
+            summary: "Historical".into(),
+            diff_preview: None,
+            created_at_ms: 0,
+            expires_at_ms: None,
+        };
+        let summary = SessionSummary {
+            session_id: sid.clone(),
+            project_id: ProjectId("prj_orphan_test".into()),
+            title: "Orphan".into(),
+            worktree_path: None,
+            branch: None,
+            status: SessionStatus::InterruptedAwaitingApproval,
+            state_rev: 2,
+            last_ledger_seq: 2,
+            last_stream_seq: 0,
+            updated_at_ms: now_epoch_ms(),
+        };
+        storage.upsert_session(&summary, &[], "").await.unwrap();
+        storage
+            .append_semantic_event(
+                &SemanticEvent {
+                    session_id: sid.clone(),
+                    ledger_seq: 1,
+                    state_rev: 1,
+                    payload: SemanticEventPayload::SessionCreated { title: "Orphan".into() },
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        storage
+            .append_semantic_event(
+                &SemanticEvent {
+                    session_id: sid.clone(),
+                    ledger_seq: 2,
+                    state_rev: 2,
+                    payload: SemanticEventPayload::ApprovalPending { request },
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let (global_tx, _) = broadcast::channel(8);
+        let actor = spawn_session_actor(storage, summary, Vec::new(), String::new(), None, global_tx);
+        let attached = actor.attach(AttachCursor::default()).await.unwrap();
+        assert_eq!(attached.summary.status, SessionStatus::Idle);
+        assert!(attached.missed_ledger_events.iter().any(|event| matches!(&event.payload, SemanticEventPayload::ApprovalResolved {
+            approval_id, decision: ApprovalDecision::Deny, resolved_by
+        } if approval_id == &ApprovalId("apr_orphan_test".into()) && resolved_by == "system:approval_expired")));
+    }
 }
