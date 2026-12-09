@@ -60,6 +60,7 @@ import { MODEL_OPTIONS, type Dictionary, type StarterPromptItem } from "../lib/i
 import { useWkWebViewImeGuard } from "../lib/imeGuard";
 import {
   formatDateDividerLabel,
+  formatDetailedDateTime,
   formatFullDateTime,
   formatMessageTime,
   getLocalDayKey,
@@ -926,6 +927,7 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
     renderTimelineItem,
   }) => {
     const slug = msg.id.toLowerCase().replace(/[^a-z0-9-]/g, "-");
+    const locale = isEn ? "en-US" : "zh-CN";
     const assistantTs =
       typeof msg.createdAtMs === "number" && Number.isFinite(msg.createdAtMs) && msg.createdAtMs > 0
         ? msg.createdAtMs
@@ -1007,7 +1009,7 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
                   dateTime={new Date(assistantTs).toISOString()}
                   title={formatFullDateTime(assistantTs, true)}
                 >
-                  {formatMessageTime(assistantTs)}
+                  {formatMessageTime(assistantTs, locale)}
                 </time>
               )}
             </div>
@@ -1085,7 +1087,7 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
                 dateTime={new Date(assistantTs).toISOString()}
                 title={formatFullDateTime(assistantTs, true)}
               >
-                {formatMessageTime(assistantTs)}
+                {formatMessageTime(assistantTs, locale)}
               </time>
             )}
           </div>
@@ -3938,11 +3940,18 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                     <>
                       {showLegacyActivityPill && (
                         <div className="nx-legacy-activity-wrap">
-                          <div className="nx-legacy-activity-pill" role="note">
-                            <time dateTime={new Date(sessionUpdatedAtMs).toISOString()}>
+                          <div
+                            className="nx-legacy-activity-pill"
+                            role="note"
+                            title={formatFullDateTime(sessionUpdatedAtMs)}
+                          >
+                            <time
+                              dateTime={new Date(sessionUpdatedAtMs).toISOString()}
+                              title={formatFullDateTime(sessionUpdatedAtMs)}
+                            >
                               {isEn
-                                ? `Last active: ${formatFullDateTime(sessionUpdatedAtMs)}`
-                                : `最近活动：${formatFullDateTime(sessionUpdatedAtMs)}`}
+                                ? `Last active: ${formatDetailedDateTime(sessionUpdatedAtMs, locale)}`
+                                : `最近活动：${formatDetailedDateTime(sessionUpdatedAtMs, locale)}`}
                             </time>
                           </div>
                         </div>
@@ -3984,7 +3993,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = ({
                                         dateTime={new Date(userTs).toISOString()}
                                         title={formatFullDateTime(userTs, true)}
                                       >
-                                        {formatMessageTime(userTs)}
+                                        {formatMessageTime(userTs, locale)}
                                       </time>
                                     </div>
                                   )}

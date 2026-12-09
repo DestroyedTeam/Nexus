@@ -12671,6 +12671,8 @@ select:disabled {
 .nx-msg-footer {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 2px;
 }
@@ -12687,21 +12689,23 @@ select:disabled {
 
 .nx-msg-time {
   font-size: 11px;
-  font-weight: 400;
-  line-height: 1.2;
+  font-weight: 450;
+  line-height: 1.25;
   font-variant-numeric: tabular-nums;
   color: var(--nx-fg-muted);
-  opacity: 0.68;
+  opacity: 0.78;
   white-space: nowrap;
+  flex-shrink: 0;
   user-select: none;
   transition: opacity 140ms ease;
 }
 
 .nx-msg-row:hover .nx-msg-time {
-  opacity: 0.92;
+  opacity: 0.96;
 }
 
 .nx-session-detail-time {
   font-variant-numeric: tabular-nums;
   color: var(--nx-fg-secondary);
+  white-space: nowrap;
 }

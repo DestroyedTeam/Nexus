@@ -17,7 +17,7 @@ import {
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
 import { nexusBridge } from "../lib/tauriBridge";
-import { formatFullDateTime } from "../lib/timeFormat";
+import { formatDetailedDateTime, formatFullDateTime } from "../lib/timeFormat";
 import type {
   ContextWindowBreakdown,
   SessionCostSummary,
@@ -224,6 +224,7 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
   };
 
   const isEn = dict.sessionDetail.title === "Session Details";
+  const locale = isEn ? "en-US" : "zh-CN";
   const compactModelLabel = formatCompactModelLabel(selectedModelLabel);
   const localizedEffortLabel = formatReasoningEffortLabel(reasoningEffort, isEn);
   const normalizedWorktreePath = normalizeFsPath(worktreePath);
@@ -413,8 +414,11 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
                   <span>{dict.sessionDetail.lastActiveLabel ?? (isEn ? "Last active" : "最近活动")}</span>
                 </dt>
                 <dd className="nx-mono-path nx-session-detail-time">
-                  <time dateTime={new Date(sessionUpdatedAtMs).toISOString()}>
-                    {formatFullDateTime(sessionUpdatedAtMs)}
+                  <time
+                    dateTime={new Date(sessionUpdatedAtMs).toISOString()}
+                    title={formatFullDateTime(sessionUpdatedAtMs)}
+                  >
+                    {formatDetailedDateTime(sessionUpdatedAtMs, locale)}
                   </time>
                 </dd>
               </div>
@@ -427,8 +431,11 @@ export const SessionDetailCard: React.FC<SessionDetailCardProps> = ({
                   <span>{dict.sessionDetail.createdAtLabel ?? (isEn ? "Created" : "创建时间")}</span>
                 </dt>
                 <dd className="nx-mono-path nx-session-detail-time">
-                  <time dateTime={new Date(sessionCreatedAtMs).toISOString()}>
-                    {formatFullDateTime(sessionCreatedAtMs)}
+                  <time
+                    dateTime={new Date(sessionCreatedAtMs).toISOString()}
+                    title={formatFullDateTime(sessionCreatedAtMs)}
+                  >
+                    {formatDetailedDateTime(sessionCreatedAtMs, locale)}
                   </time>
                 </dd>
               </div>

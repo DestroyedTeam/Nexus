@@ -818,14 +818,42 @@ export function failCurrentTurn(
   return next;
 }
 
-export function sealCancelledTurn(list: ConversationMessage[]): ConversationMessage[] {
-  return list.map((message) => ({
-    ...message,
-    streaming: false,
-    timeline: message.timeline?.map((item) =>
+export function sealCancelledTurn(
+  list: ConversationMessage[],
+  createdAtMs?: number,
+  stateRev?: number,
+  ledgerSeq?: number
+): ConversationMessage[] {
+  const validTs =
+    typeof createdAtMs === "number" && Number.isFinite(createdAtMs) && createdAtMs > 0
+      ? createdAtMs
+      : undefined;
+  const targetIndex = assistantIndexForCurrentTurn(list);
+  return list.map((message, idx) => {
+    const sealedTimeline = message.timeline?.map((item) =>
       item.kind === "tool_group" ? item : { ...item, streaming: false }
-    ),
-  }));
+    );
+    if (idx !== targetIndex) {
+      return {
+        ...message,
+        streaming: false,
+        timeline: sealedTimeline,
+      };
+    }
+    const finalTs = validTs ?? message.createdAtMs;
+    return {
+      ...message,
+      streaming: false,
+      ...(typeof ledgerSeq === "number" && ledgerSeq > 0 && !message.ledgerSeq
+        ? { ledgerSeq }
+        : {}),
+      ...(typeof stateRev === "number" && stateRev > 0
+        ? { stateRev: Math.max(message.stateRev ?? 0, stateRev) }
+        : {}),
+      ...(finalTs && finalTs > 0 ? { createdAtMs: finalTs } : {}),
+      timeline: sealedTimeline,
+    };
+  });
 }
 
 function shouldFlushStreamImmediately(reduceMotionPref: boolean): boolean {
@@ -1901,12 +1929,24 @@ export const App: React.FC = () => {
           }
           setMessagesBySession((prev) => {
             const list = prev[ev.session_id] ?? [];
-            if (
-              list.some(
-                (m) => m.role === "user" && m.content === promptText && m.stateRev === ev.state_rev
-              )
-            ) {
-              return prev;
+            const existingIdx = list.findIndex(
+              (m) => m.role === "user" && m.content === promptText && m.stateRev === ev.state_rev
+            );
+            if (existingIdx >= 0) {
+              const existing = list[existingIdx];
+              const needsTs =
+                Boolean(resolvedCreatedAtMs && resolvedCreatedAtMs > 0) && !existing.createdAtMs;
+              const needsSeq = ev.ledger_seq > 0 && !existing.ledgerSeq;
+              if (!needsTs && !needsSeq) {
+                return prev;
+              }
+              const patched = [...list];
+              patched[existingIdx] = {
+                ...existing,
+                ...(needsSeq ? { ledgerSeq: ev.ledger_seq } : {}),
+                ...(needsTs ? { createdAtMs: resolvedCreatedAtMs } : {}),
+              };
+              return { ...prev, [ev.session_id]: patched };
             }
             return {
               ...prev,
@@ -1939,7 +1979,8 @@ export const App: React.FC = () => {
                 item.lane,
                 item.delta,
                 item.superstep,
-                item.segmentId
+                item.segmentId,
+                item.createdAtMs
               );
             }
             return {
@@ -1992,7 +2033,8 @@ export const App: React.FC = () => {
                 item.lane,
                 item.delta,
                 item.superstep,
-                item.segmentId
+                item.segmentId,
+                item.createdAtMs
               );
             }
             return {
@@ -2025,7 +2067,8 @@ export const App: React.FC = () => {
                 item.lane,
                 item.delta,
                 item.superstep,
-                item.segmentId
+                item.segmentId,
+                item.createdAtMs
               );
             }
             return {
@@ -2057,7 +2100,8 @@ export const App: React.FC = () => {
                 item.lane,
                 item.delta,
                 item.superstep,
-                item.segmentId
+                item.segmentId,
+                item.createdAtMs
               );
             }
             return {
@@ -2119,7 +2163,8 @@ export const App: React.FC = () => {
                 item.lane,
                 item.delta,
                 item.superstep,
-                item.segmentId
+                item.segmentId,
+                item.createdAtMs
               );
             }
             return {
@@ -2286,6 +2331,7 @@ export const App: React.FC = () => {
         }
         case "turn_cancelled": {
           const flushed = popPendingStreamForSession(ev.session_id);
+          const partialSummary = ev.payload.partial_summary?.trim() ?? "";
           setMessagesBySession((prev) => {
             let list = [...(prev[ev.session_id] ?? [])];
             for (const item of flushed) {
@@ -2295,13 +2341,32 @@ export const App: React.FC = () => {
                 item.lane,
                 item.delta,
                 item.superstep,
-                item.segmentId
+                item.segmentId,
+                item.createdAtMs
               );
             }
             if (list.length === 0) return prev;
+            if (assistantIndexForCurrentTurn(list) < 0 && partialSummary) {
+              return {
+                ...prev,
+                [ev.session_id]: sealCurrentTurn(
+                  list,
+                  ev.session_id,
+                  partialSummary,
+                  ev.state_rev,
+                  ev.ledger_seq,
+                  resolvedCreatedAtMs
+                ),
+              };
+            }
             return {
               ...prev,
-              [ev.session_id]: sealCancelledTurn(list),
+              [ev.session_id]: sealCancelledTurn(
+                list,
+                resolvedCreatedAtMs,
+                ev.state_rev,
+                ev.ledger_seq
+              ),
             };
           });
           showToast(dictRef.current.v3.toastTurnCancelled);
@@ -2575,6 +2640,16 @@ export const App: React.FC = () => {
                   prev[sessionId] === timelineMeta.created_at_ms
                     ? prev
                     : { ...prev, [sessionId]: timelineMeta.created_at_ms }
+                );
+              }
+              if (timelineMeta.updated_at_ms > 0) {
+                setSessions((prev) =>
+                  prev.map((s) =>
+                    s.session_id === sessionId &&
+                    timelineMeta.updated_at_ms > (s.updated_at_ms || 0)
+                      ? { ...s, updated_at_ms: timelineMeta.updated_at_ms }
+                      : s
+                  )
                 );
               }
               const tsMap = new Map<number, number>();
@@ -4641,10 +4716,16 @@ export const App: React.FC = () => {
     if (!target) return;
     const resp = await nexusBridge.cancelTurn(target.session_id, "Stopped by user in Nexus Desktop");
     if (resp.kind === "turn_cancel_ack") {
+      const nowMs = Date.now();
       setSessions((prev) =>
         prev.map((s) =>
           s.session_id === target.session_id
-            ? { ...s, status: "idle", state_rev: Math.max(s.state_rev, resp.new_state_rev) }
+            ? {
+                ...s,
+                status: "idle",
+                state_rev: Math.max(s.state_rev, resp.new_state_rev),
+                updated_at_ms: Math.max(s.updated_at_ms || 0, nowMs),
+              }
             : s
         )
       );
