@@ -141,11 +141,15 @@ pub(crate) fn parse_todo_steps(args: &Value) -> Result<ParsedTodoWrite, String> 
                 let Some(title) = v
                     .get("title")
                     .or_else(|| v.get("content"))
+                    .or_else(|| v.get("task"))
+                    .or_else(|| v.get("name"))
                     .or_else(|| v.get("text"))
-                    .and_then(Value::as_str) else { continue; };
+                    .and_then(Value::as_str) else {
+                    return Err(format!("step {} must contain a non-empty text field: `title`, `content`, `task`, `name`, or `text`", i + 1));
+                };
                 let title = title.trim().to_string();
                 if title.is_empty() {
-                    continue;
+                    return Err(format!("step {} has an empty title/content/task/name field", i + 1));
                 }
                 let id = v
                         .get("id")
@@ -157,6 +161,12 @@ pub(crate) fn parse_todo_steps(args: &Value) -> Result<ParsedTodoWrite, String> 
                         .unwrap_or_else(|| (i + 1).to_string());
                 let mut status = TodoStepStatus::Pending;
                 let mut status_key = None;
+                if v.get("done").is_some() {
+                    let done = v.get("done").and_then(Value::as_bool)
+                        .ok_or_else(|| format!("step `{id}` field `done` must be boolean"))?;
+                    status = if done { TodoStepStatus::Completed } else { TodoStepStatus::Pending };
+                    status_key = Some("done");
+                }
                 for (key, value) in map.iter().filter(|(key, _)| todo_status_key(key)) {
                     let raw = value.as_str().ok_or_else(|| format!("step `{id}` has non-string status-like field `{key}`; use canonical `status` with a string value"))?;
                     let parsed = parse_step_status(raw).map_err(|message| format!("step `{id}` field `{key}`: {message}; use canonical `status`"))?;
@@ -419,37 +429,57 @@ impl NexusEcosystemHub {
     ) -> (String, bool) {
         let started = Instant::now();
         let bare = name.rsplit("__").next().unwrap_or(name);
-        let args: Value = serde_json::from_str(arguments_json).unwrap_or_else(|_| json!({}));
+        let args: Value = match serde_json::from_str(arguments_json) {
+            Ok(value) => value,
+            Err(err) => {
+                let message = format!("invalid JSON arguments for `{bare}`: {err}; expected an object such as {{\"steps\":[{{\"title\":\"...\",\"status\":\"pending\"}}]}}");
+                let content = todo_schema_error(message);
+                self.emit_tool_trace(&exec.actor, ToolCallTrace {
+                    call_id: call_id.to_string(), tool_name: name.to_string(),
+                    summary: "Invalid V3 kernel tool arguments".into(),
+                    arguments_preview: Some(bounded_preview(arguments_json, 240)),
+                    output_preview: Some(bounded_preview(&content, 400)),
+                    status: ToolCallStatus::Failed,
+                    duration_ms: Some(started.elapsed().as_millis() as u64),
+                    superstep: Some(exec.superstep.min(u64::from(u32::MAX)) as u32),
+                }).await;
+                return (content, true);
+            }
+        };
         let session_id = exec.summary.session_id.clone();
         let (content, is_error) = match bare {
             TOOL_PROPOSE_PLAN => {
-                let title = args
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Implementation plan")
-                    .to_string();
+                let title = match args.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(title) => title.to_string(),
+                    None => return (json!({"ok": false, "error": "propose_plan requires a non-empty `title`"}).to_string(), true),
+                };
                 let markdown = args
                     .get("markdown")
                     .or_else(|| args.get("plan"))
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
+                let steps_present = args.get("steps").or_else(|| args.get("todos")).or_else(|| args.get("items"));
                 if markdown.trim().is_empty() {
                     (
                         json!({ "ok": false, "error": "propose_plan requires non-empty `markdown`" })
                             .to_string(),
                         true,
                     )
+                } else if !steps_present.is_some_and(Value::is_array) {
+                    (json!({"ok": false, "error": "propose_plan requires a non-empty `steps` array"}).to_string(), true)
                 } else {
                     let now = now_epoch_ms();
-                    let target =
-                        parse_mode(args.get("target_execution_mode").and_then(Value::as_str))
-                            .filter(|m| *m != PermissionMode::Plan)
-                            .unwrap_or(PermissionMode::AutoEdit);
+                    let target = match args.get("target_execution_mode").and_then(Value::as_str) {
+                        None => PermissionMode::AutoEdit,
+                        Some(raw) => match parse_mode(Some(raw)).filter(|m| *m != PermissionMode::Plan) {
+                            Some(mode) => mode,
+                            None => return (json!({"ok": false, "error": format!("invalid `target_execution_mode` `{raw}`; expected one of: ask, auto_edit, full_access")}).to_string(), true),
+                        },
+                    };
                     match parse_todo_steps(&args) {
                         Err(message) => (todo_schema_error(message), true),
+                        Ok(ParsedTodoWrite { steps, .. }) if steps.is_empty() => (json!({"ok": false, "error": "propose_plan requires a non-empty `steps` array"}).to_string(), true),
                         Ok(parsed) => {
                             let plan = PlanDraftRecord {
                                 plan_id: PlanId::new(),
@@ -1169,20 +1199,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn todo_parser_is_lenient() {
-        let steps = parse_todo_steps(&json!({
+    fn todo_parser_accepts_aliases_and_rejects_silent_drops() {
+        let parsed = parse_todo_steps(&json!({
             "steps": [
                 {"id": "1", "title": "Write red tests", "status": "completed"},
                 {"id": 2, "content": "Implement", "status": "in-progress"},
                 "plain string step",
-                {"status": "pending"}
+                {"task": "Alias task", "done": true}
             ]
-        })).unwrap().steps;
-        assert_eq!(steps.len(), 3);
-        assert_eq!(steps[0].status, TodoStepStatus::Completed);
-        assert_eq!(steps[1].id, "2");
-        assert_eq!(steps[1].status, TodoStepStatus::InProgress);
-        assert_eq!(steps[2].title, "plain string step");
+        })).unwrap();
+        assert_eq!(parsed.steps.len(), 4);
+        assert_eq!(parsed.steps[0].status, TodoStepStatus::Completed);
+        assert_eq!(parsed.steps[1].id, "2");
+        assert_eq!(parsed.steps[1].status, TodoStepStatus::InProgress);
+        assert_eq!(parsed.steps[2].title, "plain string step");
+        assert_eq!(parsed.steps[3].status, TodoStepStatus::Completed);
+        assert!(parse_todo_steps(&json!({"steps":[{"status":"pending"}]})).is_err());
     }
 
     #[test]

@@ -154,6 +154,94 @@ async fn narration_only_stop_forces_the_next_tool_call_and_final_report() {
 }
 
 #[tokio::test]
+async fn step_one_narration_without_prior_tools_is_reopened_for_tools() {
+    let h = boot_v3().await;
+    let ws = TempDir::new().unwrap();
+    std::fs::write(ws.path().join("facts.txt"), "verified facts\n").unwrap();
+    let provider = ScriptedV3Provider::new(
+        "auto/deepseek-v4-pro",
+        "deepseek",
+        vec![
+            ScriptStep::Text("我来读取其结果文件核对实测数据。".into()),
+            ScriptStep::Tools(vec![("fs_read".into(), json!({"path": "facts.txt"}))]),
+            ScriptStep::Text("核对完成，结果通过。".into()),
+        ],
+        "done",
+    );
+    h.install_primary(provider.clone());
+    let session = h
+        .create_session_in_workspace("step one narration", ws.path())
+        .await;
+    let mut rx = h.subscribe();
+    h.start_turn(&session.session_id, "read the facts and report")
+        .await;
+    let (_answer, events) = V3Harness::wait_turn_completed(&mut rx, &session.session_id, 10).await;
+    assert!(
+        provider
+            .requests()
+            .iter()
+            .any(|request| V3Harness::request_all_text(request)
+                .contains("You narrated your next action")),
+        "step one narration must receive the continuation nudge"
+    );
+    assert!(
+        tool_traces(&events)
+            .iter()
+            .any(|trace| trace.tool_name == "fs_read" && trace.status == ToolCallStatus::Succeeded)
+    );
+}
+
+#[tokio::test]
+async fn exhausted_empty_responses_fail_instead_of_completing() {
+    let h = boot_v3().await;
+    let provider = ScriptedV3Provider::new(
+        "auto/deepseek-v4-pro",
+        "deepseek",
+        vec![
+            ScriptStep::Tools(vec![(
+                "todo_write".into(),
+                json!({"steps": [{"title": "unfinished", "status": "pending"}]}),
+            )]),
+            ScriptStep::Text(String::new()),
+            ScriptStep::Text(String::new()),
+            ScriptStep::Text(String::new()),
+            ScriptStep::Text(String::new()),
+        ],
+        "",
+    );
+    h.install_primary(provider);
+    let session = h.create_session("empty response failure").await;
+    let mut rx = h.subscribe();
+    h.start_turn(&session.session_id, "finish the pending work")
+        .await;
+    let events = tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        let mut events = Vec::new();
+        loop {
+            let event = rx.recv().await.unwrap();
+            if event.session_id != session.session_id {
+                continue;
+            }
+            let failed = matches!(&event.payload, SemanticEventPayload::TurnFailed { .. });
+            events.push(event);
+            if failed {
+                break events;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for TurnFailed");
+    assert!(events.iter().any(|event| matches!(
+        &event.payload,
+        SemanticEventPayload::TurnFailed { code, .. } if code == "ERR_INCOMPLETE_PROVIDER_RESPONSE"
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(&event.payload, SemanticEventPayload::TurnCompleted { .. }))
+    );
+}
+
+#[tokio::test]
 async fn stubborn_narration_is_bounded_at_three_auto_continuations() {
     let h = boot_v3().await;
     let ws = TempDir::new().unwrap();

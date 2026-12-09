@@ -8,7 +8,7 @@ use crate::ecosystem::NexusEcosystemHub;
 use nexus_providers::{
     InMemorySecretResolver, LocalEngineKind, LocalInferenceProvider, MAGPIE_CRED_ID, MagpieGatewayConfig, ModelProvider,
     RoleModelRouter, RoutingPolicy, build_magpie_provider, discovered_magpie_models_snapshot,
-    is_discovered_magpie_model, is_magpie_model_slot,
+    is_magpie_model_slot,
     magpie_provider_id, resolve_magpie_base_url,
 };
 use nexus_types::ModelRole;
@@ -125,14 +125,23 @@ impl NexusEcosystemHub {
                 .pointer("/providers/magpie/base_url")
                 .and_then(Value::as_str);
             let has_explicit_gateway = cfg_url.is_some_and(|v| !v.trim().is_empty())
-                || std::env::var(nexus_providers::MAGPIE_BASE_URL_ENV).ok().is_some_and(|v| !v.trim().is_empty());
-            let configured_primary = cfg_view.pointer("/routing/session_primary").and_then(Value::as_str);
-            let implicit_default_without_catalog = configured_primary.is_none_or(|model| {
-                model == "auto/deepseek-v4-pro" && !is_discovered_magpie_model(model)
-            });
-            if !has_explicit_gateway
-                && resolver.probe_secret(MAGPIE_CRED_ID).is_none()
-                && implicit_default_without_catalog
+                || std::env::var(nexus_providers::MAGPIE_BASE_URL_ENV)
+                    .ok()
+                    .is_some_and(|v| !v.trim().is_empty());
+            let default_gateway_reachable = std::net::TcpStream::connect_timeout(
+                &"127.0.0.1:3333".parse().expect("valid Magpie loopback address"),
+                Duration::from_millis(25),
+            )
+            .is_ok();
+            let implicit_gateway_allowed = self.allow_env_secrets.load(Ordering::SeqCst);
+            // A cold daemon has no discovered catalog yet. Do not interpret that lack of
+            // discovery as an explicit offline decision: the default Magpie slot must still be
+            // represented in the pool so the first request either reaches the gateway or reports
+            // its real transport/auth failure instead of silently taking the local preview path.
+            if offline_local_only
+                || (!has_explicit_gateway
+                    && resolver.probe_secret(MAGPIE_CRED_ID).is_none()
+                    && (!default_gateway_reachable || !implicit_gateway_allowed))
             {
                 None
             } else {

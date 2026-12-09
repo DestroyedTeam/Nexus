@@ -166,6 +166,24 @@ fn serialize_anthropic_cache_control(cc: &Option<CacheControl>) -> Option<Value>
     }
 }
 
+fn tool_result_text(content: &str, is_error: bool) -> String {
+    if !is_error { return content.to_string(); }
+    let lower = content.to_ascii_lowercase();
+    if lower.contains("error") || lower.contains("\"ok\":false") || lower.contains("\"ok\": false") {
+        content.to_string()
+    } else {
+        format!("[TOOL ERROR] {content}")
+    }
+}
+
+fn sse_frame_error(val: &Value, provider: &str) -> Option<ProviderError> {
+    let error = val.get("error")?;
+    let message = error.get("message").and_then(Value::as_str)
+        .or_else(|| error.as_str()).map(str::to_string)
+        .unwrap_or_else(|| error.to_string());
+    Some(ProviderError::Protocol(format!("{provider} SSE stream error: {message}")))
+}
+
 trait SseFrameMapper: Send + 'static {
     fn map_frame(
         &mut self,
@@ -437,17 +455,24 @@ fn build_openai_responses_payload(model_id: &str, req: &CanonicalRequest) -> Val
                 }
             }
             CanonicalRole::Tool => {
+                let mut output_parts = Vec::new();
+                let mut call_id = None;
                 for part in &msg.parts {
-                    if let CanonicalContentPart::ToolResult {
-                        call_id, content, ..
-                    } = part
-                    {
-                        input_items.push(json!({
-                            "type": "function_call_output",
-                            "call_id": call_id,
-                            "output": content,
-                        }));
+                    match part {
+                        CanonicalContentPart::ToolResult { call_id: id, content, is_error, .. } => {
+                            call_id = Some(id.clone());
+                            output_parts.push(json!({ "type": "input_text", "text": tool_result_text(content, *is_error) }));
+                        }
+                        CanonicalContentPart::Image { media_type, base64_or_url, is_url } => {
+                            let image_url = if *is_url { base64_or_url.clone() } else { format!("data:{media_type};base64,{base64_or_url}") };
+                            output_parts.push(json!({ "type": "input_image", "image_url": image_url }));
+                        }
+                        _ => {}
                     }
+                }
+                if let Some(id) = call_id {
+                    let output = if output_parts.len() == 1 && output_parts[0].get("type").and_then(Value::as_str) == Some("input_text") { output_parts[0].get("text").cloned().unwrap_or_else(|| json!("")) } else { json!(output_parts) };
+                    input_items.push(json!({ "type": "function_call_output", "call_id": id, "output": output }));
                 }
             }
         }
@@ -607,15 +632,20 @@ fn build_openai_chat_payload(
             }
             CanonicalRole::Tool => {
                 for part in &msg.parts {
-                    if let CanonicalContentPart::ToolResult {
-                        call_id, content, ..
-                    } = part
-                    {
-                        wire_messages.push(json!({
-                            "role": "tool",
-                            "tool_call_id": call_id,
-                            "content": content,
-                        }));
+                    if let CanonicalContentPart::ToolResult { call_id, content, is_error, .. } = part {
+                        let has_image = msg.parts.iter().any(|p| matches!(p, CanonicalContentPart::Image { .. }));
+                        let content_value = if has_image {
+                            let mut parts = vec![json!({ "type": "text", "text": tool_result_text(content, *is_error) })];
+                            parts.extend(msg.parts.iter().filter_map(|p| match p {
+                                CanonicalContentPart::Image { media_type, base64_or_url, is_url } => {
+                                    let url = if *is_url { base64_or_url.clone() } else { format!("data:{media_type};base64,{base64_or_url}") };
+                                    Some(json!({ "type": "image_url", "image_url": { "url": url } }))
+                                }
+                                _ => None,
+                            }));
+                            json!(parts)
+                        } else { json!(tool_result_text(content, *is_error)) };
+                        wire_messages.push(json!({ "role": "tool", "tool_call_id": call_id, "content": content_value }));
                     }
                 }
             }
@@ -691,6 +721,7 @@ impl SseFrameMapper for OpenAiResponsesMapper {
 
         let val: Value = serde_json::from_str(&data)
             .map_err(|e| ProviderError::Protocol(format!("OpenAI Responses JSON error: {e}")))?;
+        if let Some(err) = sse_frame_error(&val, "OpenAI Responses") { return Err(err); }
         let event_type = event
             .as_deref()
             .or_else(|| val.get("type").and_then(Value::as_str))
@@ -850,6 +881,10 @@ impl SseFrameMapper for OpenAiResponsesMapper {
 
         Ok(false)
     }
+
+    fn finish_eof(&mut self, _out: &mut VecDeque<CanonicalStreamChunk>) -> Result<(), ProviderError> {
+        if self.emitted_finish { Ok(()) } else { Err(ProviderError::Protocol("OpenAI Responses SSE stream truncated before response.completed or [DONE]".into())) }
+    }
 }
 
 struct OpenAiChatMapper {
@@ -858,6 +893,8 @@ struct OpenAiChatMapper {
     emitted_finish: bool,
     saw_tool_call: bool,
     started_tool_indices: BTreeSet<u32>,
+    tool_indices_by_id: BTreeMap<String, u32>,
+    next_fallback_tool_index: u32,
 }
 
 impl OpenAiChatMapper {
@@ -868,7 +905,17 @@ impl OpenAiChatMapper {
             emitted_finish: false,
             saw_tool_call: false,
             started_tool_indices: BTreeSet::new(),
+            tool_indices_by_id: BTreeMap::new(),
+            next_fallback_tool_index: 2,
         }
+    }
+
+    fn allocate_fallback_tool_index(&mut self) -> u32 {
+        while self.started_tool_indices.contains(&self.next_fallback_tool_index)
+            || self.tool_indices_by_id.values().any(|index| *index == self.next_fallback_tool_index) { self.next_fallback_tool_index += 1; }
+        let index = self.next_fallback_tool_index;
+        self.next_fallback_tool_index += 1;
+        index
     }
 }
 
@@ -894,6 +941,7 @@ impl SseFrameMapper for OpenAiChatMapper {
 
         let val: Value = serde_json::from_str(&data)
             .map_err(|e| ProviderError::Protocol(format!("OpenAI Chat SSE JSON error: {e}")))?;
+        if let Some(err) = sse_frame_error(&val, "OpenAI Chat") { return Err(err); }
 
         if !self.emitted_start {
             self.emitted_start = true;
@@ -935,17 +983,22 @@ impl SseFrameMapper for OpenAiChatMapper {
                 if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
                     for tc in tcs {
                         self.saw_tool_call = true;
-                        let tc_index =
-                            tc.get("index").and_then(Value::as_u64).unwrap_or(0) as u32 + 2;
                         let id = tc.get("id").and_then(Value::as_str).unwrap_or("");
+                        let tc_index = if let Some(index) = tc.get("index").and_then(Value::as_u64) { index as u32 + 2 } else if !id.is_empty() {
+                            if let Some(index) = self.tool_indices_by_id.get(id).copied() { index } else {
+                                let index = self.allocate_fallback_tool_index();
+                                self.tool_indices_by_id.insert(id.to_string(), index);
+                                index
+                            }
+                        } else if tc.get("function").and_then(|f| f.get("name")).and_then(Value::as_str).is_some_and(|name| !name.is_empty()) {
+                            self.allocate_fallback_tool_index()
+                        } else { self.next_fallback_tool_index.saturating_sub(1).max(2) };
                         let fn_obj = tc.get("function");
                         let name = fn_obj
                             .and_then(|f| f.get("name"))
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        if (!id.is_empty() || !name.is_empty())
-                            && self.started_tool_indices.insert(tc_index)
-                        {
+                        if !name.is_empty() && self.started_tool_indices.insert(tc_index) {
                             out.push_back(CanonicalStreamChunk::ToolCallStart {
                                 index: tc_index,
                                 call_id: id.to_string(),
@@ -1029,6 +1082,10 @@ impl SseFrameMapper for OpenAiChatMapper {
         }
 
         Ok(false)
+    }
+
+    fn finish_eof(&mut self, _out: &mut VecDeque<CanonicalStreamChunk>) -> Result<(), ProviderError> {
+        if self.emitted_finish { Ok(()) } else { Err(ProviderError::Protocol("OpenAI Chat SSE stream truncated before finish_reason or [DONE]".into())) }
     }
 }
 
@@ -1220,7 +1277,7 @@ impl AnthropicMessagesProvider {
                                 let mut blk = json!({
                                     "type": "tool_result",
                                     "tool_use_id": call_id,
-                                    "content": result_text,
+                                    "content": tool_result_text(result_text, *is_error),
                                     "is_error": is_error,
                                 });
                                 if let Some(cc) = serialize_anthropic_cache_control(cache_control) {
@@ -1373,6 +1430,8 @@ impl AnthropicMessagesProvider {
 struct AnthropicMessagesMapper {
     usage: TokenUsage,
     block_tool_ids: BTreeMap<u32, String>,
+    saw_tool_call: bool,
+    emitted_finish: bool,
 }
 
 impl AnthropicMessagesMapper {
@@ -1405,11 +1464,16 @@ impl SseFrameMapper for AnthropicMessagesMapper {
         out: &mut VecDeque<CanonicalStreamChunk>,
     ) -> Result<bool, ProviderError> {
         let SseFrame::Event { event, data } = frame else {
+            if !self.emitted_finish {
+                self.emitted_finish = true;
+                out.push_back(CanonicalStreamChunk::Finish { reason: if self.saw_tool_call { FinishReason::ToolCalls } else { FinishReason::Stop } });
+            }
             return Ok(true);
         };
 
         let val: Value = serde_json::from_str(&data)
             .map_err(|e| ProviderError::Protocol(format!("Anthropic SSE JSON error: {e}")))?;
+        if let Some(err) = sse_frame_error(&val, "Anthropic") { return Err(err); }
         let event_type = event
             .as_deref()
             .or_else(|| val.get("type").and_then(Value::as_str))
@@ -1433,6 +1497,7 @@ impl SseFrameMapper for AnthropicMessagesMapper {
                 if let Some(cb) = val.get("content_block") {
                     match cb.get("type").and_then(Value::as_str).unwrap_or("") {
                         "tool_use" => {
+                            self.saw_tool_call = true;
                             let call_id = cb
                                 .get("id")
                                 .and_then(Value::as_str)
@@ -1560,10 +1625,17 @@ impl SseFrameMapper for AnthropicMessagesMapper {
                         "refusal" => FinishReason::ContentFilter,
                         other => FinishReason::Other(other.to_string()),
                     };
+                    self.emitted_finish = true;
                     out.push_back(CanonicalStreamChunk::Finish { reason });
                 }
             }
-            "message_stop" => return Ok(true),
+            "message_stop" => {
+                if !self.emitted_finish {
+                    self.emitted_finish = true;
+                    out.push_back(CanonicalStreamChunk::Finish { reason: if self.saw_tool_call { FinishReason::ToolCalls } else { FinishReason::Stop } });
+                }
+                return Ok(true);
+            }
             "error" => {
                 let msg = val
                     .get("error")
@@ -1578,6 +1650,10 @@ impl SseFrameMapper for AnthropicMessagesMapper {
         }
 
         Ok(false)
+    }
+
+    fn finish_eof(&mut self, _out: &mut VecDeque<CanonicalStreamChunk>) -> Result<(), ProviderError> {
+        if self.emitted_finish { Ok(()) } else { Err(ProviderError::Protocol("Anthropic SSE stream truncated before message_stop or message_delta stop_reason".into())) }
     }
 }
 
@@ -1749,7 +1825,7 @@ impl GeminiProvider {
                                         "name": name.clone().unwrap_or_else(|| call_id.clone()),
                                         "response": {
                                             "call_id": call_id,
-                                            "result": content,
+                                            "result": tool_result_text(content, *is_error),
                                             "is_error": is_error,
                                         }
                                     }
@@ -1857,6 +1933,7 @@ struct GeminiStreamMapper {
     emitted_start: bool,
     saw_tool_call: bool,
     next_tool_seq: u32,
+    emitted_finish: bool,
 }
 
 impl SseFrameMapper for GeminiStreamMapper {
@@ -1866,11 +1943,16 @@ impl SseFrameMapper for GeminiStreamMapper {
         out: &mut VecDeque<CanonicalStreamChunk>,
     ) -> Result<bool, ProviderError> {
         let SseFrame::Event { data, .. } = frame else {
+            if !self.emitted_finish {
+                self.emitted_finish = true;
+                out.push_back(CanonicalStreamChunk::Finish { reason: if self.saw_tool_call { FinishReason::ToolCalls } else { FinishReason::Stop } });
+            }
             return Ok(true);
         };
 
         let val: Value = serde_json::from_str(&data)
             .map_err(|e| ProviderError::Protocol(format!("Gemini SSE JSON error: {e}")))?;
+        if let Some(err) = sse_frame_error(&val, "Gemini") { return Err(err); }
 
         if !self.emitted_start {
             self.emitted_start = true;
@@ -1976,6 +2058,7 @@ impl SseFrameMapper for GeminiStreamMapper {
             }
 
             if let Some(fr) = cand.get("finishReason").and_then(Value::as_str) {
+                self.emitted_finish = true;
                 pending_finish = Some(match fr {
                     "STOP" => {
                         if self.saw_tool_call {
@@ -2026,6 +2109,10 @@ impl SseFrameMapper for GeminiStreamMapper {
         }
 
         Ok(false)
+    }
+
+    fn finish_eof(&mut self, _out: &mut VecDeque<CanonicalStreamChunk>) -> Result<(), ProviderError> {
+        if self.emitted_finish { Ok(()) } else { Err(ProviderError::Protocol("Gemini SSE stream truncated before finishReason or [DONE]".into())) }
     }
 }
 
@@ -2314,5 +2401,49 @@ mod wire_regression_tests {
             vec![CanonicalMessageIR::new(CanonicalRole::Tool, Vec::new())],
         ));
         assert!(payload["contents"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn chat_mapper_buffers_split_tool_names_and_allocates_missing_indices() {
+        let mut mapper = OpenAiChatMapper::new("test");
+        let mut out = VecDeque::new();
+        mapper.map_frame(SseFrame::Event { event: None, data: json!({"choices":[{"delta":{"tool_calls":[{"id":"call-a","function":{}}]}}]}).to_string() }, &mut out).unwrap();
+        assert!(!out.iter().any(|c| matches!(c, CanonicalStreamChunk::ToolCallStart { .. })));
+        mapper.map_frame(SseFrame::Event { event: None, data: json!({"choices":[{"delta":{"tool_calls":[{"id":"call-a","function":{"name":"read"}}]}}]}).to_string() }, &mut out).unwrap();
+        assert!(out.iter().any(|c| matches!(c, CanonicalStreamChunk::ToolCallStart { call_id, name, .. } if call_id == "call-a" && name == "read")));
+        out.clear();
+        mapper.map_frame(SseFrame::Event { event: None, data: json!({"choices":[{"delta":{"tool_calls":[{"id":"call-b","function":{"name":"write"}},{"id":"call-c","function":{"name":"grep"}}]}}]}).to_string() }, &mut out).unwrap();
+        let indices: BTreeSet<u32> = out.iter().filter_map(|chunk| match chunk { CanonicalStreamChunk::ToolCallStart { index, .. } => Some(*index), _ => None }).collect();
+        assert_eq!(indices.len(), 2);
+    }
+
+    #[test]
+    fn all_track_a_mappers_reject_error_frames_and_truncated_eof() {
+        let error = SseFrame::Event { event: None, data: json!({"error":{"message":"quota"}}).to_string() };
+        let mut out = VecDeque::new();
+        assert!(OpenAiResponsesMapper::default().map_frame(error.clone(), &mut out).is_err());
+        assert!(OpenAiChatMapper::new("test").map_frame(error.clone(), &mut out).is_err());
+        assert!(AnthropicMessagesMapper::default().map_frame(error.clone(), &mut out).is_err());
+        assert!(GeminiStreamMapper::default().map_frame(error, &mut out).is_err());
+        assert!(OpenAiResponsesMapper::default().finish_eof(&mut out).is_err());
+        assert!(OpenAiChatMapper::new("test").finish_eof(&mut out).is_err());
+        assert!(AnthropicMessagesMapper::default().finish_eof(&mut out).is_err());
+        assert!(GeminiStreamMapper::default().finish_eof(&mut out).is_err());
+    }
+
+    #[test]
+    fn tool_errors_are_explicit_and_tool_images_are_preserved() {
+        let tool = CanonicalMessageIR::new(CanonicalRole::Tool, vec![
+            CanonicalContentPart::ToolResult { call_id: "call-1".into(), name: Some("read".into()), content: "permission denied".into(), is_error: true, cache_control: None },
+            CanonicalContentPart::Image { media_type: "image/png".into(), base64_or_url: "aGVsbG8=".into(), is_url: false },
+        ]);
+        let req = CanonicalRequest::new(ModelRole::SessionPrimary, vec![tool]);
+        let provider = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig { id: "test".into(), model_id: "test".into(), model_family: "test".into(), base_url: "http://127.0.0.1:1".into(), wire_mode: OpenAiWireMode::ChatCompletions, vendor: OpenAiVendor::Generic, cred_id: None, secret_resolver: None }).unwrap();
+        let content = &provider.build_wire_payload(&req)["messages"][0]["content"];
+        assert!(content[0]["text"].as_str().unwrap().starts_with("[TOOL ERROR]"));
+        assert_eq!(content[1]["type"], "image_url");
+        let responses = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig { id: "test".into(), model_id: "test".into(), model_family: "test".into(), base_url: "http://127.0.0.1:1".into(), wire_mode: OpenAiWireMode::Responses, vendor: OpenAiVendor::Generic, cred_id: None, secret_resolver: None }).unwrap();
+        let output = &responses.build_wire_payload(&req)["input"][0]["output"];
+        assert_eq!(output[1]["type"], "input_image");
     }
 }

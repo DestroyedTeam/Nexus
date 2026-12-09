@@ -453,6 +453,19 @@ impl ExternalMcpRegistry {
         // A `notifications/tools/list_changed` notification may have been drained alongside the
         // response; refresh the discovered tool list so callers can hot-swap without a restart.
         self.maybe_refresh_tools(&config).await;
+        if result.get("isError").and_then(Value::as_bool) == Some(true) {
+            let detail = extract_text_content(&result);
+            let detail = if detail.is_empty() {
+                result
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("MCP server reported an error")
+                    .to_string()
+            } else {
+                detail
+            };
+            return Err(format!("MCP tool returned isError: {detail}"));
+        }
         let text = extract_text_content(&result);
         if text.is_empty() {
             Ok(result.to_string())
