@@ -475,15 +475,16 @@ async fn e2e_bilingual_offline_fallback_and_deterministic_slash_workspace_inspec
     // Verify real MemoryMcpBackend & GitPrMcpBackend adapters on NexusEcosystemHub!
     let mcp_ctx = McpCallContext::new(SessionId::new(), CallerOrigin::VerifiedHumanSurface)
         .with_workspace_root(ws_tmp.path().to_path_buf());
-    let git_status = daemon
+    let git_status_err = daemon
         .ecosystem()
         .mcp_router()
         .call_tool(&mcp_ctx, "nexus-git-pr", "git_status_summary", json!({}))
         .await
-        .unwrap();
-    assert_eq!(
-        git_status["branch"], "non-git",
-        "GitPrMcpBackend must degrade gracefully on non-git workspace"
+        .expect_err("GitPrMcpBackend must return an explicit error on non-git workspace instead of synthetic ok");
+    let git_err_msg = format!("{git_status_err:?}");
+    assert!(
+        git_err_msg.contains("git") || git_err_msg.contains("repository"),
+        "expected git repository error, got: {git_err_msg}"
     );
 
     let mem_proposed = daemon

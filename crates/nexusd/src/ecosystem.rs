@@ -4063,13 +4063,45 @@ fn inspect_mentioned_workspace_file(
 
 fn prompt_requests_workspace_mutation(prompt: &str) -> bool {
     let lower = prompt.to_ascii_lowercase();
+    let en_match = lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .any(|word| {
+            matches!(
+                word,
+                "edit"
+                    | "edits"
+                    | "editing"
+                    | "fix"
+                    | "fixes"
+                    | "fixing"
+                    | "write"
+                    | "writes"
+                    | "writing"
+                    | "create"
+                    | "implement"
+                    | "refactor"
+                    | "modify"
+                    | "change"
+                    | "update"
+                    | "patch"
+                    | "run"
+                    | "execute"
+                    | "test"
+                    | "tests"
+                    | "build"
+                    | "delete"
+                    | "remove"
+                    | "rename"
+            )
+        });
+    if en_match {
+        return true;
+    }
     [
-        "edit", "fix", "write", "implement", "refactor", "modify", "change", "update",
-        "patch", "run", "test", "build", "delete", "remove", "rename", "创建", "修改",
-        "修复", "编辑", "写入", "实现", "重构", "运行", "测试", "构建", "删除",
+        "创建", "修改", "修复", "编辑", "写入", "实现", "重构", "运行", "测试", "构建", "删除",
     ]
     .iter()
-    .any(|needle| lower.contains(needle))
+    .any(|needle| prompt.contains(needle))
 }
 
 pub(crate) fn build_agent_system_prompt(
