@@ -483,11 +483,14 @@ impl NexusEcosystemHub {
                         .map(|s| SubAgentRunId(s.to_string()));
                     (arg_parent, 0)
                 };
-            let role = args
-                .get("role")
-                .and_then(Value::as_str)
-                .and_then(parse_model_role)
-                .unwrap_or(ModelRole::SubagentExplore);
+            let role = match args.get("role") {
+                None => ModelRole::SubagentExplore,
+                Some(Value::String(raw)) => match parse_model_role(raw) {
+                    Some(role) => role,
+                    None => return (json!({ "ok": false, "error": format!("dispatch_subagent unknown role '{raw}'; valid roles: explore, implement, review, utility, primary") }).to_string(), true),
+                },
+                Some(other) => return (json!({ "ok": false, "error": format!("dispatch_subagent `role` must be a string; valid roles: explore, implement, review, utility, primary (got {other})") }).to_string(), true),
+            };
             let objective = args
                 .get("objective")
                 .and_then(Value::as_str)
@@ -500,17 +503,20 @@ impl NexusEcosystemHub {
                     true,
                 );
             }
-            let strings = |key: &str| -> Vec<String> {
-                args.get(key)
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default()
+            let strings = |key: &str| -> Result<Vec<String>, String> {
+                match args.get(key) {
+                    None => Ok(Vec::new()),
+                    Some(Value::Array(items)) => items
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, item)| item.as_str().map(str::to_string).ok_or_else(|| format!("dispatch_subagent `{key}[{idx}]` must be a string (got {item})")))
+                        .collect(),
+                    Some(other) => Err(format!("dispatch_subagent `{key}` must be an array of strings, not {other}")),
+                }
             };
+            let facts = match strings("facts") { Ok(v) => v, Err(e) => return (json!({ "ok": false, "error": e }).to_string(), true) };
+            let allowed_tools = match strings("allowed_tools") { Ok(v) => v, Err(e) => return (json!({ "ok": false, "error": e }).to_string(), true) };
+            let write_paths = match strings("write_paths") { Ok(v) => v, Err(e) => return (json!({ "ok": false, "error": e }).to_string(), true) };
             let file_refs: Vec<FileSpanRef> = args
                 .get("file_refs")
                 .and_then(Value::as_array)
@@ -538,13 +544,13 @@ impl NexusEcosystemHub {
                 role,
                 context_slice: ContextSlice {
                     objective,
-                    explicit_facts: strings("facts"),
+                    explicit_facts: facts,
                     file_refs,
                     memory_snippets: Vec::new(),
                     max_input_tokens: nexus_graph::MAX_CONTEXT_SLICE_TOKENS,
                 },
-                allowed_tools: strings("allowed_tools"),
-                write_paths: strings("write_paths"),
+                allowed_tools,
+                write_paths,
                 token_budget: 4_096,
                 timeout_ms: args
                     .get("timeout_ms")

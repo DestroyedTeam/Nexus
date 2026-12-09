@@ -65,6 +65,9 @@ pub enum Commands {
         /// Existing session ID (`ses_...`) to append to; creates a new session if omitted.
         #[arg(long, short = 's')]
         session: Option<String>,
+        /// Session-scoped model identifier (does not modify global vault configuration).
+        #[arg(long)]
+        model: Option<String>,
         /// JSON Schema file path or inline JSON string enforcing structured output (`SubmitPromptRich`).
         #[arg(long = "output-schema")]
         output_schema: Option<String>,
@@ -429,8 +432,20 @@ mod tests {
     fn live_run_idle_timeout_defaults_to_two_minutes() {
         let cli = Cli::try_parse_from(["nexus", "run", "prompt"]).expect("run args parse");
         match cli.command {
-            Some(Commands::Run { idle_timeout_ms, .. }) => assert_eq!(idle_timeout_ms, 120_000),
+            Some(Commands::Run {
+                idle_timeout_ms, ..
+            }) => assert_eq!(idle_timeout_ms, 120_000),
             other => panic!("unexpected parsed command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn run_accepts_session_scoped_model_flag() {
+        let cli = Cli::try_parse_from(["nexus", "run", "prompt", "--model", "local/test"])
+            .expect("run --model args parse");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Run { model: Some(model), .. }) if model == "local/test"
+        ));
     }
 }

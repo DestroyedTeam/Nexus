@@ -23,7 +23,8 @@ pub use peer_auth::{
 pub use permissions::{
     PermissionContext, PermissionVerdict, SessionApprovalCache, ToolMutationClass,
     approval_cache_key, classify_computer_use, classify_tool, evaluate_tool_permission, glob_match,
-    is_read_only_shell_command, match_permission_rule, parse_permission_mode, tool_argument_text,
+    is_read_only_shell_command, match_permission_rule, parse_permission_mode, parse_pty_command,
+    tool_argument_text,
 };
 pub use seatbelt::{
     CompiledSeatbeltInvocation, SANDBOX_EXEC_PATH, SeatbeltCompiler, SeatbeltConfig,

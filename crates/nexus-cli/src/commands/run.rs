@@ -27,6 +27,8 @@ pub struct RunCommandOptions<'a> {
     pub project: Option<&'a Path>,
     pub permission_mode: &'a str,
     pub existing_session: Option<&'a str>,
+    /// Optional session-scoped model identifier, applied before submitting the prompt.
+    pub model: Option<&'a str>,
     pub output_schema: Option<&'a str>,
     pub attachments: &'a [PathBuf],
     pub json_mode: bool,
@@ -172,6 +174,7 @@ pub async fn execute_run(
             project,
             permission_mode: "ask",
             existing_session,
+            model: None,
             output_schema: None,
             attachments: &[],
             json_mode,
@@ -292,6 +295,26 @@ pub async fn execute_run_with_options(
                 return Err(TransportError::ServerError { code, message });
             }
             other => return Err(TransportError::UnexpectedResponse(format!("{other:?}"))),
+        }
+    }
+
+    if let Some(model) = opts.model.filter(|model| !model.trim().is_empty()) {
+        match client
+            .request(ClientRequest::SwitchSessionModel {
+                command_id: CommandId::new(),
+                session_id: session_id.clone(),
+                model_id: model.to_string(),
+                reasoning_effort: opts.reasoning_effort.map(str::to_string),
+            })
+            .await?
+        {
+            ServerResponse::CommandApplied { .. }
+            | ServerResponse::SessionModelSwitchedReport { .. }
+            | ServerResponse::SessionModelOptionsSet { .. } => {}
+            ServerResponse::Error { code, message } => {
+                return Err(TransportError::ServerError { code, message });
+            }
+            other => return Err(TransportError::UnexpectedResponse(format!("model switch: {other:?}"))),
         }
     }
 

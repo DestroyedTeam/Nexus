@@ -1,6 +1,8 @@
-use nexus_cli::commands::session::{format_local_timestamp_ms, format_period_time_ms, format_session_relative_time_ms};
+use nexus_cli::commands::session::{
+    format_local_timestamp_ms, format_period_time_ms, format_session_relative_time_ms,
+};
 use nexus_cli::tui::render::render_transcript_entry_lines;
-use nexus_cli::tui::state::{TuiState, format_local_time_ms};
+use nexus_cli::tui::state::{format_local_time_ms, TuiState};
 use nexus_cli::tui::theme::{TuiPalette, TuiThemeMode};
 use nexus_protocol::{LedgerEventTimestamp, SemanticEvent, SemanticEventPayload, ServerResponse};
 use nexus_types::{ProjectId, SessionId, SessionStatus, SessionSummary};
@@ -11,7 +13,11 @@ fn cli_and_tui_timeline_timestamps_respect_v6_zero_fabrication() {
     assert_eq!(format_local_timestamp_ms(-100), "-");
     let ts = 1_796_749_560_000i64; // valid epoch ms
     let formatted = format_local_timestamp_ms(ts);
-    assert_eq!(formatted.len(), 16, "expected YYYY-MM-DD HH:MM, got {formatted}");
+    assert_eq!(
+        formatted.len(),
+        16,
+        "expected YYYY-MM-DD HH:MM, got {formatted}"
+    );
     assert_eq!(format_local_time_ms(ts).len(), 5, "expected HH:MM");
 
     let sid = SessionId("ses_tui_timeline_01".to_string());
@@ -124,11 +130,32 @@ fn cli_and_tui_timeline_timestamps_respect_v6_zero_fabrication() {
 
 #[test]
 fn relative_and_period_helpers_are_local_and_deterministic() {
-    let now = 1_796_799_600_000i64;
+    // Build 2026-12-09 15:00 in the process-local timezone.  A fixed UTC epoch makes the
+    // expected Chinese period differ between CI's UTC and the product's Asia/Shanghai locale.
+    let now = unsafe {
+        let mut local = std::mem::zeroed::<libc::tm>();
+        local.tm_year = 2026 - 1900;
+        local.tm_mon = 11;
+        local.tm_mday = 9;
+        local.tm_hour = 15;
+        local.tm_min = 0;
+        local.tm_sec = 0;
+        local.tm_isdst = -1;
+        (libc::mktime(&mut local) * 1_000) as i64
+    };
     assert_eq!(format_session_relative_time_ms(0, now, false), "-");
-    assert_eq!(format_session_relative_time_ms(now - 30_000, now, false), "刚刚");
-    assert_eq!(format_session_relative_time_ms(now - 3 * 60_000, now, true), "3m ago");
-    assert_eq!(format_session_relative_time_ms(now - 86_400_000, now, false), "昨天");
+    assert_eq!(
+        format_session_relative_time_ms(now - 30_000, now, false),
+        "刚刚"
+    );
+    assert_eq!(
+        format_session_relative_time_ms(now - 3 * 60_000, now, true),
+        "3m ago"
+    );
+    assert_eq!(
+        format_session_relative_time_ms(now - 86_400_000, now, false),
+        "昨天"
+    );
     let zh = format_period_time_ms(now - 30 * 60_000, now, false);
     assert!(zh.contains("下午") && zh.ends_with("14:30"), "{zh}");
     assert!(format_period_time_ms(now - 30 * 60_000, now, true).ends_with("2:30 PM"));

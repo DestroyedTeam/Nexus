@@ -145,13 +145,76 @@ pub fn core_native_primitive_specs() -> Vec<NativeToolSpec> {
         },
         NativeToolSpec {
             name: "fs_edit_cas".to_string(),
-            description: "Atomic 2PC multi-file edit with expected_blake3 CAS, Hashline span anchors, 4-tier patch seek, reverse rollback, and 150ms LSP diagnostics.".to_string(),
+            description: "Atomic 2PC multi-file edit. `expected_blake3` must come from fs_read; use fs_write with {path, content} for a full-file rewrite without CAS.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "required": ["idempotency_key", "mutations"],
                 "properties": {
                     "idempotency_key": { "type": "string" },
-                    "mutations": { "type": "array", "minItems": 1 }
+                    "mutations": {
+                        "type": "array",
+                        "minItems": 1,
+                        "description": "Non-empty JSON array of mutations. expected_blake3 comes from fs_read.",
+                        "items": {
+                            "oneOf": [
+                                {
+                                    "type": "object",
+                                    "required": ["kind", "path", "content"],
+                                    "properties": {
+                                        "kind": { "const": "create" },
+                                        "path": { "type": "string", "minLength": 1 },
+                                        "content": { "type": "string" }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                {
+                                    "type": "object",
+                                    "required": ["kind", "path", "expected_blake3"],
+                                    "properties": {
+                                        "kind": { "const": "delete" },
+                                        "path": { "type": "string", "minLength": 1 },
+                                        "expected_blake3": { "type": "string", "minLength": 1, "description": "BLAKE3 from fs_read" }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                {
+                                    "type": "object",
+                                    "required": ["kind", "path", "expected_blake3", "content"],
+                                    "properties": {
+                                        "kind": { "const": "replace_full" },
+                                        "path": { "type": "string", "minLength": 1 },
+                                        "expected_blake3": { "type": "string", "minLength": 1, "description": "BLAKE3 from fs_read" },
+                                        "content": { "type": "string" }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                {
+                                    "type": "object",
+                                    "required": ["kind", "path", "expected_blake3", "ops"],
+                                    "properties": {
+                                        "kind": { "const": "hashline" },
+                                        "path": { "type": "string", "minLength": 1 },
+                                        "expected_blake3": { "type": "string", "minLength": 1, "description": "BLAKE3 from fs_read" },
+                                        "relocation_window": { "type": "integer", "minimum": 1 },
+                                        "ops": { "type": "array", "minItems": 1, "items": { "type": "object", "required": ["op"], "properties": { "op": { "type": "string", "enum": ["replace_span", "insert_after", "insert_before", "delete_span"] }, "start_line": { "type": "integer", "minimum": 1 }, "start_tag": { "type": "string", "minLength": 1 }, "end_line": { "type": "integer", "minimum": 1 }, "end_tag": { "type": "string", "minLength": 1 }, "anchor_line": { "type": "integer", "minimum": 1 }, "anchor_tag": { "type": "string", "minLength": 1 }, "replacement": { "type": "string" }, "content": { "type": "string" } }, "additionalProperties": false } }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                {
+                                    "type": "object",
+                                    "required": ["kind", "path", "expected_blake3", "hunks"],
+                                    "description": "seek_sequence search/replace mutation (wire kind: tolerant_patch)",
+                                    "properties": {
+                                        "kind": { "const": "tolerant_patch" },
+                                        "path": { "type": "string", "minLength": 1 },
+                                        "expected_blake3": { "type": "string", "minLength": 1, "description": "BLAKE3 from fs_read" },
+                                        "hunks": { "type": "array", "minItems": 1, "items": { "type": "object", "required": ["search", "replace"], "properties": { "search": { "type": "string", "minLength": 1 }, "replace": { "type": "string" }, "near_line": { "type": "integer", "minimum": 1 } }, "additionalProperties": false } }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            ]
+                        }
+                    }
                 }
             }),
         },
@@ -176,7 +239,11 @@ pub fn core_native_primitive_specs() -> Vec<NativeToolSpec> {
                 "type": "object",
                 "required": ["command"],
                 "properties": {
-                    "command": { "type": "array", "items": { "type": "string" } },
+                    "command": { "oneOf": [
+                        { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+                        { "type": "string", "minLength": 1 }
+                    ] },
+                    "args": { "type": "array", "items": { "type": "string" } },
                     "cwd": { "type": "string" },
                     "yield_time_ms": { "type": "integer" }
                 }
@@ -195,4 +262,22 @@ pub fn core_native_primitive_specs() -> Vec<NativeToolSpec> {
             }),
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fs_edit_cas_schema_describes_non_empty_mutation_items() {
+        let spec = core_native_primitive_specs()
+            .into_iter()
+            .find(|spec| spec.name == "fs_edit_cas")
+            .expect("fs_edit_cas schema");
+        let mutations = &spec.input_schema["properties"]["mutations"];
+        assert_eq!(mutations["minItems"], 1);
+        assert!(mutations["items"]["oneOf"].is_array());
+        assert!(mutations.to_string().contains("expected_blake3"));
+        assert!(mutations.to_string().contains("hunks"));
+    }
 }
