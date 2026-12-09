@@ -400,7 +400,7 @@ export function buildClientFallbackDiagnosticsMarkdown(
   options: ClientFallbackDiagnosticsOptions = {}
 ): string {
   const repoSlug = normalizeRepoSlug(options.repoSlug);
-  const appVersion = options.appVersion ? `v${options.appVersion.replace(/^v/i, "")}` : "v0.2.5";
+  const appVersion = options.appVersion ? `v${options.appVersion.replace(/^v/i, "")}` : "v0.2.6";
   const daemonInfo = options.daemonVersion
     ? `${options.daemonVersion}${options.transportMode ? ` (${options.transportMode})` : ""}`
     : options.transportMode || "nexusd · UDS v1";
