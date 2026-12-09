@@ -176,6 +176,8 @@ struct TurnCtx {
     /// Tool specs offered on the latest superstep (for transparent accounting).
     tools: Vec<CanonicalToolSpec>,
     repeated_calls: HashMap<String, u32>,
+    last_diagnostic_signature: Option<String>,
+    distinct_failure_count: u32,
     loop_recovery_strikes: u8,
     auto_continuations: u8,
     turn_had_tool_calls: bool,
@@ -201,6 +203,8 @@ impl TurnCtx {
             inflight_calls: Vec::new(),
             tools: Vec::new(),
             repeated_calls: HashMap::new(),
+            last_diagnostic_signature: None,
+            distinct_failure_count: 0,
             loop_recovery_strikes: 0,
             auto_continuations: 0,
             turn_had_tool_calls: false,
@@ -1238,8 +1242,31 @@ impl NexusEcosystemHub {
                 _ => None,
             })
             .collect();
+        let truncated_tool_call = matches!(finish_reason, Some(FinishReason::MaxTokens))
+            && calls.iter().any(|call| serde_json::from_str::<Value>(&call.arguments_json)
+                .map(|value| !value.is_object()).unwrap_or(true));
 
         let mut g = ctx.lock().await;
+        if matches!(finish_reason, Some(FinishReason::ContentFilter)) {
+            let diagnostic = if is_en { "The provider stopped this turn because the response was blocked by its content filter. Rephrase the request or remove the blocked content and try again." } else { "提供商因内容安全过滤器拦截而停止本轮响应。请改写请求或移除被拦截内容后重试。" };
+            g.failed = true;
+            g.fatal_failure = Some(("ERR_PROVIDER_CONTENT_FILTER".into(), diagnostic.into()));
+            g.final_text = diagnostic.into();
+            return Ok(ReasonStepDecision::Complete { response: diagnostic.into() });
+        }
+        if truncated_tool_call {
+            if g.auto_continuations < MAX_AUTO_CONTINUATIONS {
+                g.auto_continuations = g.auto_continuations.saturating_add(1);
+                g.messages.push(assistant_msg.clone());
+                g.messages.push(CanonicalMessageIR::user_text("Your previous tool call was cut off by the output token limit and its arguments are incomplete. Do not execute it. Emit a smaller, complete tool call with valid JSON arguments, or provide a final answer if no tool is needed."));
+                return Ok(ReasonStepDecision::Act { thought: String::new(), action_plan: "truncated_tool_call_recovery".into() });
+            }
+            let diagnostic = if is_en { "The provider exhausted its output limit while emitting a tool call; the incomplete JSON call was not executed. Retry with a smaller complete call." } else { "提供商在输出工具调用时耗尽令牌预算；不完整的 JSON 工具调用未执行。请用更小且完整的调用重试。" };
+            g.failed = true;
+            g.fatal_failure = Some(("ERR_TRUNCATED_TOOL_CALL".into(), diagnostic.into()));
+            g.final_text = diagnostic.into();
+            return Ok(ReasonStepDecision::Complete { response: diagnostic.into() });
+        }
         if calls.is_empty() {
             let text = assistant_msg.plain_text();
             let ends_with_question = text
@@ -1248,8 +1275,7 @@ impl NexusEcosystemHub {
                 .last()
                 .is_some_and(|c| c == '?' || c == '？');
             let awaiting_plan_approval = self.session_plan_awaiting_approval(session_id);
-            let unfinished_todos: Vec<String> = if (g.turn_had_tool_calls || superstep > 1)
-                && !ends_with_question && !awaiting_plan_approval
+            let unfinished_todos: Vec<String> = if !ends_with_question && !awaiting_plan_approval
             {
                 self.session_todos(session_id)
                     .into_iter()
@@ -1267,15 +1293,17 @@ impl NexusEcosystemHub {
                 Vec::new()
             };
             let todo_nudge = !unfinished_todos.is_empty() && g.auto_continuations < MAX_AUTO_CONTINUATIONS;
-            let narration_nudge = (g.turn_had_tool_calls || superstep > 1)
-                && !ends_with_question
+            let narration_nudge = !ends_with_question
                 && !awaiting_plan_approval
                 && is_narration_only_premature_stop(&text)
                 && g.auto_continuations < MAX_AUTO_CONTINUATIONS;
+            let empty_tool_calls = matches!(finish_reason, Some(FinishReason::ToolCalls));
             let nudge = if matches!(finish_reason, Some(FinishReason::MaxTokens))
                 && g.auto_continuations < MAX_AUTO_CONTINUATIONS
             {
                 Some("Your last response hit the output token limit. Continue directly from where you stopped without apologizing or repeating.".to_string())
+            } else if empty_tool_calls && g.auto_continuations < MAX_AUTO_CONTINUATIONS {
+                Some("The provider reported tool calls but emitted none. Recover by emitting the complete required tool call(s), or finish with a direct answer if no tool is needed.".to_string())
             } else if text.trim().is_empty() && g.auto_continuations < MAX_AUTO_CONTINUATIONS {
                 Some("You finished tool calls without outputting a final response. Please continue and either take the next required tool action or provide your complete answer.".to_string())
             } else if todo_nudge {
@@ -1311,6 +1339,13 @@ impl NexusEcosystemHub {
                     thought: String::new(),
                     action_plan: "continuation_nudge".to_string(),
                 });
+            }
+            if empty_tool_calls || text.trim().is_empty() || (!unfinished_todos.is_empty() && is_narration_only_premature_stop(&text)) {
+                let diagnostic = if empty_tool_calls { "The provider reported tool calls but emitted no executable calls; the turn failed after recovery attempts were exhausted." } else { "The provider returned an empty or unfinished response after recovery attempts were exhausted. No false-success completion was recorded." };
+                g.failed = true;
+                g.fatal_failure = Some(("ERR_INCOMPLETE_PROVIDER_RESPONSE".into(), diagnostic.into()));
+                g.final_text = diagnostic.into();
+                return Ok(ReasonStepDecision::Complete { response: diagnostic.into() });
             }
             let response = if g.final_text.is_empty() {
                 text.clone()
@@ -1662,23 +1697,30 @@ impl NexusEcosystemHub {
             });
             if is_error {
                 failures += 1;
-                if g.breaker_tripped.is_none()
-                    && let Err(e) = g.breaker.record_failure(&diagnostic_fingerprint_input(
-                        &call.name,
-                        &call.arguments_json,
-                        &content,
-                    ))
-                {
-                    if g.loop_recovery_strikes == 0 {
-                        g.loop_recovery_strikes = 1;
+                if g.breaker_tripped.is_none() {
+                    let signature = diagnostic_fingerprint_input(&call.name, &call.arguments_json, &content);
+                    if g.last_diagnostic_signature.as_deref() != Some(signature.as_str()) {
+                        g.last_diagnostic_signature = Some(signature.clone());
+                        g.distinct_failure_count = g.distinct_failure_count.saturating_add(1);
                         g.breaker.reset();
-                        pending_recovery_steer = Some(
-                            "[Strategic Re-evaluation] Stop repeating the failing call. Re-read the original goal, inspect which assumption was wrong, and pivot to a genuinely different tool or strategy before continuing."
-                                .to_string(),
-                        );
+                    }
+                    let breaker_result = if g.distinct_failure_count >= 12 {
+                        Err(GraphError::CircuitBreakerRepeatedFailure { fingerprint: signature, occurrences: g.distinct_failure_count })
                     } else {
-                        g.loop_recovery_strikes = g.loop_recovery_strikes.saturating_add(1);
-                        g.breaker_tripped = Some(e.to_string());
+                        g.breaker.record_failure(&signature)
+                    };
+                    if let Err(e) = breaker_result {
+                        if g.loop_recovery_strikes == 0 {
+                            g.loop_recovery_strikes = 1;
+                            g.breaker.reset();
+                            pending_recovery_steer = Some(
+                                "[Strategic Re-evaluation] Stop repeating the failing call. Re-read the original goal, inspect which assumption was wrong, and pivot to a genuinely different tool or strategy before continuing."
+                                    .to_string(),
+                            );
+                        } else {
+                            g.loop_recovery_strikes = g.loop_recovery_strikes.saturating_add(1);
+                            g.breaker_tripped = Some(e.to_string());
+                        }
                     }
                 }
             } else if classify_tool(&call.name) == ToolMutationClass::FileWrite {
@@ -1735,6 +1777,8 @@ impl NexusEcosystemHub {
             g.loop_recovery_strikes = 0;
             g.repeated_calls.clear();
             g.observer_notified = false;
+            g.last_diagnostic_signature = None;
+            g.distinct_failure_count = 0;
         }
         drop(g);
 
