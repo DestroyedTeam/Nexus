@@ -5933,8 +5933,8 @@ export const App: React.FC = () => {
     const markdown =
       collected?.markdown_summary ||
       buildClientFallbackDiagnosticsMarkdown({
-        appVersion: "0.2.6",
-        daemonVersion: "0.2.6",
+        appVersion: "0.2.7",
+        daemonVersion: "0.2.7",
         transportMode: bootstrap.transportMode,
         daemonBootId: bootstrap.daemonBootId,
         repoSlug: feedbackRepoSlug,
@@ -6770,8 +6770,8 @@ export const App: React.FC = () => {
         open={aboutOpen}
         onClose={() => setAboutOpen(false)}
         locale={locale}
-        appVersion="0.2.6"
-        daemonVersion="0.2.6"
+        appVersion="0.2.7"
+        daemonVersion="0.2.7"
         transportMode={bootstrap.transportMode}
         daemonBootId={bootstrap.daemonBootId}
         repoUrl={`https://github.com/${feedbackRepoSlug}`}
@@ -6783,7 +6783,7 @@ export const App: React.FC = () => {
         open={feedbackOpen}
         onClose={() => setFeedbackOpen(false)}
         locale={locale}
-        appVersion="0.2.6"
+        appVersion="0.2.7"
         defaultRepoSlug={feedbackRepoSlug}
         initialCategory={feedbackDraft.category}
         initialTitle={feedbackDraft.title}
