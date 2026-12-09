@@ -1020,6 +1020,7 @@ export const App: React.FC = () => {
   >({});
   const [sessionCreatedAtMsById, setSessionCreatedAtMsById] = useState<Record<string, number>>({});
   const timelineMetaLoadedSessionsRef = useRef<Set<string>>(new Set());
+  const hydratingSessionsRef = useRef<Set<string>>(new Set());
   const [activeSessionId, setActiveSessionId] = useState<string>("");
   const activeSessionRef = useRef<{ id: string; stateRev: number }>({ id: "", stateRev: 1 });
   useEffect(() => {
@@ -2651,7 +2652,11 @@ export const App: React.FC = () => {
           }
         }
       }
-      const sortedEvents = [...attached.missed_events].sort((a, b) => a.ledger_seq - b.ledger_seq);
+      const sortedEvents = [...attached.missed_events].sort((a, b) => {
+        if (a.ledger_seq === 0 && b.ledger_seq !== 0) return 1;
+        if (a.ledger_seq !== 0 && b.ledger_seq === 0) return -1;
+        return a.ledger_seq - b.ledger_seq;
+      });
       const allowApprovalReplay = attached.summary?.status === "interrupted_awaiting_approval";
       const liveReplayApprovalIds = new Set<string>();
       if (allowApprovalReplay) {
@@ -2789,6 +2794,8 @@ export const App: React.FC = () => {
         }
         return;
       }
+      if (hydratingSessionsRef.current.has(sessionId)) return;
+      hydratingSessionsRef.current.add(sessionId);
       try {
         const [attached, timelineMeta] = await Promise.all([
           nexusBridge.attachSession(sessionId, 0, 0),
@@ -2797,6 +2804,8 @@ export const App: React.FC = () => {
         applyAttachedSessionResponse(sessionId, attached, timelineMeta);
       } catch {
         // Ignore transient attach errors; live wire events will still populate
+      } finally {
+        hydratingSessionsRef.current.delete(sessionId);
       }
     },
     [applyAttachedSessionResponse]
@@ -3030,12 +3039,18 @@ export const App: React.FC = () => {
         if (backgroundActiveSessions.length > 0) {
           void Promise.allSettled(
             backgroundActiveSessions.map(async (ses) => {
-              const [attached, timelineMeta] = await Promise.all([
-                nexusBridge.attachSession(ses.session_id, 0, 0),
-                nexusBridge.getSessionTimelineMeta(ses.session_id, 0).catch(() => null),
-              ]);
-              if (cancelled) return;
-              applyAttachedSessionResponse(ses.session_id, attached, timelineMeta);
+              if (hydratingSessionsRef.current.has(ses.session_id)) return;
+              hydratingSessionsRef.current.add(ses.session_id);
+              try {
+                const [attached, timelineMeta] = await Promise.all([
+                  nexusBridge.attachSession(ses.session_id, 0, 0),
+                  nexusBridge.getSessionTimelineMeta(ses.session_id, 0).catch(() => null),
+                ]);
+                if (cancelled) return;
+                applyAttachedSessionResponse(ses.session_id, attached, timelineMeta);
+              } finally {
+                hydratingSessionsRef.current.delete(ses.session_id);
+              }
             })
           );
         }

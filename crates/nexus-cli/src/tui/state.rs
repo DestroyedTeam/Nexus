@@ -1896,7 +1896,14 @@ impl TuiState {
         let is_active_session = self.active_session_id.as_ref() == Some(&sid);
         let (r, c) = self.pty_dims;
         let locale = self.locale;
-        if !self.views.entry(sid.clone()).or_insert_with(|| SessionViewProjection::with_pty_size(r, c)).seen_ledger_seqs.insert(ev.ledger_seq) {
+        if ev.ledger_seq > 0
+            && !self
+                .views
+                .entry(sid.clone())
+                .or_insert_with(|| SessionViewProjection::with_pty_size(r, c))
+                .seen_ledger_seqs
+                .insert(ev.ledger_seq)
+        {
             return;
         }
         if matches!(&ev.payload, SemanticEventPayload::TurnCompleted { .. } | SemanticEventPayload::TurnCancelled { .. } | SemanticEventPayload::TurnFailed { .. }) {

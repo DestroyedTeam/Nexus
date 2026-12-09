@@ -53,9 +53,11 @@ impl Drop for PendingApprovalGuard {
         }
         let actor = self.actor.clone();
         let approval_id = self.approval_id.clone();
-        tokio::spawn(async move {
-            let _ = actor.expire_approval(approval_id, "system:turn_cancelled".into()).await;
-        });
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = actor.expire_approval(approval_id, "system:turn_cancelled".into()).await;
+            });
+        }
     }
 }
 

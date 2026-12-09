@@ -434,7 +434,9 @@ pub(crate) fn spawn_session_actor(
 
         if matches!(summary.status, SessionStatus::InterruptedAwaitingApproval | SessionStatus::Running) {
             summary.status = SessionStatus::Idle;
-            summary.updated_at_ms = now_epoch_ms();
+            if summary.updated_at_ms == 0 {
+                summary.updated_at_ms = now_epoch_ms();
+            }
             let _ = storage
                 .upsert_session(&summary, &pinned_constraints, &rolling_summary)
                 .await;
