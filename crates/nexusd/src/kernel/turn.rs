@@ -60,6 +60,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 /// Maximum structured-output repair turns after an invalid `output_schema` reply.
 const MAX_SCHEMA_REPAIRS: u32 = 2;
+const MAX_AUTO_CONTINUATIONS: u8 = 3;
 /// Hard cap for inlined prompt attachments (bytes).
 const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 /// Hard cap for inlined text attachments (chars).
@@ -1246,24 +1247,39 @@ impl NexusEcosystemHub {
                 .chars()
                 .last()
                 .is_some_and(|c| c == '?' || c == '？');
-            let unfinished_todos: Vec<String> = if (g.turn_had_tool_calls || superstep > 1) && !ends_with_question {
+            let awaiting_plan_approval = self.session_plan_awaiting_approval(session_id);
+            let unfinished_todos: Vec<String> = if (g.turn_had_tool_calls || superstep > 1)
+                && !ends_with_question && !awaiting_plan_approval
+            {
                 self.session_todos(session_id)
                     .into_iter()
-                    .filter(|todo| todo.status == TodoStepStatus::InProgress)
-                    .map(|todo| todo.title)
+                    .filter(|todo| matches!(todo.status, TodoStepStatus::InProgress | TodoStepStatus::Pending))
+                    .map(|todo| {
+                        let status = match todo.status {
+                            TodoStepStatus::InProgress => "in_progress",
+                            TodoStepStatus::Pending => "pending",
+                            _ => unreachable!(),
+                        };
+                        format!("[{status}] {}", todo.title)
+                    })
                     .collect()
             } else {
                 Vec::new()
             };
-            let todo_nudge = !unfinished_todos.is_empty() && g.auto_continuations < 1;
+            let todo_nudge = !unfinished_todos.is_empty() && g.auto_continuations < MAX_AUTO_CONTINUATIONS;
+            let narration_nudge = !awaiting_plan_approval
+                && is_narration_only_premature_stop(&text)
+                && g.auto_continuations < MAX_AUTO_CONTINUATIONS;
             let nudge = if matches!(finish_reason, Some(FinishReason::MaxTokens))
-                && g.auto_continuations < 2
+                && g.auto_continuations < MAX_AUTO_CONTINUATIONS
             {
                 Some("Your last response hit the output token limit. Continue directly from where you stopped without apologizing or repeating.")
-            } else if text.trim().is_empty() && g.auto_continuations < 2 {
+            } else if text.trim().is_empty() && g.auto_continuations < MAX_AUTO_CONTINUATIONS {
                 Some("You finished tool calls without outputting a final response. Please continue and either take the next required tool action or provide your complete answer.")
             } else if todo_nudge {
-                Some("Unfinished in_progress todos remain: ")
+                Some("Unfinished todos remain: ")
+            } else if narration_nudge {
+                Some("You narrated your next action without emitting any tool call. Do NOT announce intent and stop — immediately invoke the required tool(s) in this step now. Only stop without tool calls when the entire task is finished and you are delivering the complete final report.")
             } else {
                 None
             };
@@ -1747,6 +1763,25 @@ impl NexusEcosystemHub {
             goal_verified: failures == 0 && verify_note.is_none(),
         })
     }
+}
+
+pub(crate) fn is_narration_only_premature_stop(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() >= 220 || trimmed.contains("```") || trimmed.contains("|---|") {
+        return false;
+    }
+    let bullet_count = trimmed.lines().filter(|line| {
+        let line = line.trim_start();
+        line.starts_with("- ") || line.starts_with("* ")
+            || (line.chars().take_while(char::is_ascii_digit).count() > 0 && line.contains(". "))
+    }).count();
+    if bullet_count >= 3 { return false; }
+    const ZH: &[&str] = &["我来读取", "我来查", "我来看", "我来检查", "我来核对", "我来运行", "我来执行", "我来分析", "我先", "接下来", "下面我", "现用", "现在我", "立刻", "马上", "继续", "再纠正", "并行发出", "我去", "让我", "正在读取", "正在检查", "正在核查", "先读取", "先查看", "先检查", "这就"];
+    const EN: &[&str] = &["let me ", "i'll now ", "i will now ", "i'll check", "i'll read", "i'll run", "next, i", "next i'll", "next i will", "checking ", "reading ", "running ", "going to read", "going to check", "going to run"];
+    let lower = trimmed.to_ascii_lowercase();
+    ZH.iter().any(|phrase| trimmed.contains(phrase))
+        || EN.iter().any(|phrase| lower.contains(phrase))
+        || trimmed.ends_with(['：', ':', '…']) || trimmed.ends_with("...")
 }
 
 /// Persist a byte-exact snapshot of tracked workspace files without touching the user's `.git`.

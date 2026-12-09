@@ -1,4 +1,4 @@
-use nexus_cli::commands::session::format_local_timestamp_ms;
+use nexus_cli::commands::session::{format_local_timestamp_ms, format_period_time_ms, format_session_relative_time_ms};
 use nexus_cli::tui::render::render_transcript_entry_lines;
 use nexus_cli::tui::state::{TuiState, format_local_time_ms};
 use nexus_cli::tui::theme::{TuiPalette, TuiThemeMode};
@@ -83,7 +83,7 @@ fn cli_and_tui_timeline_timestamps_respect_v6_zero_fabrication() {
     assert_eq!(state.session_created_at_ms, None);
     let view = state.views.get(&sid).unwrap();
     let pal = TuiPalette::resolve_for(TuiThemeMode::Dark);
-    let expected_stamp = format!("[{}] ", format_local_time_ms(ts));
+    let expected_stamp = format!("[{}] ", format_period_time_ms(ts, 1_796_799_600_000, false));
 
     let rendered: Vec<String> = view
         .messages
@@ -120,4 +120,16 @@ fn cli_and_tui_timeline_timestamps_respect_v6_zero_fabrication() {
         fresh_reply.contains(&expected_stamp),
         "timestamped reply must display real [HH:MM] stamp {expected_stamp}, got: {fresh_reply}"
     );
+}
+
+#[test]
+fn relative_and_period_helpers_are_local_and_deterministic() {
+    let now = 1_796_799_600_000i64;
+    assert_eq!(format_session_relative_time_ms(0, now, false), "-");
+    assert_eq!(format_session_relative_time_ms(now - 30_000, now, false), "刚刚");
+    assert_eq!(format_session_relative_time_ms(now - 3 * 60_000, now, true), "3m ago");
+    assert_eq!(format_session_relative_time_ms(now - 86_400_000, now, false), "昨天");
+    let zh = format_period_time_ms(now - 30 * 60_000, now, false);
+    assert!(zh.contains("下午") && zh.ends_with("14:30"), "{zh}");
+    assert!(format_period_time_ms(now - 30 * 60_000, now, true).ends_with("2:30 PM"));
 }

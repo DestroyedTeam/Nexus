@@ -83,24 +83,45 @@ pub(crate) fn is_v3_kernel_tool(name: &str) -> bool {
     bare == TOOL_PROPOSE_PLAN || bare == TOOL_TODO_WRITE
 }
 
-fn parse_step_status(raw: Option<&str>) -> TodoStepStatus {
-    match raw
-        .unwrap_or("pending")
+#[derive(Debug)]
+pub(crate) struct ParsedTodoWrite {
+    pub steps: Vec<TodoStepItem>,
+    pub warnings: Vec<String>,
+}
+
+fn parse_step_status(raw: &str) -> Result<TodoStepStatus, String> {
+    let normalized = raw
         .trim()
         .to_ascii_lowercase()
-        .replace(['-', ' '], "_")
-        .as_str()
-    {
-        "in_progress" | "active" | "running" | "doing" => TodoStepStatus::InProgress,
-        "completed" | "complete" | "done" | "succeeded" => TodoStepStatus::Completed,
-        "skipped" | "cancelled" | "canceled" => TodoStepStatus::Skipped,
-        "failed" | "error" => TodoStepStatus::Failed,
-        _ => TodoStepStatus::Pending,
+        .replace(['-', ' '], "_");
+    match normalized.as_str() {
+        "pending" => Ok(TodoStepStatus::Pending),
+        "in_progress" => Ok(TodoStepStatus::InProgress),
+        "completed" => Ok(TodoStepStatus::Completed),
+        "skipped" => Ok(TodoStepStatus::Skipped),
+        "failed" => Ok(TodoStepStatus::Failed),
+        "done" => Ok(TodoStepStatus::Completed),
+        _ => Err(format!("invalid todo status `{raw}`; expected one of pending, in_progress, completed, skipped, failed")),
     }
 }
 
-/// Lenient checklist parser (`steps` / `todos` / `items`; string or object entries).
-pub(crate) fn parse_todo_steps(args: &Value) -> Vec<TodoStepItem> {
+fn todo_status_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    key == "status" || key == "state" || key.contains("status") || key.contains("state")
+}
+
+fn todo_schema_error(message: impl Into<String>) -> String {
+    json!({
+        "ok": false,
+        "error": message.into(),
+        "expected_schema": {
+            "steps": [{"id": "step-1", "title": "...", "status": "pending|in_progress|completed|skipped|failed"}]
+        }
+    }).to_string()
+}
+
+/// Strict checklist parser (`steps` / `todos` / `items`; string or object entries).
+pub(crate) fn parse_todo_steps(args: &Value) -> Result<ParsedTodoWrite, String> {
     let arr = args
         .get("steps")
         .or_else(|| args.get("todos"))
@@ -108,47 +129,62 @@ pub(crate) fn parse_todo_steps(args: &Value) -> Vec<TodoStepItem> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    arr.iter()
-        .enumerate()
-        .filter_map(|(i, v)| match v {
-            Value::String(s) if !s.trim().is_empty() => Some(TodoStepItem {
-                id: (i + 1).to_string(),
-                title: s.trim().to_string(),
-                status: TodoStepStatus::Pending,
-                detail: None,
-            }),
-            Value::Object(_) => {
-                let title = v
+    let mut warnings = Vec::new();
+    let mut steps = Vec::new();
+    for (i, v) in arr.iter().enumerate() {
+        let step = match v {
+            Value::String(s) if !s.trim().is_empty() => TodoStepItem {
+                id: (i + 1).to_string(), title: s.trim().to_string(),
+                status: TodoStepStatus::Pending, detail: None,
+            },
+            Value::Object(map) => {
+                let Some(title) = v
                     .get("title")
                     .or_else(|| v.get("content"))
                     .or_else(|| v.get("text"))
-                    .and_then(Value::as_str)?
-                    .trim()
-                    .to_string();
+                    .and_then(Value::as_str) else { continue; };
+                let title = title.trim().to_string();
                 if title.is_empty() {
-                    return None;
+                    continue;
                 }
-                Some(TodoStepItem {
-                    id: v
+                let id = v
                         .get("id")
                         .map(|id| match id {
                             Value::String(s) => s.clone(),
                             other => other.to_string(),
                         })
                         .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| (i + 1).to_string()),
-                    title,
-                    status: parse_step_status(v.get("status").and_then(Value::as_str)),
+                        .unwrap_or_else(|| (i + 1).to_string());
+                let mut status = TodoStepStatus::Pending;
+                let mut status_key = None;
+                for (key, value) in map.iter().filter(|(key, _)| todo_status_key(key)) {
+                    let raw = value.as_str().ok_or_else(|| format!("step `{id}` has non-string status-like field `{key}`; use canonical `status` with a string value"))?;
+                    let parsed = parse_step_status(raw).map_err(|message| format!("step `{id}` field `{key}`: {message}; use canonical `status`"))?;
+                    if key == "status" || status_key.is_none() {
+                        status = parsed;
+                        status_key = Some(key.as_str());
+                    }
+                }
+                if let Some(key) = status_key.filter(|key| *key != "status") {
+                    warnings.push(format!("Step '{id}' used alias key '{key}'; use canonical key 'status'."));
+                }
+                TodoStepItem {
+                    id, title, status,
                     detail: v
                         .get("detail")
                         .or_else(|| v.get("description"))
                         .and_then(Value::as_str)
                         .map(str::to_string),
-                })
+                }
             }
-            _ => None,
-        })
-        .collect()
+            Value::Array(_) | Value::Null | Value::Bool(_) | Value::Number(_) => {
+                return Err(format!("step {} must be a string or object", i + 1));
+            }
+            _ => continue,
+        };
+        steps.push(step);
+    }
+    Ok(ParsedTodoWrite { steps, warnings })
 }
 
 fn parse_mode(raw: Option<&str>) -> Option<PermissionMode> {
@@ -351,6 +387,11 @@ impl NexusEcosystemHub {
         self.load_doc(SessionDocKind::Plan, session_id, PLAN_CURRENT_KEY)
     }
 
+    pub(crate) fn session_plan_awaiting_approval(&self, session_id: &SessionId) -> bool {
+        self.current_plan(session_id)
+            .is_some_and(|plan| plan.status == PlanStatus::AwaitingApproval)
+    }
+
     async fn store_plan(&self, plan: &PlanDraftRecord) {
         self.save_doc(
             SessionDocKind::Plan,
@@ -407,65 +448,69 @@ impl NexusEcosystemHub {
                         parse_mode(args.get("target_execution_mode").and_then(Value::as_str))
                             .filter(|m| *m != PermissionMode::Plan)
                             .unwrap_or(PermissionMode::AutoEdit);
-                    let plan = PlanDraftRecord {
-                        plan_id: PlanId::new(),
-                        session_id: session_id.clone(),
-                        title,
-                        markdown,
-                        steps: parse_todo_steps(&args),
-                        target_execution_mode: target,
-                        status: PlanStatus::AwaitingApproval,
-                        created_at_ms: now,
-                        updated_at_ms: now,
-                    };
-                    self.store_plan(&plan).await;
-                    let _ = exec
-                        .actor
-                        .commit_event(
-                            SemanticEventPayload::PlanProposed { plan: plan.clone() },
-                            None,
-                        )
-                        .await;
-                    (
-                        json!({
-                            "ok": true,
-                            "plan_id": plan.plan_id,
-                            "status": "awaiting_approval",
-                            "note": "Plan recorded and shown to the human for approval. Do not start editing until it is approved; summarize the plan and stop.",
-                        })
-                        .to_string(),
-                        false,
-                    )
+                    match parse_todo_steps(&args) {
+                        Err(message) => (todo_schema_error(message), true),
+                        Ok(parsed) => {
+                            let plan = PlanDraftRecord {
+                                plan_id: PlanId::new(),
+                                session_id: session_id.clone(),
+                                title,
+                                markdown,
+                                steps: parsed.steps,
+                                target_execution_mode: target,
+                                status: PlanStatus::AwaitingApproval,
+                                created_at_ms: now,
+                                updated_at_ms: now,
+                            };
+                            self.store_plan(&plan).await;
+                            let _ = exec.actor.commit_event(
+                                SemanticEventPayload::PlanProposed { plan: plan.clone() },
+                                None,
+                            ).await;
+                            (
+                                json!({
+                                    "ok": true,
+                                    "plan_id": plan.plan_id,
+                                    "status": "awaiting_approval",
+                                    "note": "Plan recorded and shown to the human for approval. Do not start editing until it is approved; summarize the plan and stop.",
+                                }).to_string(),
+                                false,
+                            )
+                        }
+                    }
                 }
             }
             _ => {
-                let steps = parse_todo_steps(&args);
-                if steps.is_empty() {
-                    (
-                        json!({ "ok": false, "error": "todo_write requires a non-empty `steps` array" })
-                            .to_string(),
-                        true,
-                    )
-                } else {
-                    self.save_doc(SessionDocKind::Todos, &session_id, TODOS_KEY, &steps)
-                        .await;
-                    let _ = exec
-                        .actor
-                        .commit_event(
-                            SemanticEventPayload::TodoChecklistUpdated {
-                                steps: steps.clone(),
-                            },
+                match parse_todo_steps(&args) {
+                    Err(message) => (todo_schema_error(message), true),
+                    Ok(ParsedTodoWrite { steps, warnings: _ }) if steps.is_empty() => (
+                        json!({ "ok": false, "error": "todo_write requires a non-empty `steps` array" }).to_string(), true,
+                    ),
+                    Ok(ParsedTodoWrite { steps, warnings }) => {
+                        self.save_doc(SessionDocKind::Todos, &session_id, TODOS_KEY, &steps).await;
+                        let _ = exec.actor.commit_event(
+                            SemanticEventPayload::TodoChecklistUpdated { steps: steps.clone() },
                             None,
+                        ).await;
+                        let done = steps.iter().filter(|s| s.status == TodoStepStatus::Completed).count();
+                        let counts = |status| steps.iter().filter(|s| s.status == status).count();
+                        (
+                            json!({
+                                "ok": true,
+                                "total": steps.len(), "steps_count": steps.len(), "steps": steps.len(),
+                                "completed": done,
+                                "pending": counts(TodoStepStatus::Pending),
+                                "in_progress": counts(TodoStepStatus::InProgress),
+                                "skipped": counts(TodoStepStatus::Skipped),
+                                "failed": counts(TodoStepStatus::Failed),
+                                "normalized_steps": steps.iter().map(|step| json!({
+                                    "id": step.id, "title": step.title,
+                                    "status": serde_json::to_value(step.status).unwrap_or_else(|_| json!("pending")),
+                                })).collect::<Vec<_>>(),
+                                "warnings": (!warnings.is_empty()).then_some(warnings),
+                            }).to_string(), false,
                         )
-                        .await;
-                    let done = steps
-                        .iter()
-                        .filter(|s| s.status == TodoStepStatus::Completed)
-                        .count();
-                    (
-                        json!({ "ok": true, "steps": steps.len(), "completed": done }).to_string(),
-                        false,
-                    )
+                    }
                 }
             }
         };
@@ -1132,7 +1177,7 @@ mod tests {
                 "plain string step",
                 {"status": "pending"}
             ]
-        }));
+        })).unwrap().steps;
         assert_eq!(steps.len(), 3);
         assert_eq!(steps[0].status, TodoStepStatus::Completed);
         assert_eq!(steps[1].id, "2");

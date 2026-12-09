@@ -25,34 +25,26 @@ use crate::transport::{
     ClientStreamItem, ConnectionStatus, PtyStreamEvent, TelemetrySnapshot, TokenDeltaEvent,
     TokenLane,
 };
+use crate::commands::session::{format_local_clock_time_ms, format_local_timestamp_ms as session_timestamp, format_period_time_ms as session_period_time, format_session_relative_time_ms as session_relative_time};
 
 pub const BRAILLE_SPINNER_FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 pub fn format_local_timestamp_ms(timestamp_ms: i64) -> String {
-    if timestamp_ms <= 0 {
-        return "-".to_string();
-    }
-    let seconds = timestamp_ms / 1_000;
-    let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
-    // SAFETY: `localtime_r` initializes the provided tm on success.
-    let ok = unsafe { libc::localtime_r(&seconds, tm.as_mut_ptr()) };
-    if ok.is_null() {
-        return "-".to_string();
-    }
-    // SAFETY: localtime_r returned a non-null pointer to the initialized value.
-    let tm = unsafe { tm.assume_init() };
-    format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
+    session_timestamp(timestamp_ms)
 }
 
 pub fn format_local_time_ms(timestamp_ms: i64) -> String {
-    if timestamp_ms <= 0 {
-        return "-".to_string();
-    }
-    let full = format_local_timestamp_ms(timestamp_ms);
-    full.rsplit_once(' ').map(|(_, time)| time.to_string()).unwrap_or(full)
+    format_local_clock_time_ms(timestamp_ms)
 }
 
-fn now_ms() -> i64 {
+pub fn format_session_relative_time_ms(timestamp_ms: i64, locale: TuiLocale, now_ms: i64) -> String {
+    session_relative_time(timestamp_ms, now_ms, locale == TuiLocale::EnUs)
+}
+pub fn format_period_time_ms(timestamp_ms: i64, locale: TuiLocale, now_ms: i64) -> String {
+    session_period_time(timestamp_ms, now_ms, locale == TuiLocale::EnUs)
+}
+
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as i64)

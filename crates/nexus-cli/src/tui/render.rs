@@ -20,7 +20,7 @@ use super::diff_highlight::render_compact_diff_localized;
 use super::markdown::render_markdown_prose;
 use super::state::{
     ActiveQuestionCard, DrawerSlot, PaneFocus, SessionViewProjection, ToastTone, TranscriptEntry,
-    TuiState, format_local_time_ms, tool_call_is_failed,
+    TuiState, format_period_time_ms, format_session_relative_time_ms, now_ms, tool_call_is_failed,
 };
 use super::text_width::{
     compute_input_viewport, compute_multiline_input_viewport, display_width, sanitize_single_line,
@@ -935,7 +935,7 @@ pub fn render_transcript_entry_lines(
         && timestamp_ms > 0
         && let Some(first) = lines.first_mut()
     {
-        let stamp = format!("[{}] ", format_local_time_ms(timestamp_ms));
+        let stamp = format!("[{}] ", format_period_time_ms(timestamp_ms, loc, now_ms()));
         first.spans.insert(0, Span::styled(stamp, pal.muted_text()));
     }
     lines
@@ -2284,7 +2284,7 @@ fn render_session_switcher_card(
                 .unwrap_or_default();
             let cursor_mark = if is_selected { "▸ " } else { "  " };
             let active_star = if is_active { " *" } else { "" };
-            let activity_tag = format!(" [{}]", format_local_time_ms(s.updated_at_ms));
+            let activity_tag = format!(" [{}]", format_session_relative_time_ms(s.updated_at_ms, state.locale, now_ms()));
 
             let fixed_w = display_width(cursor_mark)
                 + display_width(status_glyph)

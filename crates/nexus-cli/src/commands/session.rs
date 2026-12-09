@@ -8,30 +8,77 @@ use nexus_types::{
 use crate::cli::SessionCommand;
 use crate::commands::run::derive_project_id;
 use crate::transport::{NexusClient, TransportError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAX_CLEAN_ROOM_SLICE_TOKENS: u32 = 4_000;
 
-pub fn format_local_timestamp_ms(timestamp_ms: i64) -> String {
-    if timestamp_ms <= 0 {
-        return "-".to_string();
-    }
+fn now_ms() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0) }
+
+#[derive(Clone, Copy)] struct LocalParts { year: i32, month: i32, day: i32, hour: i32, minute: i32 }
+fn local_parts(timestamp_ms: i64) -> Option<LocalParts> {
+    if timestamp_ms <= 0 { return None; }
     let seconds = timestamp_ms / 1_000;
     let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
-    // SAFETY: `localtime_r` initializes the provided tm on success.
+    // SAFETY: localtime_r initializes tm on success.
     let ok = unsafe { libc::localtime_r(&seconds, tm.as_mut_ptr()) };
-    if ok.is_null() {
-        return "-".to_string();
-    }
-    // SAFETY: localtime_r returned a non-null pointer to the initialized value.
+    if ok.is_null() { return None; }
+    // SAFETY: localtime_r returned a non-null pointer to initialized tm.
     let tm = unsafe { tm.assume_init() };
+    Some(LocalParts { year: tm.tm_year + 1900, month: tm.tm_mon + 1, day: tm.tm_mday, hour: tm.tm_hour, minute: tm.tm_min })
+}
+fn day_number(year: i32, month: i32, day: i32) -> i64 {
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = (if y >= 0 { y } else { y - 399 }) / 400;
+    let yoe = y - era * 400;
+    let mp = i64::from(month) + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy
+}
+fn day_diff(timestamp_ms: i64, now_ms: i64) -> Option<i64> {
+    let t = local_parts(timestamp_ms)?; let n = local_parts(now_ms)?;
+    Some(day_number(n.year, n.month, n.day) - day_number(t.year, t.month, t.day))
+}
+fn zh_period(hour: i32) -> &'static str { match hour { 0..=5 => "凌晨", 6..=8 => "早上", 9..=11 => "上午", 12..=13 => "中午", 14..=17 => "下午", _ => "晚上" } }
+fn hour_12(hour: i32) -> (i32, &'static str) { (match hour % 12 { 0 => 12, h => h }, if hour < 12 { "AM" } else { "PM" }) }
+
+pub fn format_local_timestamp_ms(timestamp_ms: i64) -> String {
+    let Some(tm) = local_parts(timestamp_ms) else { return "-".to_string(); };
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min
+        tm.year, tm.month, tm.day, tm.hour, tm.minute
     )
+}
+
+pub fn format_local_clock_time_ms(timestamp_ms: i64) -> String {
+    let Some(tm) = local_parts(timestamp_ms) else { return "-".to_string(); };
+    format!("{:02}:{:02}", tm.hour, tm.minute)
+}
+pub fn format_session_relative_time_ms(timestamp_ms: i64, now_ms: i64, english: bool) -> String {
+    let (Some(t), Some(_n)) = (local_parts(timestamp_ms), local_parts(now_ms)) else { return "-".to_string(); };
+    let diff = now_ms.saturating_sub(timestamp_ms);
+    if diff <= 0 { return "-".to_string(); }
+    if diff < 60_000 { return if english { "Just now" } else { "刚刚" }.into(); }
+    if diff < 3_600_000 { let n = diff / 60_000; return if english { format!("{n}m ago") } else { format!("{n}分钟前") }; }
+    let days = day_diff(timestamp_ms, now_ms).unwrap_or_default();
+    if days == 0 && diff < 86_400_000 { let n = diff / 3_600_000; return if english { format!("{n}h ago") } else { format!("{n}小时前") }; }
+    if days == 1 { return if english { "Yesterday" } else { "昨天" }.into(); }
+    if (2..=7).contains(&days) { return if english { format!("{days}d ago") } else { format!("{days}天前") }; }
+    if local_parts(now_ms).is_some_and(|n| n.year == t.year) { format!("{:02}/{:02}", t.month, t.day) } else { format!("{:04}/{:02}/{:02}", t.year, t.month, t.day) }
+}
+pub fn format_period_time_ms(timestamp_ms: i64, now_ms: i64, english: bool) -> String {
+    let Some(t) = local_parts(timestamp_ms) else { return "-".to_string(); };
+    let days = day_diff(timestamp_ms, now_ms).unwrap_or(i64::MAX);
+    if english {
+        let (h, suffix) = hour_12(t.hour); let time = format!("{h}:{:02} {suffix}", t.minute);
+        if days == 0 { time } else if days == 1 { format!("Yesterday {time}") } else if local_parts(now_ms).is_some_and(|n| n.year == t.year) { format!("{:02}/{:02} {time}", t.month, t.day) } else { format!("{:04}/{:02}/{:02} {time}", t.year, t.month, t.day) }
+    } else {
+        let time = format!("{} {:02}:{:02}", zh_period(t.hour), t.hour, t.minute);
+        if days == 0 { time } else if days == 1 { format!("昨天 {time}") } else if local_parts(now_ms).is_some_and(|n| n.year == t.year) { format!("{:02}/{:02} {time}", t.month, t.day) } else { format!("{:04}/{:02}/{:02} {time}", t.year, t.month, t.day) }
+    }
+}
+pub fn format_session_list_activity_ms(timestamp_ms: i64, now_ms: i64, english: bool) -> String {
+    let relative = format_session_relative_time_ms(timestamp_ms, now_ms, english);
+    if relative == "-" { relative } else { format!("{relative} ({})", format_local_timestamp_ms(timestamp_ms)) }
 }
 
 fn format_btw_guidance(guidance: &str) -> String {
@@ -63,7 +110,7 @@ pub async fn execute_session_command(
                         println!("No active sessions.");
                     } else {
                         println!(
-                            "{:<30}  {:<12}  {:<8}  {:<16}  TITLE",
+                            "{:<30}  {:<12}  {:<8}  {:<30}  TITLE",
                             "SESSION_ID", "STATUS", "REV", "RECENT_ACTIVITY"
                         );
                         for s in sessions {
@@ -72,7 +119,7 @@ pub async fn execute_session_command(
                                 s.session_id,
                                 s.status,
                                 s.state_rev,
-                                format_local_timestamp_ms(s.updated_at_ms),
+                                format_session_list_activity_ms(s.updated_at_ms, now_ms(), true),
                                 s.title
                             );
                         }
