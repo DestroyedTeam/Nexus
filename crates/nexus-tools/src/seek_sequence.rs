@@ -11,7 +11,9 @@ use crate::error::ToolError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchTier {
     Exact,
@@ -136,9 +138,9 @@ pub fn apply_tolerant_hunks(
     hunks: &[SearchReplaceHunk],
 ) -> Result<TolerantPatchReport, ToolError> {
     if hunks.is_empty() {
-        return Ok(TolerantPatchReport {
-            new_content: original.to_string(),
-            tiers_used: Vec::new(),
+        return Err(ToolError::PatchMatchFailed {
+            path: path_label.to_string(),
+            snippet: "seek_sequence `hunks` must be a non-empty JSON array".to_string(),
         });
     }
 
@@ -254,4 +256,16 @@ fn split_lines_owned(text: &str) -> Vec<String> {
         .split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_seek_hunks_are_rejected() {
+        let error = apply_tolerant_hunks("x.rs", "x\n", &[])
+            .expect_err("empty hunks must not be a successful no-op");
+        assert!(error.to_string().contains("hunks"));
+    }
 }

@@ -200,6 +200,29 @@ impl FsEditCasEngine {
         &self,
         req: &FsEditBatchRequest,
     ) -> Result<FsEditBatchReceipt, ToolError> {
+        if req.mutations.is_empty() {
+            return Err(ToolError::PatchMatchFailed {
+                path: "<fs_edit_cas>".to_string(),
+                snippet: "mutations must be a non-empty JSON array".to_string(),
+            });
+        }
+        for mutation in &req.mutations {
+            match mutation {
+                FileEditMutation::Hashline { ops, .. } if ops.is_empty() => {
+                    return Err(ToolError::PatchMatchFailed {
+                        path: mutation.path().to_string(),
+                        snippet: "hashline `ops` must be a non-empty JSON array".to_string(),
+                    });
+                }
+                FileEditMutation::TolerantPatch { hunks, .. } if hunks.is_empty() => {
+                    return Err(ToolError::PatchMatchFailed {
+                        path: mutation.path().to_string(),
+                        snippet: "seek_sequence `hunks` must be a non-empty JSON array".to_string(),
+                    });
+                }
+                _ => {}
+            }
+        }
         let tx_id = format!("tx_{}", ulid::Ulid::new());
 
         // Step 0: Resolve confined canonical paths & reject duplicate target paths.
@@ -724,4 +747,24 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn empty_mutation_batch_is_rejected_before_touching_disk() {
+        let engine = FsEditCasEngine::new(std::env::temp_dir());
+        let error = engine
+            .execute_batch(&FsEditBatchRequest {
+                session_id: SessionId("ses_test".into()),
+                superstep: 1,
+                idempotency_key: "test".into(),
+                mutations: Vec::new(),
+            })
+            .await
+            .expect_err("empty mutations must fail");
+        assert!(error.to_string().contains("mutations"));
+    }
 }

@@ -97,9 +97,9 @@ pub fn apply_hashline_ops(
     relocation_window: usize,
 ) -> Result<HashlineApplyReport, ToolError> {
     if ops.is_empty() {
-        return Ok(HashlineApplyReport {
-            new_content: original.to_string(),
-            relocated_ops: 0,
+        return Err(ToolError::PatchMatchFailed {
+            path: path_label.to_string(),
+            snippet: "hashline `ops` must be a non-empty JSON array".to_string(),
         });
     }
 
@@ -266,7 +266,10 @@ fn resolve_span(
         });
     }
     let span_len = end_line - start_line;
-    let norm_start = start_tag.trim().trim_start_matches('#').to_ascii_lowercase();
+    let norm_start = start_tag
+        .trim()
+        .trim_start_matches('#')
+        .to_ascii_lowercase();
     let norm_end = end_tag.trim().trim_start_matches('#').to_ascii_lowercase();
 
     // 1. Try exact 1-based anchor first.
@@ -286,7 +289,8 @@ fn resolve_span(
         let mut candidates = Vec::new();
         for cand_s in min_s..=max_s {
             let cand_e = cand_s + span_len;
-            if hashline_tag(lines[cand_s]) == norm_start && hashline_tag(lines[cand_e]) == norm_end {
+            if hashline_tag(lines[cand_s]) == norm_start && hashline_tag(lines[cand_e]) == norm_end
+            {
                 candidates.push((cand_s, cand_e));
             }
         }
@@ -338,4 +342,16 @@ fn split_replacement_lines(replacement: &str) -> Vec<String> {
         .split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_hashline_ops_are_rejected() {
+        let error = apply_hashline_ops("x.rs", "x\n", &[], DEFAULT_RELOCATION_WINDOW)
+            .expect_err("empty ops must not be a successful no-op");
+        assert!(error.to_string().contains("ops"));
+    }
 }

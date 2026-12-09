@@ -137,6 +137,22 @@ impl WebMcpBackend for HttpWebBackend {
             .bytes()
             .await
             .map_err(|e| McpError::BackendError(format!("web_fetch body read failed: {e}")))?;
+        let body_probe = String::from_utf8_lossy(&bytes[..bytes.len().min(64 * 1024)]).to_ascii_lowercase();
+        if [
+            "captcha",
+            "cf-chl-captcha",
+            "checking your browser",
+            "verify you are human",
+            "enable javascript and cookies",
+            "attention required! | cloudflare",
+        ]
+        .iter()
+        .any(|marker| body_probe.contains(marker))
+        {
+            return Err(McpError::BackendError(format!(
+                "web_fetch received a bot challenge/CAPTCHA from '{url}'"
+            )));
+        }
         let truncated = &bytes[..bytes.len().min(cap)];
         Ok(html_to_markdown(&String::from_utf8_lossy(truncated)))
     }

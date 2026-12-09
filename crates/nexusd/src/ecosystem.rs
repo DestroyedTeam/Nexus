@@ -20,7 +20,7 @@ use nexus_rag::{
     OpenAiCompatibleEmbeddingProvider, RagEngine, VectorStore,
 };
 use nexus_memory::{MemoryEngine, inspect_for_prompt_injection};
-use nexus_policy::PolicyEngine;
+use nexus_policy::{PolicyEngine, parse_pty_command};
 use nexus_protocol::{ClientRequest, SemanticEventPayload, ServerResponse};
 use nexus_providers::{
     AnthropicMessagesConfig, AnthropicMessagesProvider, ClaudeCliAcpTransport,
@@ -773,7 +773,6 @@ impl GitPrMcpBackend for LiveGitPrMcpAdapter {
         Box::pin(async move {
             let repo_dir = self.resolve_workspace_dir(ctx);
             let engine = Arc::clone(&self.engine);
-            let dir_for_fallback = repo_dir.clone();
             let res = tokio::task::spawn_blocking(move || engine.list_worktrees(&repo_dir))
                 .await
                 .map_err(|e| McpError::BackendError(e.to_string()))?;
@@ -788,12 +787,9 @@ impl GitPrMcpBackend for LiveGitPrMcpAdapter {
                         is_bare: false,
                     })
                     .collect()),
-                Err(_) => Ok(vec![WorktreeInfo {
-                    branch: "non-git".to_string(),
-                    path: dir_for_fallback.display().to_string(),
-                    head_sha: String::new(),
-                    is_bare: false,
-                }]),
+                Err(error) => Err(McpError::BackendError(format!(
+                    "git list_worktrees failed: {error}"
+                ))),
             }
         })
     }
@@ -870,14 +866,9 @@ impl GitPrMcpBackend for LiveGitPrMcpAdapter {
                     untracked_files: Vec::new(),
                     clean: !st.is_dirty,
                 }),
-                Err(_) => Ok(GitStatusSummary {
-                    branch: "non-git".to_string(),
-                    head_sha: String::new(),
-                    staged_files: Vec::new(),
-                    modified_files: Vec::new(),
-                    untracked_files: Vec::new(),
-                    clean: true,
-                }),
+                Err(error) => Err(McpError::BackendError(format!(
+                    "git status failed: {error}"
+                ))),
             }
         })
     }
@@ -914,13 +905,9 @@ impl GitPrMcpBackend for LiveGitPrMcpAdapter {
                     label: label_owned,
                     created_at_ms: now_epoch_ms(),
                 }),
-                Err(_) => Ok(GitTurnSnapshot {
-                    snapshot_id: format!("snap_nongit_{}", Ulid::new()),
-                    session_id: sid,
-                    tree_oid: blake3::hash(label_owned.as_bytes()).to_hex()[..40].to_string(),
-                    label: label_owned,
-                    created_at_ms: now_epoch_ms(),
-                }),
+                Err(error) => Err(McpError::BackendError(format!(
+                    "git turn snapshot failed: {error}"
+                ))),
             }
         })
     }
@@ -1351,7 +1338,21 @@ impl NexusEcosystemHub {
 
         let mcp_router = Arc::new(InProcessMcpRouter::with_backends(backends));
         let mut assembler = LazyToolAssembler::new();
-        assembler.register_tools(mcp_router.all_tools());
+        // These three default BuiltinBackends are deterministic in-memory reference
+        // implementations, not production session/marketplace/UI adapters. Do not publish their
+        // schemas to an LLM and thereby invite a fake successful side effect. They remain
+        // reachable by explicit control-plane callers, where the backend response is visible.
+        let exposed_tools = mcp_router
+            .all_tools()
+            .into_iter()
+            .filter(|tool| {
+                !matches!(
+                    tool.server_id.as_str(),
+                    "nexus-session" | "nexus-marketplace" | "nexus-ui-auto"
+                )
+            })
+            .collect::<Vec<_>>();
+        assembler.register_tools(exposed_tools);
         let plugin_overrides = Arc::new(RwLock::new(load_plugin_overrides(&vault)));
         let external_mcp = Arc::new(crate::external_mcp::ExternalMcpRegistry::new(
             data_dir.clone(), user_home,
@@ -2384,6 +2385,7 @@ impl NexusEcosystemHub {
                 &memory,
                 &workspace_root,
                 is_en,
+                offline_local_only,
                 &route,
                 rwi_status_opt.as_ref(),
                 &prompt,
@@ -3008,11 +3010,20 @@ impl NexusEcosystemHub {
                 .await
             }
             "code_intel" => {
-                let action = args_val
-                    .get("action")
-                    .and_then(Value::as_str)
-                    .unwrap_or("symbols");
-                let rel_path = args_val.get("path").and_then(Value::as_str).unwrap_or("");
+                let action = args_val.get("action").and_then(Value::as_str).unwrap_or("symbols");
+                let rel_path = match args_val.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(path) => path,
+                    None => return (json!({ "ok": false, "error": "code_intel requires a non-empty string `path`" }).to_string(), true),
+                };
+                if !matches!(action, "symbols" | "goto_definition" | "hover" | "diagnostics") {
+                    return (json!({ "ok": false, "error": format!("unsupported code_intel action '{action}'") }).to_string(), true);
+                }
+                if matches!(action, "goto_definition" | "hover")
+                    && (args_val.get("line").and_then(Value::as_u64).unwrap_or(0) == 0
+                        || args_val.get("column").and_then(Value::as_u64).unwrap_or(0) == 0)
+                {
+                    return (json!({ "ok": false, "error": format!("code_intel action '{action}' requires positive integer `line` and `column`") }).to_string(), true);
+                }
                 let line = args_val.get("line").and_then(Value::as_u64).unwrap_or(1) as u32;
                 let col = args_val.get("column").and_then(Value::as_u64).unwrap_or(1) as u32;
                 let intel = CodeIntelEngine::new(workspace_root);
@@ -3049,7 +3060,10 @@ impl NexusEcosystemHub {
                                 .into_iter()
                                 .find(|s| line >= s.start_line && line <= s.end_line)
                                 .map(|s| s.signature);
-                            (json!({ "ok": true, "hover": hover_sym }).to_string(), false)
+                            match hover_sym {
+                                Some(hover) => (json!({ "ok": true, "hover": hover, "metadata": { "source": "lexical_symbol_fallback" } }).to_string(), false),
+                                None => (json!({ "ok": false, "error": "no hover information is available for this location", "metadata": { "source": "lexical_symbol_fallback" } }).to_string(), true),
+                            }
                         }
                         Err(err) => (
                             json!({ "ok": false, "error": err.to_string() }).to_string(),
@@ -3094,59 +3108,26 @@ impl NexusEcosystemHub {
                 (process_list_payload(filter, limit).to_string(), false)
             }
             "pty_exec" => {
-                // Accept both the legacy `command: [argv...]` and the V3 `{ command: program, args: [...] }`
-                // shapes so the frozen T4 test's `{ "command": "sh", "args": [...] }` parses cleanly.
                 let yield_time_ms = args_val
                     .get("yield_time_ms")
                     .and_then(Value::as_u64)
                     .unwrap_or(15_000)
                     .min(60_000);
-                let (program, args_vec): (String, Vec<String>) = match args_val.get("command") {
-                    Some(Value::Array(argv)) => {
-                        let argv: Vec<String> = argv
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_string)
-                            .collect();
-                        let program = argv.first().cloned().unwrap_or_default();
-                        let rest = argv.get(1..).map(|s| s.to_vec()).unwrap_or_default();
-                        (program, rest)
+                let argv = match parse_pty_command(&args_val) {
+                    Ok(argv) => argv,
+                    Err(error) => {
+                        return (json!({ "ok": false, "error": error }).to_string(), true);
                     }
-                    Some(Value::String(prog)) => {
-                        let encoded_argv = serde_json::from_str::<Vec<String>>(prog).ok();
-                        if let Some(argv) = encoded_argv.filter(|v| !v.is_empty()) {
-                            (argv[0].clone(), argv[1..].to_vec())
-                        } else {
-                        let args = args_val
-                            .get("args")
-                            .and_then(Value::as_array)
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(Value::as_str)
-                                    .map(str::to_string)
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default();
-                        if args.is_empty()
-                            && (prog.chars().any(char::is_whitespace)
-                                || prog.contains(['|', '>', '<', ';', '&']))
-                        {
-                            ("/bin/sh".to_string(), vec!["-lc".into(), prog.clone()])
-                        } else {
-                            (prog.clone(), args)
-                        }
-                        }
-                    }
-                    _ => (String::new(), Vec::new()),
                 };
-                if program.is_empty() {
+                let Some(program) = argv.first() else {
                     return (
                         json!({ "ok": false, "error": "pty_exec requires a non-empty command program" })
                             .to_string(),
                         true,
                     );
-                }
-                let joined_cmd = format!("{program} {}", args_vec.join(" "));
+                };
+                let args_vec = argv[1..].to_vec();
+                let joined_cmd = argv.join(" ");
 
                 let Some(ref pty_sock) = self.pty_shim_socket else {
                     return (
@@ -3221,7 +3202,7 @@ impl NexusEcosystemHub {
                     .call(&ShimRpcRequest::Spawn {
                         spec: Box::new(PtySpawnSpec {
                             pty_id: None,
-                            program: program.clone(),
+                            program: program.to_string(),
                             args: args_vec.clone(),
                             cwd: Some(resolved_cwd),
                             env: child_env,
@@ -3336,11 +3317,10 @@ impl NexusEcosystemHub {
                 }
             }
             "glob" => {
-                let pattern = args_val
-                    .get("pattern")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
+                let pattern = match args_val.get("pattern").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(pattern) => pattern.to_string(),
+                    None => return (json!({ "ok": false, "error": "glob requires a non-empty string `pattern`; do not pass `query`, `regex`, or `glob` instead" }).to_string(), true),
+                };
                 let root = args_val.get("root").and_then(Value::as_str).unwrap_or("");
                 let glob_root = match resolve_workspace_or_absolute_path(workspace_root, if root.trim().is_empty() { "." } else { root }) {
                     Ok(path) => path,
@@ -3364,11 +3344,10 @@ impl NexusEcosystemHub {
                 }
             }
             "grep" => {
-                let pattern = args_val
-                    .get("pattern")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
+                let pattern = match args_val.get("pattern").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(pattern) => pattern.to_string(),
+                    None => return (json!({ "ok": false, "error": "grep requires a non-empty string `pattern`; do not pass `query`, `regex`, or `glob` instead" }).to_string(), true),
+                };
                 let path = args_val.get("path").and_then(Value::as_str).unwrap_or("");
                 let search_path = match resolve_workspace_or_absolute_path(workspace_root, if path.trim().is_empty() { "." } else { path }) {
                     Ok(path) => path,
@@ -3393,10 +3372,10 @@ impl NexusEcosystemHub {
             }
             "fs_write" => {
                 let requested_path = args_val.get("path").and_then(Value::as_str).unwrap_or("");
-                let content = args_val
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let content = match args_val.get("content").and_then(Value::as_str) {
+                    Some(content) => content,
+                    None => return (json!({ "ok": false, "error": format!("fs_write requires string field \"content\" (got {}); do not pass \"text\"/\"body\"/\"data\"", args_val.get("content").unwrap_or(&Value::Null)) }).to_string(), true),
+                };
                 let workspace = std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
                 let requested = Path::new(requested_path);
                 // Preserve the tool's existing support for explicit absolute paths outside the
@@ -3477,10 +3456,10 @@ impl NexusEcosystemHub {
                     .get("task_id")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let input = args_val
-                    .get("input")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let input = match args_val.get("input").and_then(Value::as_str) {
+                    Some(input) => input,
+                    None => return (json!({ "ok": false, "error": "pty_write requires explicit string field `input`" }).to_string(), true),
+                };
                 match self.write_background_task(task_id, input).await {
                     Ok(()) => (json!({ "ok": true }).to_string(), false),
                     Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
@@ -3591,6 +3570,13 @@ impl NexusEcosystemHub {
                                 .await
                             {
                                 Ok(text) => {
+                                    if serde_json::from_str::<Value>(&text)
+                                        .ok()
+                                        .and_then(|value| value.get("isError").and_then(Value::as_bool))
+                                        == Some(true)
+                                    {
+                                        return (json!({ "ok": false, "code": "ERR_EXTERNAL_MCP_TOOL", "error": format!("external MCP tool {server_id}/{tool_name} returned isError=true"), "result": text }).to_string(), true);
+                                    }
                                     // Propagate any hot-refreshed tool list (from a
                                     // `notifications/tools/list_changed` signal) into the master
                                     // and per-session assemblers without a restart.
@@ -3702,6 +3688,7 @@ impl NexusEcosystemHub {
         memory: &MemoryEngine,
         workspace_root: &Path,
         is_en: bool,
+        offline_local_only: bool,
         route: &nexus_types::ComputerUseRouteDecision,
         rwi_status: Option<&ComputerUseSubstrateStatus>,
         prompt: &str,
@@ -3711,6 +3698,26 @@ impl NexusEcosystemHub {
             .search_session(session_id, prompt, 3)
             .map(|v| v.len())
             .unwrap_or(0);
+
+        if prompt_requests_workspace_mutation(prompt) {
+            let message = if is_en {
+                "No healthy LLM provider is available for this coding/edit request; offline fallback refuses to claim success or apply a fake file preview. Configure a provider and retry."
+            } else {
+                "当前没有可用的健康模型提供商；该请求包含编辑/修复/执行/测试操作，离线回退不会伪造成功或仅返回文件预览。请配置模型提供商后重试。"
+            };
+            let _ = actor
+                .commit_event(
+                    SemanticEventPayload::TurnFailed {
+                        code: "ERR_OFFLINE_MUTATION_UNSUPPORTED".to_string(),
+                        message: message.to_string(),
+                        partial_summary: None,
+                    },
+                    None,
+                )
+                .await;
+            let _ = offline_local_only;
+            return;
+        }
 
         let file_preview = inspect_mentioned_workspace_file(prompt, workspace_root, is_en);
 
@@ -4052,6 +4059,17 @@ fn inspect_mentioned_workspace_file(
     }
 
     None
+}
+
+fn prompt_requests_workspace_mutation(prompt: &str) -> bool {
+    let lower = prompt.to_ascii_lowercase();
+    [
+        "edit", "fix", "write", "implement", "refactor", "modify", "change", "update",
+        "patch", "run", "test", "build", "delete", "remove", "rename", "创建", "修改",
+        "修复", "编辑", "写入", "实现", "重构", "运行", "测试", "构建", "删除",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 pub(crate) fn build_agent_system_prompt(

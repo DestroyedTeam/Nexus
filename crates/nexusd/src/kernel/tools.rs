@@ -8,6 +8,7 @@ use nexus_mcp::classify_rwi_tool_call;
 use nexus_policy::{
     PermissionContext, PermissionVerdict, ToolMutationClass, approval_cache_key,
     classify_computer_use, classify_tool, evaluate_tool_permission, parse_permission_mode,
+    parse_pty_command,
     tool_argument_text,
 };
 use nexus_protocol::SemanticEventPayload;
@@ -36,6 +37,8 @@ pub(crate) const TOOL_DISPATCH_SUBAGENT: &str = "dispatch_subagent";
 
 const DEFAULT_QUESTION_TIMEOUT_SECS: u64 = 1_800;
 const APPROVAL_TIMEOUT_SECS: u64 = 300;
+
+const FS_EDIT_SCHEMA_HINT: &str = " Examples: {\"mutations\":[{\"kind\":\"replace_full\",\"path\":\"src/file.rs\",\"expected_blake3\":\"<from fs_read>\",\"content\":\"...\"}]} or {\"mutations\":[{\"kind\":\"hashline\",\"path\":\"src/file.rs\",\"expected_blake3\":\"<from fs_read>\",\"ops\":[{\"op\":\"replace_span\",\"start_line\":1,\"start_tag\":\"abcd\",\"end_line\":1,\"end_tag\":\"abcd\",\"replacement\":\"...\"}]}]. Or use fs_write with {\"path\": \"...\", \"content\": \"...\"} for full-file rewrites.";
 
 /// Per-call execution context threaded through the gate and executors.
 #[derive(Clone)]
@@ -490,16 +493,8 @@ impl NexusEcosystemHub {
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty())
                             .unwrap_or(".");
-                        let risky = args
-                            .get("command")
-                            .and_then(Value::as_array)
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(Value::as_str)
-                                    .map(str::to_string)
-                                    .collect::<Vec<_>>()
-                            })
-                            .is_some_and(|c| command_requires_l1_approval(&c));
+                        let risky = parse_pty_command(args)
+                            .is_ok_and(|c| command_requires_l1_approval(&c));
                         (
                             if risky {
                                 "Approve high-risk command execution".to_string()
@@ -1094,21 +1089,45 @@ impl NexusEcosystemHub {
         default_idem_key: &str,
         args_val: &Value,
     ) -> (String, bool) {
-        let mutations: Vec<FileEditMutation> = match serde_json::from_value(
-            args_val
-                .get("mutations")
-                .cloned()
-                .unwrap_or_else(|| json!([])),
-        ) {
+        let Some(raw_mutations) = args_val.get("mutations") else {
+            return (
+                json!({ "ok": false, "error": format!("fs_edit_cas requires a non-empty JSON array field `mutations`.{FS_EDIT_SCHEMA_HINT}") }).to_string(),
+                true,
+            );
+        };
+        if !raw_mutations.is_array() {
+            return (
+                json!({ "ok": false, "error": format!("fs_edit_cas `mutations` must be a JSON array, not a string or {}.{FS_EDIT_SCHEMA_HINT}", raw_mutations) }).to_string(),
+                true,
+            );
+        }
+        let mutations: Vec<FileEditMutation> = match serde_json::from_value(raw_mutations.clone()) {
             Ok(m) => m,
             Err(e) => {
                 return (
-                    json!({ "ok": false, "error": format!("invalid fs_edit_cas mutations: {e}") })
+                    json!({ "ok": false, "error": format!("invalid fs_edit_cas mutations: {e}.{FS_EDIT_SCHEMA_HINT}") })
                         .to_string(),
                     true,
                 );
             }
         };
+        if mutations.is_empty() {
+            return (
+                json!({ "ok": false, "error": format!("fs_edit_cas `mutations` must not be empty.{FS_EDIT_SCHEMA_HINT}") }).to_string(),
+                true,
+            );
+        }
+        for mutation in &mutations {
+            match mutation {
+                FileEditMutation::Hashline { ops, .. } if ops.is_empty() => {
+                    return (json!({ "ok": false, "error": format!("fs_edit_cas hashline `ops` must not be empty.{FS_EDIT_SCHEMA_HINT}") }).to_string(), true);
+                }
+                FileEditMutation::TolerantPatch { hunks, .. } if hunks.is_empty() => {
+                    return (json!({ "ok": false, "error": format!("fs_edit_cas seek_sequence `hunks` must not be empty.{FS_EDIT_SCHEMA_HINT}") }).to_string(), true);
+                }
+                _ => {}
+            }
+        }
         let idem_key = args_val
             .get("idempotency_key")
             .and_then(Value::as_str)
@@ -1261,29 +1280,28 @@ impl NexusEcosystemHub {
             if question.trim().is_empty() {
                 continue;
             }
-            let options = q
-                .get("options")
-                .and_then(Value::as_array)
-                .map(|opts| {
-                    opts.iter()
-                        .filter_map(|o| match o {
-                            Value::String(s) => Some(UserQuestionOption {
-                                label: s.clone(),
-                                description: String::new(),
-                            }),
-                            Value::Object(_) => Some(UserQuestionOption {
-                                label: o.get("label")?.as_str()?.to_string(),
-                                description: o
-                                    .get("description")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default()
-                                    .to_string(),
-                            }),
-                            _ => None,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            let options = match q.get("options") {
+                None => Vec::new(),
+                Some(Value::Array(opts)) => {
+                    let mut parsed = Vec::with_capacity(opts.len());
+                    for (option_idx, option) in opts.iter().enumerate() {
+                        let (label, description) = match option {
+                            Value::String(label) => (label.clone(), String::new()),
+                            Value::Object(object) => (
+                                object.get("label").and_then(Value::as_str).unwrap_or_default().to_string(),
+                                object.get("description").and_then(Value::as_str).unwrap_or_default().to_string(),
+                            ),
+                            other => return (json!({ "ok": false, "error": format!("ask_user_question option {option_idx} must be a string or object with non-empty `label` (got {other})") }).to_string(), true),
+                        };
+                        if label.trim().is_empty() {
+                            return (json!({ "ok": false, "error": format!("ask_user_question option {option_idx} requires a non-empty string `label`; example: {{\"label\":\"Keep current behavior\"}}") }).to_string(), true);
+                        }
+                        parsed.push(UserQuestionOption { label, description });
+                    }
+                    parsed
+                }
+                Some(other) => return (json!({ "ok": false, "error": format!("ask_user_question `options` must be an array of labelled options (got {other})") }).to_string(), true),
+            };
             questions.push(UserQuestionItem {
                 id: q
                     .get("id")

