@@ -2514,7 +2514,8 @@ fn render_l1_approval_card(
     ]));
 
     let max_summary_rows = total_rows.saturating_sub(5).clamp(1, 3);
-    let summary_wrapped = wrap_lines_cjk(&req.summary, content_budget);
+    let summary_text = humanize_legacy_approval_summary(&req.summary);
+    let summary_wrapped = wrap_lines_cjk(&summary_text, content_budget);
     let summary_clipped = summary_wrapped.len() > max_summary_rows;
     for (idx, mut wrapped) in summary_wrapped.into_iter().take(max_summary_rows).enumerate() {
         if summary_clipped && idx + 1 == max_summary_rows {
@@ -2591,6 +2592,18 @@ fn render_l1_approval_card(
     )));
 
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn humanize_legacy_approval_summary(summary: &str) -> String {
+    if summary.contains("`pty_exec` requires approval") {
+        if summary.contains("outside the workspace") {
+            "The assistant wants to run a terminal command outside the workspace boundary. Review the command below before allowing it to run.".to_string()
+        } else {
+            "The assistant wants to run a terminal command in the workspace. Review the command below before allowing it to run.".to_string()
+        }
+    } else {
+        summary.to_string()
+    }
 }
 
 fn render_keymap_help_card(

@@ -40,6 +40,25 @@ const APPROVAL_TIMEOUT_SECS: u64 = 300;
 
 const FS_EDIT_SCHEMA_HINT: &str = " Examples: {\"mutations\":[{\"kind\":\"replace_full\",\"path\":\"src/file.rs\",\"expected_blake3\":\"<from fs_read>\",\"content\":\"...\"}]} or {\"mutations\":[{\"kind\":\"hashline\",\"path\":\"src/file.rs\",\"expected_blake3\":\"<from fs_read>\",\"ops\":[{\"op\":\"replace_span\",\"start_line\":1,\"start_tag\":\"abcd\",\"end_line\":1,\"end_tag\":\"abcd\",\"replacement\":\"...\"}]}]. Or use fs_write with {\"path\": \"...\", \"content\": \"...\"} for full-file rewrites.";
 
+struct PendingApprovalGuard {
+    actor: SessionActorHandle,
+    approval_id: nexus_types::ApprovalId,
+    settled: bool,
+}
+
+impl Drop for PendingApprovalGuard {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        let actor = self.actor.clone();
+        let approval_id = self.approval_id.clone();
+        tokio::spawn(async move {
+            let _ = actor.expire_approval(approval_id, "system:turn_cancelled".into()).await;
+        });
+    }
+}
+
 /// Per-call execution context threaded through the gate and executors.
 #[derive(Clone)]
 pub(crate) struct ToolExecCtx {
@@ -339,13 +358,26 @@ pub(crate) async fn await_human_approval_decision(
     summary_text: impl Into<String>,
     diff_preview: Option<String>,
 ) -> Result<ApprovalDecision, String> {
+    await_human_approval_decision_with_timeout(actor, risk_level, title, summary_text, diff_preview, Duration::from_secs(APPROVAL_TIMEOUT_SECS)).await
+}
+
+pub(crate) async fn await_human_approval_decision_with_timeout(
+    actor: &SessionActorHandle,
+    risk_level: ConfigRiskLevel,
+    title: impl Into<String>,
+    summary_text: impl Into<String>,
+    diff_preview: Option<String>,
+    timeout: Duration,
+) -> Result<ApprovalDecision, String> {
     let mut sem_rx = actor.subscribe_semantic();
     let req = actor
         .inject_approval(risk_level, title, summary_text, diff_preview)
         .await
         .map_err(|e| format!("failed to inject approval request: {e}"))?;
+    let mut guard = PendingApprovalGuard { actor: actor.clone(), approval_id: req.approval_id.clone(), settled: false };
+    let expected_approval_id = req.approval_id.clone();
 
-    let wait = tokio::time::timeout(Duration::from_secs(APPROVAL_TIMEOUT_SECS), async move {
+    let wait = tokio::time::timeout(timeout, async move {
         loop {
             match sem_rx.recv().await {
                 Ok(ev) => {
@@ -354,7 +386,7 @@ pub(crate) async fn await_human_approval_decision(
                         decision,
                         ..
                     } = ev.payload
-                        && approval_id == req.approval_id
+                        && approval_id == expected_approval_id
                     {
                         return Ok(decision);
                     }
@@ -368,8 +400,20 @@ pub(crate) async fn await_human_approval_decision(
     })
     .await;
     match wait {
-        Ok(res) => res,
-        Err(_) => Err("timed out awaiting human approval decision".to_string()),
+        Ok(Ok(decision)) => {
+            guard.settled = true;
+            Ok(decision)
+        }
+        Ok(Err(error)) => {
+            guard.settled = true;
+            let _ = actor.expire_approval(req.approval_id.clone(), "system:approval_channel_closed".into()).await;
+            Err(error)
+        }
+        Err(_) => {
+            guard.settled = true;
+            let _ = actor.expire_approval(req.approval_id.clone(), "system:approval_timeout".into()).await;
+            Err("timed out awaiting human approval decision".to_string())
+        }
     }
 }
 
@@ -479,9 +523,11 @@ impl NexusEcosystemHub {
             PermissionVerdict::Allow { .. } => GateOutcome::Proceed,
             PermissionVerdict::Deny { reason } => GateOutcome::Denied(reason),
             PermissionVerdict::Ask { reason } => {
-                let (title, preview) = match class {
+                let outside_workspace = reason.contains("outside the workspace");
+                let (title, summary_text, preview) = match class {
                     ToolMutationClass::FileWrite | ToolMutationClass::PatchApply => (
-                        format!("Approve file edit ({tool_name})"),
+                        "Approve file edit".to_string(),
+                        if outside_workspace { "The assistant wants to modify files outside the workspace boundary. Review the diff below before applying changes." } else { "The assistant wants to modify files in the workspace. Review the diff below before applying changes." }.to_string(),
                         self.preview_fs_edit_diff(ctx, args)
                             .await
                             .or_else(|| serde_json::to_string_pretty(args).ok()),
@@ -501,11 +547,13 @@ impl NexusEcosystemHub {
                             } else {
                                 "Approve command execution".to_string()
                             },
+                            if risky { "This terminal command may modify files, processes, or system state. Review the command below before allowing it to run." } else if outside_workspace { "The assistant wants to run a terminal command outside the workspace boundary. Review the command below before allowing it to run." } else { "The assistant wants to run a terminal command in the workspace. Review the command below before allowing it to run." }.to_string(),
                             Some(format!("$ cd {cwd} && {cmd}")),
                         )
                     }
                     _ => (
-                        format!("Approve Computer Use action ({tool_name})"),
+                        "Approve Computer Use action".to_string(),
+                        "The assistant wants to perform a sensitive desktop or browser action. Review the details below before allowing it.".to_string(),
                         serde_json::to_string_pretty(args).ok(),
                     ),
                 };
@@ -513,7 +561,7 @@ impl NexusEcosystemHub {
                     &ctx.actor,
                     ConfigRiskLevel::L1Sensitive,
                     title,
-                    reason,
+                    summary_text,
                     preview,
                 )
                 .await
@@ -1545,6 +1593,31 @@ fn p_has_parent_escape(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexus_protocol::SemanticEventPayload;
+    use nexus_session::SessionActorHandle;
+    use nexus_vault::InMemoryKeyProvider;
+    use std::sync::Arc;
+    use tempfile::TempDir;
+
+    async fn approval_actor() -> (TempDir, TempDir, crate::NexusDaemon, SessionActorHandle) {
+        let data = TempDir::new().unwrap();
+        let sock = TempDir::new_in("/tmp").unwrap();
+        let daemon = crate::NexusDaemon::boot(
+            crate::DaemonConfig::new(data.path(), sock.path()),
+            Arc::new(InMemoryKeyProvider::new()),
+            None,
+        )
+        .await
+        .unwrap();
+        let summary = daemon.sessions().create_session(
+            nexus_types::CommandId::new(),
+            nexus_types::ProjectId::new(),
+            "approval test".into(),
+            Vec::new(),
+        ).await.unwrap();
+        let actor = daemon.sessions().get_actor(&summary.session_id).unwrap();
+        (data, sock, daemon, actor)
+    }
 
     #[test]
     fn subagent_write_whitelist_is_prefix_and_escape_safe() {
@@ -1634,5 +1707,66 @@ mod tests {
             "fs_write",
             &serde_json::json!({ "path": "/etc/nexus-escape-probe" })
         ));
+    }
+
+    #[tokio::test]
+    async fn approval_timeout_persists_a_denial() {
+        let (_data, _sock, _daemon, actor) = approval_actor().await;
+        let mut events = actor.subscribe_semantic();
+        let result = await_human_approval_decision_with_timeout(
+            &actor,
+            ConfigRiskLevel::L1Sensitive,
+            "Approve",
+            "Review",
+            None,
+            Duration::from_millis(40),
+        ).await;
+        assert!(result.is_err());
+        let mut resolved = false;
+        for _ in 0..3 {
+            if let SemanticEventPayload::ApprovalResolved { resolved_by, decision, .. } = events.recv().await.unwrap().payload {
+                assert_eq!(decision, ApprovalDecision::Deny);
+                assert_eq!(resolved_by, "system:approval_timeout");
+                resolved = true;
+                break;
+            }
+        }
+        assert!(resolved);
+    }
+
+    #[tokio::test]
+    async fn cancelled_approval_wait_is_healed_by_drop_guard() {
+        let (_data, _sock, _daemon, actor) = approval_actor().await;
+        let mut events = actor.subscribe_semantic();
+        let wait_actor = actor.clone();
+        let wait = tokio::spawn(async move {
+            await_human_approval_decision_with_timeout(
+                &wait_actor,
+                ConfigRiskLevel::L1Sensitive,
+                "Approve",
+                "Review",
+                None,
+                Duration::from_secs(30),
+            )
+            .await
+        });
+        let mut saw_pending = false;
+        for _ in 0..3 {
+            if matches!(events.recv().await.unwrap().payload, SemanticEventPayload::ApprovalPending { .. }) {
+                saw_pending = true;
+                break;
+            }
+        }
+        assert!(saw_pending);
+        wait.abort();
+        let mut saw_cancelled = false;
+        for _ in 0..3 {
+            if let SemanticEventPayload::ApprovalResolved { resolved_by, .. } = events.recv().await.unwrap().payload {
+                assert_eq!(resolved_by, "system:turn_cancelled");
+                saw_cancelled = true;
+                break;
+            }
+        }
+        assert!(saw_cancelled);
     }
 }

@@ -1009,6 +1009,42 @@ impl TuiState {
         self.active_approval.as_ref()
     }
 
+    fn promote_pending_approval(&mut self) {
+        if self.active_approval.is_some() { return; }
+        let next = self.active_session_id.as_ref()
+            .and_then(|sid| self.views.get(sid))
+            .and_then(|view| view.pending_approvals.values().next().cloned())
+            .or_else(|| self.views.values().find_map(|view| view.pending_approvals.values().next().cloned()));
+        if let Some(req) = next {
+            self.active_approval = Some(req);
+            self.modal_diff_scroll = 0;
+            self.max_modal_diff_scroll.set(0);
+        }
+    }
+
+    fn clear_pending_approvals_for_session(&mut self, sid: &SessionId) {
+        if let Some(view) = self.views.get_mut(sid) { view.pending_approvals.clear(); }
+        if self.active_approval.as_ref().is_some_and(|approval| &approval.session_id == sid) {
+            self.active_approval = None;
+            self.modal_diff_scroll = 0;
+            self.post_modal_guard_ticks = 4;
+        }
+        self.promote_pending_approval();
+    }
+
+    fn clear_stale_approval(&mut self) {
+        let target = self.last_dispatched_approval.take().or_else(|| self.active_approval.as_ref().map(|approval| (approval.session_id.clone(), approval.approval_id.clone())));
+        if let Some((sid, aid)) = target {
+            if let Some(view) = self.views.get_mut(&sid) { view.pending_approvals.remove(&aid); }
+            if self.active_approval.as_ref().is_some_and(|approval| approval.approval_id == aid) {
+                self.active_approval = None;
+                self.modal_diff_scroll = 0;
+                self.post_modal_guard_ticks = 4;
+            }
+            self.promote_pending_approval();
+        }
+    }
+
     pub fn record_dispatched_approval(&mut self, session_id: SessionId, approval_id: ApprovalId) {
         self.last_dispatched_approval = Some((session_id, approval_id));
     }
@@ -1165,15 +1201,13 @@ impl TuiState {
                 created_at_ms,
                 updated_at_ms,
                 event_timestamps,
-            } => {
-                if self.active_session_id.as_ref() == Some(&session_id) {
-                    self.event_timestamps = event_timestamps
-                        .into_iter()
-                        .map(|timestamp| (timestamp.ledger_seq, timestamp.created_at_ms))
-                        .collect();
-                    self.session_created_at_ms = (created_at_ms > 0).then_some(created_at_ms);
-                    self.session_updated_at_ms = updated_at_ms;
-                }
+            } if self.active_session_id.as_ref() == Some(&session_id) => {
+                self.event_timestamps = event_timestamps
+                    .into_iter()
+                    .map(|timestamp| (timestamp.ledger_seq, timestamp.created_at_ms))
+                    .collect();
+                self.session_created_at_ms = (created_at_ms > 0).then_some(created_at_ms);
+                self.session_updated_at_ms = updated_at_ms;
             }
             ServerResponse::SessionForked { summary, meta } => {
                 let sid = summary.session_id.clone();
@@ -1782,7 +1816,11 @@ impl TuiState {
                 }
             }
             ServerResponse::Error { code, message } => {
-                self.last_dispatched_approval = None;
+                if code == "APPROVAL_NOT_FOUND" || code == "ERR_APPROVAL_NOT_FOUND" {
+                    self.clear_stale_approval();
+                } else {
+                    self.last_dispatched_approval = None;
+                }
                 self.toast = Some(ToastBanner {
                     message: format!("! [{code}] {message}"),
                     is_positive: false,
@@ -1858,13 +1896,16 @@ impl TuiState {
         let is_active_session = self.active_session_id.as_ref() == Some(&sid);
         let (r, c) = self.pty_dims;
         let locale = self.locale;
+        if !self.views.entry(sid.clone()).or_insert_with(|| SessionViewProjection::with_pty_size(r, c)).seen_ledger_seqs.insert(ev.ledger_seq) {
+            return;
+        }
+        if matches!(&ev.payload, SemanticEventPayload::TurnCompleted { .. } | SemanticEventPayload::TurnCancelled { .. } | SemanticEventPayload::TurnFailed { .. }) {
+            self.clear_pending_approvals_for_session(&sid);
+        }
         let view = self
             .views
             .entry(sid.clone())
             .or_insert_with(|| SessionViewProjection::with_pty_size(r, c));
-        if !view.seen_ledger_seqs.insert(ev.ledger_seq) {
-            return;
-        }
 
         // Exhaustive match over ALL V2 + V3 `SemanticEventPayload` variants (zero wildcard!).
         match ev.payload {
@@ -3017,9 +3058,25 @@ fn risk_level_key(risk: ConfigRiskLevel) -> &'static str {
 mod tests {
     use super::{ActiveQuestionCard, QuestionTabDraft};
     use crate::tui::i18n::TuiLocale;
+    use nexus_protocol::{SemanticEvent, SemanticEventPayload};
     use nexus_types::{
-        QuestionId, SessionId, UserQuestionItem, UserQuestionOption, UserQuestionRequest,
+        ApprovalId, ApprovalRequest, ConfigRiskLevel, QuestionId, SessionId,
+        UserQuestionItem, UserQuestionOption, UserQuestionRequest,
     };
+
+    fn approval(session_id: &SessionId) -> ApprovalRequest {
+        ApprovalRequest {
+            approval_id: ApprovalId("apr_test".into()),
+            session_id: session_id.clone(),
+            expected_state_rev: 1,
+            risk_level: ConfigRiskLevel::L1Sensitive,
+            title: "Approve".into(),
+            summary: "legacy".into(),
+            diff_preview: None,
+            created_at_ms: 0,
+            expires_at_ms: None,
+        }
+    }
 
     fn card() -> ActiveQuestionCard {
         ActiveQuestionCard::new(UserQuestionRequest {
@@ -3108,5 +3165,47 @@ mod tests {
                 freeform_text: String::new(),
             }]
         );
+    }
+
+    #[test]
+    fn terminal_turn_events_clear_pending_approvals_and_modal() {
+        for payload in [
+            SemanticEventPayload::TurnCompleted { summary: "done".into(), usage: None },
+            SemanticEventPayload::TurnCancelled { reason: "stop".into(), partial_summary: None },
+            SemanticEventPayload::TurnFailed { code: "E".into(), message: "failed".into(), partial_summary: None },
+        ] {
+            let mut state = super::TuiState::new();
+            let sid = SessionId("ses_terminal".into());
+            state.active_session_id = Some(sid.clone());
+            state.apply_semantic_event(SemanticEvent {
+                session_id: sid.clone(), ledger_seq: 1, state_rev: 1,
+                payload: SemanticEventPayload::ApprovalPending { request: approval(&sid) },
+            });
+            assert!(state.active_approval.is_some());
+            state.apply_semantic_event(SemanticEvent { session_id: sid.clone(), ledger_seq: 2, state_rev: 2, payload });
+            assert!(state.views[&sid].pending_approvals.is_empty());
+            assert!(state.active_approval.is_none());
+        }
+    }
+
+    #[test]
+    fn replayed_legacy_approval_resolution_closes_modal() {
+        let mut state = super::TuiState::new();
+        let sid = SessionId("ses_replay".into());
+        state.active_session_id = Some(sid.clone());
+        state.apply_semantic_event_inner(SemanticEvent {
+            session_id: sid.clone(), ledger_seq: 1, state_rev: 1,
+            payload: SemanticEventPayload::ApprovalPending { request: approval(&sid) },
+        }, true);
+        state.apply_semantic_event_inner(SemanticEvent {
+            session_id: sid.clone(), ledger_seq: 0, state_rev: 1,
+            payload: SemanticEventPayload::ApprovalResolved {
+                approval_id: ApprovalId("apr_test".into()),
+                decision: nexus_types::ApprovalDecision::Deny,
+                resolved_by: "system:approval_expired".into(),
+            },
+        }, true);
+        assert!(state.views[&sid].pending_approvals.is_empty());
+        assert!(state.active_approval.is_none());
     }
 }
