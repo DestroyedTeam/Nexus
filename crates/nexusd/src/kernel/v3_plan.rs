@@ -449,10 +449,12 @@ impl NexusEcosystemHub {
         let session_id = exec.summary.session_id.clone();
         let (content, is_error) = match bare {
             TOOL_PROPOSE_PLAN => {
-                let title = match args.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-                    Some(title) => title.to_string(),
-                    None => return (json!({"ok": false, "error": "propose_plan requires a non-empty `title`"}).to_string(), true),
-                };
+                let title = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
                 let markdown = args
                     .get("markdown")
                     .or_else(|| args.get("plan"))
@@ -460,7 +462,13 @@ impl NexusEcosystemHub {
                     .unwrap_or_default()
                     .to_string();
                 let steps_present = args.get("steps").or_else(|| args.get("todos")).or_else(|| args.get("items"));
-                if markdown.trim().is_empty() {
+                if title.is_none() {
+                    (
+                        json!({"ok": false, "error": "propose_plan requires a non-empty `title`"})
+                            .to_string(),
+                        true,
+                    )
+                } else if markdown.trim().is_empty() {
                     (
                         json!({ "ok": false, "error": "propose_plan requires non-empty `markdown`" })
                             .to_string(),
@@ -470,43 +478,45 @@ impl NexusEcosystemHub {
                     (json!({"ok": false, "error": "propose_plan requires a non-empty `steps` array"}).to_string(), true)
                 } else {
                     let now = now_epoch_ms();
-                    let target = match args.get("target_execution_mode").and_then(Value::as_str) {
-                        None => PermissionMode::AutoEdit,
-                        Some(raw) => match parse_mode(Some(raw)).filter(|m| *m != PermissionMode::Plan) {
-                            Some(mode) => mode,
-                            None => return (json!({"ok": false, "error": format!("invalid `target_execution_mode` `{raw}`; expected one of: ask, auto_edit, full_access")}).to_string(), true),
-                        },
+                    let target_result = match args.get("target_execution_mode").and_then(Value::as_str) {
+                        None => Ok(PermissionMode::AutoEdit),
+                        Some(raw) => parse_mode(Some(raw))
+                            .filter(|m| *m != PermissionMode::Plan)
+                            .ok_or_else(|| format!("invalid `target_execution_mode` `{raw}`; expected one of: ask, auto_edit, full_access")),
                     };
-                    match parse_todo_steps(&args) {
-                        Err(message) => (todo_schema_error(message), true),
-                        Ok(ParsedTodoWrite { steps, .. }) if steps.is_empty() => (json!({"ok": false, "error": "propose_plan requires a non-empty `steps` array"}).to_string(), true),
-                        Ok(parsed) => {
-                            let plan = PlanDraftRecord {
-                                plan_id: PlanId::new(),
-                                session_id: session_id.clone(),
-                                title,
-                                markdown,
-                                steps: parsed.steps,
-                                target_execution_mode: target,
-                                status: PlanStatus::AwaitingApproval,
-                                created_at_ms: now,
-                                updated_at_ms: now,
-                            };
-                            self.store_plan(&plan).await;
-                            let _ = exec.actor.commit_event(
-                                SemanticEventPayload::PlanProposed { plan: plan.clone() },
-                                None,
-                            ).await;
-                            (
-                                json!({
-                                    "ok": true,
-                                    "plan_id": plan.plan_id,
-                                    "status": "awaiting_approval",
-                                    "note": "Plan recorded and shown to the human for approval. Do not start editing until it is approved; summarize the plan and stop.",
-                                }).to_string(),
-                                false,
-                            )
-                        }
+                    match target_result {
+                        Err(err) => (json!({"ok": false, "error": err}).to_string(), true),
+                        Ok(target) => match parse_todo_steps(&args) {
+                            Err(message) => (todo_schema_error(message), true),
+                            Ok(ParsedTodoWrite { steps, .. }) if steps.is_empty() => (json!({"ok": false, "error": "propose_plan requires a non-empty `steps` array"}).to_string(), true),
+                            Ok(parsed) => {
+                                let plan = PlanDraftRecord {
+                                    plan_id: PlanId::new(),
+                                    session_id: session_id.clone(),
+                                    title: title.unwrap_or_default(),
+                                    markdown,
+                                    steps: parsed.steps,
+                                    target_execution_mode: target,
+                                    status: PlanStatus::AwaitingApproval,
+                                    created_at_ms: now,
+                                    updated_at_ms: now,
+                                };
+                                self.store_plan(&plan).await;
+                                let _ = exec.actor.commit_event(
+                                    SemanticEventPayload::PlanProposed { plan: plan.clone() },
+                                    None,
+                                ).await;
+                                (
+                                    json!({
+                                        "ok": true,
+                                        "plan_id": plan.plan_id,
+                                        "status": "awaiting_approval",
+                                        "note": "Plan recorded and shown to the human for approval. Do not start editing until it is approved; summarize the plan and stop.",
+                                    }).to_string(),
+                                    false,
+                                )
+                            }
+                        },
                     }
                 }
             }

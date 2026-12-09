@@ -280,6 +280,45 @@ pub fn approval_cache_key(tool_name: &str, args: &Value) -> String {
                         .to_string()
                 })
                 .unwrap_or_default();
+            let is_shell_wrapper = matches!(
+                prog.to_ascii_lowercase().as_str(),
+                "sh" | "bash" | "zsh" | "dash" | "ksh"
+            ) && cmd
+                .get(1)
+                .is_some_and(|flag| flag.starts_with('-') && flag.contains('c'));
+            if is_shell_wrapper {
+                let script = cmd.get(2).map(String::as_str).unwrap_or("").trim();
+                let has_compound_or_subst = script.is_empty()
+                    || script.contains([';', '|', '&', '>', '<', '`', '\n'])
+                    || script.contains("$(");
+                if has_compound_or_subst {
+                    return format!("{bare}:sh-script:{script}");
+                }
+                let tokens: Vec<&str> = script.split_whitespace().collect();
+                let mut idx = 0;
+                while idx < tokens.len()
+                    && tokens[idx].contains('=')
+                    && !tokens[idx].starts_with('=')
+                    && !tokens[idx].starts_with('-')
+                {
+                    idx += 1;
+                }
+                if let Some(inner_raw) = tokens.get(idx) {
+                    let inner_prog = Path::new(inner_raw)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(inner_raw);
+                    let inner_sub = tokens
+                        .get(idx + 1)
+                        .copied()
+                        .filter(|s| !s.starts_with('-'));
+                    return match inner_sub {
+                        Some(sub) => format!("{bare}:sh:{inner_prog} {sub}"),
+                        None => format!("{bare}:sh:{inner_prog}"),
+                    };
+                }
+                return format!("{bare}:sh-script:{script}");
+            }
             match cmd.get(1).filter(|s| !s.starts_with('-')) {
                 Some(sub) => format!("{bare}:{prog} {sub}"),
                 None => format!("{bare}:{prog}"),
@@ -775,5 +814,23 @@ mod tests {
             parse_permission_mode("auto_edit"),
             Some(PermissionMode::AutoEdit)
         );
+    }
+
+    #[test]
+    fn shell_wrapped_string_commands_never_collapse_to_shared_sh_cache_key() {
+        let echo_key = approval_cache_key("pty_exec", &json!({"command": "echo hi"}));
+        let rm_key = approval_cache_key("pty_exec", &json!({"command": "rm -rf /tmp/x"}));
+        let compound_key =
+            approval_cache_key("pty_exec", &json!({"command": "echo hi && rm -rf /tmp/x"}));
+        assert_ne!(echo_key, rm_key);
+        assert_ne!(echo_key, "pty_exec:sh");
+        assert_ne!(rm_key, "pty_exec:sh");
+        assert_ne!(echo_key, compound_key);
+
+        let bash_ls = approval_cache_key("pty_exec", &json!({"command": ["bash", "-c", "ls -la"]}));
+        let bash_rm =
+            approval_cache_key("pty_exec", &json!({"command": ["bash", "-c", "rm -rf /tmp/x"]}));
+        assert_ne!(bash_ls, bash_rm);
+        assert_ne!(bash_ls, "pty_exec:bash");
     }
 }

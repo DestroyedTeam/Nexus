@@ -177,7 +177,7 @@ fn tool_result_text(content: &str, is_error: bool) -> String {
 }
 
 fn sse_frame_error(val: &Value, provider: &str) -> Option<ProviderError> {
-    let error = val.get("error")?;
+    let error = val.get("error").filter(|v| !v.is_null())?;
     let message = error.get("message").and_then(Value::as_str)
         .or_else(|| error.as_str()).map(str::to_string)
         .unwrap_or_else(|| error.to_string());
@@ -455,25 +455,52 @@ fn build_openai_responses_payload(model_id: &str, req: &CanonicalRequest) -> Val
                 }
             }
             CanonicalRole::Tool => {
-                let mut output_parts = Vec::new();
-                let mut call_id = None;
+                let mut current: Option<(String, Vec<Value>)> = None;
+                let flush_current = |item: Option<(String, Vec<Value>)>, input_items: &mut Vec<Value>| {
+                    if let Some((id, output_parts)) = item {
+                        let output = if output_parts.len() == 1
+                            && output_parts[0].get("type").and_then(Value::as_str) == Some("input_text")
+                        {
+                            output_parts[0].get("text").cloned().unwrap_or_else(|| json!(""))
+                        } else {
+                            json!(output_parts)
+                        };
+                        input_items.push(json!({
+                            "type": "function_call_output",
+                            "call_id": id,
+                            "output": output,
+                        }));
+                    }
+                };
                 for part in &msg.parts {
                     match part {
                         CanonicalContentPart::ToolResult { call_id: id, content, is_error, .. } => {
-                            call_id = Some(id.clone());
-                            output_parts.push(json!({ "type": "input_text", "text": tool_result_text(content, *is_error) }));
+                            flush_current(current.take(), &mut input_items);
+                            current = Some((
+                                id.clone(),
+                                vec![json!({
+                                    "type": "input_text",
+                                    "text": tool_result_text(content, *is_error),
+                                })],
+                            ));
                         }
                         CanonicalContentPart::Image { media_type, base64_or_url, is_url } => {
-                            let image_url = if *is_url { base64_or_url.clone() } else { format!("data:{media_type};base64,{base64_or_url}") };
-                            output_parts.push(json!({ "type": "input_image", "image_url": image_url }));
+                            if let Some((_, ref mut output_parts)) = current {
+                                let image_url = if *is_url {
+                                    base64_or_url.clone()
+                                } else {
+                                    format!("data:{media_type};base64,{base64_or_url}")
+                                };
+                                output_parts.push(json!({
+                                    "type": "input_image",
+                                    "image_url": image_url,
+                                }));
+                            }
                         }
                         _ => {}
                     }
                 }
-                if let Some(id) = call_id {
-                    let output = if output_parts.len() == 1 && output_parts[0].get("type").and_then(Value::as_str) == Some("input_text") { output_parts[0].get("text").cloned().unwrap_or_else(|| json!("")) } else { json!(output_parts) };
-                    input_items.push(json!({ "type": "function_call_output", "call_id": id, "output": output }));
-                }
+                flush_current(current.take(), &mut input_items);
             }
         }
     }
@@ -631,22 +658,45 @@ fn build_openai_chat_payload(
                 wire_messages.push(assistant_obj);
             }
             CanonicalRole::Tool => {
+                let mut grouped: Vec<(String, String, Vec<Value>)> = Vec::new();
                 for part in &msg.parts {
-                    if let CanonicalContentPart::ToolResult { call_id, content, is_error, .. } = part {
-                        let has_image = msg.parts.iter().any(|p| matches!(p, CanonicalContentPart::Image { .. }));
-                        let content_value = if has_image {
-                            let mut parts = vec![json!({ "type": "text", "text": tool_result_text(content, *is_error) })];
-                            parts.extend(msg.parts.iter().filter_map(|p| match p {
-                                CanonicalContentPart::Image { media_type, base64_or_url, is_url } => {
-                                    let url = if *is_url { base64_or_url.clone() } else { format!("data:{media_type};base64,{base64_or_url}") };
-                                    Some(json!({ "type": "image_url", "image_url": { "url": url } }))
-                                }
-                                _ => None,
-                            }));
-                            json!(parts)
-                        } else { json!(tool_result_text(content, *is_error)) };
-                        wire_messages.push(json!({ "role": "tool", "tool_call_id": call_id, "content": content_value }));
+                    match part {
+                        CanonicalContentPart::ToolResult { call_id, content, is_error, .. } => {
+                            grouped.push((
+                                call_id.clone(),
+                                tool_result_text(content, *is_error),
+                                Vec::new(),
+                            ));
+                        }
+                        CanonicalContentPart::Image { media_type, base64_or_url, is_url } => {
+                            if let Some((_, _, images)) = grouped.last_mut() {
+                                let url = if *is_url {
+                                    base64_or_url.clone()
+                                } else {
+                                    format!("data:{media_type};base64,{base64_or_url}")
+                                };
+                                images.push(json!({
+                                    "type": "image_url",
+                                    "image_url": { "url": url },
+                                }));
+                            }
+                        }
+                        _ => {}
                     }
+                }
+                for (call_id, text, images) in grouped {
+                    let content_value = if images.is_empty() {
+                        json!(text)
+                    } else {
+                        let mut parts = vec![json!({ "type": "text", "text": text })];
+                        parts.extend(images);
+                        json!(parts)
+                    };
+                    wire_messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": content_value,
+                    }));
                 }
             }
         }
@@ -894,6 +944,7 @@ struct OpenAiChatMapper {
     saw_tool_call: bool,
     started_tool_indices: BTreeSet<u32>,
     tool_indices_by_id: BTreeMap<String, u32>,
+    pending_tool_ids: BTreeMap<u32, String>,
     next_fallback_tool_index: u32,
 }
 
@@ -906,12 +957,14 @@ impl OpenAiChatMapper {
             saw_tool_call: false,
             started_tool_indices: BTreeSet::new(),
             tool_indices_by_id: BTreeMap::new(),
+            pending_tool_ids: BTreeMap::new(),
             next_fallback_tool_index: 2,
         }
     }
 
     fn allocate_fallback_tool_index(&mut self) -> u32 {
         while self.started_tool_indices.contains(&self.next_fallback_tool_index)
+            || self.pending_tool_ids.contains_key(&self.next_fallback_tool_index)
             || self.tool_indices_by_id.values().any(|index| *index == self.next_fallback_tool_index) { self.next_fallback_tool_index += 1; }
         let index = self.next_fallback_tool_index;
         self.next_fallback_tool_index += 1;
@@ -984,24 +1037,46 @@ impl SseFrameMapper for OpenAiChatMapper {
                     for tc in tcs {
                         self.saw_tool_call = true;
                         let id = tc.get("id").and_then(Value::as_str).unwrap_or("");
-                        let tc_index = if let Some(index) = tc.get("index").and_then(Value::as_u64) { index as u32 + 2 } else if !id.is_empty() {
-                            if let Some(index) = self.tool_indices_by_id.get(id).copied() { index } else {
-                                let index = self.allocate_fallback_tool_index();
-                                self.tool_indices_by_id.insert(id.to_string(), index);
-                                index
-                            }
-                        } else if tc.get("function").and_then(|f| f.get("name")).and_then(Value::as_str).is_some_and(|name| !name.is_empty()) {
-                            self.allocate_fallback_tool_index()
-                        } else { self.next_fallback_tool_index.saturating_sub(1).max(2) };
                         let fn_obj = tc.get("function");
                         let name = fn_obj
                             .and_then(|f| f.get("name"))
                             .and_then(Value::as_str)
                             .unwrap_or("");
+                        let tc_index = if let Some(index) = tc.get("index").and_then(Value::as_u64) {
+                            index as u32 + 2
+                        } else if !id.is_empty() {
+                            if let Some(index) = self.tool_indices_by_id.get(id).copied() {
+                                index
+                            } else {
+                                let index = self.allocate_fallback_tool_index();
+                                self.tool_indices_by_id.insert(id.to_string(), index);
+                                index
+                            }
+                        } else if !name.is_empty() {
+                            if let Some((&pending_idx, _)) = self
+                                .pending_tool_ids
+                                .iter()
+                                .find(|(idx, _)| !self.started_tool_indices.contains(idx))
+                            {
+                                pending_idx
+                            } else {
+                                self.allocate_fallback_tool_index()
+                            }
+                        } else {
+                            self.next_fallback_tool_index.saturating_sub(1).max(2)
+                        };
+                        if !id.is_empty() {
+                            self.pending_tool_ids.insert(tc_index, id.to_string());
+                        }
                         if !name.is_empty() && self.started_tool_indices.insert(tc_index) {
+                            let effective_id = if !id.is_empty() {
+                                id.to_string()
+                            } else {
+                                self.pending_tool_ids.get(&tc_index).cloned().unwrap_or_default()
+                            };
                             out.push_back(CanonicalStreamChunk::ToolCallStart {
                                 index: tc_index,
-                                call_id: id.to_string(),
+                                call_id: effective_id,
                                 name: name.to_string(),
                             });
                         }
@@ -2445,5 +2520,116 @@ mod wire_regression_tests {
         let responses = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig { id: "test".into(), model_id: "test".into(), model_family: "test".into(), base_url: "http://127.0.0.1:1".into(), wire_mode: OpenAiWireMode::Responses, vendor: OpenAiVendor::Generic, cred_id: None, secret_resolver: None }).unwrap();
         let output = &responses.build_wire_payload(&req)["input"][0]["output"];
         assert_eq!(output[1]["type"], "input_image");
+    }
+
+    #[test]
+    fn parallel_tool_results_in_single_message_emit_separate_outputs_and_bind_images_locally() {
+        let tool = CanonicalMessageIR::new(
+            CanonicalRole::Tool,
+            vec![
+                CanonicalContentPart::ToolResult {
+                    call_id: "call-1".into(),
+                    name: Some("fs_read".into()),
+                    content: "image read".into(),
+                    is_error: false,
+                    cache_control: None,
+                },
+                CanonicalContentPart::Image {
+                    media_type: "image/png".into(),
+                    base64_or_url: "aGVsbG8=".into(),
+                    is_url: false,
+                },
+                CanonicalContentPart::ToolResult {
+                    call_id: "call-2".into(),
+                    name: Some("grep".into()),
+                    content: "line 42".into(),
+                    is_error: false,
+                    cache_control: None,
+                },
+            ],
+        );
+        let req = CanonicalRequest::new(ModelRole::SessionPrimary, vec![tool]);
+
+        let responses = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+            id: "test".into(),
+            model_id: "test".into(),
+            model_family: "test".into(),
+            base_url: "http://127.0.0.1:1".into(),
+            wire_mode: OpenAiWireMode::Responses,
+            vendor: OpenAiVendor::Generic,
+            cred_id: None,
+            secret_resolver: None,
+        })
+        .unwrap();
+        let resp_items = responses.build_wire_payload(&req)["input"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(resp_items.len(), 2, "must emit one function_call_output per parallel ToolResult");
+        assert_eq!(resp_items[0]["call_id"], "call-1");
+        assert_eq!(resp_items[0]["output"].as_array().unwrap().len(), 2);
+        assert_eq!(resp_items[0]["output"][1]["type"], "input_image");
+        assert_eq!(resp_items[1]["call_id"], "call-2");
+        assert_eq!(resp_items[1]["output"], "line 42");
+
+        let chat = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+            id: "test".into(),
+            model_id: "test".into(),
+            model_family: "test".into(),
+            base_url: "http://127.0.0.1:1".into(),
+            wire_mode: OpenAiWireMode::ChatCompletions,
+            vendor: OpenAiVendor::Generic,
+            cred_id: None,
+            secret_resolver: None,
+        })
+        .unwrap();
+        let chat_msgs = chat.build_wire_payload(&req)["messages"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(chat_msgs.len(), 2);
+        assert_eq!(chat_msgs[0]["tool_call_id"], "call-1");
+        assert_eq!(chat_msgs[0]["content"].as_array().unwrap().len(), 2);
+        assert_eq!(chat_msgs[0]["content"][1]["type"], "image_url");
+        assert_eq!(chat_msgs[1]["tool_call_id"], "call-2");
+        assert_eq!(chat_msgs[1]["content"], "line 42");
+    }
+
+    #[test]
+    fn chat_mapper_preserves_split_chunk_id_when_second_chunk_omits_id_and_ignores_null_error() {
+        let mut mapper = OpenAiChatMapper::new("test");
+        let mut out = VecDeque::new();
+        mapper
+            .map_frame(
+                SseFrame::Event {
+                    event: None,
+                    data: json!({
+                        "error": null,
+                        "choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call-split-id", "function": {}}]}}]
+                    })
+                    .to_string(),
+                },
+                &mut out,
+            )
+            .expect("null error field must not fail frame");
+        assert!(!out.iter().any(|c| matches!(c, CanonicalStreamChunk::ToolCallStart { .. })));
+
+        mapper
+            .map_frame(
+                SseFrame::Event {
+                    event: None,
+                    data: json!({
+                        "choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"name": "fs_read"}}]}}]
+                    })
+                    .to_string(),
+                },
+                &mut out,
+            )
+            .unwrap();
+        assert!(out.iter().any(|c| matches!(
+            c,
+            CanonicalStreamChunk::ToolCallStart { call_id, name, .. }
+            if call_id == "call-split-id" && name == "fs_read"
+        )));
     }
 }

@@ -90,11 +90,29 @@ impl NexusEcosystemHub {
                 None => format!("{id}=-"),
             })
             .collect();
+        let cfg_url = cfg_view
+            .pointer("/providers/magpie/base_url")
+            .and_then(Value::as_str);
+        let has_explicit_gateway = cfg_url.is_some_and(|v| !v.trim().is_empty())
+            || std::env::var(nexus_providers::MAGPIE_BASE_URL_ENV)
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty());
+        let implicit_gateway_allowed = self.allow_env_secrets.load(Ordering::SeqCst);
+        let default_gateway_reachable = !offline_local_only
+            && !has_explicit_gateway
+            && resolver.probe_secret(MAGPIE_CRED_ID).is_none()
+            && implicit_gateway_allowed
+            && std::net::TcpStream::connect_timeout(
+                &"127.0.0.1:3333".parse().expect("valid Magpie loopback address"),
+                Duration::from_millis(25),
+            )
+            .is_ok();
         let env_flags = json!({
             "ollama": std::env::var("NEXUS_ENABLE_OLLAMA").ok(),
             "cli_sub": std::env::var("NEXUS_ENABLE_CLI_SUBSCRIPTION").ok(),
             "magpie_base_env": std::env::var(nexus_providers::MAGPIE_BASE_URL_ENV).ok(),
-            "allow_env": self.allow_env_secrets.load(Ordering::SeqCst),
+            "allow_env": implicit_gateway_allowed,
+            "default_gateway_reachable": default_gateway_reachable,
         });
         let fingerprint_src = json!({
             "routing": cfg_view.pointer("/routing"),
@@ -114,26 +132,16 @@ impl NexusEcosystemHub {
 
         {
             let guard = self.kernel.pool_fingerprint.lock();
-            if guard.as_deref() == Some(fingerprint.as_str()) {
-                return router.role_pool_ids(ModelRole::SessionPrimary).len();
+            let cached_pool_len = router.role_pool_ids(ModelRole::SessionPrimary).len();
+            if guard.as_deref() == Some(fingerprint.as_str())
+                && (cached_pool_len > 0 || offline_local_only)
+            {
+                return cached_pool_len;
             }
         }
 
         // --- Rebuild pools (providers are cheap config handles; router state is untouched) ---
         let magpie_cfg = {
-            let cfg_url = cfg_view
-                .pointer("/providers/magpie/base_url")
-                .and_then(Value::as_str);
-            let has_explicit_gateway = cfg_url.is_some_and(|v| !v.trim().is_empty())
-                || std::env::var(nexus_providers::MAGPIE_BASE_URL_ENV)
-                    .ok()
-                    .is_some_and(|v| !v.trim().is_empty());
-            let default_gateway_reachable = std::net::TcpStream::connect_timeout(
-                &"127.0.0.1:3333".parse().expect("valid Magpie loopback address"),
-                Duration::from_millis(25),
-            )
-            .is_ok();
-            let implicit_gateway_allowed = self.allow_env_secrets.load(Ordering::SeqCst);
             // A cold daemon has no discovered catalog yet. Do not interpret that lack of
             // discovery as an explicit offline decision: the default Magpie slot must still be
             // represented in the pool so the first request either reaches the gateway or reports

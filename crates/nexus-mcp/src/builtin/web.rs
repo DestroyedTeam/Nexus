@@ -177,7 +177,7 @@ impl HttpWebBackend {
         struct BraveResp {
             web: BraveWeb,
         }
-        let resp: BraveResp = self
+        let raw = self
             .client
             .get("https://api.search.brave.com/res/v1/web/search")
             .header("X-Subscription-Token", key)
@@ -185,7 +185,14 @@ impl HttpWebBackend {
             .query(&[("q", query), ("count", &limit.min(20).to_string())])
             .send()
             .await
-            .map_err(|e| McpError::BackendError(format!("brave search failed: {e}")))?
+            .map_err(|e| McpError::BackendError(format!("brave search failed: {e}")))?;
+        if !raw.status().is_success() {
+            return Err(McpError::BackendError(format!(
+                "brave search returned HTTP {}",
+                raw.status().as_u16()
+            )));
+        }
+        let resp: BraveResp = raw
             .json()
             .await
             .map_err(|e| McpError::BackendError(format!("brave search parse failed: {e}")))?;
@@ -216,14 +223,21 @@ impl HttpWebBackend {
         struct TavilyResp {
             results: Vec<TavilyHit>,
         }
-        let resp: TavilyResp = self
+        let raw = self
             .client
             .post("https://api.tavily.com/search")
             .header("Authorization", format!("Bearer {key}"))
             .json(&json!({ "query": query, "max_results": limit.min(20) }))
             .send()
             .await
-            .map_err(|e| McpError::BackendError(format!("tavily search failed: {e}")))?
+            .map_err(|e| McpError::BackendError(format!("tavily search failed: {e}")))?;
+        if !raw.status().is_success() {
+            return Err(McpError::BackendError(format!(
+                "tavily search returned HTTP {}",
+                raw.status().as_u16()
+            )));
+        }
+        let resp: TavilyResp = raw
             .json()
             .await
             .map_err(|e| McpError::BackendError(format!("tavily search parse failed: {e}")))?;
@@ -251,13 +265,20 @@ impl HttpWebBackend {
         struct SearxResp {
             results: Vec<SearxHit>,
         }
-        let resp: SearxResp = self
+        let raw = self
             .client
             .get(format!("{base}/search"))
             .query(&[("q", query), ("format", "json")])
             .send()
             .await
-            .map_err(|e| McpError::BackendError(format!("searxng search failed: {e}")))?
+            .map_err(|e| McpError::BackendError(format!("searxng search failed: {e}")))?;
+        if !raw.status().is_success() {
+            return Err(McpError::BackendError(format!(
+                "searxng search returned HTTP {}",
+                raw.status().as_u16()
+            )));
+        }
+        let resp: SearxResp = raw
             .json()
             .await
             .map_err(|e| McpError::BackendError(format!("searxng search parse failed: {e}")))?;
@@ -275,17 +296,38 @@ impl HttpWebBackend {
     }
 
     async fn search_duckduckgo(&self, query: &str, limit: usize) -> Result<Vec<WebSearchResultItem>, McpError> {
-        let html = self
+        let raw = self
             .client
             .get("https://html.duckduckgo.com/html/")
             .header(reqwest::header::USER_AGENT, USER_AGENT)
             .query(&[("q", query)])
             .send()
             .await
-            .map_err(|e| McpError::BackendError(format!("duckduckgo search failed: {e}")))?
+            .map_err(|e| McpError::BackendError(format!("duckduckgo search failed: {e}")))?;
+        if !raw.status().is_success() {
+            return Err(McpError::BackendError(format!(
+                "duckduckgo search returned HTTP {}",
+                raw.status().as_u16()
+            )));
+        }
+        let html = raw
             .text()
             .await
             .map_err(|e| McpError::BackendError(format!("duckduckgo search parse failed: {e}")))?;
+        let probe: String = html.chars().take(4096).collect::<String>().to_ascii_lowercase();
+        if [
+            "anomaly.js",
+            "captcha",
+            "are you a robot",
+            "please complete the following challenge",
+        ]
+        .iter()
+        .any(|marker| probe.contains(marker))
+        {
+            return Err(McpError::BackendError(
+                "duckduckgo search received a bot challenge/CAPTCHA".to_string(),
+            ));
+        }
         Ok(parse_duckduckgo_results(&html, limit))
     }
 }
