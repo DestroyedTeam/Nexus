@@ -226,7 +226,7 @@ pub async fn execute_run_with_options(
         }
     };
 
-    let (session_id, mut state_rev, baseline_ledger_seq) =
+    let (session_id, mut state_rev, mut baseline_ledger_seq) =
         if let Some(sid_raw) = opts.existing_session {
             let sid = SessionId(sid_raw.to_string());
             match client
@@ -308,9 +308,35 @@ pub async fn execute_run_with_options(
             })
             .await?
         {
-            ServerResponse::CommandApplied { .. }
-            | ServerResponse::SessionModelSwitchedReport { .. }
-            | ServerResponse::SessionModelOptionsSet { .. } => {}
+            ServerResponse::CommandApplied { new_state_rev, .. } => {
+                state_rev = new_state_rev;
+            }
+            ServerResponse::SessionModelSwitchedReport { .. }
+            | ServerResponse::SessionModelOptionsSet { .. } => {
+                // `SwitchSessionModel` commits a ledger event and bumps `state_rev` on live
+                // `nexusd`; re-attach to refresh the exact CAS `state_rev` before submitting.
+                match client
+                    .request(ClientRequest::AttachSession {
+                        session_id: session_id.clone(),
+                        cursor: AttachCursor::default(),
+                    })
+                    .await?
+                {
+                    ServerResponse::Attached { summary, .. } => {
+                        while rx.try_recv().is_ok() {}
+                        state_rev = summary.state_rev;
+                        baseline_ledger_seq = summary.last_ledger_seq;
+                    }
+                    ServerResponse::Error { code, message } => {
+                        return Err(TransportError::ServerError { code, message });
+                    }
+                    other => {
+                        return Err(TransportError::UnexpectedResponse(format!(
+                            "re-attach after model switch: {other:?}"
+                        )));
+                    }
+                }
+            }
             ServerResponse::Error { code, message } => {
                 return Err(TransportError::ServerError { code, message });
             }
