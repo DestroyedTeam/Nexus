@@ -1267,19 +1267,24 @@ impl NexusEcosystemHub {
                 Vec::new()
             };
             let todo_nudge = !unfinished_todos.is_empty() && g.auto_continuations < MAX_AUTO_CONTINUATIONS;
-            let narration_nudge = !awaiting_plan_approval
+            let narration_nudge = (g.turn_had_tool_calls || superstep > 1)
+                && !ends_with_question
+                && !awaiting_plan_approval
                 && is_narration_only_premature_stop(&text)
                 && g.auto_continuations < MAX_AUTO_CONTINUATIONS;
             let nudge = if matches!(finish_reason, Some(FinishReason::MaxTokens))
                 && g.auto_continuations < MAX_AUTO_CONTINUATIONS
             {
-                Some("Your last response hit the output token limit. Continue directly from where you stopped without apologizing or repeating.")
+                Some("Your last response hit the output token limit. Continue directly from where you stopped without apologizing or repeating.".to_string())
             } else if text.trim().is_empty() && g.auto_continuations < MAX_AUTO_CONTINUATIONS {
-                Some("You finished tool calls without outputting a final response. Please continue and either take the next required tool action or provide your complete answer.")
+                Some("You finished tool calls without outputting a final response. Please continue and either take the next required tool action or provide your complete answer.".to_string())
             } else if todo_nudge {
-                Some("Unfinished todos remain: ")
+                Some(format!(
+                    "Unfinished todos remain: {}. Finish them or update todo_write (using canonical `status`) before concluding.",
+                    unfinished_todos.join(", ")
+                ))
             } else if narration_nudge {
-                Some("You narrated your next action without emitting any tool call. Do NOT announce intent and stop — immediately invoke the required tool(s) in this step now. Only stop without tool calls when the entire task is finished and you are delivering the complete final report.")
+                Some("You narrated your next action without emitting any tool call. Do NOT announce intent and stop — immediately invoke the required tool(s) in this step now. Only stop without tool calls when the entire task is finished and you are delivering the complete final report.".to_string())
             } else {
                 None
             };
@@ -1300,14 +1305,6 @@ impl NexusEcosystemHub {
                         .await;
                 }
                 g.auto_continuations = g.auto_continuations.saturating_add(1);
-                let nudge = if !todo_nudge {
-                    nudge.to_string()
-                } else {
-                    format!(
-                        "{nudge}{}. Finish them or update todo_write before concluding.",
-                        unfinished_todos.join(", ")
-                    )
-                };
                 g.messages.push(assistant_msg);
                 g.messages.push(CanonicalMessageIR::user_text(nudge));
                 return Ok(ReasonStepDecision::Act {
