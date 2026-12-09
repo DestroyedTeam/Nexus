@@ -460,6 +460,11 @@ export interface Dictionary {
     securityPoliciesHeading: string;
     securityPoliciesSub: string;
     securityLockedHint: string;
+    globalShortcutHeading: string;
+    globalShortcutSub: string;
+    globalShortcutSwitchTitle: string;
+    globalShortcutSwitchDesc: string;
+    globalShortcutErrorPrefix: string;
     securitySchemaHeading: string;
     securitySchemaSub: string;
     securitySchemaPlaceholder: string;
@@ -1413,6 +1418,13 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       securityPoliciesHeading: "L2 不可变安全基线",
       securityPoliciesSub: "Seatbelt 沙箱、防自审批锁与离线锁：AI 与外部 MCP 永远无法关闭。",
       securityLockedHint: "请先完成上方 Touch ID 解锁后再调整 L2 安全策略。",
+      globalShortcutHeading: "全局快捷键（macOS 可选权限）",
+      globalShortcutSub:
+        "默认关闭以实现零冷启动权限弹窗；仅在您主动开启后才会注册全局热键。",
+      globalShortcutSwitchTitle: "启用全局快捷键（⌘⇧N 唤起输入框 / ⌘⇧A 跳转待审批）",
+      globalShortcutSwitchDesc:
+        "开启后将向 macOS 请求「输入监控（Input Monitoring）」权限以便在任意应用内响应快捷键。保持关闭可完全免除此系统权限。",
+      globalShortcutErrorPrefix: "全局快捷键状态更新失败：",
       securitySchemaHeading: "配置项策略查询",
       securitySchemaSub: "输入配置键名查看风险分级与双语说明。",
       securitySchemaPlaceholder: "例如 ui.theme_preset 或 security.sandbox_enabled",
@@ -2396,6 +2408,13 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       securityPoliciesHeading: "L2 Immutable Security Baselines",
       securityPoliciesSub: "Seatbelt sandbox, anti-self-tamper lock, and offline lock cannot be weakened by AI/MCP.",
       securityLockedHint: "Authenticate with Touch ID above to modify L2 policy switches.",
+      globalShortcutHeading: "Global Keyboard Shortcuts (Optional macOS Permission)",
+      globalShortcutSub:
+        "OFF by default for zero cold-launch permission prompts; shortcuts are only registered if you explicitly opt in.",
+      globalShortcutSwitchTitle: "Enable Global Shortcuts (⌘⇧N Focus Composer / ⌘⇧A Jump to Approval)",
+      globalShortcutSwitchDesc:
+        "Enabling this requests macOS Input Monitoring permission so shortcuts work from any app. Leave OFF if you prefer zero Input Monitoring access.",
+      globalShortcutErrorPrefix: "Failed to update global shortcuts: ",
       securitySchemaHeading: "Explainable Config Schema",
       securitySchemaSub: "Query any config key for risk classification and docs.",
       securitySchemaPlaceholder: "e.g. ui.theme_preset or security.sandbox_enabled",

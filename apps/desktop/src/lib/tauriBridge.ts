@@ -3913,9 +3913,11 @@ export function resolveToolIconFallback(
 }
 
 let previewFallback = new BrowserPreviewFallbackDaemon();
+let previewGlobalShortcutEnabled = false;
 
 export function __resetPreviewFallbackForTests(): void {
   previewFallback = new BrowserPreviewFallbackDaemon();
+  previewGlobalShortcutEnabled = false;
 }
 
 export function __seedPreviewGitChangedFilesForTests(
@@ -4024,6 +4026,21 @@ export const nexusBridge = {
       return unlisten;
     }
     return () => {};
+  },
+
+  async getGlobalShortcutEnabled(): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return invoke<boolean>("get_global_shortcut_enabled");
+    }
+    return previewGlobalShortcutEnabled;
+  },
+
+  async setGlobalShortcutEnabled(enabled: boolean): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return invoke<boolean>("set_global_shortcut_enabled", { enabled });
+    }
+    previewGlobalShortcutEnabled = Boolean(enabled);
+    return previewGlobalShortcutEnabled;
   },
 
   // --- Projects / Sections / Sessions / Forks ---

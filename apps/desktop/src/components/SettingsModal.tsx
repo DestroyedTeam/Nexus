@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   AppWindow,
@@ -502,6 +502,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [explainKey, setExplainKey] = useState("ui.theme_preset");
   const [explainedMeta, setExplainedMeta] = useState<ConfigFieldMeta | null>(null);
 
+  // Optional macOS Global Shortcut opt-in (strictly OFF by default on cold launch)
+  const [globalShortcutEnabled, setGlobalShortcutEnabled] = useState(false);
+  const [globalShortcutBusy, setGlobalShortcutBusy] = useState(false);
+  const [globalShortcutError, setGlobalShortcutError] = useState<string | null>(null);
+  const globalShortcutUserToggledRef = useRef(false);
+
   useEffect(() => {
     setMagpieUrlDraft(magpieBaseUrl);
   }, [magpieBaseUrl]);
@@ -548,6 +554,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
+    globalShortcutUserToggledRef.current = false;
     void nexusBridge.explainConfig("ui.theme_preset").then((resp) => {
       if (!cancelled && resp.kind === "config_explained") {
         setExplainedMeta(resp.meta);
@@ -562,6 +569,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       nexusBridge.getConfig("telemetry.otlp_endpoint").catch(() => null),
       nexusBridge.getConfig("network.proxy_url").catch(() => null),
       nexusBridge.getConfig("security.sandbox_enabled").catch(() => null),
+      nexusBridge.getGlobalShortcutEnabled().catch(() => false),
     ]).then((results) => {
       if (cancelled) return;
       const [
@@ -573,6 +581,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         otlpResp,
         proxyResp,
         sandboxResp,
+        shortcutEnabled,
       ] = results;
 
       if (compactionResp?.kind === "config_value" && typeof compactionResp.value === "number") {
@@ -606,6 +615,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }
       if (sandboxResp?.kind === "config_value" && typeof sandboxResp.value === "boolean") {
         setSandboxEnabled(sandboxResp.value);
+      }
+      if (typeof shortcutEnabled === "boolean" && !globalShortcutUserToggledRef.current) {
+        setGlobalShortcutEnabled(shortcutEnabled);
+        setGlobalShortcutError(null);
       }
     });
     return () => {
@@ -2800,6 +2813,67 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           );
                         })}
                       </div>
+                    </div>
+
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">{dict.settings.globalShortcutHeading}</h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <p className="nx-settings-sub">{dict.settings.globalShortcutSub}</p>
+                      <div className="nx-policy-list">
+                        <div className="nx-policy-row">
+                          <div>
+                            <div className="nx-settings-h3-row">
+                              <span className="nx-policy-title">
+                                {dict.settings.globalShortcutSwitchTitle}
+                              </span>
+                            </div>
+                            <div className="nx-policy-desc">
+                              {dict.settings.globalShortcutSwitchDesc}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={globalShortcutEnabled}
+                            disabled={globalShortcutBusy}
+                            className={`nx-switch nx-uios-switch ${globalShortcutEnabled ? "is-on" : ""}`}
+                            onClick={() => {
+                              if (globalShortcutBusy) return;
+                              globalShortcutUserToggledRef.current = true;
+                              const next = !globalShortcutEnabled;
+                              setGlobalShortcutBusy(true);
+                              setGlobalShortcutError(null);
+                              void nexusBridge
+                                .setGlobalShortcutEnabled(next)
+                                .then((confirmed) => {
+                                  setGlobalShortcutEnabled(Boolean(confirmed));
+                                })
+                                .catch((err: unknown) => {
+                                  const msg = err instanceof Error ? err.message : String(err);
+                                  setGlobalShortcutError(
+                                    `${dict.settings.globalShortcutErrorPrefix}${msg}`
+                                  );
+                                })
+                                .finally(() => {
+                                  setGlobalShortcutBusy(false);
+                                });
+                            }}
+                            {...axProps(
+                              "nx-settings-switch-global-shortcut",
+                              dict.settings.globalShortcutSwitchTitle
+                            )}
+                          >
+                            <span className="nx-switch-thumb" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                      {globalShortcutError && (
+                        <p className="nx-settings-sub" role="alert">
+                          {globalShortcutError}
+                        </p>
+                      )}
                     </div>
 
                     <div className="nx-settings-group">

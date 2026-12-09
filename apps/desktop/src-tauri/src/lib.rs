@@ -8,12 +8,163 @@ pub mod uds_client;
 use bytes::Bytes;
 use commands::DesktopShellState;
 use e2e_probe::E2eProbeGate;
+use nexus_types::APP_NAMESPACE;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::{Emitter, Manager};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, ShortcutState};
 use tokio::sync::broadcast;
 use touch_id::L2SecurityBridge;
 use uds_client::UdsMultiplexClient;
+
+/// Opt-in global shortcuts registered ONLY when the user explicitly enables
+/// macOS global shortcuts in Settings (strictly OFF by default on cold launch
+/// to avoid triggering `kTCCServiceListenEvent` / Input Monitoring prompts).
+pub const OPT_IN_GLOBAL_SHORTCUTS: &[&str] = &[
+    "CommandOrControl+Shift+N",
+    "CommandOrControl+Shift+A",
+];
+
+const DESKTOP_PREFS_FILENAME: &str = "desktop-prefs.json";
+const GLOBAL_SHORTCUT_PREF_KEY: &str = "global_shortcut_enabled";
+
+pub struct GlobalShortcutState {
+    enabled: AtomicBool,
+    prefs_path: PathBuf,
+}
+
+impl GlobalShortcutState {
+    pub fn from_prefs_path(prefs_path: PathBuf) -> Self {
+        let enabled = load_global_shortcut_enabled(&prefs_path);
+        Self {
+            enabled: AtomicBool::new(enabled),
+            prefs_path,
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::SeqCst)
+    }
+
+    pub fn persist_enabled(&self, enabled: bool) -> Result<(), String> {
+        save_global_shortcut_enabled(&self.prefs_path, enabled)?;
+        self.enabled.store(enabled, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+fn default_desktop_prefs_path() -> PathBuf {
+    let base = std::env::var_os("NEXUS_APP_SUPPORT_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/tmp"))
+                .join("Library/Application Support")
+                .join(APP_NAMESPACE)
+        });
+    base.join(DESKTOP_PREFS_FILENAME)
+}
+
+pub fn load_global_shortcut_enabled(prefs_path: &Path) -> bool {
+    let raw = match std::fs::read_to_string(prefs_path) {
+        Ok(content) => content,
+        Err(_) => return false,
+    };
+    let parsed: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(val) => val,
+        Err(_) => return false,
+    };
+    parsed
+        .get(GLOBAL_SHORTCUT_PREF_KEY)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
+pub fn save_global_shortcut_enabled(prefs_path: &Path, enabled: bool) -> Result<(), String> {
+    let mut root = std::fs::read_to_string(prefs_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|val| val.as_object().cloned())
+        .unwrap_or_default();
+    root.insert(
+        GLOBAL_SHORTCUT_PREF_KEY.to_string(),
+        serde_json::Value::Bool(enabled),
+    );
+    if let Some(parent) = prefs_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create prefs directory {}: {err}", parent.display()))?;
+    }
+    let payload = serde_json::to_string_pretty(&serde_json::Value::Object(root))
+        .map_err(|err| format!("failed to serialize desktop prefs: {err}"))?;
+    let tmp_path = prefs_path.with_extension("json.tmp");
+    std::fs::write(&tmp_path, payload.as_bytes())
+        .map_err(|err| format!("failed to write temp prefs {}: {err}", tmp_path.display()))?;
+    std::fs::rename(&tmp_path, prefs_path)
+        .map_err(|err| format!("failed to persist prefs {}: {err}", prefs_path.display()))?;
+    Ok(())
+}
+
+pub fn should_register_global_shortcuts_on_boot(persisted_opt_in: bool) -> bool {
+    persisted_opt_in
+}
+
+fn apply_global_shortcut_registration<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    enabled: bool,
+) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    if enabled {
+        let mut newly_registered: Vec<&str> = Vec::new();
+        for &accelerator in OPT_IN_GLOBAL_SHORTCUTS {
+            if gs.is_registered(accelerator) {
+                continue;
+            }
+            if let Err(err) = gs.register(accelerator) {
+                for prev in newly_registered {
+                    let _ = gs.unregister(prev);
+                }
+                return Err(format!("failed to register global shortcut {accelerator}: {err}"));
+            }
+            newly_registered.push(accelerator);
+        }
+    } else {
+        for &accelerator in OPT_IN_GLOBAL_SHORTCUTS {
+            if gs.is_registered(accelerator)
+                && let Err(err) = gs.unregister(accelerator)
+            {
+                return Err(format!(
+                    "failed to unregister global shortcut {accelerator}: {err}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub mod global_shortcut_commands {
+    use super::{GlobalShortcutState, apply_global_shortcut_registration};
+    use std::sync::Arc;
+    use tauri::{AppHandle, State};
+
+    #[tauri::command]
+    pub fn get_global_shortcut_enabled(state: State<'_, Arc<GlobalShortcutState>>) -> bool {
+        state.is_enabled()
+    }
+
+    #[tauri::command]
+    pub fn set_global_shortcut_enabled(
+        app: AppHandle,
+        state: State<'_, Arc<GlobalShortcutState>>,
+        enabled: bool,
+    ) -> Result<bool, String> {
+        apply_global_shortcut_registration(&app, enabled)?;
+        state.persist_enabled(enabled)?;
+        Ok(enabled)
+    }
+}
 
 fn detect_force_loopback() -> bool {
     if std::env::var("NEXUS_DESKTOP_LOOPBACK").as_deref() == Ok("1") {
@@ -45,8 +196,13 @@ pub fn run() {
         dev_controls_permitted: dev_fallback_ok,
     });
 
+    let shortcut_state = Arc::new(GlobalShortcutState::from_prefs_path(
+        default_desktop_prefs_path(),
+    ));
+
     tauri::Builder::default()
         .manage(shell_state.clone())
+        .manage(shortcut_state.clone())
         .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -57,7 +213,9 @@ pub fn run() {
                     if let Some(win) = app.get_webview_window("main") {
                         let _ = win.show();
                         let _ = win.set_focus();
-                        if shortcut.matches(Modifiers::SUPER | Modifiers::SHIFT, Code::KeyA) {
+                        if shortcut.matches(Modifiers::SUPER | Modifiers::SHIFT, Code::KeyA)
+                            || shortcut.matches(Modifiers::CONTROL | Modifiers::SHIFT, Code::KeyA)
+                        {
                             let _ = win.emit("nx://shortcut", "jump_approval");
                         } else {
                             let _ = win.emit("nx://shortcut", "focus_composer");
@@ -170,9 +328,14 @@ pub fn run() {
                 })
             });
 
-            let gs = app.global_shortcut();
-            let _ = gs.register("CommandOrControl+Shift+Space");
-            let _ = gs.register("CommandOrControl+Shift+A");
+            // MM-P0-5: Global shortcuts are strictly OFF by default on cold launch so macOS
+            // never triggers a `kTCCServiceListenEvent` / Input Monitoring popup unless the
+            // user explicitly opted in via Settings.
+            if should_register_global_shortcuts_on_boot(shortcut_state.is_enabled())
+                && let Err(err) = apply_global_shortcut_registration(&app.handle().clone(), true)
+            {
+                tracing::warn!("Failed to restore opt-in global shortcuts: {err}");
+            }
 
             Ok(())
         })
@@ -340,7 +503,94 @@ pub fn run() {
             commands::send_macos_notification,
             commands::report_ui_telemetry,
             commands::e2e_inspect_whitebox_state,
+            global_shortcut_commands::get_global_shortcut_enabled,
+            global_shortcut_commands::set_global_shortcut_enabled,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Nexus macOS Desktop");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+    use tauri_plugin_global_shortcut::Shortcut;
+
+    fn temp_prefs_path(tag: &str) -> PathBuf {
+        let unique = format!(
+            "nexus-desktop-prefs-{}-{}-{}",
+            tag,
+            std::process::id(),
+            ulid::Ulid::new()
+        );
+        std::env::temp_dir().join(unique).join(DESKTOP_PREFS_FILENAME)
+    }
+
+    #[test]
+    fn global_shortcut_defaults_to_off_on_cold_boot() {
+        let prefs = temp_prefs_path("default-off");
+        assert!(
+            !load_global_shortcut_enabled(&prefs),
+            "global shortcut must default to OFF when no prefs file exists"
+        );
+        let state = GlobalShortcutState::from_prefs_path(prefs);
+        assert!(!state.is_enabled());
+        assert!(
+            !should_register_global_shortcuts_on_boot(state.is_enabled()),
+            "cold boot must NOT register any global shortcuts by default"
+        );
+    }
+
+    #[test]
+    fn global_shortcut_opt_in_roundtrips_and_preserves_other_keys() {
+        let prefs = temp_prefs_path("roundtrip");
+        if let Some(parent) = prefs.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&prefs, r#"{"other_key": 42}"#).unwrap();
+
+        let state = GlobalShortcutState::from_prefs_path(prefs.clone());
+        assert!(!state.is_enabled());
+
+        state.persist_enabled(true).unwrap();
+        assert!(state.is_enabled());
+        assert!(load_global_shortcut_enabled(&prefs));
+        assert!(should_register_global_shortcuts_on_boot(state.is_enabled()));
+
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
+        assert_eq!(raw.get("other_key").and_then(|v| v.as_i64()), Some(42));
+        assert_eq!(
+            raw.get(GLOBAL_SHORTCUT_PREF_KEY).and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        state.persist_enabled(false).unwrap();
+        assert!(!state.is_enabled());
+        assert!(!load_global_shortcut_enabled(&prefs));
+
+        let _ = std::fs::remove_dir_all(prefs.parent().unwrap());
+    }
+
+    #[test]
+    fn global_shortcut_corrupt_prefs_safely_defaults_off() {
+        let prefs = temp_prefs_path("corrupt");
+        if let Some(parent) = prefs.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&prefs, "{not-valid-json").unwrap();
+        assert!(!load_global_shortcut_enabled(&prefs));
+        let _ = std::fs::remove_dir_all(prefs.parent().unwrap());
+    }
+
+    #[test]
+    fn opt_in_global_shortcuts_parse_validly() {
+        assert!(!OPT_IN_GLOBAL_SHORTCUTS.is_empty());
+        for &accel in OPT_IN_GLOBAL_SHORTCUTS {
+            assert!(
+                Shortcut::from_str(accel).is_ok(),
+                "expected valid shortcut accelerator: {accel}"
+            );
+        }
+    }
 }

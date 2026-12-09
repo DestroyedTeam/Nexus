@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSInputMonitoringUsageDescription</key>
+  <string>Nexus 可选的全局快捷键（默认关闭，可在设置中开启）需要「输入监控」权限，以便从任意应用快速唤起 Nexus 或跳转待审批项。如果不开启此功能，无需授予该权限。 / Nexus optional global keyboard shortcuts (OFF by default, opt-in via Settings) require Input Monitoring to focus Nexus or jump to pending approvals from any app. This feature is completely optional.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>当您主动配置局域网或本地 MCP 服务与自建模型端点时，Nexus 需要「本地网络」权限以建立连接。此功能为可选。 / Nexus uses Local Network access only when you explicitly connect to local or LAN MCP servers or self-hosted model endpoints. This feature is optional.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>当您主动使用可选的 macOS 应用自动化或 RWI 集成功能时，Nexus 需要「自动化」权限以向目标应用发送指令。此功能为可选。 / Nexus uses Apple Events only when you explicitly invoke optional macOS app automation or RWI integrations. This feature is optional.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>当您主动在 Nexus 中打开、读取或编辑位于「桌面」目录的项目工作区时，需要访问桌面文件夹（可选）。 / Nexus requests Desktop folder access only when you explicitly open or edit a workspace located on your Desktop (optional).</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>当您主动在 Nexus 中打开、读取或编辑位于「文稿」目录的项目工作区时，需要访问文稿文件夹（可选）。 / Nexus requests Documents folder access only when you explicitly open or edit a workspace located in your Documents folder (optional).</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>当您主动在 Nexus 中打开、检查或编辑位于「下载」目录的文件时，需要访问下载文件夹（可选）。 / Nexus requests Downloads folder access only when you explicitly open or inspect files in your Downloads folder (optional).</string>
+</dict>
+</plist>

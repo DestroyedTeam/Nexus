@@ -25,6 +25,12 @@ Arguments:
   version         Optional release tag or semver (e.g., v0.2.1 or 0.2.1).
                   Defaults to [workspace.package].version in Cargo.toml.
   --skip-npm-ci   Skip `npm ci` in apps/desktop when node_modules is already up to date.
+
+Environment:
+  NEXUS_CODESIGN_IDENTITY
+                  Optional codesign identity override. Defaults to
+                  "RWI Local Development" when available in the local keychain,
+                  falling back to "-" (ad-hoc) in CI or unprovisioned hosts.
 EOF
       exit 0
       ;;
@@ -109,7 +115,27 @@ if [[ ! -f "$ICON_SRC" ]]; then
   exit 1
 fi
 
-echo "==> [3/5] Assembling & ad-hoc signing Nexus.app in $OUT_DIR"
+resolve_codesign_identity() {
+  if [[ -n "${NEXUS_CODESIGN_IDENTITY:-}" ]]; then
+    printf '%s\n' "$NEXUS_CODESIGN_IDENTITY"
+    return 0
+  fi
+
+  if command -v security >/dev/null 2>&1 \
+    && security find-identity -v -p codesigning 2>/dev/null | grep -Fq '"RWI Local Development"'; then
+    printf '%s\n' "RWI Local Development"
+    return 0
+  fi
+
+  printf '%s\n' "-"
+}
+
+SIGN_IDENTITY="$(resolve_codesign_identity)"
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  echo "==> [3/5] Assembling & ad-hoc signing Nexus.app in $OUT_DIR (no local signing identity found; falling back to '-')"
+else
+  echo "==> [3/5] Assembling & signing Nexus.app in $OUT_DIR (identity: ${SIGN_IDENTITY})"
+fi
 rm -rf "$OUT_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/bin"
 
@@ -164,10 +190,19 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-codesign --force --sign - "$APP_DIR/Contents/Resources/bin/nexus"
-codesign --force --sign - "$APP_DIR/Contents/Resources/bin/nexusd"
-codesign --force --sign - "$APP_DIR/Contents/Resources/bin/nexus-pty-shim"
-codesign --force --deep --sign - "$APP_DIR"
+APP_INFO_PLIST_FRAGMENT="$REPO_ROOT/apps/desktop/src-tauri/Info.plist"
+if [[ -f "$APP_INFO_PLIST_FRAGMENT" ]]; then
+  /usr/libexec/PlistBuddy -c "Merge $APP_INFO_PLIST_FRAGMENT" "$APP_DIR/Contents/Info.plist"
+fi
+plutil -lint "$APP_DIR/Contents/Info.plist" >/dev/null
+
+# Local self-signed identities (such as "RWI Local Development") do not use an Apple
+# timestamp server; omit --timestamp so offline/local builds verify cleanly while
+# preserving a stable certificate-leaf Designated Requirement across rebuilds.
+codesign --force --sign "$SIGN_IDENTITY" "$APP_DIR/Contents/Resources/bin/nexus"
+codesign --force --sign "$SIGN_IDENTITY" "$APP_DIR/Contents/Resources/bin/nexusd"
+codesign --force --sign "$SIGN_IDENTITY" "$APP_DIR/Contents/Resources/bin/nexus-pty-shim"
+codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DIR"
 codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 
 echo "==> [4/5] Building release archives (.tar.gz, .app.tar.gz, .dmg)"
