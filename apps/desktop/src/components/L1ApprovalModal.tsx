@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef } from "react";
-import { CheckCircle2, ShieldAlert, ShieldCheck, X, XCircle } from "lucide-react";
+import { CheckCircle2, MessageSquare, ShieldAlert, ShieldCheck, X, XCircle } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
 import { extractUnifiedDiffPath, highlightUnifiedDiffLine } from "../lib/syntaxHighlight";
@@ -8,8 +8,146 @@ import type { ApprovalDecision, ApprovalRequest } from "../lib/wireProtocol";
 export interface L1ApprovalModalProps {
   dict: Dictionary;
   request: ApprovalRequest | null;
+  sessionTitle?: string;
   onResolve: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
   onDismissModal: () => void;
+}
+
+const SHELL_TOOL_NAMES = new Set([
+  "pty_exec",
+  "shell_exec",
+  "bash",
+  "sh",
+  "zsh",
+  "exec_command",
+  "run_command",
+  "terminal_exec",
+]);
+
+const FILE_EDIT_TOOL_NAMES = new Set([
+  "fs_write",
+  "fs_edit",
+  "fs_edit_cas",
+  "fs_delete",
+  "fs_remove",
+  "fs_rename",
+  "apply_patch",
+  "write_file",
+  "edit_file",
+  "patch_file",
+  "file_op",
+  "file_batch",
+]);
+
+function isComputerUseTool(toolName: string): boolean {
+  return (
+    toolName.startsWith("computer_") ||
+    toolName.startsWith("computer.") ||
+    toolName.includes("computer_use") ||
+    toolName.startsWith("rwi_")
+  );
+}
+
+function parseRawApprovalJargon(summary: string): {
+  kind: "outside_workspace" | "compound_shell" | "tool_requires_approval";
+  toolName?: string;
+  detail?: string;
+} | null {
+  const trimmed = summary.trim();
+  if (!trimmed) return null;
+
+  const outsideMatch = /^`?([a-z0-9_.:-]+)`?\s+targets a path outside the workspace\b/i.exec(trimmed);
+  if (outsideMatch) {
+    return {
+      kind: "outside_workspace",
+      toolName: outsideMatch[1].toLowerCase(),
+    };
+  }
+
+  const compoundMatch = /^compound shell command requires approval(?:\s*\(([\s\S]*)\))?$/i.exec(trimmed);
+  if (compoundMatch) {
+    return {
+      kind: "compound_shell",
+      toolName: "pty_exec",
+      detail: compoundMatch[1]?.trim() || undefined,
+    };
+  }
+
+  const toolMatch = /^(`?)([a-z][a-z0-9_.:-]*)\1\s+requires approval(?:\s*\(([\s\S]*)\))?$/i.exec(trimmed);
+  if (toolMatch) {
+    const hasBackticks = toolMatch[1] === "`";
+    const toolName = toolMatch[2].toLowerCase();
+    const detail = toolMatch[3]?.trim() || undefined;
+    const looksLikeInternalTool =
+      hasBackticks ||
+      SHELL_TOOL_NAMES.has(toolName) ||
+      FILE_EDIT_TOOL_NAMES.has(toolName) ||
+      isComputerUseTool(toolName) ||
+      toolName.includes("_") ||
+      toolName.includes(":") ||
+      toolName.includes(".");
+    if (looksLikeInternalTool) {
+      return {
+        kind: "tool_requires_approval",
+        toolName,
+        detail,
+      };
+    }
+  }
+
+  return null;
+}
+
+export function humanizeApprovalSummary(request: ApprovalRequest, dict: Dictionary): string {
+  const parsed = parseRawApprovalJargon(request.summary ?? "");
+  if (!parsed) {
+    return request.summary;
+  }
+
+  if (parsed.kind === "outside_workspace") {
+    return dict.approval.summaryOutsideWorkspace;
+  }
+
+  if (parsed.kind === "compound_shell") {
+    return dict.approval.summaryCompoundShellCommand;
+  }
+
+  const toolName = parsed.toolName ?? "";
+  const titleLower = (request.title ?? "").toLowerCase();
+  if (SHELL_TOOL_NAMES.has(toolName)) {
+    return titleLower.includes("high-risk")
+      ? dict.approval.summaryHighRiskShellCommand
+      : dict.approval.summaryShellCommand;
+  }
+
+  if (FILE_EDIT_TOOL_NAMES.has(toolName)) {
+    const detail = parsed.detail;
+    if (
+      detail &&
+      detail.length <= 120 &&
+      !detail.startsWith("{") &&
+      !detail.startsWith("[") &&
+      !detail.includes("\n")
+    ) {
+      return dict.approval.summaryFileEditTarget(detail);
+    }
+    return dict.approval.summaryFileEdit;
+  }
+
+  if (isComputerUseTool(toolName)) {
+    return dict.approval.summaryComputerUse;
+  }
+
+  return dict.approval.summaryGenericTool;
+}
+
+function synthesizeFallbackPreview(request: ApprovalRequest): string {
+  const parsed = parseRawApprovalJargon(request.summary ?? "");
+  if (!parsed?.detail) return "";
+  if (parsed.kind === "compound_shell" || (parsed.toolName && SHELL_TOOL_NAMES.has(parsed.toolName))) {
+    return `$ ${parsed.detail}`;
+  }
+  return parsed.detail;
 }
 
 function deriveBeforeAfterLines(diffText: string, fallbackBefore: string, fallbackAfter: string) {
@@ -34,6 +172,7 @@ function deriveBeforeAfterLines(diffText: string, fallbackBefore: string, fallba
 export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
   dict,
   request,
+  sessionTitle,
   onResolve,
   onDismissModal,
 }) => {
@@ -45,26 +184,48 @@ export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
     }
   }, [request]);
 
-  const diffText = useMemo(() => request?.diff_preview ?? "", [request?.diff_preview]);
+  const diffText = useMemo(() => {
+    if (!request) return "";
+    const raw = request.diff_preview ?? "";
+    if (raw.trim()) return raw;
+    return synthesizeFallbackPreview(request);
+  }, [request]);
   const diffPath = useMemo(() => extractUnifiedDiffPath(diffText), [diffText]);
   const localizedTitle = useMemo(() => {
     const title = request?.title ?? "";
     const normalized = title.toLowerCase();
-    if (normalized.includes("fs_write") || normalized.includes("file edit")) return dict.approval.titleFileEdit;
-    if (normalized.includes("shell") || normalized.includes("command")) return dict.approval.titleShellCommand;
+    if (
+      normalized.includes("fs_write") ||
+      normalized.includes("fs_edit") ||
+      normalized.includes("file edit")
+    ) {
+      return dict.approval.titleFileEdit;
+    }
+    if (normalized.includes("shell") || normalized.includes("command")) {
+      return dict.approval.titleShellCommand;
+    }
+    if (normalized.includes("computer use") || normalized.includes("computer_")) {
+      return dict.approval.titleComputerUse;
+    }
     return /^approve\b/i.test(title) ? dict.approval.titleGeneric : title;
   }, [dict.approval, request?.title]);
+  const humanizedSummary = useMemo(
+    () => (request ? humanizeApprovalSummary(request, dict) : ""),
+    [request, dict]
+  );
   const comparison = useMemo(
     () =>
       deriveBeforeAfterLines(
         diffText,
         dict.approval.beforeFallback,
-        request?.summary ?? ""
+        humanizedSummary
       ),
-    [diffText, dict.approval.beforeFallback, request?.summary]
+    [diffText, dict.approval.beforeFallback, humanizedSummary]
   );
 
   if (!request) return null;
+
+  const trimmedSessionTitle = sessionTitle?.trim() || "";
 
   return (
     <div className="nx-modal-scrim">
@@ -97,7 +258,13 @@ export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
         </header>
 
         <h2 className="nx-dialog-title">{localizedTitle}</h2>
-        <p className="nx-dialog-summary">{request.summary}</p>
+        {trimmedSessionTitle && (
+          <div className="nx-dialog-session-ctx" title={trimmedSessionTitle}>
+            <MessageSquare size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+            <span>{dict.approval.sessionContext(trimmedSessionTitle)}</span>
+          </div>
+        )}
+        <p className="nx-dialog-summary">{humanizedSummary}</p>
 
         {comparison.hasDiff && (
           <div className="nx-before-after-grid">
@@ -121,7 +288,7 @@ export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
         )}
 
         {diffText.trim() &&
-          (comparison.hasDiff || diffText.trim() !== request.summary.trim()) && (
+          (comparison.hasDiff || diffText.trim() !== humanizedSummary.trim()) && (
             <pre className="nx-approval-diff-pre">
               {diffText.split("\n").map((line, idx) => {
                 const highlighted = highlightUnifiedDiffLine(line, diffPath);

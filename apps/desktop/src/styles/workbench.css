@@ -4244,6 +4244,34 @@ select:focus-visible {
   color: var(--nx-fg-primary);
 }
 
+.nx-dialog-session-ctx {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  max-width: 100%;
+  margin: -6px 0 0;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-elevated);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-dialog-session-ctx svg {
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.nx-dialog-session-ctx span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .nx-dialog-summary {
   margin: -4px 0 0;
   font-size: 13px;

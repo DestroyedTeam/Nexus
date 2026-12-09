@@ -1081,7 +1081,32 @@ export const App: React.FC = () => {
   const pendingPtyOutputRef = useRef<Record<number, Uint8Array[]>>({});
   const ptySpawnPromisesRef = useRef<Record<string, Promise<number>>>({});
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
+  const pendingApprovalsRef = useRef<ApprovalRequest[]>(pendingApprovals);
+  pendingApprovalsRef.current = pendingApprovals;
+  const approvalSessionByIdRef = useRef<Map<string, string>>(new Map());
   const [openApprovalId, setOpenApprovalId] = useState<string | null>(null);
+
+  const clearApprovalsForSession = useCallback((targetSessionId: string) => {
+    const removedIds = new Set<string>();
+    for (const [aid, sid] of approvalSessionByIdRef.current.entries()) {
+      if (sid === targetSessionId) {
+        removedIds.add(aid);
+        approvalSessionByIdRef.current.delete(aid);
+      }
+    }
+    for (const req of pendingApprovalsRef.current) {
+      if (req.session_id === targetSessionId) {
+        removedIds.add(req.approval_id);
+      }
+    }
+    setPendingApprovals((prev) => {
+      const next = prev.filter((a) => a.session_id !== targetSessionId);
+      return next.length === prev.length ? prev : next;
+    });
+    if (removedIds.size > 0) {
+      setOpenApprovalId((curr) => (curr && removedIds.has(curr) ? null : curr));
+    }
+  }, []);
 
   // Models, Resilience, Permissions, Health, RAG & Vault
   const [modelRoles, setModelRoles] = useState<Record<ModelRole, string>>({
@@ -1834,7 +1859,12 @@ export const App: React.FC = () => {
   const applySemanticEvent = useCallback(
     (
       ev: SemanticEvent,
-      opts?: { isReplay?: boolean; eventTimestampMap?: Map<number, number> }
+      opts?: {
+        isReplay?: boolean;
+        eventTimestampMap?: Map<number, number>;
+        allowApprovalReplay?: boolean;
+        liveReplayApprovalIds?: ReadonlySet<string>;
+      }
     ) => {
       if (ev.ledger_seq > 0) {
         const dedupeKey =
@@ -1887,7 +1917,11 @@ export const App: React.FC = () => {
                     : s.updated_at_ms,
                 status:
                   ev.payload.event === "approval_pending"
-                    ? "interrupted_awaiting_approval"
+                    ? !isReplay ||
+                      (Boolean(opts?.allowApprovalReplay) &&
+                        Boolean(opts?.liveReplayApprovalIds?.has(ev.payload.request.approval_id)))
+                      ? "interrupted_awaiting_approval"
+                      : s.status
                     : ev.payload.event === "approval_resolved" ||
                         ev.payload.event === "user_prompt_committed" ||
                         ev.payload.event === "user_question_answered"
@@ -1905,18 +1939,29 @@ export const App: React.FC = () => {
       switch (ev.payload.event) {
         case "approval_pending": {
           const req = ev.payload.request;
+          if (isReplay) {
+            if (!opts?.allowApprovalReplay || !opts?.liveReplayApprovalIds?.has(req.approval_id)) {
+              break;
+            }
+          }
+          approvalSessionByIdRef.current.set(req.approval_id, req.session_id);
           setPendingApprovals((prev) => [
             req,
             ...prev.filter((a) => a.approval_id !== req.approval_id),
           ]);
-          setOpenApprovalId(req.approval_id);
+          if (!isReplay || ev.session_id === activeSessionRef.current.id) {
+            setOpenApprovalId(req.approval_id);
+          }
           break;
         }
         case "approval_resolved": {
           const { approval_id, decision } = ev.payload;
+          approvalSessionByIdRef.current.delete(approval_id);
           setPendingApprovals((prev) => prev.filter((a) => a.approval_id !== approval_id));
           setOpenApprovalId((curr) => (curr === approval_id ? null : curr));
-          showToast(dictRef.current.toasts.approvalResolved(decision, ev.state_rev));
+          if (!isReplay) {
+            showToast(dictRef.current.toasts.approvalResolved(decision, ev.state_rev));
+          }
           break;
         }
         case "user_prompt_committed": {
@@ -1968,6 +2013,7 @@ export const App: React.FC = () => {
           break;
         }
         case "turn_completed": {
+          clearApprovalsForSession(ev.session_id);
           const flushed = popPendingStreamForSession(ev.session_id);
           const completedSummary = ev.payload.summary ?? "";
           setMessagesBySession((prev) => {
@@ -2022,6 +2068,7 @@ export const App: React.FC = () => {
           break;
         }
         case "turn_failed": {
+          clearApprovalsForSession(ev.session_id);
           const failed = ev.payload;
           const flushed = popPendingStreamForSession(ev.session_id);
           setMessagesBySession((prev) => {
@@ -2051,7 +2098,9 @@ export const App: React.FC = () => {
               ),
             };
           });
-          showToast(`Turn failed: ${failed.message}`);
+          if (!isReplay) {
+            showToast(`Turn failed: ${failed.message}`);
+          }
           void refreshScheduledTasks();
           break;
         }
@@ -2122,10 +2171,14 @@ export const App: React.FC = () => {
           break;
         }
         case "observer_intervention":
-          showToast(`Observer: ${ev.payload.intervention.action} · ${ev.payload.intervention.detail}`);
+          if (!isReplay) {
+            showToast(`Observer: ${ev.payload.intervention.action} · ${ev.payload.intervention.detail}`);
+          }
           break;
         case "stream_stalled":
-          showToast(`Stream stalled · ${ev.payload.idle_ms}ms idle`);
+          if (!isReplay) {
+            showToast(`Stream stalled · ${ev.payload.idle_ms}ms idle`);
+          }
           break;
         case "tool_call_observed": {
           const flushed = popPendingStreamForSession(ev.session_id);
@@ -2330,6 +2383,7 @@ export const App: React.FC = () => {
           break;
         }
         case "turn_cancelled": {
+          clearApprovalsForSession(ev.session_id);
           const flushed = popPendingStreamForSession(ev.session_id);
           const partialSummary = ev.payload.partial_summary?.trim() ?? "";
           setMessagesBySession((prev) => {
@@ -2369,7 +2423,9 @@ export const App: React.FC = () => {
               ),
             };
           });
-          showToast(dictRef.current.v3.toastTurnCancelled);
+          if (!isReplay) {
+            showToast(dictRef.current.v3.toastTurnCancelled);
+          }
           void refreshScheduledTasks();
           break;
         }
@@ -2409,7 +2465,9 @@ export const App: React.FC = () => {
             }
             return { ...prev, [ev.session_id]: nextList };
           });
-          showToast(dictRef.current.v3.toastTurnSteered);
+          if (!isReplay) {
+            showToast(dictRef.current.v3.toastTurnSteered);
+          }
           break;
         }
         case "queue_updated": {
@@ -2437,9 +2495,11 @@ export const App: React.FC = () => {
           break;
         }
         case "session_compacted": {
-          showToast(
-            dictRef.current.v3.toastCompacted(ev.payload.tokens_before, ev.payload.tokens_after)
-          );
+          if (!isReplay) {
+            showToast(
+              dictRef.current.v3.toastCompacted(ev.payload.tokens_before, ev.payload.tokens_after)
+            );
+          }
           break;
         }
         case "session_model_switched": {
@@ -2454,7 +2514,9 @@ export const App: React.FC = () => {
               },
             }));
           }
-          showToast(dictRef.current.v3.toastModelSwitched(new_model));
+          if (!isReplay) {
+            showToast(dictRef.current.v3.toastModelSwitched(new_model));
+          }
           break;
         }
         case "plan_proposed": {
@@ -2490,12 +2552,16 @@ export const App: React.FC = () => {
             ev.payload.target_ledger_seq,
             ev.payload.scope
           );
-          showToast(dictRef.current.v3.toastTurnRewound(ev.payload.restored_files.length));
+          if (!isReplay) {
+            showToast(dictRef.current.v3.toastTurnRewound(ev.payload.restored_files.length));
+          }
           void refreshGitStatus();
           break;
         }
         case "skill_activated": {
-          showToast(dictRef.current.v3.toastSkillInvoked(ev.payload.name));
+          if (!isReplay) {
+            showToast(dictRef.current.v3.toastSkillInvoked(ev.payload.name));
+          }
           break;
         }
         case "mcp_catalog_changed": {
@@ -2534,6 +2600,7 @@ export const App: React.FC = () => {
       }
     },
     [
+      clearApprovalsForSession,
       popPendingStreamForSession,
       pruneSessionAfterRewind,
       scheduleLiveSessionsRefresh,
@@ -2584,8 +2651,52 @@ export const App: React.FC = () => {
           }
         }
       }
-      for (const ev of [...attached.missed_events].sort((a, b) => a.ledger_seq - b.ledger_seq)) {
-        applySemanticEvent(ev, { isReplay: true, eventTimestampMap });
+      const sortedEvents = [...attached.missed_events].sort((a, b) => a.ledger_seq - b.ledger_seq);
+      const allowApprovalReplay = attached.summary?.status === "interrupted_awaiting_approval";
+      const liveReplayApprovalIds = new Set<string>();
+      if (allowApprovalReplay) {
+        for (const ev of sortedEvents) {
+          if (ev.session_id !== sessionId) continue;
+          if (ev.payload.event === "approval_pending") {
+            liveReplayApprovalIds.add(ev.payload.request.approval_id);
+          } else if (ev.payload.event === "approval_resolved") {
+            liveReplayApprovalIds.delete(ev.payload.approval_id);
+          } else if (
+            ev.payload.event === "turn_completed" ||
+            ev.payload.event === "turn_cancelled" ||
+            ev.payload.event === "turn_failed"
+          ) {
+            liveReplayApprovalIds.clear();
+          }
+        }
+      }
+      for (const ev of sortedEvents) {
+        applySemanticEvent(ev, {
+          isReplay: true,
+          eventTimestampMap,
+          allowApprovalReplay,
+          liveReplayApprovalIds,
+        });
+      }
+      if (!allowApprovalReplay) {
+        clearApprovalsForSession(sessionId);
+      }
+      if (attached.summary) {
+        const authoritativeStatus = attached.summary.status;
+        const authoritativeRev = attached.summary.state_rev;
+        const authoritativeSeq = attached.summary.last_ledger_seq;
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.session_id === sessionId
+              ? {
+                  ...s,
+                  status: authoritativeStatus,
+                  state_rev: Math.max(s.state_rev, authoritativeRev),
+                  last_ledger_seq: Math.max(s.last_ledger_seq, authoritativeSeq),
+                }
+              : s
+          )
+        );
       }
       if (Array.isArray(attached.hot_catch_up) && attached.hot_catch_up.length > 0) {
         const fallbackRev = attached.summary?.state_rev ?? activeSessionRef.current.stateRev;
@@ -2620,7 +2731,7 @@ export const App: React.FC = () => {
         flushAllPendingStreamsImmediate();
       }
     },
-    [applySemanticEvent, enqueueTokenDelta, flushAllPendingStreamsImmediate]
+    [applySemanticEvent, clearApprovalsForSession, enqueueTokenDelta, flushAllPendingStreamsImmediate]
   );
 
   const hydrateSessionIfNeeded = useCallback(
@@ -2694,6 +2805,7 @@ export const App: React.FC = () => {
   const handleSelectSession = useCallback(
     (id: string) => {
       setActiveSessionId(id);
+      activeSessionRef.current = { ...activeSessionRef.current, id };
       setActiveMainView("chat");
       void hydrateSessionIfNeeded(id);
     },
@@ -2884,14 +2996,48 @@ export const App: React.FC = () => {
       });
 
       if (listResp?.kind === "session_list" && listResp.sessions.length > 0) {
+        const primarySession = listResp.sessions[0];
         setSessions(listResp.sessions);
-        setActiveSessionId(listResp.sessions[0].session_id);
-        for (const ses of [...listResp.sessions].reverse()) {
-          const [attached, timelineMeta] = await Promise.all([
-            nexusBridge.attachSession(ses.session_id, 0, 0),
-            nexusBridge.getSessionTimelineMeta(ses.session_id, 0).catch(() => null),
-          ]);
-          applyAttachedSessionResponse(ses.session_id, attached, timelineMeta);
+        setActiveSessionId(primarySession.session_id);
+        activeSessionRef.current = {
+          id: primarySession.session_id,
+          stateRev: primarySession.state_rev,
+        };
+
+        // V027-P1-2: Hydrate the active primary session FIRST so first paint renders immediately
+        // instead of blocking behind historical inactive sessions.
+        const [primaryAttached, primaryTimelineMeta] = await Promise.all([
+          nexusBridge.attachSession(primarySession.session_id, 0, 0).catch(() => null),
+          nexusBridge.getSessionTimelineMeta(primarySession.session_id, 0).catch(() => null),
+        ]);
+        if (cancelled) return;
+        if (primaryAttached) {
+          applyAttachedSessionResponse(
+            primarySession.session_id,
+            primaryAttached,
+            primaryTimelineMeta
+          );
+        }
+
+        // Only attach other currently-active sessions (running / awaiting approval) asynchronously
+        // after the primary session has rendered; inactive sessions hydrate on demand when selected.
+        const backgroundActiveSessions = listResp.sessions
+          .slice(1)
+          .filter(
+            (ses) =>
+              ses.status === "running" || ses.status === "interrupted_awaiting_approval"
+          );
+        if (backgroundActiveSessions.length > 0) {
+          void Promise.allSettled(
+            backgroundActiveSessions.map(async (ses) => {
+              const [attached, timelineMeta] = await Promise.all([
+                nexusBridge.attachSession(ses.session_id, 0, 0),
+                nexusBridge.getSessionTimelineMeta(ses.session_id, 0).catch(() => null),
+              ]);
+              if (cancelled) return;
+              applyAttachedSessionResponse(ses.session_id, attached, timelineMeta);
+            })
+          );
         }
       }
 
@@ -3190,6 +3336,11 @@ export const App: React.FC = () => {
     () => pendingApprovals.find((a) => a.approval_id === openApprovalId) ?? null,
     [pendingApprovals, openApprovalId]
   );
+
+  const activeModalSessionTitle = useMemo(() => {
+    if (!activeModalRequest) return undefined;
+    return sessions.find((s) => s.session_id === activeModalRequest.session_id)?.title;
+  }, [activeModalRequest, sessions]);
 
   const isAnyModalOpen = Boolean(
     activeModalRequest ||
@@ -5392,6 +5543,7 @@ export const App: React.FC = () => {
       decision
     );
     if (resp.kind === "command_applied" || resp.kind === "already_resolved_idempotent") {
+      approvalSessionByIdRef.current.delete(approvalId);
       setPendingApprovals((prev) => prev.filter((a) => a.approval_id !== approvalId));
       setOpenApprovalId(null);
       if (resp.kind === "command_applied") {
@@ -5401,10 +5553,13 @@ export const App: React.FC = () => {
       }
     } else if (resp.kind === "error") {
       if (resp.code === "APPROVAL_NOT_FOUND" || resp.code === "ERR_APPROVAL_NOT_FOUND") {
+        approvalSessionByIdRef.current.delete(approvalId);
         setPendingApprovals((prev) => prev.filter((a) => a.approval_id !== approvalId));
         setOpenApprovalId((curr) => (curr === approvalId ? null : curr));
+        showToast(dict.toasts.approvalExpired);
+      } else {
+        showToast(`${resp.code}: ${resp.message}`);
       }
-      showToast(`${resp.code}: ${resp.message}`);
     }
   };
 
@@ -6627,6 +6782,7 @@ export const App: React.FC = () => {
       <L1ApprovalModal
         dict={dict}
         request={activeModalRequest}
+        sessionTitle={activeModalSessionTitle}
         onResolve={handleResolveApproval}
         onDismissModal={() => setOpenApprovalId(null)}
       />

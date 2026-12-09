@@ -493,7 +493,17 @@ export interface Dictionary {
     beforeFallback: string;
     titleFileEdit: string;
     titleShellCommand: string;
+    titleComputerUse: string;
     titleGeneric: string;
+    sessionContext: (title: string) => string;
+    summaryShellCommand: string;
+    summaryHighRiskShellCommand: string;
+    summaryCompoundShellCommand: string;
+    summaryFileEdit: string;
+    summaryFileEditTarget: (target: string) => string;
+    summaryOutsideWorkspace: string;
+    summaryComputerUse: string;
+    summaryGenericTool: string;
     deny: string;
     approveOnce: string;
     approveSession: string;
@@ -547,6 +557,7 @@ export interface Dictionary {
     touchIdExpired: string;
     approvalResolved: (decision: string, rev: number) => string;
     approvalIdempotent: (by: string, rev: number) => string;
+    approvalExpired: string;
     ragIndexed: (docs: number, chunks: number) => string;
     pluginToggled: (id: string, enabled: boolean) => string;
     gitCheckedOut: (branch: string, created: boolean) => string;
@@ -1468,7 +1479,25 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       beforeFallback: "变更前基线保持不变",
       titleFileEdit: "批准文件修改",
       titleShellCommand: "批准执行终端命令",
+      titleComputerUse: "批准桌面操控操作",
       titleGeneric: "敏感操作审批",
+      sessionContext: (title) => `来自会话：${title}`,
+      summaryShellCommand:
+        "代理请求在工作区终端执行下方命令。当前权限策略需要你确认后才会运行。",
+      summaryHighRiskShellCommand:
+        "代理请求执行高风险终端命令，可能影响系统或工作区状态。请仔细核对下方命令后再确认。",
+      summaryCompoundShellCommand:
+        "代理请求执行组合终端命令，包含多步串联操作。请核对下方完整命令后再决定是否允许。",
+      summaryFileEdit:
+        "代理请求写入或修改工作区文件。请核对下方变更预览后再决定是否允许。",
+      summaryFileEditTarget: (target) =>
+        `代理请求修改文件「${target}」。请核对下方变更预览后再决定是否允许。`,
+      summaryOutsideWorkspace:
+        "代理请求访问或修改当前工作区之外的路径。出于边界安全保护，需你本人明确确认后才会执行。",
+      summaryComputerUse:
+        "代理请求执行桌面界面操控操作（如点击、输入或切换窗口）。请核对下方详情后再决定是否放行。",
+      summaryGenericTool:
+        "代理请求执行一项敏感操作。当前权限策略需要你本人明确确认，请核对下方详情后再决定。",
       deny: "拒绝",
       approveOnce: "仅批准本次",
       approveSession: "本会话持续允许",
@@ -1522,6 +1551,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       touchIdExpired: "Touch ID 临时解锁已过期，安全中心已重新锁定。",
       approvalResolved: (decision, rev) => `已提交审批决策（${decision}，版本 #${rev}）`,
       approvalIdempotent: (by, rev) => `该审批已由 ${by} 处理（版本 #${rev}）`,
+      approvalExpired: "该审批请求已过期或已处理，已自动关闭",
       ragIndexed: (docs, chunks) => `知识库索引完成：${docs} 篇文档，${chunks} 个切片`,
       pluginToggled: (id, enabled) => `扩展 ${id} 已${enabled ? "启用" : "停用"}`,
       gitCheckedOut: (branch, created) =>
@@ -2458,7 +2488,25 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       beforeFallback: "Current policy baseline remains unchanged",
       titleFileEdit: "Approve file edit",
       titleShellCommand: "Approve shell command",
+      titleComputerUse: "Approve desktop automation action",
       titleGeneric: "Approve sensitive action",
+      sessionContext: (title) => `Session: ${title}`,
+      summaryShellCommand:
+        "The agent wants to run the terminal command below. Your current permission policy requires confirmation before executing shell commands.",
+      summaryHighRiskShellCommand:
+        "The agent wants to run a high-risk terminal command that may modify system or workspace state. Carefully review the command below before approving.",
+      summaryCompoundShellCommand:
+        "The agent wants to run a compound shell command chaining multiple operations. Review the full command below before approving.",
+      summaryFileEdit:
+        "The agent wants to create or modify workspace files. Review the change preview below before approving.",
+      summaryFileEditTarget: (target) =>
+        `The agent wants to modify "${target}". Review the change preview below before approving.`,
+      summaryOutsideWorkspace:
+        "The agent wants to modify a path outside the active workspace. Explicit confirmation is required to cross the workspace boundary.",
+      summaryComputerUse:
+        "The agent wants to perform a desktop automation action (such as clicking, typing, or switching windows). Review the details below before approving.",
+      summaryGenericTool:
+        "The agent wants to perform a sensitive action. Your current permission policy requires explicit confirmation—review the details below before deciding.",
       deny: "Deny",
       approveOnce: "Approve Once",
       approveSession: "Approve for Session",
@@ -2512,6 +2560,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       touchIdExpired: "Touch ID session expired; Security Center re-locked.",
       approvalResolved: (decision, rev) => `Approval submitted (${decision}, rev #${rev})`,
       approvalIdempotent: (by, rev) => `Already resolved by ${by} (rev #${rev})`,
+      approvalExpired: "This approval request has already expired or been resolved.",
       ragIndexed: (docs, chunks) => `Indexed ${docs} documents (${chunks} chunks)`,
       pluginToggled: (id, enabled) => `Extension ${id} ${enabled ? "enabled" : "disabled"}`,
       gitCheckedOut: (branch, created) =>
