@@ -20,6 +20,8 @@ use tokio::task::JoinHandle;
 
 /// Maximum `stderr` bytes retained per spawned external MCP server in the non-blocking drain ring.
 pub const MAX_STDERR_RING_BYTES: usize = 64 * 1024;
+/// Hard per-frame stdout line cap (4 MiB) preventing single-payload OOM crashes of `nexusd`.
+pub const MAX_JSONRPC_LINE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Maximum wall-clock wait per newline-delimited stdio JSON-RPC request/response roundtrip.
 pub const DEFAULT_JSONRPC_TIMEOUT: Duration = Duration::from_secs(15);
@@ -212,8 +214,18 @@ impl SeatbeltProfileSpec {
         let canon_home_dir = canonicalize_sbpl_path(user_home_dir);
         let ui_run_sock = canon_data_dir.join("run").join("nexusd-ui.sock");
         let ui_root_sock = canon_data_dir.join("nexusd-ui.sock");
+        let agent_run_sock = canon_data_dir.join("run").join("nexusd-agent.sock");
+        let agent_root_sock = canon_data_dir.join("nexusd-agent.sock");
         let vault_cfg = canon_data_dir.join("vault.nxcfg");
+        let key_anchor_dir = canon_data_dir.join("key_anchor");
+        let ext_mcp_cfg = canon_data_dir.join("external_mcp_servers.json");
+        let nexus_db = canon_data_dir.join("nexus.db");
+        let nexus_db_wal = canon_data_dir.join("nexus.db-wal");
+        let nexus_db_shm = canon_data_dir.join("nexus.db-shm");
         let ssh_dir = canon_home_dir.join(".ssh");
+        let aws_dir = canon_home_dir.join(".aws");
+        let gnupg_dir = canon_home_dir.join(".gnupg");
+        let kube_dir = canon_home_dir.join(".kube");
 
         let mut lines = vec![
             "(version 1)".to_string(),
@@ -254,8 +266,18 @@ impl SeatbeltProfileSpec {
             escape_sbpl_path(&ui_root_sock),
         ));
         lines.push(format!(
-            "(deny file-read* file-write* (literal \"{}\") (regex #\".*/vault\\.nxcfg$\"))",
+            "(deny file-read* file-write* network-outbound (literal \"{}\") (literal \"{}\") (regex #\".*/nexusd-agent\\.sock$\"))",
+            escape_sbpl_path(&agent_run_sock),
+            escape_sbpl_path(&agent_root_sock),
+        ));
+        lines.push(format!(
+            "(deny file-read* file-write* (literal \"{}\") (subpath \"{}\") (literal \"{}\") (literal \"{}\") (literal \"{}\") (literal \"{}\") (regex #\".*/vault\\.nxcfg$\"))",
             escape_sbpl_path(&vault_cfg),
+            escape_sbpl_path(&key_anchor_dir),
+            escape_sbpl_path(&ext_mcp_cfg),
+            escape_sbpl_path(&nexus_db),
+            escape_sbpl_path(&nexus_db_wal),
+            escape_sbpl_path(&nexus_db_shm),
         ));
         if !self.permit_ssh_dir {
             lines.push(format!(
@@ -263,6 +285,12 @@ impl SeatbeltProfileSpec {
                 escape_sbpl_path(&ssh_dir),
             ));
         }
+        lines.push(format!(
+            "(deny file-read* file-write* (subpath \"{}\") (subpath \"{}\") (subpath \"{}\"))",
+            escape_sbpl_path(&aws_dir),
+            escape_sbpl_path(&gnupg_dir),
+            escape_sbpl_path(&kube_dir),
+        ));
 
         lines.join("\n")
     }
@@ -443,6 +471,45 @@ impl BoundedStderrRing {
     }
 }
 
+async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<usize> {
+    let mut total = 0usize;
+    loop {
+        let buf = reader.fill_buf().await?;
+        if buf.is_empty() {
+            return Ok(total);
+        }
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if total.saturating_add(take) > max_bytes {
+                reader.consume(take);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("JSON-RPC stdout line exceeded maximum frame limit ({max_bytes} bytes)"),
+                ));
+            }
+            out.extend_from_slice(&buf[..take]);
+            reader.consume(take);
+            total += take;
+            return Ok(total);
+        }
+        let len = buf.len();
+        if total.saturating_add(len) > max_bytes {
+            reader.consume(len);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("JSON-RPC stdout line exceeded maximum frame limit ({max_bytes} bytes)"),
+            ));
+        }
+        out.extend_from_slice(buf);
+        reader.consume(len);
+        total += len;
+    }
+}
+
 fn spawn_stderr_drain_task(
     mut stderr: ChildStderr,
     ring: Arc<parking_lot::Mutex<BoundedStderrRing>>,
@@ -497,8 +564,23 @@ pub fn build_sanitized_environment(
         let upper = key.to_ascii_uppercase();
         if upper.starts_with("DYLD_")
             || upper.starts_with("LD_")
-            || upper == "NEXUS_E2E_SESSION_TOKEN"
-            || upper == "NEXUS_UI_SOCK"
+            || matches!(
+                upper.as_str(),
+                "NEXUS_E2E_SESSION_TOKEN"
+                    | "NEXUS_UI_SOCK"
+                    | "NEXUS_AGENT_SOCK"
+                    | "NODE_OPTIONS"
+                    | "PYTHONSTARTUP"
+                    | "PYTHONPATH"
+                    | "RUBYOPT"
+                    | "PERL5OPT"
+                    | "BASH_ENV"
+                    | "ENV"
+                    | "GIT_SSH_COMMAND"
+                    | "HTTP_PROXY"
+                    | "HTTPS_PROXY"
+                    | "ALL_PROXY"
+            )
         {
             return Err(McpError::BrokerError(format!(
                 "forbidden environment variable '{key}' rejected by ExternalMcpBroker"
@@ -764,21 +846,28 @@ impl ExternalMcpBroker {
                 ))
             })?;
 
-            let mut line_buf = String::new();
+            let mut raw_line = Vec::with_capacity(4096);
             loop {
-                line_buf.clear();
-                let n = rpc.stdout.read_line(&mut line_buf).await.map_err(|e| {
-                    McpError::BrokerError(format!(
-                        "failed reading JSON-RPC stdout from '{server_id}': {e}"
-                    ))
-                })?;
+                raw_line.clear();
+                let n = read_bounded_line(&mut rpc.stdout, &mut raw_line, MAX_JSONRPC_LINE_BYTES)
+                    .await
+                    .map_err(|e| {
+                        McpError::BrokerError(format!(
+                            "failed reading JSON-RPC stdout from '{server_id}': {e}"
+                        ))
+                    })?;
                 if n == 0 {
                     let stderr_tail = stderr_ring.lock().snapshot_lossy();
                     return Err(McpError::BrokerError(format!(
                         "external MCP server '{server_id}' closed stdout before replying to '{method}' (stderr: {stderr_tail})"
                     )));
                 }
-                let trimmed = line_buf.trim();
+                let line_str = std::str::from_utf8(&raw_line).map_err(|e| {
+                    McpError::BrokerError(format!(
+                        "non-UTF-8 JSON-RPC frame from '{server_id}': {e}"
+                    ))
+                })?;
+                let trimmed = line_str.trim();
                 if trimmed.is_empty() {
                     continue;
                 }

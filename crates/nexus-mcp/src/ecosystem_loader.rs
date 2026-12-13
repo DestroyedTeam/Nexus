@@ -184,7 +184,59 @@ pub struct MarketplaceCatalogEntry {
 
 /// Parses a `SKILL.md` document containing `--- ... ---` YAML frontmatter (`serde_yaml_ng`)
 /// followed by Markdown instructions.
+const MAX_PLUGIN_FILE_BYTES: usize = 1024 * 1024;
+const MAX_SKILL_MARKDOWN_BYTES: usize = 256 * 1024;
+
+/// Reads a regular UTF-8 file strictly confined within `root_dir` (blocking external symlinks,
+/// FIFOs, `/dev/zero`, and files exceeding `max_bytes`).
+fn read_confined_text_file(root_dir: &Path, path: &Path, max_bytes: usize) -> Result<String, McpError> {
+    use std::io::Read;
+    let canon_root = fs::canonicalize(root_dir)?;
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        let canon_target = fs::canonicalize(path)?;
+        if !canon_target.starts_with(&canon_root) {
+            return Err(McpError::EcosystemParseError(format!(
+                "refusing symlink escaping plugin/skill root: '{}'",
+                path.display()
+            )));
+        }
+    }
+    let canon_path = fs::canonicalize(path)?;
+    if !canon_path.starts_with(&canon_root) {
+        return Err(McpError::EcosystemParseError(format!(
+            "refusing path escaping plugin/skill root: '{}'",
+            path.display()
+        )));
+    }
+    let file_meta = fs::metadata(&canon_path)?;
+    if !file_meta.is_file() {
+        return Err(McpError::EcosystemParseError(format!(
+            "refusing non-regular file in plugin/skill root: '{}'",
+            path.display()
+        )));
+    }
+    let file = fs::File::open(&canon_path)?;
+    let mut buf = Vec::new();
+    let mut limited = file.take((max_bytes + 1) as u64);
+    limited.read_to_end(&mut buf)?;
+    if buf.len() > max_bytes {
+        return Err(McpError::EcosystemParseError(format!(
+            "plugin/skill file '{}' exceeds max size of {max_bytes} bytes",
+            path.display()
+        )));
+    }
+    String::from_utf8(buf).map_err(|e| {
+        McpError::EcosystemParseError(format!("non-UTF-8 file '{}': {e}", path.display()))
+    })
+}
+
 pub fn parse_skill_markdown(raw: &str) -> Result<ParsedSkillDoc, McpError> {
+    if raw.len() > MAX_SKILL_MARKDOWN_BYTES {
+        return Err(McpError::EcosystemParseError(format!(
+            "SKILL.md exceeds maximum allowed size ({MAX_SKILL_MARKDOWN_BYTES} bytes)"
+        )));
+    }
     let normalized = raw.trim_start_matches('\u{feff}');
     let rest = normalized
         .strip_prefix("---\n")
@@ -447,11 +499,11 @@ pub fn load_plugin_directory(root_dir: &Path) -> Result<UnifiedPluginPackage, Mc
     let codex_json_path = root_dir.join(".codex-plugin").join("plugin.json");
 
     let mut pkg = if nexus_toml_path.is_file() {
-        parse_nexus_plugin_toml(&fs::read_to_string(&nexus_toml_path)?)?
+        parse_nexus_plugin_toml(&read_confined_text_file(root_dir, &nexus_toml_path, MAX_PLUGIN_FILE_BYTES)?)?
     } else if root_nexus_toml.is_file() {
-        parse_nexus_plugin_toml(&fs::read_to_string(&root_nexus_toml)?)?
+        parse_nexus_plugin_toml(&read_confined_text_file(root_dir, &root_nexus_toml, MAX_PLUGIN_FILE_BYTES)?)?
     } else if nexus_json_path.is_file() {
-        let meta: BasicPluginJson = serde_json::from_str(&fs::read_to_string(&nexus_json_path)?)
+        let meta: BasicPluginJson = serde_json::from_str(&read_confined_text_file(root_dir, &nexus_json_path, MAX_PLUGIN_FILE_BYTES)?)
             .map_err(|e| McpError::EcosystemParseError(format!("invalid .nexus-plugin/plugin.json: {e}")))?;
         UnifiedPluginPackage {
             format: EcosystemFormat::NexusPlugin,
@@ -464,7 +516,7 @@ pub fn load_plugin_directory(root_dir: &Path) -> Result<UnifiedPluginPackage, Mc
             mcp_servers: Vec::new(),
         }
     } else if claude_json_path.is_file() {
-        let meta: BasicPluginJson = serde_json::from_str(&fs::read_to_string(&claude_json_path)?)
+        let meta: BasicPluginJson = serde_json::from_str(&read_confined_text_file(root_dir, &claude_json_path, MAX_PLUGIN_FILE_BYTES)?)
             .map_err(|e| McpError::EcosystemParseError(format!("invalid .claude-plugin/plugin.json: {e}")))?;
         UnifiedPluginPackage {
             format: EcosystemFormat::ClaudePlugin,
@@ -477,7 +529,7 @@ pub fn load_plugin_directory(root_dir: &Path) -> Result<UnifiedPluginPackage, Mc
             mcp_servers: Vec::new(),
         }
     } else if codex_json_path.is_file() {
-        let meta: BasicPluginJson = serde_json::from_str(&fs::read_to_string(&codex_json_path)?)
+        let meta: BasicPluginJson = serde_json::from_str(&read_confined_text_file(root_dir, &codex_json_path, MAX_PLUGIN_FILE_BYTES)?)
             .map_err(|e| McpError::EcosystemParseError(format!("invalid .codex-plugin/plugin.json: {e}")))?;
         UnifiedPluginPackage {
             format: EcosystemFormat::CodexPlugin,
@@ -508,7 +560,7 @@ pub fn load_plugin_directory(root_dir: &Path) -> Result<UnifiedPluginPackage, Mc
         for dir in subdirs {
             let skill_md = dir.join("SKILL.md");
             if skill_md.is_file() {
-                let raw = fs::read_to_string(&skill_md)?;
+                let raw = read_confined_text_file(root_dir, &skill_md, MAX_SKILL_MARKDOWN_BYTES)?;
                 pkg.skills.push(parse_skill_markdown(&raw)?);
             }
         }
@@ -517,14 +569,14 @@ pub fn load_plugin_directory(root_dir: &Path) -> Result<UnifiedPluginPackage, Mc
     // Load hooks/hooks.json if present.
     let hooks_path = root_dir.join("hooks").join("hooks.json");
     if hooks_path.is_file() {
-        let raw_hooks = fs::read_to_string(&hooks_path)?;
+        let raw_hooks = read_confined_text_file(root_dir, &hooks_path, MAX_PLUGIN_FILE_BYTES)?;
         pkg.hooks.extend(parse_hooks_json(&raw_hooks)?);
     }
 
     // Load .mcp.json if present.
     let mcp_path = root_dir.join(".mcp.json");
     if mcp_path.is_file() {
-        let raw_mcp = fs::read_to_string(&mcp_path)?;
+        let raw_mcp = read_confined_text_file(root_dir, &mcp_path, MAX_PLUGIN_FILE_BYTES)?;
         pkg.mcp_servers.extend(parse_dot_mcp_json(&raw_mcp)?);
     }
 
@@ -672,7 +724,16 @@ impl HookEngine {
             }
 
             executed_hook_ids.push(hook.hook_id.clone());
-            match (hook.callback)(&ctx)? {
+            let decision = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (hook.callback)(&ctx)
+            }))
+            .map_err(|_| {
+                McpError::EcosystemParseError(format!(
+                    "hook callback '{}' panicked during execution",
+                    hook.hook_id
+                ))
+            })??;
+            match decision {
                 HookDecision::Allow => {}
                 HookDecision::PatchToolInput { input } => {
                     ctx.tool_input = Some(input);
@@ -811,7 +872,7 @@ fn scan_skills_dir(
         if !skill_md.is_file() {
             continue;
         }
-        let Ok(raw) = fs::read_to_string(&skill_md) else {
+        let Ok(raw) = read_confined_text_file(dir, &skill_md, MAX_SKILL_MARKDOWN_BYTES) else {
             continue;
         };
         let Ok(doc) = parse_skill_markdown(&raw) else {

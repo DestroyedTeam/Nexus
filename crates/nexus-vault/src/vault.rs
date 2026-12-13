@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +36,7 @@ struct L0Snapshot {
     routing: Value,
 }
 
+#[derive(Clone)]
 struct VaultInner {
     generation: u64,
     revision: u64,
@@ -103,10 +104,11 @@ impl NexusVault {
             provider.write_generation_anchor(decoded.generation)?;
         }
 
-        let general = parse_domain_json(&decoded.domains, "general")?;
-        let routing = parse_domain_json(&decoded.domains, "routing")?;
-        let extensions_l1 = parse_domain_json(&decoded.domains, "extensions_l1")?;
-        let security_l2 = parse_domain_json(&decoded.domains, "security_l2")?;
+        let defaults = Self::default_inner();
+        let general = merge_missing_defaults(defaults.general, parse_domain_json(&decoded.domains, "general")?);
+        let routing = merge_missing_defaults(defaults.routing, parse_domain_json(&decoded.domains, "routing")?);
+        let extensions_l1 = merge_missing_defaults(defaults.extensions_l1, parse_domain_json(&decoded.domains, "extensions_l1")?);
+        let security_l2 = merge_missing_defaults(defaults.security_l2, parse_domain_json(&decoded.domains, "security_l2")?);
         let credentials: CredentialsDomainDoc = match decoded.domains.get("credentials") {
             Some(bytes) => serde_json::from_slice(bytes).map_err(|_| {
                 VaultError::VaultTamperLockdown {
@@ -206,6 +208,7 @@ impl NexusVault {
         merge_object(&mut root, &guard.routing);
         merge_object(&mut root, &guard.extensions_l1);
         merge_object(&mut root, &guard.security_l2);
+        redact_sensitive_config_values(&mut root);
 
         let mut creds_obj = Map::new();
         for (cred_id, rec) in &guard.credentials.records {
@@ -234,6 +237,7 @@ impl NexusVault {
         let risk = crate::schema::classify_config_path(path)?;
         let meta = crate::schema::explain_config_path(path);
         let is_secret = path.first().map(String::as_str) == Some("credentials")
+            || crate::schema::credential_leaf(path)
             || meta.as_ref().is_some_and(|m| m.is_secret);
         if is_secret {
             return Ok((
@@ -334,7 +338,8 @@ impl NexusVault {
         let vmk_l2 = self.provider.load_or_create_vmk_l2_seal(None)?;
         let l2_seal_key = KeyHierarchy::derive_l2_seal_key(&vmk_l2);
 
-        let mut guard = self.inner.write();
+        let mut live = self.inner.write();
+        let mut guard = live.clone();
         if guard.revision != expected_revision {
             return Err(VaultError::RevisionConflict {
                 expected: expected_revision,
@@ -356,6 +361,7 @@ impl NexusVault {
             guard.l0_history.pop_front();
         }
         self.persist_locked(&mut guard, &l2_seal_key)?;
+        *live = guard;
         Ok(new_rev)
     }
 
@@ -366,7 +372,8 @@ impl NexusVault {
         let vmk_l2 = self.provider.load_or_create_vmk_l2_seal(None)?;
         let l2_seal_key = KeyHierarchy::derive_l2_seal_key(&vmk_l2);
 
-        let mut guard = self.inner.write();
+        let mut live = self.inner.write();
+        let mut guard = live.clone();
         let found = guard
             .l0_history
             .iter()
@@ -374,7 +381,10 @@ impl NexusVault {
             .cloned()
             .ok_or(VaultError::RollbackRevisionNotFound(target_revision))?;
 
+        // L0 rollback must never restore an old privileged permission mode.
+        let permissions = guard.general.get("permissions").cloned();
         guard.general = found.general;
+        if let Some(value) = permissions { guard.general["permissions"] = value; }
         guard.routing = found.routing;
         guard.revision += 1;
         let new_rev = guard.revision;
@@ -384,7 +394,9 @@ impl NexusVault {
             routing: guard.routing.clone(),
         };
         guard.l0_history.push_back(snap);
+        if guard.l0_history.len() > MAX_L0_ROLLBACK_SNAPSHOTS { guard.l0_history.pop_front(); }
         self.persist_locked(&mut guard, &l2_seal_key)?;
+        *live = guard;
         Ok(new_rev)
     }
 
@@ -405,7 +417,8 @@ impl NexusVault {
         let vmk_l2 = self.provider.load_or_create_vmk_l2_seal(None)?;
         let l2_seal_key = KeyHierarchy::derive_l2_seal_key(&vmk_l2);
 
-        let mut guard = self.inner.write();
+        let mut live = self.inner.write();
+        let mut guard = live.clone();
         if guard.revision != expected_revision {
             return Err(VaultError::RevisionConflict {
                 expected: expected_revision,
@@ -427,6 +440,7 @@ impl NexusVault {
             guard.l0_history.pop_front();
         }
         self.persist_locked(&mut guard, &l2_seal_key)?;
+        *live = guard;
         Ok(new_rev)
     }
 
@@ -443,7 +457,8 @@ impl NexusVault {
         let vmk_l2 = self.provider.load_or_create_vmk_l2_seal(Some(proof))?;
         let l2_seal_key = KeyHierarchy::derive_l2_seal_key(&vmk_l2);
 
-        let mut guard = self.inner.write();
+        let mut live = self.inner.write();
+        let mut guard = live.clone();
         if guard.revision != expected_revision {
             return Err(VaultError::RevisionConflict {
                 expected: expected_revision,
@@ -452,7 +467,7 @@ impl NexusVault {
         }
         for op in ops {
             if let ConfigPatchOp::Set { path, .. } | ConfigPatchOp::Unset { path } = op
-                && path.first().map(String::as_str) == Some("credentials")
+                && (path.first().map(String::as_str) == Some("credentials") || crate::schema::credential_leaf(path))
             {
                 return Err(VaultError::InvalidConfigValue {
                     path: path.join("."),
@@ -473,6 +488,7 @@ impl NexusVault {
             guard.l0_history.pop_front();
         }
         self.persist_locked(&mut guard, &l2_seal_key)?;
+        *live = guard;
         Ok(new_rev)
     }
 
@@ -490,7 +506,8 @@ impl NexusVault {
         let l2_seal_key = KeyHierarchy::derive_l2_seal_key(&vmk_l2);
         let kek = self.keys.derive_cred_envelope_key();
 
-        let mut guard = self.inner.write();
+        let mut live = self.inner.write();
+        let mut guard = live.clone();
         let target_gen = guard.generation + 1;
         let mut rewrapped = BTreeMap::new();
         for (existing_id, existing_rec) in &guard.credentials.records {
@@ -524,6 +541,7 @@ impl NexusVault {
             guard.l0_history.pop_front();
         }
         self.persist_locked_with_rewrapped_creds(&mut guard, &l2_seal_key, target_gen)?;
+        *live = guard;
         Ok(sidecar)
     }
 
@@ -544,6 +562,21 @@ impl NexusVault {
         let kek = self.keys.derive_cred_envelope_key();
         let secret = rec.unseal(&kek, guard.generation)?;
         Ok(f(&secret))
+    }
+
+    /// Remove the envelope and rewrap remaining credentials in a single generation.
+    pub fn delete_secret(&self, cred_id: &str) -> Result<(), VaultError> {
+        self.ensure_not_locked_down()?;
+        let vmk = self.provider.load_or_create_vmk_l2_seal(None)?;
+        let key = KeyHierarchy::derive_l2_seal_key(&vmk);
+        let mut live = self.inner.write();
+        let mut candidate = live.clone();
+        candidate.credentials.records.remove(cred_id)
+            .ok_or_else(|| VaultError::CredentialNotFound(cred_id.into()))?;
+        candidate.revision += 1;
+        self.persist_locked(&mut candidate, &key)?;
+        *live = candidate;
+        Ok(())
     }
 
     fn ensure_not_locked_down(&self) -> Result<(), VaultError> {
@@ -622,22 +655,33 @@ impl NexusVault {
             .unwrap_or("vault.nxcfg");
         let tmp_path = parent.join(format!("{file_name}.tmp.{}", Ulid::new()));
 
-        {
-            let mut file = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&tmp_path)?;
+        let backup = tmp_path.with_extension(format!("restore.{}", Ulid::new()));
+        let had_prior = self.vault_path.try_exists()?;
+        let result = (|| -> Result<(), VaultError> {
+            let mut file = OpenOptions::new().create_new(true).write(true).mode(0o600).open(&tmp_path)?;
             file.write_all(&encoded)?;
             full_fsync_file(&file)?;
-        }
-        fs::rename(&tmp_path, &self.vault_path)?;
-        fs::set_permissions(&self.vault_path, fs::Permissions::from_mode(0o600))?;
-        if let Ok(dir_file) = std::fs::File::open(parent) {
-            let _ = full_fsync_file(&dir_file);
-        }
-
-        self.provider.write_generation_anchor(next_gen)?;
+            if had_prior { fs::hard_link(&self.vault_path, &backup)?; }
+            fs::rename(&tmp_path, &self.vault_path)?;
+            let sync = || std::fs::File::open(parent)?.sync_all();
+            if let Err(err) = sync().map_err(VaultError::from).and_then(|_| self.provider.write_generation_anchor(next_gen)) {
+                // A provider may fail after publishing the new anchor. Never roll disk back below it.
+                match self.provider.read_generation_anchor() {
+                    Ok(n) if n == next_gen => return Ok(()),
+                    Ok(n) if n == guard.generation => {
+                        let restored = if had_prior { fs::rename(&backup, &self.vault_path) }
+                            else { fs::remove_file(&self.vault_path) };
+                        if restored.and_then(|_| sync()).is_err() { self.locked_down.store(true, Ordering::Release); }
+                    }
+                    _ => self.locked_down.store(true, Ordering::Release),
+                }
+                return Err(err);
+            }
+            Ok(())
+        })();
+        let _ = fs::remove_file(&tmp_path);
+        if !self.is_locked_down() { let _ = fs::remove_file(&backup); }
+        result?;
         guard.generation = next_gen;
         Ok(())
     }
@@ -816,7 +860,7 @@ fn apply_op_to_inner(inner: &mut VaultInner, op: &ConfigPatchOp) {
     match op {
         ConfigPatchOp::Set { path, value } => {
             let normalized_val = match (path.join(".").as_str(), value.as_str()) {
-                ("ui.theme", Some(s)) => {
+                ("ui.theme" | "ui.appearance_mode", Some(s)) => {
                     json!(crate::schema::normalize_theme_mode(s).unwrap_or("auto"))
                 }
                 ("ui.language", Some(s)) => {
@@ -872,6 +916,104 @@ fn unset_nested_value(root: &mut Value, path: &[String]) {
     }
 }
 
+fn merge_missing_defaults(mut defaults: Value, persisted: Value) -> Value {
+    match (&mut defaults, persisted) {
+        (Value::Object(dst), Value::Object(src)) => {
+            merge_object(dst, &Value::Object(src));
+            defaults
+        }
+        (_, other) => other,
+    }
+}
+
+fn redact_url_userinfo(raw: &str) -> String {
+    let Some(scheme_end) = raw.find("://") else {
+        return raw.to_string();
+    };
+    let rest = &raw[scheme_end + 3..];
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let Some(at_pos) = authority.rfind('@') else {
+        return raw.to_string();
+    };
+    let mut out = String::with_capacity(raw.len());
+    out.push_str(&raw[..scheme_end + 3]);
+    out.push_str("[REDACTED]@");
+    out.push_str(&rest[at_pos + 1..]);
+    out
+}
+
+fn is_sensitive_env_or_header_key(key: &str) -> bool {
+    let u = key.to_ascii_uppercase();
+    u.contains("KEY")
+        || u.contains("TOKEN")
+        || u.contains("SECRET")
+        || u.contains("PASS")
+        || u.contains("AUTH")
+        || u.contains("COOKIE")
+        || u.contains("PRIVATE")
+}
+
+fn redact_sensitive_config_values(root: &mut Map<String, Value>) {
+    for path in [
+        &["network", "proxy_url"][..],
+        &["providers", "custom_base_url"][..],
+        &["providers", "magpie", "base_url"][..],
+        &["telemetry", "otlp_endpoint"][..],
+    ] {
+        let mut cur: Option<&mut Value> = None;
+        for (idx, seg) in path.iter().enumerate() {
+            cur = if idx == 0 {
+                root.get_mut(*seg)
+            } else {
+                cur.and_then(|v| v.as_object_mut()).and_then(|m| m.get_mut(*seg))
+            };
+        }
+        if let Some(Value::String(s)) = cur {
+            let redacted = redact_url_userinfo(s);
+            if redacted != *s {
+                *s = redacted;
+            }
+        }
+    }
+    if let Some(servers) = root
+        .get_mut("mcp")
+        .and_then(Value::as_object_mut)
+        .and_then(|m| m.get_mut("servers"))
+    {
+        fn scrub_mcp_node(val: &mut Value) {
+            match val {
+                Value::Object(map) => {
+                    for (k, v) in map.iter_mut() {
+                        if k.eq_ignore_ascii_case("env") || k.eq_ignore_ascii_case("headers") {
+                            if let Some(env_map) = v.as_object_mut() {
+                                for (ek, ev) in env_map.iter_mut() {
+                                    if is_sensitive_env_or_header_key(ek) && ev.is_string() {
+                                        *ev = Value::String(REDACTED_SECRET_SENTINEL.to_string());
+                                    }
+                                }
+                            }
+                        } else if k.eq_ignore_ascii_case("url") {
+                            if let Some(s) = v.as_str() {
+                                *v = Value::String(redact_url_userinfo(s));
+                            }
+                        } else {
+                            scrub_mcp_node(v);
+                        }
+                    }
+                }
+                Value::Array(arr) => {
+                    for item in arr {
+                        scrub_mcp_node(item);
+                    }
+                }
+                _ => {}
+            }
+        }
+        scrub_mcp_node(servers);
+    }
+}
+
 fn merge_object(dst: &mut Map<String, Value>, src: &Value) {
     let Some(src_obj) = src.as_object() else {
         return;
@@ -891,5 +1033,34 @@ fn merge_object(dst: &mut Map<String, Value>, src: &Value) {
                 dst.insert(k.clone(), v.clone());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod w1_vault_tests {
+    use super::*;
+    #[test]
+    fn failed_persist_preserves_generation_revision_and_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("state");
+        let path = base.join("vault.nxcfg");
+        let provider = Arc::new(crate::keys::InMemoryKeyProvider::new());
+        let vault = NexusVault::open(&path, provider.clone()).unwrap();
+        vault.store_credential("a", "fixture", b"one", 1).unwrap();
+        let rev = vault.current_revision().unwrap();
+        let generation = vault.current_generation().unwrap();
+        let saved = dir.path().join("saved");
+        fs::rename(&base, &saved).unwrap();
+        fs::write(&base, b"not a directory").unwrap();
+        assert!(vault.store_credential("a", "fixture", b"two", 2).is_err());
+        assert!(vault.delete_secret("a").is_err());
+        assert_eq!(vault.current_revision().unwrap(), rev);
+        assert_eq!(vault.current_generation().unwrap(), generation);
+        vault.with_unsealed_credential("a", |v| assert_eq!(v, b"one")).unwrap();
+        fs::remove_file(base.clone()).unwrap();
+        fs::rename(saved, base).unwrap();
+        vault.delete_secret("a").unwrap();
+        let reopened = NexusVault::open(path, provider).unwrap();
+        assert!(reopened.list_credential_sidecars().unwrap().is_empty());
     }
 }

@@ -324,7 +324,7 @@ pub fn builtin_config_catalog() -> Vec<ConfigFieldMeta> {
             "Default Permission Mode",
             "设置新会话默认运行权限模式（plan 只读规划 / ask 写操作询问 / auto_edit 自动应用代码补丁 / full_access 沙箱内全自动）。",
             "Default per-session runtime permission mode (`plan`, `ask`, `auto_edit`, `full_access`).",
-            ConfigRiskLevel::L0Safe,
+            ConfigRiskLevel::L1Sensitive,
             false,
             true,
         ),
@@ -673,17 +673,21 @@ pub fn builtin_config_catalog() -> Vec<ConfigFieldMeta> {
     ]
 }
 
+pub(crate) fn credential_leaf(path: &[String]) -> bool {
+    matches!(path, [scope, _, field] if (scope == "providers" && field == "api_key") || (scope == "connectors" && field == "refresh_token"))
+}
+
 /// Resolves the highest risk tier touched by a config path.
 pub fn classify_config_path(path: &[String]) -> Result<ConfigRiskLevel, VaultError> {
     if path.is_empty() {
         return Err(VaultError::UnknownConfigPath("<empty>".into()));
     }
     let first = path[0].as_str();
-    if first == "credentials" || first == "policy" {
+    if first == "credentials" || first == "policy" || credential_leaf(path) {
         return Ok(ConfigRiskLevel::L2Forbidden);
     }
     for meta in builtin_config_catalog() {
-        if path == meta.path || (path.len() > meta.path.len() && path.starts_with(&meta.path)) {
+        if path == meta.path || (meta.risk_level == ConfigRiskLevel::L2Forbidden && path.starts_with(&meta.path)) {
             return Ok(meta.risk_level);
         }
     }
@@ -755,7 +759,29 @@ pub fn is_valid_github_repo_slug(raw: &str) -> bool {
     valid_seg(owner) && valid_seg(repo)
 }
 
+fn is_forbidden_antigravity_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let is_ag_gemini = lower
+        .strip_prefix("gemini-4-")
+        .is_some_and(|suffix| matches!(suffix, "neon" | "carbon" | "hydrogen" | "argon"));
+    let is_ag_claude = lower.starts_with("claude-") && lower.ends_with("-5-5");
+    lower.contains("antigravity") || is_ag_gemini || is_ag_claude
+}
+
 fn validate_op_value(op: &ConfigPatchOp) -> Result<(), VaultError> {
+    if let ConfigPatchOp::Unset { path } = op {
+        let joined = path.join(".");
+        if matches!(
+            joined.as_str(),
+            "ui.theme" | "permissions.default_mode" | "routing.session_primary"
+        ) {
+            return Err(VaultError::InvalidConfigValue {
+                path: joined,
+                reason: "required core configuration key cannot be unset".into(),
+            });
+        }
+        return Ok(());
+    }
     if let ConfigPatchOp::Set { path, value } = op {
         let joined = path.join(".");
         match joined.as_str() {
@@ -986,6 +1012,62 @@ fn validate_op_value(op: &ConfigPatchOp) -> Result<(), VaultError> {
                     reason: "expected plan | ask | auto_edit | full_access".into(),
                 });
             }
+            "routing.session_primary"
+            | "routing.subagent_explore"
+            | "routing.subagent_code"
+            | "routing.subagent_review" => {
+                let Some(s) = value.as_str() else {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: "expected model identifier string".into(),
+                    });
+                };
+                if is_forbidden_antigravity_model(s) {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: format!("Antigravity model ID '{s}' is forbidden in Nexus routing"),
+                    });
+                }
+            }
+            "routing.fallback_chain" => {
+                let Some(arr) = value.as_array() else {
+                    return Err(VaultError::InvalidConfigValue {
+                        path: joined,
+                        reason: "expected array of model identifier strings".into(),
+                    });
+                };
+                for item in arr {
+                    let Some(s) = item.as_str() else {
+                        return Err(VaultError::InvalidConfigValue {
+                            path: joined,
+                            reason: "fallback_chain elements must be strings".into(),
+                        });
+                    };
+                    if is_forbidden_antigravity_model(s) {
+                        return Err(VaultError::InvalidConfigValue {
+                            path: joined,
+                            reason: format!("Antigravity model ID '{s}' is forbidden in routing.fallback_chain"),
+                        });
+                    }
+                }
+            }
+            "logging.level"
+                if !matches!(
+                    value.as_str(),
+                    Some("trace" | "debug" | "info" | "warn" | "error")
+                ) =>
+            {
+                return Err(VaultError::InvalidConfigValue {
+                    path: joined,
+                    reason: "expected trace | debug | info | warn | error".into(),
+                });
+            }
+            "budget.max_session_tokens" if value.as_u64().is_none_or(|n| n == 0) => {
+                return Err(VaultError::InvalidConfigValue {
+                    path: joined,
+                    reason: "expected positive integer".into(),
+                });
+            }
             "routing.max_retries" if value.as_u64().is_none_or(|n| n > 8) => {
                 return Err(VaultError::InvalidConfigValue {
                     path: joined,
@@ -1073,5 +1155,13 @@ pub fn apply_mode_for_path(path: &[String]) -> ConfigApplyMode {
             ConfigApplyMode::RestartRequired
         }
         _ => ConfigApplyMode::HotReload,
+    }
+}
+
+#[test]
+fn protected_config_paths_are_not_l0() {
+    for name in ["providers.fixture.api_key", "connectors.fixture.refresh_token", "permissions.default_mode"] {
+        let path: Vec<_> = name.split('.').map(str::to_owned).collect();
+        assert_ne!(classify_config_path(&path).unwrap(), ConfigRiskLevel::L0Safe);
     }
 }

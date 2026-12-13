@@ -7,6 +7,7 @@
 
 use super::{SqliteStorage, WriteOp, WriteReply, enum_from_str, enum_to_str, sql_decode_err};
 use crate::StorageError;
+use crate::cas::CasBlobStore;
 use nexus_types::{
     ArtifactId, ArtifactKind, ArtifactRecord, DiffBatchId, PermissionDecision, PermissionMode,
     PermissionRuleId, ProjectId, ProjectRecord, SectionId, SectionRecord, SessionId,
@@ -25,6 +26,61 @@ pub struct StagedFileSnapshot {
     /// Lowercase hex SHA-256 of the post-edit file content (None if the edit deleted the file);
     /// used as CAS guard on rollback.
     pub after_sha256: Option<String>,
+}
+
+/// Compact on-disk representation of `StagedFileSnapshot` storing pre-edit bytes in the
+/// deduplicated compressed `CasBlobStore` instead of a 4.66x JSON integer array.
+/// Backward-compatible with legacy rows that stored inline `before_bytes`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedStagedFileSnapshot {
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before_blob_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before_bytes: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_sha256: Option<String>,
+}
+
+fn encode_snapshots_to_cas(
+    cas: &CasBlobStore,
+    snapshots: &[StagedFileSnapshot],
+) -> Result<String, StorageError> {
+    let mut persisted = Vec::with_capacity(snapshots.len());
+    for snap in snapshots {
+        let before_blob_hash = match &snap.before_bytes {
+            Some(bytes) => Some(cas.put_compressed(bytes)?),
+            None => None,
+        };
+        persisted.push(PersistedStagedFileSnapshot {
+            path: snap.path.clone(),
+            before_blob_hash,
+            before_bytes: None,
+            after_sha256: snap.after_sha256.clone(),
+        });
+    }
+    Ok(serde_json::to_string(&persisted)?)
+}
+
+fn decode_snapshots_from_cas(
+    cas: &CasBlobStore,
+    raw: &str,
+) -> Result<Vec<StagedFileSnapshot>, StorageError> {
+    let persisted: Vec<PersistedStagedFileSnapshot> = serde_json::from_str(raw)?;
+    let mut out = Vec::with_capacity(persisted.len());
+    for item in persisted {
+        let before_bytes = if let Some(hash) = item.before_blob_hash {
+            Some(cas.get_compressed(&hash)?)
+        } else {
+            item.before_bytes
+        };
+        out.push(StagedFileSnapshot {
+            path: item.path,
+            before_bytes,
+            after_sha256: item.after_sha256,
+        });
+    }
+    Ok(out)
 }
 
 /// Persisted staged 2PC diff batch: wire summary plus rollback snapshots.
@@ -491,11 +547,12 @@ impl SqliteStorage {
         batch_id: &DiffBatchId,
     ) -> Result<Option<StagedDiffBatchRecord>, StorageError> {
         let conn = self.inner.reader_pool.checkout()?;
+        let cas = &self.inner.cas;
         query_one(
             &conn,
             &format!("SELECT {STAGED_BATCH_COLUMNS} FROM staged_diff_batches WHERE batch_id = ?1"),
             params![batch_id.as_str()],
-            decode_staged_batch,
+            |row| decode_staged_batch(row, cas),
         )
     }
 
@@ -643,10 +700,14 @@ fn decode_artifact(row: &rusqlite::Row<'_>) -> rusqlite::Result<ArtifactRecord> 
     })
 }
 
-fn decode_staged_batch(row: &rusqlite::Row<'_>) -> rusqlite::Result<StagedDiffBatchRecord> {
+fn decode_staged_batch(
+    row: &rusqlite::Row<'_>,
+    cas: &CasBlobStore,
+) -> rusqlite::Result<StagedDiffBatchRecord> {
     let files_json: String = row.get(3)?;
     let snapshots_json: String = row.get(4)?;
     let rolled_back = row.get::<_, i64>(5)? != 0;
+    let snapshots = decode_snapshots_from_cas(cas, &snapshots_json).map_err(sql_decode_err)?;
     Ok(StagedDiffBatchRecord {
         summary: StagedDiffBatchSummary {
             batch_id: DiffBatchId(row.get(0)?),
@@ -656,7 +717,7 @@ fn decode_staged_batch(row: &rusqlite::Row<'_>) -> rusqlite::Result<StagedDiffBa
             rollback_available: !rolled_back,
             created_at_ms: row.get(6)?,
         },
-        snapshots: json_decode(&snapshots_json)?,
+        snapshots,
         rolled_back,
     })
 }
@@ -665,7 +726,11 @@ fn decode_staged_batch(row: &rusqlite::Row<'_>) -> rusqlite::Result<StagedDiffBa
 // Writer-thread execution
 // =============================================================================
 
-pub(super) fn execute_v2_op(conn: &Connection, op: V2WriteOp) -> Result<WriteReply, StorageError> {
+pub(super) fn execute_v2_op(
+    conn: &Connection,
+    cas: &CasBlobStore,
+    op: V2WriteOp,
+) -> Result<WriteReply, StorageError> {
     match op {
         V2WriteOp::UpsertWorkspaceProject { project } => {
             // Legacy NOT NULL columns get neutral defaults on insert and are preserved on update.
@@ -831,8 +896,10 @@ pub(super) fn execute_v2_op(conn: &Connection, op: V2WriteOp) -> Result<WriteRep
             Ok(WriteReply::Changed(changed > 0))
         }
         V2WriteOp::InsertStagedDiffBatch { record } => {
-            let files_json = serde_json::to_string(&record.summary.files)?;
-            let snapshots_json = serde_json::to_string(&record.snapshots)?;
+            let raw_files_json = serde_json::to_string(&record.summary.files)?;
+            let files_json = crate::redact::redact_json_string(&raw_files_json);
+            let snapshots_json = encode_snapshots_to_cas(cas, &record.snapshots)?;
+            let label = crate::redact::redact_secrets(&record.summary.label);
             conn.execute(
                 "INSERT INTO staged_diff_batches (
                      batch_id, session_id, label, files_json, snapshots_json,
@@ -841,7 +908,7 @@ pub(super) fn execute_v2_op(conn: &Connection, op: V2WriteOp) -> Result<WriteRep
                 params![
                     record.summary.batch_id.as_str(),
                     record.summary.session_id.as_str(),
-                    record.summary.label,
+                    label,
                     files_json,
                     snapshots_json,
                     i64::from(record.rolled_back),
@@ -851,11 +918,13 @@ pub(super) fn execute_v2_op(conn: &Connection, op: V2WriteOp) -> Result<WriteRep
             Ok(WriteReply::Unit)
         }
         V2WriteOp::UpdateStagedDiffBatch { record } => {
-            let files_json = serde_json::to_string(&record.summary.files)?;
-            let snapshots_json = serde_json::to_string(&record.snapshots)?;
+            let raw_files_json = serde_json::to_string(&record.summary.files)?;
+            let files_json = crate::redact::redact_json_string(&raw_files_json);
+            let snapshots_json = encode_snapshots_to_cas(cas, &record.snapshots)?;
+            let label = crate::redact::redact_secrets(&record.summary.label);
             let changed = conn.execute(
                 "UPDATE staged_diff_batches SET files_json = ?2, snapshots_json = ?3, rolled_back = ?4, label = ?5 WHERE batch_id = ?1",
-                params![record.summary.batch_id.as_str(), files_json, snapshots_json, i64::from(record.rolled_back), record.summary.label],
+                params![record.summary.batch_id.as_str(), files_json, snapshots_json, i64::from(record.rolled_back), label],
             )?;
             if changed == 0 { return Err(StorageError::NotFound(format!("staged diff batch {}", record.summary.batch_id))); }
             Ok(WriteReply::Unit)

@@ -8,8 +8,7 @@ use nexus_policy::{SeatbeltCompiler, SeatbeltConfig};
 use parking_lot::Mutex;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::MetadataExt;
@@ -106,14 +105,18 @@ pub enum ShimRpcResponse {
     Error { message: String },
 }
 
+const MAX_ACTIVE_PTY_SESSIONS: usize = 128;
+const MAX_EXITED_SNAPSHOTS: usize = 128;
+const EXITED_SNAPSHOT_TTL: Duration = Duration::from_secs(120);
+
 struct LivePtyEntry {
     pty_id: String,
     child_pid: u32,
     root_start: (u64, u64),
     tty_dev: Option<u32>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
-    writer: Mutex<Box<dyn Write + Send>>,
-    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+    writer: Mutex<Option<Box<dyn Write + Send>>>,
+    killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
     buffer: Mutex<HeadTailBuffer>,
     exit_code: Mutex<Option<u32>>,
     exit_notify: Notify,
@@ -123,21 +126,148 @@ struct LivePtyEntry {
     resource_guard: Option<nexus_types::ResourceGuardConfig>,
 }
 
+impl LivePtyEntry {
+    /// Releases PTY master, writer, and killer OS handles immediately so zero `/dev/ptmx`
+    /// file descriptors linger after child exit or kill.
+    fn close_handles(&self) {
+        let _ = self.writer.lock().take();
+        let _ = self.master.lock().take();
+        let _ = self.killer.lock().take();
+    }
+
+    fn snapshot(&self) -> PtyStatusSnapshot {
+        let exit_code = *self.exit_code.lock();
+        let buf = self.buffer.lock();
+        PtyStatusSnapshot {
+            pty_id: self.pty_id.clone(),
+            child_pid: self.child_pid,
+            tty_dev: self.tty_dev,
+            exited: exit_code.is_some(),
+            exit_code,
+            output: buf.snapshot_bytes(),
+            total_bytes_pushed: buf.total_bytes_pushed(),
+            omitted_bytes: buf.omitted_bytes(),
+        }
+    }
+}
+
+struct ExitedPtyRecord {
+    recorded_at: Instant,
+    snapshot: PtyStatusSnapshot,
+    resource_events: Vec<nexus_types::ResourcePressureEvent>,
+}
+
 #[derive(Clone, Default)]
 pub struct PtySessionManager {
     sessions: Arc<Mutex<BTreeMap<String, Arc<LivePtyEntry>>>>,
+    exited: Arc<Mutex<VecDeque<ExitedPtyRecord>>>,
 }
 
 impl PtySessionManager {
     pub fn new() -> Self {
         Self {
             sessions: Arc::new(Mutex::new(BTreeMap::new())),
+            exited: Arc::new(Mutex::new(VecDeque::new())),
         }
     }
 
-    /// Structured pressure samples recorded for this PTY. V3 keeps no watchdog ledger yet.
+    /// Number of currently tracked live PTY entries (owning open PTY FDs).
+    pub fn active_session_count(&self) -> usize {
+        self.sessions.lock().len()
+    }
+
+    fn record_exited_snapshot(
+        exited: &Mutex<VecDeque<ExitedPtyRecord>>,
+        snapshot: PtyStatusSnapshot,
+        resource_events: Vec<nexus_types::ResourcePressureEvent>,
+    ) {
+        let now = Instant::now();
+        let mut guard = exited.lock();
+        guard.retain(|rec| {
+            now.duration_since(rec.recorded_at) < EXITED_SNAPSHOT_TTL
+                && rec.snapshot.pty_id != snapshot.pty_id
+        });
+        while guard.len() >= MAX_EXITED_SNAPSHOTS {
+            guard.pop_front();
+        }
+        guard.push_back(ExitedPtyRecord {
+            recorded_at: now,
+            snapshot,
+            resource_events,
+        });
+    }
+
+    /// Sweeps any exited `LivePtyEntry` from `sessions`, closing all PTY FDs and preserving
+    /// an FD-free bounded status snapshot for late `poll()` / `resource_events()` calls.
+    pub fn reap_exited(&self) -> usize {
+        let exited_entries: Vec<Arc<LivePtyEntry>> = {
+            let mut guard = self.sessions.lock();
+            let done_ids: Vec<String> = guard
+                .iter()
+                .filter(|(_, e)| e.exit_code.lock().is_some())
+                .map(|(id, _)| id.clone())
+                .collect();
+            done_ids
+                .into_iter()
+                .filter_map(|id| guard.remove(&id))
+                .collect()
+        };
+        let count = exited_entries.len();
+        for entry in exited_entries {
+            let snap = entry.snapshot();
+            let evs = entry.resource_events.lock().clone();
+            entry.close_handles();
+            Self::record_exited_snapshot(&self.exited, snap, evs);
+        }
+        let now = Instant::now();
+        self.exited
+            .lock()
+            .retain(|rec| now.duration_since(rec.recorded_at) < EXITED_SNAPSHOT_TTL);
+        count
+    }
+
+    /// Terminates every active PTY process tree and releases all PTY file descriptors.
+    /// Invoked on `PtyShimServer::drop` so embedded `nexusd` shutdown leaves zero orphan trees.
+    pub fn kill_all(&self) {
+        let entries: Vec<Arc<LivePtyEntry>> = {
+            let mut guard = self.sessions.lock();
+            let drained: Vec<_> = guard.values().cloned().collect();
+            guard.clear();
+            drained
+        };
+        for entry in entries {
+            kill_process_tree(&entry.pty_id, entry.child_pid, entry.root_start);
+            if let Some(mut killer) = entry.killer.lock().take() {
+                let _ = killer.kill();
+            }
+            {
+                let mut ec = entry.exit_code.lock();
+                if ec.is_none() {
+                    *ec = Some(137);
+                }
+            }
+            entry.exit_notify.notify_waiters();
+            entry.close_handles();
+        }
+    }
+
+    /// Structured pressure samples recorded for this PTY (checks live sessions then exited cache).
     pub fn resource_events(&self, pty_id: &str) -> Vec<nexus_types::ResourcePressureEvent> {
-        self.sessions.lock().get(pty_id).map(|e| e.resource_events.lock().clone()).unwrap_or_default()
+        if let Some(events) = self
+            .sessions
+            .lock()
+            .get(pty_id)
+            .map(|e| e.resource_events.lock().clone())
+        {
+            return events;
+        }
+        self.exited
+            .lock()
+            .iter()
+            .rev()
+            .find(|rec| rec.snapshot.pty_id == pty_id)
+            .map(|rec| rec.resource_events.clone())
+            .unwrap_or_default()
     }
 
     pub fn subscribe_output(&self, pty_id: &str) -> Result<broadcast::Receiver<Vec<u8>>, PtyShimError> {
@@ -149,6 +279,14 @@ impl PtySessionManager {
     }
 
     pub async fn spawn(&self, spec: PtySpawnSpec) -> Result<PtySpawnOutcome, PtyShimError> {
+        // Reap any already-exited entries and enforce active PTY cap before allocating `/dev/ptmx`.
+        self.reap_exited();
+        if self.sessions.lock().len() >= MAX_ACTIVE_PTY_SESSIONS {
+            return Err(PtyShimError::PtyBackend(format!(
+                "active PTY session cap ({MAX_ACTIVE_PTY_SESSIONS}) reached"
+            )));
+        }
+
         let pty_id = spec
             .pty_id
             .clone()
@@ -227,9 +365,9 @@ impl PtySessionManager {
             child_pid,
             root_start,
             tty_dev,
-            master: Mutex::new(pair.master),
-            writer: Mutex::new(writer),
-            killer: Mutex::new(killer),
+            master: Mutex::new(Some(pair.master)),
+            writer: Mutex::new(Some(writer)),
+            killer: Mutex::new(Some(killer)),
             buffer: Mutex::new(HeadTailBuffer::with_capacity(cap)),
             exit_code: Mutex::new(None),
             exit_notify: Notify::new(),
@@ -271,8 +409,11 @@ impl PtySessionManager {
             })
             .map_err(PtyShimError::Io)?;
 
-        // Spawn dedicated blocking waiter thread tracking child termination
+        // Spawn dedicated blocking waiter thread tracking child termination AND immediately
+        // reaping PTY FDs + removing the entry from `sessions` upon exit.
         let wait_entry = entry.clone();
+        let wait_sessions = self.sessions.clone();
+        let wait_exited = self.exited.clone();
         std::thread::Builder::new()
             .name(format!("pty-wait-{pty_id}"))
             .spawn(move || {
@@ -280,14 +421,20 @@ impl PtySessionManager {
                     Ok(status) => status.exit_code(),
                     Err(_) => 1,
                 };
-                // Wake immediately once reader drains PTY EOF (bounded at 15ms max).
+                // Wake immediately once reader drains PTY EOF (bounded at 25ms max).
                 if let Ok(done) = reader_eof.0.lock() {
                     let _ = reader_eof
                         .1
-                        .wait_timeout_while(done, Duration::from_millis(15), |eof| !*eof);
+                        .wait_timeout_while(done, Duration::from_millis(25), |eof| !*eof);
                 }
                 *wait_entry.exit_code.lock() = Some(code);
                 wait_entry.exit_notify.notify_waiters();
+                let snap = wait_entry.snapshot();
+                let evs = wait_entry.resource_events.lock().clone();
+                // Release PTY master/writer/killer FDs immediately and evict from `sessions`.
+                wait_entry.close_handles();
+                wait_sessions.lock().remove(&wait_entry.pty_id);
+                Self::record_exited_snapshot(&wait_exited, snap, evs);
             })
             .map_err(PtyShimError::Io)?;
 
@@ -299,14 +446,22 @@ impl PtySessionManager {
         let maybe_code = *entry.exit_code.lock();
         if let Some(code) = maybe_code {
             let _ = tokio::time::timeout(Duration::from_millis(25), reader_done.notified()).await;
-            let buf = entry.buffer.lock();
+            let (output, omitted_bytes) = {
+                let buf = entry.buffer.lock();
+                (buf.snapshot_bytes(), buf.omitted_bytes())
+            };
+            let evs = entry.resource_events.lock().clone();
+            let snap = entry.snapshot();
+            entry.close_handles();
+            self.sessions.lock().remove(&pty_id);
+            Self::record_exited_snapshot(&self.exited, snap, evs);
             Ok(PtySpawnOutcome::ExitedInline {
                 pty_id,
                 child_pid,
                 tty_dev,
                 exit_code: code,
-                output: buf.snapshot_bytes(),
-                omitted_bytes: buf.omitted_bytes(),
+                output,
+                omitted_bytes,
                 duration_ms: entry.started_at.elapsed().as_millis() as u64,
             })
         } else {
@@ -322,24 +477,19 @@ impl PtySessionManager {
     }
 
     pub fn poll(&self, pty_id: &str) -> Result<PtyStatusSnapshot, PtyShimError> {
-        let entry = self
-            .sessions
+        if let Some(entry) = self.sessions.lock().get(pty_id).cloned() {
+            return Ok(entry.snapshot());
+        }
+        if let Some(rec) = self
+            .exited
             .lock()
-            .get(pty_id)
-            .cloned()
-            .ok_or_else(|| PtyShimError::SessionNotFound(pty_id.to_string()))?;
-        let exit_code = *entry.exit_code.lock();
-        let buf = entry.buffer.lock();
-        Ok(PtyStatusSnapshot {
-            pty_id: entry.pty_id.clone(),
-            child_pid: entry.child_pid,
-            tty_dev: entry.tty_dev,
-            exited: exit_code.is_some(),
-            exit_code,
-            output: buf.snapshot_bytes(),
-            total_bytes_pushed: buf.total_bytes_pushed(),
-            omitted_bytes: buf.omitted_bytes(),
-        })
+            .iter()
+            .rev()
+            .find(|r| r.snapshot.pty_id == pty_id)
+        {
+            return Ok(rec.snapshot.clone());
+        }
+        Err(PtyShimError::SessionNotFound(pty_id.to_string()))
     }
 
     pub fn write_stdin(&self, pty_id: &str, data: &[u8]) -> Result<(), PtyShimError> {
@@ -349,7 +499,10 @@ impl PtySessionManager {
             .get(pty_id)
             .cloned()
             .ok_or_else(|| PtyShimError::SessionNotFound(pty_id.to_string()))?;
-        let mut w = entry.writer.lock();
+        let mut guard = entry.writer.lock();
+        let Some(w) = guard.as_mut() else {
+            return Err(PtyShimError::PtyBackend("PTY writer closed".into()));
+        };
         w.write_all(data)?;
         w.flush()?;
         Ok(())
@@ -362,31 +515,50 @@ impl PtySessionManager {
             .get(pty_id)
             .cloned()
             .ok_or_else(|| PtyShimError::SessionNotFound(pty_id.to_string()))?;
-        entry
-            .master
-            .lock()
-            .resize(PtySize {
-                rows: rows.max(1),
-                cols: cols.max(1),
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| PtyShimError::PtyBackend(e.to_string()))
+        let guard = entry.master.lock();
+        let Some(m) = guard.as_ref() else {
+            return Err(PtyShimError::PtyBackend("PTY master closed".into()));
+        };
+        m.resize(PtySize {
+            rows: rows.max(1),
+            cols: cols.max(1),
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|e| PtyShimError::PtyBackend(e.to_string()))
     }
 
+    /// Idempotently kills a PTY's entire process group + descendants, releases all PTY FDs,
+    /// and removes the session entry. Killing an already-exited or unknown `pty_id` returns `Ok(())`.
     pub fn kill(&self, pty_id: &str) -> Result<(), PtyShimError> {
-        let entry = self
-            .sessions
-            .lock()
-            .get(pty_id)
-            .cloned()
-            .ok_or_else(|| PtyShimError::SessionNotFound(pty_id.to_string()))?;
+        let removed = self.sessions.lock().remove(pty_id);
+        let Some(entry) = removed else {
+            // Idempotent: already exited, reaped, or unknown -> clean Ack instead of ESRCH.
+            return Ok(());
+        };
         kill_process_tree(pty_id, entry.child_pid, entry.root_start);
-        entry.killer.lock().kill()?;
+        if let Some(mut killer) = entry.killer.lock().take()
+            && let Err(err) = killer.kill()
+            && err.raw_os_error() != Some(libc::ESRCH)
+        {
+            let _ = err;
+        }
+        {
+            let mut ec = entry.exit_code.lock();
+            if ec.is_none() {
+                *ec = Some(137);
+            }
+        }
+        entry.exit_notify.notify_waiters();
+        let snap = entry.snapshot();
+        let evs = entry.resource_events.lock().clone();
+        entry.close_handles();
+        Self::record_exited_snapshot(&self.exited, snap, evs);
         Ok(())
     }
 
     pub fn list_active(&self) -> Vec<String> {
+        self.reap_exited();
         self.sessions
             .lock()
             .values()
@@ -402,10 +574,10 @@ impl PtySessionManager {
             .get(pty_id)
             .cloned()
             .ok_or_else(|| PtyShimError::SessionNotFound(pty_id.to_string()))?;
-        let fd = entry
-            .master
-            .lock()
-            .as_raw_fd()
+        let guard = entry.master.lock();
+        let fd = guard
+            .as_ref()
+            .and_then(|m| m.as_raw_fd())
             .ok_or_else(|| PtyShimError::PtyBackend("PTY master exposes no raw FD".into()))?;
         Ok(fd)
     }
@@ -538,7 +710,37 @@ fn tracked_processes_with_root(tag: &str, root: u32, root_start: (u64,u64)) -> H
     let rows = process_table(); let mut known = HashMap::new();
     process_tree(root, root_start, tag, true, &mut known, &rows); known
 }
-fn kill_process_tree(tag: &str, root: u32, root_start: (u64,u64)) { let pids = tracked_processes_with_root(tag, root, root_start); signal_tracked(libc::SIGKILL, &pids); }
+fn kill_process_tree(tag: &str, root: u32, root_start: (u64,u64)) {
+    let own_pid = std::process::id();
+    let own_pgid = unsafe { libc::getpgrp() } as u32;
+    let rows = process_table();
+    let root_pgid = rows
+        .iter()
+        .find(|r| r.pid == root && (root_start == (0, 0) || (r.start_sec, r.start_usec) == root_start))
+        .map(|r| r.pgid)
+        .filter(|&pgid| pgid > 1 && pgid != own_pgid && pgid != own_pid);
+
+    // Phase 1: Freeze process group + tracked tree with SIGSTOP first to defeat fork races.
+    if let Some(pgid) = root_pgid {
+        unsafe {
+            libc::kill(-(pgid as i32), libc::SIGSTOP);
+        }
+    }
+    let mut pids = tracked_processes_with_root(tag, root, root_start);
+    signal_tracked(libc::SIGSTOP, &pids);
+
+    // Phase 2: Re-scan while frozen to catch any child forked right before SIGSTOP.
+    let second_pass = tracked_processes_with_root(tag, root, root_start);
+    pids.extend(second_pass);
+
+    // Phase 3: Terminate entire process group and every tracked descendant with SIGKILL.
+    if let Some(pgid) = root_pgid {
+        unsafe {
+            libc::kill(-(pgid as i32), libc::SIGKILL);
+        }
+    }
+    signal_tracked(libc::SIGKILL, &pids);
+}
 fn process_fd_count(pid: u32) -> u32 {
     #[cfg(target_os = "macos")]
     unsafe {
@@ -580,6 +782,12 @@ fn monitor_resource_guard(entry: Arc<LivePtyEntry>, guard: nexus_types::Resource
 /// Standalone Unix Domain Socket server run by `nexus-pty-shim --socket <path>`.
 pub struct PtyShimServer {
     manager: PtySessionManager,
+}
+
+impl Drop for PtyShimServer {
+    fn drop(&mut self) {
+        self.manager.kill_all();
+    }
 }
 
 impl Default for PtyShimServer {

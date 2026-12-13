@@ -9,8 +9,8 @@
 //! atomically persists server configs to `external_mcp_servers.json` so mounts survive restarts.
 
 use nexus_mcp::{
-    ExternalMcpBroker, ExternalMcpSpawnSpec, McpToolDescriptor, SeatbeltProfileSpec,
-    resolve_program_seatbelt_read_paths, select_test_seatbelt_mode,
+    ExternalMcpBroker, ExternalMcpSpawnSpec, McpToolDescriptor, SeatbeltExecutionMode,
+    SeatbeltProfileSpec, resolve_program_seatbelt_read_paths,
 };
 use nexus_types::{
     ExternalMcpServerConfig, ExternalMcpTransport, McpPromptDescriptor, McpResourceDescriptor,
@@ -22,6 +22,103 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+/// Maximum HTTP response body size (4 MiB) preventing single-response OOM.
+const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Validates an external MCP `server_id`, blocking reserved `nexus-*` prefixes (which would
+/// hijack first-party in-process MCP servers) and separator/path characters (`__`, `/`, `..`).
+pub(crate) fn validate_external_server_id(server_id: &str) -> Result<(), String> {
+    let trimmed = server_id.trim();
+    if trimmed.is_empty() || trimmed != server_id {
+        return Err("external MCP server_id must be non-empty and trimmed".to_string());
+    }
+    if trimmed.len() > 64 {
+        return Err("external MCP server_id must be <= 64 characters".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "nexus" || lower.starts_with("nexus-") || lower.starts_with("nexus_") {
+        return Err(format!(
+            "external MCP server_id '{server_id}' uses reserved built-in prefix 'nexus-*'"
+        ));
+    }
+    if trimmed.contains("__")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err(format!(
+            "external MCP server_id '{server_id}' contains forbidden characters"
+        ));
+    }
+    Ok(())
+}
+
+/// Validates Streamable HTTP external MCP endpoint URLs (strictly http/https, blocks cloud metadata IPs).
+fn validate_external_http_url(url: &str) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("invalid MCP HTTP URL '{url}': {e}"))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(format!(
+                "unsupported external MCP URL scheme '{other}' (only http/https allowed)"
+            ));
+        }
+    }
+    if let Some(host) = parsed.host_str() {
+        let lower = host.to_ascii_lowercase();
+        if lower == "169.254.169.254"
+            || lower == "metadata.google.internal"
+            || lower == "[fd00:ec2::254]"
+            || lower == "fd00:ec2::254"
+        {
+            return Err(format!(
+                "external MCP URL host '{host}' blocked by metadata SSRF guard"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Atomically writes `bytes` to `path` with strict `0o600` permissions + `sync_all` + rename.
+fn atomic_write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(parent)?;
+    let tmp = parent.join(format!(
+        ".{}.tmp.{}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("mcp"),
+        ulid::Ulid::new()
+    ));
+    let res = (|| -> std::io::Result<()> {
+        let mut oo = std::fs::OpenOptions::new();
+        oo.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            oo.mode(0o600);
+        }
+        let mut f = oo.open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
 
 /// Concatenates every `content[].text` part of an MCP `tools/call` result into a single string.
 fn extract_text_content(result: &Value) -> String {
@@ -144,11 +241,16 @@ impl ExternalMcpRegistry {
         let stdio = ExternalMcpBroker::with_execution_mode(
             nexus_data_dir,
             user_home_dir.clone(),
-            select_test_seatbelt_mode(),
+            SeatbeltExecutionMode::EnforceSandboxExec,
         );
+        let http = reqwest::Client::builder()
+            .connect_timeout(HTTP_CONNECT_TIMEOUT)
+            .timeout(HTTP_REQUEST_TIMEOUT)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         let registry = Self {
             stdio,
-            http: reqwest::Client::new(),
+            http,
             user_home_dir,
             configs: Mutex::new(BTreeMap::new()),
             tools: Mutex::new(BTreeMap::new()),
@@ -176,7 +278,7 @@ impl ExternalMcpRegistry {
         let configs: Vec<ExternalMcpServerConfig> =
             self.configs.lock().values().cloned().collect();
         if let Ok(bytes) = serde_json::to_vec_pretty(&configs) {
-            let _ = crate::ecosystem::atomic_write(&self.persist_path, &bytes);
+            let _ = atomic_write_private(&self.persist_path, &bytes);
         }
     }
 
@@ -185,6 +287,7 @@ impl ExternalMcpRegistry {
         &self,
         config: ExternalMcpServerConfig,
     ) -> Result<Vec<McpToolDescriptor>, String> {
+        validate_external_server_id(&config.server_id)?;
         let tools = match &config.transport {
             ExternalMcpTransport::Stdio { command, args, env } => {
                 self.upsert_stdio(&config, command, args, env).await?
@@ -289,6 +392,7 @@ impl ExternalMcpRegistry {
         method: &str,
         params: Value,
     ) -> Result<Value, String> {
+        validate_external_http_url(url)?;
         let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })
             .to_string();
         let mut req = self
@@ -324,7 +428,23 @@ impl ExternalMcpRegistry {
             .get("content-type")
             .and_then(|v| v.to_str().ok())
             .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
-        let text = resp.text().await.map_err(|e| e.to_string())?;
+        let mut resp = resp;
+        let mut raw_body = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+            if raw_body.len().saturating_add(chunk.len()) > MAX_HTTP_RESPONSE_BYTES {
+                return Err(format!(
+                    "HTTP MCP '{}' response exceeded maximum size limit ({MAX_HTTP_RESPONSE_BYTES} bytes)",
+                    config.server_id
+                ));
+            }
+            raw_body.extend_from_slice(&chunk);
+        }
+        let text = String::from_utf8(raw_body).map_err(|e| {
+            format!(
+                "HTTP MCP '{}' returned non-UTF-8 body on '{}': {e}",
+                config.server_id, method
+            )
+        })?;
 
         // Streamable HTTP SSE: the JSON-RPC response (and possibly a
         // `notifications/tools/list_changed` frame) arrives as `data:` SSE events.

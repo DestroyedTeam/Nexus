@@ -6,7 +6,7 @@ use crate::chunker::{Chunk, content_hash};
 use crate::embeddings::dot_product;
 use crate::error::{RagError, RagResult};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// A stored chunk joined with its owning document's `source_path`.
@@ -50,15 +50,28 @@ CREATE TABLE IF NOT EXISTS rag_embeddings (
 "#;
 
 pub struct VectorStore {
+    db_path: Option<PathBuf>,
     conn: Mutex<Connection>,
 }
 
 impl VectorStore {
-    /// Open (or create) an on-disk store.
+    /// Open (or create) an on-disk store with WAL mode, `busy_timeout`, and `0o600` perms.
     pub fn open(path: &Path) -> RagResult<Self> {
         let conn = Connection::open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA temp_store = MEMORY;",
+        )?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self {
+            db_path: Some(path.to_path_buf()),
             conn: Mutex::new(conn),
         })
     }
@@ -66,10 +79,28 @@ impl VectorStore {
     /// Open an in-memory store (tests / ephemeral sessions).
     pub fn open_in_memory() -> RagResult<Self> {
         let conn = Connection::open_in_memory()?;
+        conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY;")?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self {
+            db_path: None,
             conn: Mutex::new(conn),
         })
+    }
+
+    fn open_reader(&self) -> RagResult<Option<Connection>> {
+        let Some(ref path) = self.db_path else {
+            return Ok(None);
+        };
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.execute_batch(
+            "PRAGMA busy_timeout = 5000;
+             PRAGMA query_only = ON;
+             PRAGMA temp_store = MEMORY;",
+        )?;
+        Ok(Some(conn))
     }
 
     /// Incremental skip check: returns `true` when the document is already indexed with an
@@ -133,16 +164,17 @@ impl VectorStore {
                 drop(tx);
                 return Ok(0); // unchanged, skip
             }
-            // Remove stale chunks/embeddings/fts rows for the old version.
-            let stale_ids: Vec<String> = tx
-                .prepare("SELECT chunk_id FROM rag_chunks WHERE doc_id = ?1")?
-                .query_map(params![doc_id], |r| r.get(0))?
+            // Remove stale chunks/embeddings/fts rows using the legal SQLite FTS5 external-content
+            // 'delete' command BEFORE deleting the backing `rag_chunks` rows.
+            let stale_rows: Vec<(i64, String, String)> = tx
+                .prepare("SELECT rowid, chunk_id, text FROM rag_chunks WHERE doc_id = ?1")?
+                .query_map(params![doc_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<Result<_, _>>()?;
-            for id in &stale_ids {
+            for (rowid, id, old_text) in &stale_rows {
                 tx.execute("DELETE FROM rag_embeddings WHERE chunk_id = ?1", params![id])?;
                 tx.execute(
-                    "DELETE FROM rag_chunks_fts WHERE rowid = (SELECT rowid FROM rag_chunks WHERE chunk_id = ?1)",
-                    params![id],
+                    "INSERT INTO rag_chunks_fts(rag_chunks_fts, rowid, text) VALUES('delete', ?1, ?2)",
+                    params![rowid, old_text],
                 )?;
             }
             tx.execute("DELETE FROM rag_chunks WHERE doc_id = ?1", params![doc_id])?;
@@ -219,15 +251,14 @@ impl VectorStore {
         Ok(rows)
     }
 
-    /// Exact dense cosine scan: load all embeddings of `dims`, dot-product against `query_vec`,
-    /// return best-first `(chunk, cosine_similarity)`.
+    /// Exact dense cosine scan: load all embeddings of `dims`, release SQLite lock before CPU
+    /// dot-product scoring against `query_vec`, and return best-first `(chunk, cosine_similarity)`.
     pub fn search_dense(
         &self,
         query_vec: &[f32],
         dims: usize,
         limit: usize,
     ) -> RagResult<Vec<(StoredChunk, f32)>> {
-        let conn = self.conn.lock().expect("vector store mutex poisoned");
         let sql = r#"
             SELECT c.chunk_id, d.source_path, c.heading, c.text, c.start_line, c.end_line, e.vec
             FROM rag_embeddings e
@@ -235,23 +266,12 @@ impl VectorStore {
             JOIN rag_documents d ON d.doc_id = c.doc_id
             WHERE e.dims = ?1
         "#;
-        let mut stmt = conn.prepare(sql)?;
-        let rows = stmt
-            .query_map(params![dims as i64], |row| {
-                let vec_bytes: Vec<u8> = row.get(6)?;
-                Ok((
-                    StoredChunk {
-                        chunk_id: row.get(0)?,
-                        source_path: row.get(1)?,
-                        heading: row.get(2)?,
-                        text: row.get(3)?,
-                        start_line: row.get(4)?,
-                        end_line: row.get(5)?,
-                    },
-                    unpack(&vec_bytes),
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let rows: Vec<(StoredChunk, Vec<f32>)> = if let Some(reader) = self.open_reader()? {
+            query_dense_rows(&reader, sql, dims)?
+        } else {
+            let conn = self.conn.lock().expect("vector store mutex poisoned");
+            query_dense_rows(&conn, sql, dims)?
+        };
 
         let mut scored: Vec<(StoredChunk, f32)> = rows
             .into_iter()
@@ -303,6 +323,31 @@ impl VectorStore {
         let chunks: i64 = conn.query_row("SELECT COUNT(*) FROM rag_chunks", [], |r| r.get(0))?;
         Ok((docs as usize, chunks as usize))
     }
+}
+
+fn query_dense_rows(
+    conn: &Connection,
+    sql: &str,
+    dims: usize,
+) -> RagResult<Vec<(StoredChunk, Vec<f32>)>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt
+        .query_map(params![dims as i64], |row| {
+            let vec_bytes: Vec<u8> = row.get(6)?;
+            Ok((
+                StoredChunk {
+                    chunk_id: row.get(0)?,
+                    source_path: row.get(1)?,
+                    heading: row.get(2)?,
+                    text: row.get(3)?,
+                    start_line: row.get(4)?,
+                    end_line: row.get(5)?,
+                },
+                unpack(&vec_bytes),
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 fn pack(vec: &[f32]) -> Vec<u8> {

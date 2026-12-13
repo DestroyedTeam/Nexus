@@ -11,7 +11,7 @@ use crate::ledger::{
 };
 use crate::schema::{
     configure_reader_connection, configure_writer_connection, initialize_schema,
-    sanitize_fts5_query,
+    prepare_database_migration, sanitize_fts5_query,
 };
 use nexus_protocol::SemanticEvent;
 use nexus_types::{
@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -247,13 +247,23 @@ enum WriteOp {
     /// V3 per-session runtime documents, executed by `v3::execute_v3_op`.
     V3(Box<v3::V3WriteOp>),
     FlushBarrier,
+    WalCheckpointTruncate,
+    IncrementalVacuum { max_pages: u32 },
 }
+
+const CHECKPOINT_CAS_PREFIX: &str = "cas_nxz1:";
+const CHECKPOINT_INLINE_THRESHOLD: usize = 2048;
+/// Bounded per-session checkpoint retention window preventing O(N^2) SQLite growth.
+pub const MAX_CHECKPOINTS_PER_SESSION: i64 = 16;
+const WRITER_QUEUE_BOUND: usize = 4096;
 
 impl WriteOp {
     fn requires_immediate_sync(&self) -> bool {
         matches!(
             self,
-            WriteOp::RecordEffectIntent { .. } | WriteOp::FlushBarrier
+            WriteOp::RecordEffectIntent { .. }
+                | WriteOp::FlushBarrier
+                | WriteOp::WalCheckpointTruncate
         )
     }
 }
@@ -362,7 +372,7 @@ struct StorageInner {
     db_path: PathBuf,
     cas: CasBlobStore,
     reader_pool: ReaderPool,
-    writer_tx: Mutex<Option<Sender<WriterCommand>>>,
+    writer_tx: Mutex<Option<SyncSender<WriterCommand>>>,
     writer_join: Mutex<Option<JoinHandle<()>>>,
     metrics: Arc<StorageMetrics>,
 }
@@ -417,16 +427,23 @@ impl SqliteStorage {
         let db_path = config.root_dir.join("nexus.db");
 
         let writer_conn = Connection::open(&db_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&db_path, fs::Permissions::from_mode(0o600));
+        }
         configure_writer_connection(&writer_conn)?;
+        prepare_database_migration(&writer_conn, &db_path)?;
         initialize_schema(&writer_conn)?;
 
-        let (tx, rx) = mpsc::channel::<WriterCommand>();
+        let (tx, rx) = mpsc::sync_channel::<WriterCommand>(WRITER_QUEUE_BOUND);
         let metrics = Arc::new(StorageMetrics {
             batch_commits: AtomicU64::new(0),
             ops_committed: AtomicU64::new(0),
         });
 
         let writer_db_path = db_path.clone();
+        let writer_cas = cas.clone();
         let writer_interval = Duration::from_millis(config.group_commit_interval_ms);
         let writer_max_batch = config.max_batch_size;
         let writer_metrics = Arc::clone(&metrics);
@@ -437,6 +454,7 @@ impl SqliteStorage {
                 wal_writer_loop(
                     writer_conn,
                     writer_db_path,
+                    writer_cas,
                     rx,
                     writer_interval,
                     writer_max_batch,
@@ -526,6 +544,49 @@ impl SqliteStorage {
     pub fn flush_blocking(&self) -> Result<(), StorageError> {
         let _ = self.submit_blocking(WriteOp::FlushBarrier)?;
         Ok(())
+    }
+
+    /// Runs `PRAGMA wal_checkpoint(TRUNCATE)` on the writer connection so `nexus.db-wal`
+    /// is flushed and truncated to zero frames (called during graceful shutdown / maintenance).
+    pub async fn checkpoint_wal_truncate(&self) -> Result<(), StorageError> {
+        // Release idle pooled readers so WAL checkpoint can truncate cleanly.
+        if let Ok(mut idle) = self.inner.reader_pool.idle.lock() {
+            idle.clear();
+        }
+        let _ = self.submit_async(WriteOp::WalCheckpointTruncate).await?;
+        Ok(())
+    }
+
+    pub fn checkpoint_wal_truncate_blocking(&self) -> Result<(), StorageError> {
+        if let Ok(mut idle) = self.inner.reader_pool.idle.lock() {
+            idle.clear();
+        }
+        let _ = self.submit_blocking(WriteOp::WalCheckpointTruncate)?;
+        Ok(())
+    }
+
+    /// Reclaims free SQLite pages incrementally (`PRAGMA incremental_vacuum(N)`).
+    pub async fn incremental_vacuum(&self, max_pages: u32) -> Result<(), StorageError> {
+        let _ = self
+            .submit_async(WriteOp::IncrementalVacuum { max_pages })
+            .await?;
+        Ok(())
+    }
+
+    /// Stores a shadow-rewind workspace file snapshot in the globally deduplicated, compressed
+    /// `CasBlobStore` (eliminating per-session duplicate blobs under `shadow-rewind/`).
+    pub fn shadow_rewind_put_blob(&self, bytes: &[u8]) -> Result<String, StorageError> {
+        self.inner.cas.put_compressed(bytes)
+    }
+
+    /// Retrieves a shadow-rewind workspace file snapshot from the shared `CasBlobStore`.
+    pub fn shadow_rewind_get_blob(&self, hash: &str) -> Result<Vec<u8>, StorageError> {
+        self.inner.cas.get_compressed(hash)
+    }
+
+    /// Deletes `<root_dir>/shadow-rewind/<session_id>` safely (single path component guard).
+    pub fn cleanup_session_shadow_rewind(&self, session_id: &SessionId) {
+        remove_session_shadow_rewind_dir(&self.inner.config.root_dir, session_id.as_str());
     }
 
     // =========================================================================
@@ -812,13 +873,14 @@ impl SqliteStorage {
         checkpoint_id: &str,
     ) -> Result<Option<CheckpointRecord>, StorageError> {
         let conn = self.inner.reader_pool.checkout()?;
+        let cas = &self.inner.cas;
         let mut stmt = conn.prepare_cached(
             "SELECT checkpoint_id, session_id, superstep, parent_checkpoint_id,
                     state_rev, state_json, created_at_ms
              FROM checkpoints
              WHERE checkpoint_id = ?1",
         )?;
-        stmt.query_row(params![checkpoint_id], decode_checkpoint)
+        stmt.query_row(params![checkpoint_id], |row| decode_checkpoint(row, cas))
             .optional()
             .map_err(StorageError::from)
     }
@@ -828,6 +890,7 @@ impl SqliteStorage {
         session_id: &SessionId,
     ) -> Result<Option<CheckpointRecord>, StorageError> {
         let conn = self.inner.reader_pool.checkout()?;
+        let cas = &self.inner.cas;
         let mut stmt = conn.prepare_cached(
             "SELECT checkpoint_id, session_id, superstep, parent_checkpoint_id,
                     state_rev, state_json, created_at_ms
@@ -836,7 +899,7 @@ impl SqliteStorage {
              ORDER BY superstep DESC, state_rev DESC, created_at_ms DESC, rowid DESC
              LIMIT 1",
         )?;
-        stmt.query_row(params![session_id.as_str()], decode_checkpoint)
+        stmt.query_row(params![session_id.as_str()], |row| decode_checkpoint(row, cas))
             .optional()
             .map_err(StorageError::from)
     }
@@ -846,6 +909,7 @@ impl SqliteStorage {
         session_id: &SessionId,
     ) -> Result<Vec<CheckpointRecord>, StorageError> {
         let conn = self.inner.reader_pool.checkout()?;
+        let cas = &self.inner.cas;
         let mut stmt = conn.prepare_cached(
             "SELECT checkpoint_id, session_id, superstep, parent_checkpoint_id,
                     state_rev, state_json, created_at_ms
@@ -853,7 +917,7 @@ impl SqliteStorage {
              WHERE session_id = ?1
              ORDER BY superstep ASC, state_rev ASC, created_at_ms ASC",
         )?;
-        let rows = stmt.query_map(params![session_id.as_str()], decode_checkpoint)?;
+        let rows = stmt.query_map(params![session_id.as_str()], |row| decode_checkpoint(row, cas))?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
@@ -1342,16 +1406,46 @@ fn query_effect_by_key(
         .map_err(StorageError::from)
 }
 
-fn decode_checkpoint(row: &rusqlite::Row<'_>) -> rusqlite::Result<CheckpointRecord> {
+fn decode_checkpoint(
+    row: &rusqlite::Row<'_>,
+    cas: &CasBlobStore,
+) -> rusqlite::Result<CheckpointRecord> {
+    let raw_state: String = row.get(5)?;
+    let state_json = if let Some(hash) = raw_state.strip_prefix(CHECKPOINT_CAS_PREFIX) {
+        let bytes = cas.get_compressed(hash).map_err(sql_decode_err)?;
+        String::from_utf8(bytes).map_err(|e| {
+            sql_decode_err(StorageError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                e,
+            )))
+        })?
+    } else {
+        raw_state
+    };
     Ok(CheckpointRecord {
         checkpoint_id: row.get(0)?,
         session_id: SessionId(row.get(1)?),
         superstep: row.get::<_, i64>(2)? as u64,
         parent_checkpoint_id: row.get(3)?,
         state_rev: row.get::<_, i64>(4)? as u64,
-        state_json: row.get(5)?,
+        state_json,
         created_at_ms: row.get(6)?,
     })
+}
+
+fn remove_session_shadow_rewind_dir(root_dir: &Path, session_id: &str) {
+    if session_id.is_empty()
+        || session_id.contains('/')
+        || session_id.contains('\\')
+        || session_id == "."
+        || session_id == ".."
+    {
+        return;
+    }
+    let dir = root_dir.join("shadow-rewind").join(session_id);
+    if dir.exists() {
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 fn decode_mailbox(row: &rusqlite::Row<'_>) -> rusqlite::Result<MailboxEnvelope> {
@@ -1453,6 +1547,7 @@ fn decode_audit_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredAuditRow>
 fn wal_writer_loop(
     mut conn: Connection,
     db_path: PathBuf,
+    cas: CasBlobStore,
     rx: mpsc::Receiver<WriterCommand>,
     interval: Duration,
     max_batch: usize,
@@ -1543,7 +1638,7 @@ fn wal_writer_loop(
             }
         }
 
-        commit_batch(&mut conn, &db_path, &mut batch, immediate_sync, &metrics);
+        commit_batch(&mut conn, &db_path, &cas, &mut batch, immediate_sync, &metrics);
 
         if should_shutdown {
             break;
@@ -1560,8 +1655,9 @@ fn wal_writer_loop(
         }
     }
     if !batch.is_empty() {
-        commit_batch(&mut conn, &db_path, &mut batch, final_sync, &metrics);
+        commit_batch(&mut conn, &db_path, &cas, &mut batch, final_sync, &metrics);
     }
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
 }
 
 /// Preserve arrival order of non-event writes while ordering concurrent `AppendSemanticEvent`
@@ -1622,6 +1718,7 @@ fn force_wal_fullfsync(db_path: &Path) -> std::io::Result<()> {
 fn commit_batch(
     conn: &mut Connection,
     db_path: &Path,
+    cas: &CasBlobStore,
     batch: &mut Vec<WriteRequest>,
     immediate_sync: bool,
     metrics: &StorageMetrics,
@@ -1648,25 +1745,53 @@ fn commit_batch(
         Vec::with_capacity(batch.len());
     let mut succeeded_ops = 0u64;
 
+    let mut post_commit_wal_truncate = false;
+    let mut post_commit_vacuum_pages: Option<u32> = None;
+
     let tx_outcome = (|| -> Result<(), rusqlite::Error> {
         let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         for req in batch.drain(..) {
-            let op_res = (|| -> Result<WriteReply, StorageError> {
-                let sp = tx.savepoint()?;
-                let reply = execute_single_op(&sp, req.op)?;
-                sp.commit()?;
-                Ok(reply)
-            })();
-            if op_res.is_ok() {
-                succeeded_ops += 1;
+            match req.op {
+                WriteOp::WalCheckpointTruncate => {
+                    post_commit_wal_truncate = true;
+                    succeeded_ops += 1;
+                    staged_replies.push((req.reply, Ok(WriteReply::Unit)));
+                }
+                WriteOp::IncrementalVacuum { max_pages } => {
+                    post_commit_vacuum_pages = Some(
+                        post_commit_vacuum_pages.unwrap_or(0).max(max_pages),
+                    );
+                    succeeded_ops += 1;
+                    staged_replies.push((req.reply, Ok(WriteReply::Unit)));
+                }
+                other_op => {
+                    let op_res = (|| -> Result<WriteReply, StorageError> {
+                        let sp = tx.savepoint()?;
+                        let reply = execute_single_op(&sp, cas, other_op)?;
+                        sp.commit()?;
+                        Ok(reply)
+                    })();
+                    if op_res.is_ok() {
+                        succeeded_ops += 1;
+                    }
+                    staged_replies.push((req.reply, op_res));
+                }
             }
-            staged_replies.push((req.reply, op_res));
         }
 
         tx.commit()?;
         Ok(())
     })();
+
+    if tx_outcome.is_ok() {
+        if let Some(pages) = post_commit_vacuum_pages {
+            let _ = conn.execute_batch(&format!("PRAGMA incremental_vacuum({pages});"));
+        }
+        if post_commit_wal_truncate {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+    }
 
     if immediate_sync
         && let Err(err) = conn.execute_batch("PRAGMA fullfsync = OFF; PRAGMA synchronous = NORMAL;")
@@ -1704,7 +1829,11 @@ fn commit_batch(
     }
 }
 
-fn execute_single_op(conn: &Connection, op: WriteOp) -> Result<WriteReply, StorageError> {
+fn execute_single_op(
+    conn: &Connection,
+    cas: &CasBlobStore,
+    op: WriteOp,
+) -> Result<WriteReply, StorageError> {
     match op {
         WriteOp::UpsertSession {
             summary,
@@ -1775,6 +1904,7 @@ fn execute_single_op(conn: &Connection, op: WriteOp) -> Result<WriteReply, Stora
                     params![sid],
                 )?;
             }
+            remove_session_shadow_rewind_dir(cas.root_dir(), sid);
             Ok(WriteReply::Changed(changed > 0))
         }
         WriteOp::AppendSemanticEvent { event, index_text } => {
@@ -1800,7 +1930,7 @@ fn execute_single_op(conn: &Connection, op: WriteOp) -> Result<WriteReply, Stora
                     intent.superstep as i64,
                     intent.tool_name,
                     pre_json,
-                    intent.payload_summary,
+                    crate::redact::redact_secrets(&intent.payload_summary),
                     intent.recorded_at_ms,
                 ],
             )?;
@@ -1835,6 +1965,13 @@ fn execute_single_op(conn: &Connection, op: WriteOp) -> Result<WriteReply, Stora
             Ok(WriteReply::Unit)
         }
         WriteOp::SaveCheckpoint { record } => {
+            let scrubbed_state = crate::redact::redact_json_string(&record.state_json);
+            let stored_state = if scrubbed_state.len() > CHECKPOINT_INLINE_THRESHOLD {
+                let hash = cas.put_compressed(scrubbed_state.as_bytes())?;
+                format!("{CHECKPOINT_CAS_PREFIX}{hash}")
+            } else {
+                scrubbed_state
+            };
             conn.execute(
                 "INSERT INTO checkpoints (
                      checkpoint_id, session_id, superstep, parent_checkpoint_id,
@@ -1853,9 +1990,21 @@ fn execute_single_op(conn: &Connection, op: WriteOp) -> Result<WriteReply, Stora
                     record.superstep as i64,
                     record.parent_checkpoint_id,
                     record.state_rev as i64,
-                    record.state_json,
+                    stored_state,
                     record.created_at_ms,
                 ],
+            )?;
+            // Retain only the latest bounded window of checkpoints per session to prevent O(N^2) bloat.
+            conn.execute(
+                "DELETE FROM checkpoints
+                 WHERE session_id = ?1
+                   AND checkpoint_id NOT IN (
+                       SELECT checkpoint_id FROM checkpoints
+                       WHERE session_id = ?1
+                       ORDER BY superstep DESC, state_rev DESC, created_at_ms DESC, rowid DESC
+                       LIMIT ?2
+                   )",
+                params![record.session_id.as_str(), MAX_CHECKPOINTS_PER_SESSION],
             )?;
             Ok(WriteReply::Unit)
         }
@@ -2064,8 +2213,10 @@ fn execute_single_op(conn: &Connection, op: WriteOp) -> Result<WriteReply, Stora
             let seq = conn.last_insert_rowid() as u64;
             Ok(WriteReply::AuditSeq(seq))
         }
-        WriteOp::V2(op) => v2::execute_v2_op(conn, *op),
+        WriteOp::V2(op) => v2::execute_v2_op(conn, cas, *op),
         WriteOp::V3(op) => v3::execute_v3_op(conn, *op),
-        WriteOp::FlushBarrier => Ok(WriteReply::Unit),
+        WriteOp::FlushBarrier
+        | WriteOp::WalCheckpointTruncate
+        | WriteOp::IncrementalVacuum { .. } => Ok(WriteReply::Unit),
     }
 }
