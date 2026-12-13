@@ -755,6 +755,61 @@ export interface SessionSearchHit {
   score: number;
 }
 
+export interface TurnUsageSummary {
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  cache_creation_tokens?: number;
+  estimated_cost_usd: number;
+  model_id?: string | null;
+  ttft_ms?: number | null;
+  llm_duration_ms?: number | null;
+  tool_duration_ms?: number | null;
+  tool_calls_count?: number;
+  supersteps?: number;
+}
+
+export type StuckClass =
+  | "repeated_tool_call"
+  | "alternating_loop"
+  | "idle_monologue"
+  | "persistent_error"
+  | "no_progress";
+
+export type ObserverAction =
+  | "continue"
+  | "inject_steer"
+  | "escalate_oracle"
+  | "pause_for_human"
+  | "abort_turn";
+
+export interface ObserverInterventionEvent {
+  stuck_class: StuckClass | (string & {});
+  action: ObserverAction | (string & {});
+  detail: string;
+}
+
+export interface MarketplaceSearchItem {
+  package_id: string;
+  name: string;
+  description: string;
+  version?: string | null;
+  source?: string | null;
+  url?: string | null;
+}
+
+export interface ConnectionStateEvent {
+  status: "connected" | "reconnecting" | "disconnected";
+  transportMode: "live_uds" | "loopback_wire" | "offline";
+  socketPath: string;
+  daemonBootId: string;
+  daemonVersion?: string;
+  error?: string | null;
+  attempt: number;
+}
+
 export type SemanticEventPayload =
   | { event: "session_created"; title: string }
   | { event: "user_prompt_committed"; prompt: string }
@@ -765,7 +820,7 @@ export type SemanticEventPayload =
       decision: ApprovalDecision;
       resolved_by: string;
     }
-  | { event: "turn_completed"; summary: string; usage?: { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_creation_tokens: number; estimated_cost_usd: number } | null }
+  | { event: "turn_completed"; summary: string; usage?: TurnUsageSummary | null }
   | { event: "turn_failed"; code: string; message: string; partial_summary?: string | null }
   | {
       event: "reasoning_segment";
@@ -782,7 +837,7 @@ export type SemanticEventPayload =
       is_final?: boolean;
     }
   | { event: "html_card_rendered"; title: string; html: string }
-  | { event: "observer_intervention"; intervention: { stuck_class: string; action: string; detail: string } }
+  | { event: "observer_intervention"; intervention: ObserverInterventionEvent }
   | { event: "stream_stalled"; idle_ms: number }
   | { event: "tool_call_observed"; trace: ToolCallTrace }
   | { event: "user_question_pending"; request: UserQuestionRequest }
@@ -1088,11 +1143,50 @@ export interface ComputerUseRouteDecision {
 }
 
 export type ClientRequest =
-  | { op: "list_available_models"; force_refresh?: boolean }
+  | { method: "list_available_models"; force_refresh?: boolean }
   | {
       method: "get_session_timeline_meta";
       session_id: string;
       after_ledger_seq?: number;
+    }
+  | {
+      method: "resize_session_pty";
+      session_id: string;
+      pty_id: number;
+      rows: number;
+      cols: number;
+    }
+  | {
+      method: "write_session_pty_stdin";
+      session_id: string;
+      pty_id: number;
+      data: string;
+    }
+  | {
+      method: "spawn_session_pty";
+      session_id: string;
+    }
+  | {
+      method: "close_session_pty";
+      session_id: string;
+      pty_id: number;
+    }
+  | {
+      method: "search_sessions";
+      query: string;
+      limit?: number;
+    }
+  | {
+      method: "export_session";
+      session_id: string;
+      format: string;
+    }
+  | {
+      method: "read_workspace_file_preview";
+      session_id: string | null;
+      path: string;
+      max_bytes?: number;
+      around_line?: number;
     };
 
 export type ServerResponse =
@@ -1108,18 +1202,6 @@ export type ServerResponse =
       kind: "attached";
       summary: SessionSummary;
       missed_events: SemanticEvent[];
-      hot_catch_up?: Array<{
-        stream_seq?: number;
-        streamSeq?: number;
-        superstep?: number;
-        turn_anchor_rev?: number;
-        step_index?: number;
-        segment_id?: string;
-        lane?: string;
-        delta?: string;
-        text?: string;
-        payload?: Uint8Array | number[] | string;
-      }> | null;
     }
   | { kind: "command_applied"; command_id: string; new_state_rev: number }
   | {
@@ -1150,6 +1232,12 @@ export type ServerResponse =
   | { kind: "computer_use_status_report"; status: ComputerUseSubstrateStatus }
   | { kind: "computer_use_targets_report"; substrate: string; targets: unknown }
   | { kind: "computer_use_route_report"; decision: ComputerUseRouteDecision }
+  | {
+      kind: "computer_use_call_result";
+      tool_name: string;
+      risk_level: ConfigRiskLevel;
+      output: unknown;
+    }
   | {
       kind: "computer_use_stopped";
       released_leases: number;
@@ -1183,7 +1271,7 @@ export type ServerResponse =
       ledger_mutated: boolean;
     }
   | { kind: "annotation_list"; annotations: SessionAnnotation[] }
-  | { kind: "annotation_upserted"; annotation: SessionAnnotation; new_state_rev?: number }
+  | { kind: "annotation_upserted"; annotation: SessionAnnotation; new_state_rev: number }
   | { kind: "model_capabilities"; items: ModelOptionSchema[] }
   | {
       kind: "available_models";
@@ -1204,7 +1292,21 @@ export type ServerResponse =
   | { kind: "scheduled_task_ran"; task_id: string; started: boolean }
   | { kind: "scheduled_task_deleted"; task_id: string }
   | { kind: "marketplace_search_results"; package_ids: string[] }
+  | {
+      kind: "marketplace_search_detailed_results";
+      package_ids: string[];
+      source: string;
+      items: MarketplaceSearchItem[];
+    }
   | { kind: "marketplace_package_installed"; package_id: string; installed: boolean; audit: SupplyChainAuditReport }
+  | {
+      kind: "marketplace_package_installed_detailed";
+      package_id: string;
+      installed: boolean;
+      audit: SupplyChainAuditReport;
+      source_url: string | null;
+      version: string | null;
+    }
   | { kind: "marketplace_package_uninstalled"; package_id: string }
   | { kind: "diff_hunk_decision_applied"; persisted: boolean }
   | { kind: "session_pty_spawned"; session_id: string; pty_id: number }
@@ -1379,9 +1481,10 @@ export interface BiometricCapabilityInfo {
 
 export interface ShellBootstrapInfo {
   protocolVersion: number;
-  transportMode: "live_uds" | "loopback_wire";
+  transportMode: "live_uds" | "loopback_wire" | "offline";
   socketPath: string;
   daemonBootId: string;
+  daemonVersion?: string;
   e2eModeActive: boolean;
   windowTitle: string;
   biometrics: BiometricCapabilityInfo;

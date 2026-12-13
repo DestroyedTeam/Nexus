@@ -1,16 +1,13 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { Check, Copy, ExternalLink, FileCode2, Globe } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
-import {
-  formatCodeLangLabel,
-  highlightCodeLines,
-  HighlightedTokenLine,
-  normalizeCodeLang,
-} from "./FilePreviewPane";
+import { markdownBlocks, scanMarkdown, type MarkdownBlock } from "../lib/markdownBlocks";
+import { highlightCodeBlockLines, type SyntaxHighlightToken } from "../lib/syntaxHighlight";
+import { formatCodeLangLabel, HighlightedTokenLine, normalizeCodeLang } from "./FilePreviewPane";
 
 export interface MarkdownInlineContext {
   dict: Dictionary;
@@ -34,7 +31,7 @@ export interface MarkdownProseProps {
 }
 
 const KNOWN_FILE_EXT_RE =
-  /\.(?:tsx?|jsx?|mjs|cjs|rs|py|pyi|json|jsonc|css|scss|less|html?|md|mdx|toml|ya?ml|sh|bash|zsh|sql|swift|kt|go|c|h|cc|cpp|hpp|xml|svg|lock|env|txt|ini|cfg)$/i;
+  /\.(?:tsx?|jsx?|mjs|cjs|rs|py|pyi|json|jsonc|css|scss|less|html?|md|mdx|toml|ya?ml|sh|bash|zsh|sql|swift|kt|go|c|h|cc|cpp|hpp|xml|svg|lock|env|txt|ini|cfg|pdf)$/i;
 
 const KNOWN_ROOT_FILES = new Set([
   "Cargo.toml",
@@ -50,7 +47,7 @@ const KNOWN_ROOT_FILES = new Set([
 ]);
 
 const BARE_FILE_REF_RE =
-  /((?:[a-zA-Z0-9._-]+\/)+[a-zA-Z0-9._-]+\.(?:tsx?|jsx?|mjs|cjs|rs|py|pyi|json|jsonc|css|scss|less|html?|md|mdx|toml|ya?ml|sh|bash|zsh|sql|swift|kt|go|c|h|cc|cpp|hpp|xml|svg|lock|txt)(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?)/gi;
+  /((?:[a-zA-Z0-9._()\[\]-]+\/)+[a-zA-Z0-9._()\[\]-]+\.(?:tsx?|jsx?|mjs|cjs|rs|py|pyi|json|jsonc|css|scss|less|html?|md|mdx|toml|ya?ml|sh|bash|zsh|sql|swift|kt|go|c|h|cc|cpp|hpp|xml|svg|lock|txt|pdf)(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?)/gi;
 
 const REMARK_PLUGINS = [remarkGfm, remarkBreaks];
 
@@ -59,13 +56,31 @@ export function sanitizeAssistantText(raw: string): string {
 }
 
 export function parseWorkspaceFileRef(raw: string): { path: string; line?: number } | null {
-  const trimmed = raw
+  let trimmed = raw
     .trim()
-    .replace(/^['"`(<\[]+/, "")
-    .replace(/['"`>\].,;!?)]+$/, "");
-  if (!trimmed || trimmed.length > 260) return null;
-  if (/^https?:\/\//i.test(trimmed) || trimmed.includes("://") || trimmed.includes("@")) {
+    .replace(/^['"`<]+/, "")
+    .replace(/['"`>.,;!?]+$/, "");
+  if (!trimmed || trimmed.length > 360) return null;
+
+  let isFileUri = false;
+  if (/^file:\/\//i.test(trimmed)) {
+    isFileUri = true;
+    trimmed = trimmed.replace(/^file:\/\//i, "");
+    try {
+      trimmed = decodeURIComponent(trimmed);
+    } catch {
+      // Keep raw decoded fallback if malformed percent encoding
+    }
+  } else if (/^https?:\/\//i.test(trimmed) || trimmed.includes("://") || trimmed.includes("@")) {
     return null;
+  }
+
+  // Strip balanced surrounding brackets/parens only when they wrap the whole token
+  if (
+    (trimmed.startsWith("(") && trimmed.endsWith(")")) ||
+    (trimmed.startsWith("[") && trimmed.endsWith("]"))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
   }
 
   let filePath = trimmed;
@@ -83,20 +98,20 @@ export function parseWorkspaceFileRef(raw: string): { path: string; line?: numbe
     }
   }
 
-  if (!filePath || /\s/.test(filePath)) return null;
-  if (KNOWN_ROOT_FILES.has(filePath)) {
+  filePath = filePath.trim();
+  if (!filePath || /[\r\n\t]/.test(filePath)) return null;
+  if (!isFileUri && KNOWN_ROOT_FILES.has(filePath)) {
     return { path: filePath, line: Number.isFinite(line) ? line : undefined };
   }
   if (!filePath.includes("/")) return null;
   if (!KNOWN_FILE_EXT_RE.test(filePath)) return null;
-  if (!/^[a-zA-Z0-9._/@-]+$/.test(filePath)) return null;
+  // Allow workspace paths with spaces, parentheses `(auth)`, brackets `[id]`, `@scope`, `+`, etc.
+  if (!/^[a-zA-Z0-9._/@+\-\s()\[\]]+$/.test(filePath)) return null;
+  // Reject prose sentences accidentally containing a slash + extension (more than 2 spaces in a non-file:// ref)
+  if (!isFileUri && (filePath.match(/\s+/g)?.length ?? 0) > 2) return null;
   return { path: filePath, line: Number.isFinite(line) ? line : undefined };
 }
 
-/**
- * Safely closes any unclosed CommonMark fenced code block (``` or ~~~) at EOF
- * so live streaming output never leaks raw backticks or breaks subsequent layout.
- */
 const CJK_PUNCT_BEFORE_CLOSE_RE =
   /([：:。，、！？；》）】」』”’"'）\]])(\*{1,3}|~~)(?=[^\s\p{P}])/gu;
 const CJK_PUNCT_AFTER_OPEN_RE =
@@ -104,12 +119,14 @@ const CJK_PUNCT_AFTER_OPEN_RE =
 
 /**
  * CommonMark strict flanking rules reject closing `**` when preceded by CJK/fullwidth
- * punctuation and immediately followed by CJK text (e.g. `**澄清提问：**收到问题时`),
- * and reject opening `**` when preceded by CJK text and followed by fullwidth opening
- * punctuation (e.g. `查看**（说明）**`). Inserting a U+200A hair space (Unicode Zs)
+ * punctuation and immediately followed by CJK text, and reject opening `**` when preceded
+ * by CJK text and followed by fullwidth opening punctuation. Inserting a U+200A hair space
  * outside fenced and inline code spans satisfies CommonMark flanking cleanly.
  */
 export function normalizeCjkEmphasisBoundaries(markdown: string): string {
+  if (!markdown.includes("*") && !markdown.includes("~")) {
+    return markdown;
+  }
   const lines = markdown.split("\n");
   let openChar: "`" | "~" | null = null;
   let openLen = 0;
@@ -117,7 +134,7 @@ export function normalizeCjkEmphasisBoundaries(markdown: string): string {
   return lines
     .map((line) => {
       if (openChar === null) {
-        const openMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+        const openMatch = /^ {0,6}(`{3,}|~{3,})(.*)$/.exec(line);
         if (openMatch) {
           const fence = openMatch[1];
           const info = openMatch[2] ?? "";
@@ -129,7 +146,7 @@ export function normalizeCjkEmphasisBoundaries(markdown: string): string {
           }
         }
       } else {
-        const closeMatch = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+        const closeMatch = /^ {0,6}(`{3,}|~{3,})[ \t]*$/.exec(line);
         if (closeMatch && closeMatch[1][0] === openChar && closeMatch[1].length >= openLen) {
           openChar = null;
           openLen = 0;
@@ -141,7 +158,6 @@ export function normalizeCjkEmphasisBoundaries(markdown: string): string {
         return line;
       }
 
-      // Preserve inline code spans untouched
       return line
         .split(/(`+[^`]*`+)/g)
         .map((segment, idx) => {
@@ -162,12 +178,11 @@ export function closeUnclosedCodeFences(markdown: string): string {
 
   for (const line of lines) {
     if (openChar === null) {
-      const openMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      const openMatch = /^ {0,6}(`{3,}|~{3,})(.*)$/.exec(line);
       if (openMatch) {
         const fence = openMatch[1];
         const info = openMatch[2] ?? "";
         const char = fence[0] as "`" | "~";
-        // Per CommonMark: info strings for backtick code blocks cannot contain backticks
         if (char === "`" && info.includes("`")) {
           continue;
         }
@@ -175,7 +190,7 @@ export function closeUnclosedCodeFences(markdown: string): string {
         openLen = fence.length;
       }
     } else {
-      const closeMatch = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      const closeMatch = /^ {0,6}(`{3,}|~{3,})[ \t]*$/.exec(line);
       if (closeMatch && closeMatch[1][0] === openChar && closeMatch[1].length >= openLen) {
         openChar = null;
         openLen = 0;
@@ -221,7 +236,6 @@ function renderTextSegmentWithFileRefs(
 
   while ((match = BARE_FILE_REF_RE.exec(segment)) !== null) {
     const candidate = match[1];
-    // Skip paths that are actually part of a URL (e.g., https://example.com/a/b.ts)
     const before = segment.slice(Math.max(0, match.index - 8), match.index);
     if (/(?:https?:\/\/|file:\/\/|[a-zA-Z0-9._%+-]+@)$/i.test(before)) {
       continue;
@@ -286,11 +300,12 @@ interface MarkdownCodeBlockProps {
   code: string;
   blockId: string;
   dict?: Dictionary;
+  streamingOpen?: boolean;
   highlightCode?: (code: string, language?: string) => string | null;
 }
 
 const MarkdownCodeBlock: React.FC<MarkdownCodeBlockProps> = React.memo(
-  ({ lang, code, blockId, dict, highlightCode }) => {
+  ({ lang, code, blockId, dict, streamingOpen = false, highlightCode }) => {
     const [copied, setCopied] = useState(false);
 
     const normalizedLang = useMemo(() => normalizeCodeLang(lang), [lang]);
@@ -307,10 +322,15 @@ const MarkdownCodeBlock: React.FC<MarkdownCodeBlockProps> = React.memo(
       }
     }, [highlightCode, code, lang]);
 
-    const highlightedLines = useMemo(
-      () => (customHighlightedHtml === null ? highlightCodeLines(code, normalizedLang) : []),
-      [customHighlightedHtml, code, normalizedLang]
-    );
+    const highlightedLines = useMemo<SyntaxHighlightToken[][]>(() => {
+      if (customHighlightedHtml !== null) return [];
+      if (streamingOpen) {
+        // Lightweight O(n) plain lines while code fence is actively streaming mid-line;
+        // full multi-line hljs lexical highlighting runs cleanly once closed (and hits LRU cache).
+        return code.split("\n").map((line) => (line ? [{ kind: "plain", text: line }] : []));
+      }
+      return highlightCodeBlockLines(code, normalizedLang);
+    }, [customHighlightedHtml, code, normalizedLang, streamingOpen]);
 
     const lineCount = useMemo(
       () => (customHighlightedHtml === null ? highlightedLines.length : code.split("\n").length),
@@ -384,35 +404,64 @@ const MarkdownCodeBlock: React.FC<MarkdownCodeBlockProps> = React.memo(
 );
 MarkdownCodeBlock.displayName = "MarkdownCodeBlock";
 
+interface MemoProseBlockProps {
+  text: string;
+  components: Components;
+}
+
+const MemoProseBlock: React.FC<MemoProseBlockProps> = React.memo(
+  ({ text, components }) => {
+    const normalized = useMemo(
+      () => normalizeCjkEmphasisBoundaries(closeUnclosedCodeFences(text)),
+      [text]
+    );
+    if (!normalized.trim()) return null;
+    return (
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        urlTransform={safeMarkdownUrlTransform}
+        components={components}
+      >
+        {normalized}
+      </ReactMarkdown>
+    );
+  }
+);
+MemoProseBlock.displayName = "MemoProseBlock";
+
 export const MarkdownProse: React.FC<MarkdownProseProps> = React.memo(
   ({ body, ctx, blockPrefix = "md", streaming = false, highlightCode }) => {
-    const preparedMarkdown = useMemo(() => {
-      const cleaned = sanitizeAssistantText(body);
-      return normalizeCjkEmphasisBoundaries(closeUnclosedCodeFences(cleaned));
-    }, [body]);
+    // Store mutable callbacks/context in refs so `components` identity NEVER changes across renders.
+    // This completely eliminates 60FPS full-DOM unmount/remount inside react-markdown v10!
+    const ctxRef = useRef(ctx);
+    const blockPrefixRef = useRef(blockPrefix);
+    const highlightCodeRef = useRef(highlightCode);
+    ctxRef.current = ctx;
+    blockPrefixRef.current = blockPrefix;
+    highlightCodeRef.current = highlightCode;
 
     const components = useMemo<Components>(() => {
       return {
         h1: ({ children }) => (
-          <h1 className="nx-prose-h1">{enhanceChildrenWithFileRefs(children, ctx)}</h1>
+          <h1 className="nx-prose-h1">{enhanceChildrenWithFileRefs(children, ctxRef.current)}</h1>
         ),
         h2: ({ children }) => (
-          <h2 className="nx-prose-h2">{enhanceChildrenWithFileRefs(children, ctx)}</h2>
+          <h2 className="nx-prose-h2">{enhanceChildrenWithFileRefs(children, ctxRef.current)}</h2>
         ),
         h3: ({ children }) => (
-          <h3 className="nx-prose-h3">{enhanceChildrenWithFileRefs(children, ctx)}</h3>
+          <h3 className="nx-prose-h3">{enhanceChildrenWithFileRefs(children, ctxRef.current)}</h3>
         ),
         h4: ({ children }) => (
-          <h4 className="nx-prose-h4">{enhanceChildrenWithFileRefs(children, ctx)}</h4>
+          <h4 className="nx-prose-h4">{enhanceChildrenWithFileRefs(children, ctxRef.current)}</h4>
         ),
         h5: ({ children }) => (
-          <h5 className="nx-prose-h5">{enhanceChildrenWithFileRefs(children, ctx)}</h5>
+          <h5 className="nx-prose-h5">{enhanceChildrenWithFileRefs(children, ctxRef.current)}</h5>
         ),
         h6: ({ children }) => (
-          <h6 className="nx-prose-h6">{enhanceChildrenWithFileRefs(children, ctx)}</h6>
+          <h6 className="nx-prose-h6">{enhanceChildrenWithFileRefs(children, ctxRef.current)}</h6>
         ),
         p: ({ children }) => (
-          <p className="nx-prose-p">{enhanceChildrenWithFileRefs(children, ctx)}</p>
+          <p className="nx-prose-p">{enhanceChildrenWithFileRefs(children, ctxRef.current)}</p>
         ),
         ul: ({ children, className }) => (
           <ul className={className ? `nx-prose-ul ${className}` : "nx-prose-ul"}>{children}</ul>
@@ -424,17 +473,19 @@ export const MarkdownProse: React.FC<MarkdownProseProps> = React.memo(
         ),
         li: ({ children, className }) => (
           <li className={className ? `nx-prose-li ${className}` : "nx-prose-li"}>
-            {enhanceChildrenWithFileRefs(children, ctx)}
+            {enhanceChildrenWithFileRefs(children, ctxRef.current)}
           </li>
         ),
         blockquote: ({ children }) => (
           <blockquote className="nx-prose-blockquote">{children}</blockquote>
         ),
         hr: () => <hr className="nx-prose-hr" />,
-        strong: ({ children }) => <strong>{enhanceChildrenWithFileRefs(children, ctx)}</strong>,
-        em: ({ children }) => <em>{enhanceChildrenWithFileRefs(children, ctx)}</em>,
+        strong: ({ children }) => (
+          <strong>{enhanceChildrenWithFileRefs(children, ctxRef.current)}</strong>
+        ),
+        em: ({ children }) => <em>{enhanceChildrenWithFileRefs(children, ctxRef.current)}</em>,
         del: ({ children }) => (
-          <del className="nx-prose-del">{enhanceChildrenWithFileRefs(children, ctx)}</del>
+          <del className="nx-prose-del">{enhanceChildrenWithFileRefs(children, ctxRef.current)}</del>
         ),
         table: ({ children }) => (
           <div className="nx-md-table-wrap">
@@ -442,10 +493,10 @@ export const MarkdownProse: React.FC<MarkdownProseProps> = React.memo(
           </div>
         ),
         th: ({ children, style }) => (
-          <th style={style}>{enhanceChildrenWithFileRefs(children, ctx)}</th>
+          <th style={style}>{enhanceChildrenWithFileRefs(children, ctxRef.current)}</th>
         ),
         td: ({ children, style }) => (
-          <td style={style}>{enhanceChildrenWithFileRefs(children, ctx)}</td>
+          <td style={style}>{enhanceChildrenWithFileRefs(children, ctxRef.current)}</td>
         ),
         input: ({ type, checked, ...rest }) => {
           if (type === "checkbox") {
@@ -470,7 +521,10 @@ export const MarkdownProse: React.FC<MarkdownProseProps> = React.memo(
           }
           const parsedRef = parseWorkspaceFileRef(targetHref);
           if (parsedRef) {
-            const aria = ctx?.dict.canvas.openFilePreviewAria(parsedRef.path, parsedRef.line);
+            const aria = ctxRef.current?.dict.canvas.openFilePreviewAria(
+              parsedRef.path,
+              parsedRef.line
+            );
             const labelText = extractNodeText(children) || targetHref;
             return (
               <button
@@ -478,7 +532,7 @@ export const MarkdownProse: React.FC<MarkdownProseProps> = React.memo(
                 className="nx-file-ref-chip"
                 title={aria}
                 aria-label={aria}
-                onClick={() => ctx?.onOpenFilePreview?.(parsedRef.path, parsedRef.line)}
+                onClick={() => ctxRef.current?.onOpenFilePreview?.(parsedRef.path, parsedRef.line)}
               >
                 <FileCode2 size={11} strokeWidth={1.85} aria-hidden="true" />
                 <span>{labelText}</span>
@@ -493,11 +547,11 @@ export const MarkdownProse: React.FC<MarkdownProseProps> = React.memo(
               className="nx-inline-link"
               rel="noopener noreferrer"
               target="_blank"
-              aria-label={ctx?.dict.canvas.openUrlPreviewAria(targetHref)}
+              aria-label={ctxRef.current?.dict.canvas.openUrlPreviewAria(targetHref)}
               onClick={(e) => {
-                if (ctx?.onOpenUrlPreview) {
+                if (ctxRef.current?.onOpenUrlPreview) {
                   e.preventDefault();
-                  ctx.onOpenUrlPreview(targetHref);
+                  ctxRef.current.onOpenUrlPreview(targetHref);
                 }
               }}
             >
@@ -523,9 +577,9 @@ export const MarkdownProse: React.FC<MarkdownProseProps> = React.memo(
               <MarkdownCodeBlock
                 lang={lang}
                 code={rawCode}
-                blockId={`${blockPrefix}-${offset}`}
-                dict={ctx?.dict}
-                highlightCode={highlightCode}
+                blockId={`${blockPrefixRef.current}-${offset}`}
+                dict={ctxRef.current?.dict}
+                highlightCode={highlightCodeRef.current}
               />
             );
           }
@@ -535,14 +589,17 @@ export const MarkdownProse: React.FC<MarkdownProseProps> = React.memo(
           const inner = extractNodeText(children);
           const parsedRef = parseWorkspaceFileRef(inner);
           if (parsedRef) {
-            const aria = ctx?.dict.canvas.openFilePreviewAria(parsedRef.path, parsedRef.line);
+            const aria = ctxRef.current?.dict.canvas.openFilePreviewAria(
+              parsedRef.path,
+              parsedRef.line
+            );
             return (
               <button
                 type="button"
                 className="nx-file-ref-chip"
                 title={aria}
                 aria-label={aria}
-                onClick={() => ctx?.onOpenFilePreview?.(parsedRef.path, parsedRef.line)}
+                onClick={() => ctxRef.current?.onOpenFilePreview?.(parsedRef.path, parsedRef.line)}
               >
                 <FileCode2 size={11} strokeWidth={1.85} aria-hidden="true" />
                 <span>{inner}</span>
@@ -555,9 +612,23 @@ export const MarkdownProse: React.FC<MarkdownProseProps> = React.memo(
           <img className="nx-prose-img" src={src} alt={alt ?? ""} loading="lazy" />
         ),
       };
-    }, [ctx, blockPrefix, highlightCode]);
+    }, []);
 
-    if (!preparedMarkdown.trim()) {
+    // Incremental streaming block scanner: previously finalized top-level blocks stay
+    // referentially identical and never re-parse during 60FPS streaming updates.
+    const scanStateRef = useRef<ReturnType<typeof scanMarkdown> | undefined>(undefined);
+    const cleaned = useMemo(() => sanitizeAssistantText(body), [body]);
+    const blocks = useMemo<MarkdownBlock[]>(() => {
+      if (!cleaned.trim()) {
+        scanStateRef.current = undefined;
+        return [];
+      }
+      const nextState = scanMarkdown(cleaned, scanStateRef.current);
+      scanStateRef.current = nextState;
+      return markdownBlocks(nextState);
+    }, [cleaned]);
+
+    if (blocks.length === 0) {
       return null;
     }
 
@@ -566,13 +637,25 @@ export const MarkdownProse: React.FC<MarkdownProseProps> = React.memo(
         className={`nx-prose-text nx-markdown-prose ${streaming ? "is-streaming" : ""}`}
         data-streaming={streaming ? "true" : undefined}
       >
-        <ReactMarkdown
-          remarkPlugins={REMARK_PLUGINS}
-          urlTransform={safeMarkdownUrlTransform}
-          components={components}
-        >
-          {preparedMarkdown}
-        </ReactMarkdown>
+        {blocks.map((block) =>
+          block.language !== undefined ? (
+            <MarkdownCodeBlock
+              key={`cb-${block.start}`}
+              lang={block.language}
+              code={block.text}
+              blockId={`${blockPrefix}-${block.start}`}
+              dict={ctx?.dict}
+              streamingOpen={Boolean(streaming && block.open)}
+              highlightCode={highlightCode}
+            />
+          ) : (
+            <MemoProseBlock
+              key={`mb-${block.start}`}
+              text={block.text}
+              components={components}
+            />
+          )
+        )}
       </div>
     );
   }

@@ -216,12 +216,33 @@ function commit(patch: Partial<AppearanceSnapshot>): void {
   listeners.forEach((listener) => listener());
 }
 let initialized = false;
+let themePreferenceBeforePaperLight: ThemePreference | null = null;
+let boundMatchMediaFn: typeof window.matchMedia | null = null;
+let boundMediaQueryList: MediaQueryList | null = null;
+let boundMediaHandler: ((event: MediaQueryListEvent) => void) | null = null;
+
+function ensureMatchMediaBinding(): void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+  if (boundMatchMediaFn === window.matchMedia && boundMediaQueryList) return;
+  if (boundMediaQueryList && boundMediaHandler) {
+    boundMediaQueryList.removeEventListener("change", boundMediaHandler);
+  }
+  boundMatchMediaFn = window.matchMedia;
+  const media = window.matchMedia("(prefers-color-scheme: dark)");
+  const handler = (event: MediaQueryListEvent) =>
+    commit({ osResolvedTheme: event.matches ? "dark" : "light" });
+  boundMediaQueryList = media;
+  boundMediaHandler = handler;
+  media.addEventListener("change", handler);
+  commit({ osResolvedTheme: media.matches ? "dark" : "light" });
+}
 function initialize(): void {
+  ensureMatchMediaBinding();
   if (initialized) return;
   initialized = true;
-  const media = typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
-  if (media) commit({ osResolvedTheme: media.matches ? "dark" : "light" }); else commit({});
-  media?.addEventListener("change", (event) => commit({ osResolvedTheme: event.matches ? "dark" : "light" }));
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    commit({});
+  }
   void nexusBridge.listenNativeThemeChange((theme) => commit({ osResolvedTheme: theme })).catch(() => {});
   const keys: Array<[keyof AppearanceSnapshot, string, Normalizer<unknown>]> = [
     ["themePreference", "ui.theme", normalizeThemePreference],
@@ -270,18 +291,25 @@ function initialize(): void {
 export function useAppearance() {
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   useEffect(initialize, []);
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const sync = (event: MediaQueryListEvent) => commit({ osResolvedTheme: event.matches ? "dark" : "light" });
-    commit({ osResolvedTheme: media.matches ? "dark" : "light" });
-    media.addEventListener("change", sync);
-    return () => media.removeEventListener("change", sync);
-  }, []);
   useEffect(() => { void nexusBridge.setNativeWindowAppearance(state.themePreference).catch(() => {}); }, [state.themePreference]);
   const save = useCallback(<K extends keyof AppearanceSnapshot>(field: K, key: string, value: AppearanceSnapshot[K]) => { commit({ [field]: value }); void nexusBridge.setConfig(key, value).catch(() => {}); }, []);
-  const setThemePreference = useCallback((value: ThemePreference) => save("themePreference", "ui.theme", value), [save]);
-  const setThemePreset = useCallback((value: ThemePreset) => { save("themePreset", "ui.theme_preset", value); if (value === "paper-light") save("themePreference", "ui.theme", "light"); }, [save]);
+  const setThemePreference = useCallback((value: ThemePreference) => {
+    themePreferenceBeforePaperLight = null;
+    save("themePreference", "ui.theme", value);
+  }, [save]);
+  const setThemePreset = useCallback((value: ThemePreset) => {
+    save("themePreset", "ui.theme_preset", value);
+    if (value === "paper-light") {
+      if (snapshot.themePreference !== "light") {
+        themePreferenceBeforePaperLight = snapshot.themePreference;
+      }
+      save("themePreference", "ui.theme", "light");
+    } else if (themePreferenceBeforePaperLight !== null) {
+      const restore = themePreferenceBeforePaperLight;
+      themePreferenceBeforePaperLight = null;
+      save("themePreference", "ui.theme", restore);
+    }
+  }, [save]);
   const setUiFontFamily = useCallback((value: UiFontFamily) => save("uiFontFamily", "ui.font_family", value), [save]);
   const setMonoFontFamily = useCallback((value: MonoFontFamily) => save("monoFontFamily", "ui.mono_font_family", value), [save]);
   const setFontSizePx = useCallback((value: number) => save("fontSizePx", "ui.font_size", Math.min(20, Math.max(12, Math.round(value)))), [save]);

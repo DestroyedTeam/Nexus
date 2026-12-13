@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Download,
@@ -88,6 +88,64 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
   const [initScript, setInitScript] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
+  const [pickerHint, setPickerHint] = useState<string | null>(null);
+  const folderPickerRef = useRef<HTMLInputElement | null>(null);
+  const folderPickerTargetRef = useRef<"git" | "local" | "blank">("local");
+
+  const isEn = dict.projectWizard.cancelBtn === "Cancel";
+
+  const applyPickedFolder = (
+    target: "git" | "local" | "blank",
+    pickedPathOrName: string,
+    isAbsolute: boolean
+  ) => {
+    const resolvedPath = isAbsolute
+      ? pickedPathOrName
+      : joinDir(defaultBaseDir, pickedPathOrName);
+    const folderName = deriveFolderBasename(resolvedPath) || pickedPathOrName;
+    if (target === "git") {
+      setGitPathTouched(true);
+      setGitPath(resolvedPath);
+    } else if (target === "local") {
+      setLocalPath(resolvedPath);
+      if (!localName.trim() && folderName) setLocalName(folderName);
+    } else {
+      setBlankPathTouched(true);
+      setBlankPath(resolvedPath);
+      if (!blankName.trim() && folderName) setBlankName(folderName);
+    }
+    setPickerHint(
+      isAbsolute
+        ? null
+        : isEn
+          ? `Selected "${folderName}". Confirm the full folder path above if stored outside ${defaultBaseDir}.`
+          : `已选择「${folderName}」，若不在 ${defaultBaseDir} 下请在上方确认完整路径。`
+    );
+  };
+
+  const handleBrowseFolder = async (target: "git" | "local" | "blank") => {
+    folderPickerTargetRef.current = target;
+    setPickerHint(null);
+    const win = window as unknown as {
+      showDirectoryPicker?: () => Promise<{ name?: string; path?: string }>;
+    };
+    if (typeof win.showDirectoryPicker === "function") {
+      try {
+        const handle = await win.showDirectoryPicker();
+        if (handle?.path && handle.path.startsWith("/")) {
+          applyPickedFolder(target, handle.path, true);
+          return;
+        }
+        if (handle?.name) {
+          applyPickedFolder(target, handle.name, false);
+          return;
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") return;
+      }
+    }
+    folderPickerRef.current?.click();
+  };
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -354,17 +412,28 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
                     <label className="nx-wizard-label" htmlFor="nx-wizard-git-path">
                       {dict.projectWizard.gitPathLabel}
                     </label>
-                    <input
-                      id="nx-wizard-git-path"
-                      type="text"
-                      className="nx-text-input nx-mono-input"
-                      value={gitPath}
-                      placeholder={dict.projectWizard.gitPathPlaceholder}
-                      onChange={(e) => {
-                        setGitPathTouched(true);
-                        setGitPath(e.target.value);
-                      }}
-                    />
+                    <div className="nx-wizard-path-row">
+                      <input
+                        id="nx-wizard-git-path"
+                        type="text"
+                        className="nx-text-input nx-mono-input"
+                        value={gitPath}
+                        placeholder={dict.projectWizard.gitPathPlaceholder}
+                        onChange={(e) => {
+                          setGitPathTouched(true);
+                          setGitPath(e.target.value);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="nx-secondary-btn nx-wizard-browse-btn"
+                        onClick={() => void handleBrowseFolder("git")}
+                        {...axProps("nx-wizard-btn-browse-git", isEn ? "Browse folder" : "选择目录")}
+                      >
+                        <FolderOpen size={13} strokeWidth={1.85} aria-hidden="true" />
+                        <span>{isEn ? "Browse…" : "选择目录…"}</span>
+                      </button>
+                    </div>
                     <span className="nx-wizard-hint">{dict.projectWizard.gitPathHint}</span>
                   </div>
                 </>
@@ -376,14 +445,25 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
                     <label className="nx-wizard-label" htmlFor="nx-wizard-local-path">
                       {dict.projectWizard.localPathLabel}
                     </label>
-                    <input
-                      id="nx-wizard-local-path"
-                      type="text"
-                      className="nx-text-input nx-mono-input"
-                      value={localPath}
-                      placeholder={dict.projectWizard.localPathPlaceholder}
-                      onChange={(e) => setLocalPath(e.target.value)}
-                    />
+                    <div className="nx-wizard-path-row">
+                      <input
+                        id="nx-wizard-local-path"
+                        type="text"
+                        className="nx-text-input nx-mono-input"
+                        value={localPath}
+                        placeholder={dict.projectWizard.localPathPlaceholder}
+                        onChange={(e) => setLocalPath(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="nx-secondary-btn nx-wizard-browse-btn"
+                        onClick={() => void handleBrowseFolder("local")}
+                        {...axProps("nx-wizard-btn-browse-local", isEn ? "Browse folder" : "选择目录")}
+                      >
+                        <FolderOpen size={13} strokeWidth={1.85} aria-hidden="true" />
+                        <span>{isEn ? "Browse…" : "选择目录…"}</span>
+                      </button>
+                    </div>
                     <span className="nx-wizard-hint">{dict.projectWizard.localPathHint}</span>
                   </div>
                   <div className="nx-wizard-field">
@@ -425,23 +505,64 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
                     <label className="nx-wizard-label" htmlFor="nx-wizard-blank-path">
                       {dict.projectWizard.blankPathLabel}
                     </label>
-                    <input
-                      id="nx-wizard-blank-path"
-                      type="text"
-                      className="nx-text-input nx-mono-input"
-                      value={blankPath}
-                      placeholder={dict.projectWizard.blankPathPlaceholder}
-                      onChange={(e) => {
-                        setBlankPathTouched(true);
-                        setBlankPath(e.target.value);
-                      }}
-                    />
+                    <div className="nx-wizard-path-row">
+                      <input
+                        id="nx-wizard-blank-path"
+                        type="text"
+                        className="nx-text-input nx-mono-input"
+                        value={blankPath}
+                        placeholder={dict.projectWizard.blankPathPlaceholder}
+                        onChange={(e) => {
+                          setBlankPathTouched(true);
+                          setBlankPath(e.target.value);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="nx-secondary-btn nx-wizard-browse-btn"
+                        onClick={() => void handleBrowseFolder("blank")}
+                        {...axProps("nx-wizard-btn-browse-blank", isEn ? "Browse folder" : "选择目录")}
+                      >
+                        <FolderOpen size={13} strokeWidth={1.85} aria-hidden="true" />
+                        <span>{isEn ? "Browse…" : "选择目录…"}</span>
+                      </button>
+                    </div>
                   </div>
                   <div className="nx-wizard-info-note">
                     <Info size={14} strokeWidth={1.9} aria-hidden="true" />
                     <span>{dict.projectWizard.blankInitNote}</span>
                   </div>
                 </>
+              )}
+
+              <input
+                ref={folderPickerRef}
+                type="file"
+                hidden
+                {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+                onChange={(e) => {
+                  const first = e.target.files?.[0] as
+                    | (File & { path?: string; webkitRelativePath?: string })
+                    | undefined;
+                  if (first) {
+                    if (typeof first.path === "string" && first.path.includes("/")) {
+                      const dir = first.path.replace(/\/[^/]+$/, "");
+                      applyPickedFolder(folderPickerTargetRef.current, dir || first.path, true);
+                    } else if (first.webkitRelativePath) {
+                      const topDir = first.webkitRelativePath.split("/")[0] || first.name;
+                      applyPickedFolder(folderPickerTargetRef.current, topDir, false);
+                    } else if (first.name) {
+                      applyPickedFolder(folderPickerTargetRef.current, first.name, false);
+                    }
+                  }
+                  e.target.value = "";
+                }}
+              />
+              {pickerHint && (
+                <div className="nx-wizard-info-note" role="status">
+                  <Info size={13} strokeWidth={1.85} aria-hidden="true" />
+                  <span>{pickerHint}</span>
+                </div>
               )}
             </section>
 

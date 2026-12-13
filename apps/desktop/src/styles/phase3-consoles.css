@@ -474,8 +474,6 @@
 :root[data-material="liquid-glass"] .nx-git-gov-card,
 :root[data-material="liquid-glass"] .nx-git-gov-toggle {
   background: var(--nx-glass-tint-2);
-  backdrop-filter: var(--nx-glass-blur-sm);
-  -webkit-backdrop-filter: var(--nx-glass-blur-sm);
   border-color: var(--nx-glass-border);
 }
 
@@ -814,8 +812,6 @@
 
 :root[data-material="liquid-glass"] .nx-console-create-panel {
   background: var(--nx-glass-tint-2);
-  backdrop-filter: var(--nx-glass-blur-sm);
-  -webkit-backdrop-filter: var(--nx-glass-blur-sm);
   border-color: var(--nx-glass-border-strong);
   box-shadow: var(--nx-glass-shadow-panel);
 }
@@ -1515,8 +1511,6 @@
 
 :root[data-material="liquid-glass"] .nx-usage-kpi-card {
   background: var(--nx-glass-tint-2);
-  backdrop-filter: var(--nx-glass-blur-sm);
-  -webkit-backdrop-filter: var(--nx-glass-blur-sm);
   border-color: var(--nx-glass-border-strong);
   box-shadow: inset 0 1px 0 var(--nx-glass-specular-soft);
 }
@@ -1617,8 +1611,6 @@
 
 :root[data-material="liquid-glass"] .nx-usage-panel {
   background: var(--nx-glass-tint-2);
-  backdrop-filter: var(--nx-glass-blur-sm);
-  -webkit-backdrop-filter: var(--nx-glass-blur-sm);
   border-color: var(--nx-glass-border);
   box-shadow: inset 0 1px 0 var(--nx-glass-specular-soft);
 }
@@ -1761,13 +1753,18 @@
   border: 1px solid var(--nx-border-strong);
   background: var(--nx-modal-bg);
   box-shadow: var(--nx-shadow-popover);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: var(--nx-glass-blur-md, blur(16px));
+  -webkit-backdrop-filter: var(--nx-glass-blur-md, blur(16px));
   pointer-events: none;
   z-index: 5;
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+:root[data-material="neural-console"] .nx-usage-tooltip {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .nx-usage-tooltip-date {
@@ -1908,6 +1905,12 @@
   background: rgba(245, 158, 11, 0.16);
   border-color: rgba(245, 158, 11, 0.45);
   color: #f59e0b;
+}
+
+:root[data-theme="light"] .nx-usage-rank-badge.is-gold {
+  background: rgba(180, 83, 9, 0.12);
+  border-color: rgba(180, 83, 9, 0.36);
+  color: #b45309;
 }
 
 .nx-usage-rank-badge.is-silver {

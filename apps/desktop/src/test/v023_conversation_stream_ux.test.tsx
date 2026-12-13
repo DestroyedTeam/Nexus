@@ -418,7 +418,9 @@ describe("Nexus v0.2.3 Conversation Canvas Redesign & Smooth Streaming Engine", 
     ) as HTMLButtonElement | null;
     expect(accordionToggle).not.toBeNull();
     expect(accordionToggle).toHaveAttribute("aria-expanded", "false");
-    expect(accordionToggle?.textContent).toContain("已执行 3 步工具调用（2 成功 · 1 失败）");
+    expect(accordionToggle?.textContent).toContain("已探索 1 个文件");
+    expect(accordionToggle?.textContent).toContain("桌面交互 2 步");
+    expect(accordionToggle?.textContent).toContain("1 项异常");
     expect(container.querySelector(".nx-turn-activity-rail")).toBeNull();
 
     // Expand accordion -> clean human-readable step rows, no raw machine name on step row
@@ -429,7 +431,7 @@ describe("Nexus v0.2.3 Conversation Canvas Redesign & Smooth Streaming Engine", 
     const stepTitles = Array.from(container.querySelectorAll(".nx-activity-step-title")).map(
       (el) => el.textContent
     );
-    expect(stepTitles).toEqual(["桌面窗口发现", "检索可用工具", "桌面界面观察"]);
+    expect(stepTitles).toEqual(["执行了桌面交互", "已查阅 1 个文件", "执行了桌面交互"]);
 
     // Concise target detail & honest red error pill for historical failed payload
     expect(container.textContent).toContain("T3Go · mac-host");
@@ -437,16 +439,9 @@ describe("Nexus v0.2.3 Conversation Canvas Redesign & Smooth Streaming Engine", 
     const failedStep = container.querySelector(".nx-activity-step.is-status-failed");
     expect(failedStep).not.toBeNull();
 
-    // Click first step -> expands pretty-printed JSON drawer
-    const firstStepRow = container.querySelectorAll(".nx-activity-step-row")[0] as HTMLButtonElement;
-    fireEvent.click(firstStepRow);
-    const drawer = container.querySelector(".nx-activity-step-drawer");
-    expect(drawer).not.toBeNull();
-    const preBlocks = drawer!.querySelectorAll("pre.nx-tool-io-pre");
-    expect(preBlocks.length).toBeGreaterThanOrEqual(2);
-    // Pretty-printed JSON has newlines & 2-space indentation
-    expect(preBlocks[0].textContent).toContain('\n  "tool_name": "computer.discover"');
-    expect(preBlocks[1].textContent).toContain('\n  "ok": true');
+    // v0.3.0 L2 strictly routes detailed JSON inspection to InspectorDrawer (zero inline 220px <pre> drawers)
+    expect(container.querySelector(".nx-activity-step-drawer")).toBeNull();
+    expect(container.querySelector("pre.nx-tool-io-pre")).toBeNull();
   });
 
   it("4. emits ZERO per-token reportTelemetry calls during 50 rapid TokenDelta frames", async () => {
@@ -567,18 +562,15 @@ describe("Nexus v0.2.3 Conversation Canvas Redesign & Smooth Streaming Engine", 
     const { container } = render(<App />);
     await waitFor(() => {
       expect(wireHandler).not.toBeNull();
-      expect(semanticHandlers.length).toBeGreaterThan(0);
     });
+    // v0.3.0 eliminates duplicate listenSemanticEvents subscription (single wire source of truth)
+    expect(semanticHandlers).toHaveLength(0);
 
     const emitDuplicate = (ev: SemanticEvent) => {
-      wireHandler?.({
-        tag: FrameTag.SemanticEvent,
-        channelId: 0,
-        payload: utf8Encoder.encode(JSON.stringify(ev)),
-      });
-      for (const h of semanticHandlers) {
-        h(ev);
-      }
+      const payload = utf8Encoder.encode(JSON.stringify(ev));
+      // Emit same ledger_seq twice over wire to verify strict ledger_seq deduplication
+      wireHandler?.({ tag: FrameTag.SemanticEvent, channelId: 0, payload });
+      wireHandler?.({ tag: FrameTag.SemanticEvent, channelId: 0, payload });
     };
 
     act(() => {
@@ -648,9 +640,10 @@ describe("Nexus v0.2.3 Conversation Canvas Redesign & Smooth Streaming Engine", 
       expect(screen.getAllByText("去重完成。")).toHaveLength(1);
     });
 
-    // Accordion summary shows exactly 1 step (not duplicated to 2!)
+    // Accordion summary shows exactly 1 explored file (not duplicated to 2!)
     const header = container.querySelector(".nx-turn-activity-header");
-    expect(header?.textContent).toContain("已执行 1 步工具调用");
+    expect(header?.textContent).toContain("已探索 1 个文件");
+    expect(header?.textContent).not.toContain("2 个文件");
   });
 
   it("6. formats SessionDetailCard compact pill cleanly and keeps TopHeaderBar RWI calm while idle", () => {
@@ -834,18 +827,19 @@ describe("Nexus v0.2.3 Conversation Canvas Redesign & Smooth Streaming Engine", 
       expect(onCancelTurn).toHaveBeenCalledTimes(1);
     });
 
-    // Pressing Escape inside empty composer while running cancels turn cleanly
+    // Pressing double-Escape inside empty composer while running cancels turn cleanly (v0.3.0 Esc hierarchy)
     const textarea = container.querySelector(
       '[data-automation-id="nx-composer-input-prompt"]'
     ) as HTMLTextAreaElement;
+    fireEvent.keyDown(textarea, { key: "Escape" });
     fireEvent.keyDown(textarea, { key: "Escape" });
     await waitFor(() => {
       expect(onCancelTurn).toHaveBeenCalledTimes(2);
     });
 
-    // 3) Running + typed text -> morphs back into Send button with shortcuts in its tooltip
+    // 3) Running + typed text -> keeps Stop button persistently accessible alongside mid-turn Send
     fireEvent.change(textarea, { target: { value: "下一轮补充要求" } });
-    expect(container.querySelector('[data-automation-id="nx-composer-btn-stop-turn"]')).toBeNull();
+    expect(container.querySelector('[data-automation-id="nx-composer-btn-stop-turn"]')).not.toBeNull();
     const midturnSendBtn = container.querySelector(
       '[data-automation-id="nx-composer-btn-send"]'
     ) as HTMLButtonElement | null;

@@ -167,7 +167,11 @@ export const BuiltinPreviewPanel: React.FC<BuiltinPreviewPanelProps> = ({
 
       {/* Viewport Preset Bar (Desktop / Tablet 768px / Mobile 390px) */}
       <div className="nx-preview-viewport-bar">
-        <div className="nx-viewport-segment" role="group" aria-label="Viewport presets">
+        <div
+          className="nx-viewport-segment"
+          role="group"
+          aria-label={dict.inspector.previewViewportDesktop === "Desktop" ? "Viewport presets" : "视口尺寸预设"}
+        >
           <button
             type="button"
             aria-pressed={viewport === "desktop"}
@@ -250,9 +254,15 @@ export const BuiltinPreviewPanel: React.FC<BuiltinPreviewPanelProps> = ({
               <div className="nx-preview-standby-icon" aria-hidden="true">
                 <Monitor size={20} strokeWidth={1.5} />
               </div>
-              <p className="nx-preview-standby-title">内置实时预览沙箱就绪</p>
+              <p className="nx-preview-standby-title">
+                {dict.inspector.previewViewportDesktop === "Desktop"
+                  ? "Built-in Live Preview Sandbox Ready"
+                  : "内置实时预览沙箱就绪"}
+              </p>
               <p className="nx-preview-standby-sub">
-                输入本地开发服务地址（如 localhost:5173 / :3000）点击前往，或从「制品」面板打开 HTML 实时沙箱。
+                {dict.inspector.previewViewportDesktop === "Desktop"
+                  ? "Enter a local dev server URL (such as localhost:5173 or :3000) and click Go, or open an HTML sandbox from the Artifacts tab."
+                  : "输入本地开发服务地址（如 localhost:5173 / :3000）点击前往，或从「制品」面板打开 HTML 实时沙箱。"}
               </p>
               <div className="nx-preview-standby-actions">
                 <button
@@ -260,14 +270,14 @@ export const BuiltinPreviewPanel: React.FC<BuiltinPreviewPanelProps> = ({
                   className="nx-mini-btn"
                   onClick={() => navigateTo("http://localhost:5173")}
                 >
-                  连接 :5173
+                  {dict.inspector.previewViewportDesktop === "Desktop" ? "Connect :5173" : "连接 :5173"}
                 </button>
                 <button
                   type="button"
                   className="nx-mini-btn"
                   onClick={() => navigateTo("http://localhost:3000")}
                 >
-                  连接 :3000
+                  {dict.inspector.previewViewportDesktop === "Desktop" ? "Connect :3000" : "连接 :3000"}
                 </button>
               </div>
             </div>

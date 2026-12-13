@@ -19,7 +19,7 @@ import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
 import {
   detectLanguageFromPath as detectSyntaxLanguageFromPath,
-  highlightCodeLineTokens,
+  highlightCodeBlockLines,
   normalizeLanguageAlias,
 } from "../lib/syntaxHighlight";
 
@@ -80,12 +80,7 @@ export function formatCodeLangLabel(lang: CodeLanguage, raw?: string | null): st
 }
 
 export function highlightCodeLines(source: string, lang: CodeLanguage): SyntaxToken[][] {
-  return source.split("\n").map((line) =>
-    highlightCodeLineTokens(line, lang).map((token) => ({
-      kind: token.kind === "plain" ? "plain" : token.kind.replace(/^hljs-/, ""),
-      text: token.text,
-    }))
-  );
+  return highlightCodeBlockLines(source, lang);
 }
 
 export const HighlightedTokenLine: React.FC<{ tokens: SyntaxToken[] }> = React.memo(({ tokens }) => {

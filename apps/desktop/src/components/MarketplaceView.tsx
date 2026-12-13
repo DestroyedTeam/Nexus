@@ -240,14 +240,54 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
 
         <div className="nx-sheet-scroll">
           <section className="nx-settings-group">
-            <h3 className="nx-settings-h3">公开市场 · {publicPackages.length} 个结果</h3>
-            {publicPackages.map((id) => { const installed = installedPackages.includes(id); return <div className="nx-mcp-row" key={id}><span>{id}</span><div className="nx-mcp-badges"><span className={`nx-rwi-pill ${installed ? "is-ok" : "is-muted"}`}>{installed ? "已启用" : "未安装"}</span><button type="button" className={installed ? "nx-secondary-btn" : "nx-primary-btn"} disabled={busyId === id} onClick={() => { setBusyId(id); const action = installed ? nexusBridge.uninstallMarketplacePackage(id) : nexusBridge.installMarketplacePackage(id); void action.then(() => setInstalledPackages((current) => installed ? current.filter((item) => item !== id) : [...new Set([...current, id])])).finally(() => setBusyId(null)); }}>{installed ? "卸载" : "安装"}</button></div></div>; })}
+            <h3 className="nx-settings-h3">
+              {dict.marketplace.closeAria === "Close Marketplace"
+                ? `Public Registry · ${publicPackages.length} results`
+                : `公开市场 · ${publicPackages.length} 个结果`}
+            </h3>
+            {publicPackages.map((id) => {
+              const isEn = dict.marketplace.closeAria === "Close Marketplace";
+              const installed = installedPackages.includes(id);
+              return (
+                <div className="nx-mcp-row" key={id}>
+                  <span>{id}</span>
+                  <div className="nx-mcp-badges">
+                    <span className={`nx-rwi-pill ${installed ? "is-ok" : "is-muted"}`}>
+                      {installed ? (isEn ? "Installed" : "已启用") : isEn ? "Available" : "未安装"}
+                    </span>
+                    <button
+                      type="button"
+                      className={installed ? "nx-secondary-btn" : "nx-primary-btn"}
+                      disabled={busyId === id}
+                      onClick={() => {
+                        setBusyId(id);
+                        const action = installed
+                          ? nexusBridge.uninstallMarketplacePackage(id)
+                          : nexusBridge.installMarketplacePackage(id);
+                        void action
+                          .then(() =>
+                            setInstalledPackages((current) =>
+                              installed
+                                ? current.filter((item) => item !== id)
+                                : [...new Set([...current, id])]
+                            )
+                          )
+                          .finally(() => setBusyId(null));
+                      }}
+                    >
+                      {installed ? (isEn ? "Uninstall" : "卸载") : isEn ? "Install" : "安装"}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </section>
           {/* 1. Live Executable SKILL.md Catalog */}
           <section className="nx-settings-group">
             <h3 className="nx-settings-h3">
               <Sparkles size={13} strokeWidth={1.75} aria-hidden="true" />{" "}
-              {dict.v3.skillsHeading} · {filteredSkills.length} 项
+              {dict.v3.skillsHeading} · {filteredSkills.length}
+              {dict.marketplace.closeAria === "Close Marketplace" ? "" : " 项"}
             </h3>
             {filteredSkills.length === 0 ? (
               <p className="nx-rwi-muted">{dict.v3.skillsEmpty}</p>

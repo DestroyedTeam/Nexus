@@ -152,6 +152,7 @@ import {
   type UsageTimeRange,
 } from "./components/UsageLeaderboardView";
 import { AboutModal } from "./components/AboutModal";
+import { APP_VERSION } from "./lib/appVersion";
 import {
   FeedbackModal,
   type CollectedDiagnosticsSummary,
@@ -167,6 +168,8 @@ const MIN_SIDEBAR_W = 210;
 const MAX_SIDEBAR_W = 340;
 const MIN_INSPECTOR_W = 340;
 const MAX_INSPECTOR_W = 720;
+const MIN_CANVAS_W = 420;
+const BTW_DRAWER_W = 320;
 const TERMINAL_DOCK_STORAGE_KEY = "nexus.terminal.dock";
 const MIN_BOTTOM_TERMINAL_H = 160;
 const MAX_BOTTOM_TERMINAL_H = 520;
@@ -465,12 +468,29 @@ interface SessionPtyTab {
 }
 
 function appendPtyOutput(chunks: Uint8Array[], next: Uint8Array): Uint8Array[] {
+  const MAX_BYTES = 1024 * 1024;
   const joined = [...chunks, next.slice()];
   let bytes = joined.reduce((sum, chunk) => sum + chunk.byteLength, 0);
-  while (bytes > 1024 * 1024 && joined.length > 1) {
+  while (bytes > MAX_BYTES && joined.length > 1) {
     bytes -= joined.shift()?.byteLength ?? 0;
   }
-  if (bytes > 1024 * 1024) joined[0] = joined[0].slice(bytes - 1024 * 1024);
+  if (bytes > MAX_BYTES && joined[0]) {
+    let start = bytes - MAX_BYTES;
+    const buf = joined[0];
+    // Advance past UTF-8 continuation bytes (10xxxxxx) so multi-byte characters are never bisected
+    while (start < buf.length && (buf[start] & 0xc0) === 0x80) {
+      start += 1;
+    }
+    // Prefer snapping forward to the next newline within 256 bytes to avoid bisecting CSI/OSC sequences
+    const searchEnd = Math.min(buf.length, start + 256);
+    for (let i = start; i < searchEnd; i += 1) {
+      if (buf[i] === 0x0a) {
+        start = i + 1;
+        break;
+      }
+    }
+    joined[0] = buf.slice(start);
+  }
   return joined;
 }
 
@@ -960,6 +980,7 @@ export const App: React.FC = () => {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("artifacts");
   const [terminalDock, setTerminalDock] = useState<"bottom" | "right">(readInitialTerminalDock);
   const [bottomTerminalOpen, setBottomTerminalOpen] = useState(false);
+  const [terminalEverOpened, setTerminalEverOpened] = useState(false);
   const [bottomTerminalHeight, setBottomTerminalHeight] = useState(DEFAULT_BOTTOM_TERMINAL_H);
   const [bottomTerminalResizing, setBottomTerminalResizing] = useState(false);
   const [filePreview, setFilePreview] = useState<FilePreviewState | null>(null);
@@ -1199,6 +1220,16 @@ export const App: React.FC = () => {
   const appliedStreamSeqRef = useRef(0);
   const appliedLedgerSeqRef = useRef(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [connectionState, setConnectionState] = useState<{
+    status: "connected" | "reconnecting" | "disconnected";
+    error: string | null;
+    attempt: number;
+  }>({ status: "connected", error: null, attempt: 0 });
+  const [unreadSessionIds, setUnreadSessionIds] = useState<Record<string, number>>({});
+  const [htmlCardsBySession, setHtmlCardsBySession] = useState<
+    Record<string, { id: string; title: string; html: string; height: number }[]>
+  >({});
+  const ptyOutputRingRef = useRef<Record<number, Uint8Array[]>>({});
   const imeComposingRef = useRef(false);
 
   const seenSemanticKeysRef = useRef<Set<string>>(new Set());
@@ -1222,6 +1253,27 @@ export const App: React.FC = () => {
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
   }, []);
+
+  const notifyUserIfBackground = useCallback(
+    (sessionId: string, title: string, body: string) => {
+      const isNonActiveSession = Boolean(sessionId) && sessionId !== activeSessionRef.current.id;
+      const isWindowHidden =
+        typeof document !== "undefined" &&
+        (document.hidden || (typeof document.hasFocus === "function" && !document.hasFocus()));
+      if (isNonActiveSession) {
+        setUnreadSessionIds((prev) => ({
+          ...prev,
+          [sessionId]: (prev[sessionId] ?? 0) + 1,
+        }));
+      }
+      if (isWindowHidden || isNonActiveSession) {
+        void nexusBridge.sendMacosNotification(title, body).catch((err) => {
+          console.warn("[App] sendMacosNotification failed:", err);
+        });
+      }
+    },
+    []
+  );
 
   const refreshAvailableModels = useCallback(async (forceRefresh = false) => {
     setModelCatalogLoading(true);
@@ -1292,7 +1344,40 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Drag-resize handlers with Pointer Events capture (1:1 Apple direct manipulation)
+  // Enforce minimum chat canvas width (`MIN_CANVAS_W = 420px`) on viewport resize & narrow windows
+  useEffect(() => {
+    const clampChromeToViewport = () => {
+      const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
+      if (!vw || vw < 400) return;
+      const btwW = btwOpen ? BTW_DRAWER_W : 0;
+      const sideW = sidebarCollapsed ? 0 : sidebarWidth;
+      const inspW = inspectorOpen ? inspectorWidth : 0;
+      if (vw - sideW - inspW - btwW < MIN_CANVAS_W) {
+        if (btwOpen && inspectorOpen && vw < 1200) {
+          setBtwOpen(false);
+        }
+        const availForInsp = Math.max(
+          MIN_INSPECTOR_W,
+          vw - (sidebarCollapsed ? 0 : Math.min(sidebarWidth, MIN_SIDEBAR_W)) - MIN_CANVAS_W
+        );
+        if (inspectorOpen && inspectorWidth > availForInsp) {
+          setInspectorWidth(Math.max(MIN_INSPECTOR_W, Math.min(MAX_INSPECTOR_W, availForInsp)));
+        }
+        const availForSide = Math.max(
+          MIN_SIDEBAR_W,
+          vw - (inspectorOpen ? Math.min(inspectorWidth, availForInsp) : 0) - MIN_CANVAS_W
+        );
+        if (!sidebarCollapsed && sidebarWidth > availForSide) {
+          setSidebarWidth(Math.max(MIN_SIDEBAR_W, Math.min(MAX_SIDEBAR_W, availForSide)));
+        }
+      }
+    };
+    clampChromeToViewport();
+    window.addEventListener("resize", clampChromeToViewport);
+    return () => window.removeEventListener("resize", clampChromeToViewport);
+  }, [sidebarCollapsed, sidebarWidth, inspectorOpen, inspectorWidth, btwOpen]);
+
+  // Drag-resize handlers with Pointer Events capture & MIN_CANVAS_W reservation
   const startSidebarResize = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     const target = e.currentTarget;
@@ -1301,7 +1386,10 @@ export const App: React.FC = () => {
     const startW = sidebarWidth;
 
     const onMove = (ev: PointerEvent) => {
-      const next = Math.min(MAX_SIDEBAR_W, Math.max(MIN_SIDEBAR_W, startW + (ev.clientX - startX)));
+      const vw = window.innerWidth || 1440;
+      const reserved = (inspectorOpen ? inspectorWidth : 0) + (btwOpen ? BTW_DRAWER_W : 0) + MIN_CANVAS_W;
+      const dynamicMax = Math.max(MIN_SIDEBAR_W, Math.min(MAX_SIDEBAR_W, vw - reserved));
+      const next = Math.min(dynamicMax, Math.max(MIN_SIDEBAR_W, startW + (ev.clientX - startX)));
       setSidebarWidth(next);
     };
     const onUp = () => {
@@ -1320,8 +1408,11 @@ export const App: React.FC = () => {
     const startW = inspectorWidth;
 
     const onMove = (ev: PointerEvent) => {
+      const vw = window.innerWidth || 1440;
+      const reserved = (sidebarCollapsed ? 0 : sidebarWidth) + (btwOpen ? BTW_DRAWER_W : 0) + MIN_CANVAS_W;
+      const dynamicMax = Math.max(MIN_INSPECTOR_W, Math.min(MAX_INSPECTOR_W, vw - reserved));
       const next = Math.min(
-        MAX_INSPECTOR_W,
+        dynamicMax,
         Math.max(MIN_INSPECTOR_W, startW - (ev.clientX - startX))
       );
       setInspectorWidth(next);
@@ -1953,6 +2044,13 @@ export const App: React.FC = () => {
           if (!isReplay || ev.session_id === activeSessionRef.current.id) {
             setOpenApprovalId(req.approval_id);
           }
+          if (!isReplay) {
+            notifyUserIfBackground(
+              ev.session_id,
+              dictRef.current.approval.badgeGate || "Approval Required",
+              req.title || req.summary || "Action requires your confirmation"
+            );
+          }
           break;
         }
         case "approval_resolved": {
@@ -2058,11 +2156,22 @@ export const App: React.FC = () => {
                 ...current,
                 total_input_tokens: current.total_input_tokens + usage.input_tokens,
                 total_output_tokens: current.total_output_tokens + usage.output_tokens,
-                total_cache_read_tokens: current.total_cache_read_tokens + usage.cache_read_tokens,
-                total_cache_creation_tokens: current.total_cache_creation_tokens + usage.cache_creation_tokens,
+                total_cache_read_tokens:
+                  current.total_cache_read_tokens +
+                  (usage.cache_read_tokens ?? usage.cached_tokens ?? 0),
+                total_cache_creation_tokens:
+                  current.total_cache_creation_tokens +
+                  (usage.cache_creation_tokens ?? usage.cache_write_tokens ?? 0),
                 estimated_cost_usd: current.estimated_cost_usd + usage.estimated_cost_usd,
               } };
             });
+          }
+          if (!isReplay) {
+            notifyUserIfBackground(
+              ev.session_id,
+              "Nexus",
+              completedSummary.slice(0, 140) || "Task completed"
+            );
           }
           void refreshGitStatus();
           void refreshScheduledTasks();
@@ -2101,6 +2210,7 @@ export const App: React.FC = () => {
           });
           if (!isReplay) {
             showToast(`Turn failed: ${failed.message}`);
+            notifyUserIfBackground(ev.session_id, "Nexus · Turn Failed", failed.message);
           }
           void refreshScheduledTasks();
           break;
@@ -2234,6 +2344,20 @@ export const App: React.FC = () => {
           });
           break;
         }
+        case "html_card_rendered": {
+          const card = {
+            id: `${ev.payload.title}:${ev.payload.html}`,
+            title: ev.payload.title,
+            html: ev.payload.html,
+            height: 320,
+          };
+          setHtmlCardsBySession((prev) => {
+            const list = prev[ev.session_id] ?? [];
+            if (list.some((item) => item.id === card.id)) return prev;
+            return { ...prev, [ev.session_id]: [...list, card] };
+          });
+          break;
+        }
         case "user_question_pending": {
           const request = ev.payload.request;
           setQuestionsBySession((prev) => {
@@ -2241,6 +2365,13 @@ export const App: React.FC = () => {
             if (existing.some((q) => q.question_id === request.question_id)) return prev;
             return { ...prev, [ev.session_id]: [...existing, request] };
           });
+          if (!isReplay) {
+            notifyUserIfBackground(
+              ev.session_id,
+              "Nexus · Input Needed",
+              request.title || request.questions[0]?.question || "Agent has a question"
+            );
+          }
           break;
         }
         case "user_question_answered": {
@@ -2703,40 +2834,8 @@ export const App: React.FC = () => {
           )
         );
       }
-      if (Array.isArray(attached.hot_catch_up) && attached.hot_catch_up.length > 0) {
-        const fallbackRev = attached.summary?.state_rev ?? activeSessionRef.current.stateRev;
-        for (const chunk of attached.hot_catch_up) {
-          if (!chunk) continue;
-          const textDelta = chunk.delta ?? chunk.text;
-          if (typeof textDelta === "string" && textDelta.length > 0) {
-            const rawLane = (chunk.lane ?? "").toLowerCase();
-            const lane: TimelineStreamLane =
-              rawLane === "thinking" || rawLane === "reasoning"
-                ? rawLane === "reasoning" ? "reasoning" : "thinking"
-                : rawLane === "subagent"
-                  ? "subagent"
-                  : "assistant";
-            enqueueTokenDelta(
-              sessionId,
-              lane,
-              textDelta,
-              chunk.superstep ?? fallbackRev,
-              chunk.step_index,
-              chunk.segment_id
-            );
-          } else if (chunk.payload instanceof Uint8Array || Array.isArray(chunk.payload)) {
-            const bytes =
-              chunk.payload instanceof Uint8Array ? chunk.payload : new Uint8Array(chunk.payload);
-            const pkt = parseFlexibleTokenDelta(bytes, sessionId, fallbackRev);
-            if (pkt) {
-              enqueueTokenDelta(pkt.sessionId, pkt.lane, pkt.delta, pkt.superstep, pkt.stepIndex, pkt.segmentId);
-            }
-          }
-        }
-        flushAllPendingStreamsImmediate();
-      }
     },
-    [applySemanticEvent, clearApprovalsForSession, enqueueTokenDelta, flushAllPendingStreamsImmediate]
+    [applySemanticEvent, clearApprovalsForSession]
   );
 
   const hydrateSessionIfNeeded = useCallback(
@@ -2812,10 +2911,16 @@ export const App: React.FC = () => {
   );
 
   const handleSelectSession = useCallback(
-    (id: string) => {
+    (id: string, _targetLedgerSeq?: number) => {
       setActiveSessionId(id);
       activeSessionRef.current = { ...activeSessionRef.current, id };
       setActiveMainView("chat");
+      setUnreadSessionIds((prev) => {
+        if (!prev[id]) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
       void hydrateSessionIfNeeded(id);
     },
     [hydrateSessionIfNeeded]
@@ -2825,24 +2930,28 @@ export const App: React.FC = () => {
     (frame: DecodedWireFrame) => {
       appliedStreamSeqRef.current += 1;
       if (frame.tag === FrameTag.PtyStream) {
-        const ptyId = frame.channelId === 0 ? activePtyIdRef.current : frame.channelId;
-        if (ptyId === null) {
-          pendingPtyOutputRef.current[0] = appendPtyOutput(pendingPtyOutputRef.current[0] ?? [], frame.payload);
+        // NEVER alias channel 0 (agent/diagnostic PTY) into the user's interactive terminal!
+        if (frame.channelId === 0) {
           return;
         }
-        const owner = Object.entries(ptyTabsRef.current).find(([, tabs]) => tabs.some((tab) => tab.ptyId === ptyId))?.[0];
+        const ptyId = frame.channelId;
+        const owner = Object.entries(ptyTabsRef.current).find(([, tabs]) =>
+          tabs.some((tab) => tab.ptyId === ptyId)
+        )?.[0];
         if (!owner) {
-          pendingPtyOutputRef.current[ptyId] = appendPtyOutput(pendingPtyOutputRef.current[ptyId] ?? [], frame.payload);
+          pendingPtyOutputRef.current[ptyId] = appendPtyOutput(
+            pendingPtyOutputRef.current[ptyId] ?? [],
+            frame.payload
+          );
           return;
         }
-        setPtyTabsBySession((prev) => ({
-          ...prev,
-          [owner]: (prev[owner] ?? []).map((tab) => tab.ptyId === ptyId
-            ? { ...tab, outputChunks: appendPtyOutput(tab.outputChunks, frame.payload) }
-            : tab),
-        }));
+        // Keep raw PTY bytes in ref-backed ring buffer (ZERO setPtyTabsBySession React state churn per chunk!)
+        ptyOutputRingRef.current[ptyId] = appendPtyOutput(
+          ptyOutputRingRef.current[ptyId] ?? [],
+          frame.payload
+        );
         if (owner === activeSessionRef.current.id && activePtyIdRef.current === ptyId) {
-          terminalRef.current?.writeRawBytes(frame.payload);
+          terminalRef.current?.writeRawBytes(frame.payload, ptyId);
         }
         return;
       }
@@ -2876,10 +2985,10 @@ export const App: React.FC = () => {
     [applySemanticEvent, enqueueTokenDelta]
   );
 
-  // Bootstrap daemon connection, wire channel, semantic event bus, V2 organization & configs
+  // Bootstrap daemon connection, wire channel (single SemanticEvent source), connection lifecycle & configs
   useEffect(() => {
     let unsubWire = () => {};
-    let unsubSemanticBus = () => {};
+    let unsubConnState = () => {};
     let unsubShortcuts = () => {};
     let cancelled = false;
 
@@ -2887,12 +2996,36 @@ export const App: React.FC = () => {
       const boot = await nexusBridge.getBootstrap();
       if (cancelled) return;
       setBootstrap(boot);
+      setConnectionState({
+        status: boot.transportMode === "offline" ? "disconnected" : "connected",
+        error: boot.transportMode === "offline" ? "Daemon socket unavailable" : null,
+        attempt: 0,
+      });
       if (boot.e2eModeActive) {
         document.title = boot.windowTitle;
       }
 
       unsubWire = await nexusBridge.subscribeWireFrames(handleIncomingWireFrame);
-      unsubSemanticBus = await nexusBridge.listenSemanticEvents(applySemanticEvent);
+      unsubConnState = await nexusBridge
+        .listenConnectionState((ev) => {
+          if (cancelled) return;
+          setConnectionState({
+            status: ev.status,
+            error: ev.error ?? null,
+            attempt: ev.attempt,
+          });
+          setBootstrap((prev) => ({
+            ...prev,
+            transportMode: ev.transportMode,
+            socketPath: ev.socketPath || prev.socketPath,
+            daemonBootId: ev.daemonBootId || prev.daemonBootId,
+            daemonVersion: ev.daemonVersion || prev.daemonVersion,
+          }));
+          if (ev.status === "connected" && activeSessionRef.current.id) {
+            void hydrateSessionIfNeeded(activeSessionRef.current.id);
+          }
+        })
+        .catch(() => () => {});
 
       const [
         projResp,
@@ -3088,13 +3221,13 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
       unsubWire();
-      unsubSemanticBus();
+      unsubConnState();
       unsubShortcuts();
     };
   }, [
-    applySemanticEvent,
     applyAttachedSessionResponse,
     handleIncomingWireFrame,
+    hydrateSessionIfNeeded,
     refreshVaultAndEcosystem,
     refreshScheduledTasks,
     refreshSubAgentTree,
@@ -3555,6 +3688,14 @@ export const App: React.FC = () => {
       if (resp.kind === "session_forked") {
         const sidForked = resp.summary.session_id;
         const sourceMsgs = messagesBySession[source.session_id] ?? [];
+        const truncatedMsgs =
+          typeof atLedgerSeq === "number" && atLedgerSeq > 0
+            ? sourceMsgs.filter(
+                (m) => typeof m.ledgerSeq === "number" && m.ledgerSeq > 0 && m.ledgerSeq <= atLedgerSeq
+              )
+            : typeof atLedgerSeq === "number" && atLedgerSeq === 0
+              ? []
+              : sourceMsgs;
         setSessions((prev) => [resp.summary, ...prev]);
         if (resp.summary.updated_at_ms > 0) {
           setSessionCreatedAtMsById((prev) => ({
@@ -3568,22 +3709,34 @@ export const App: React.FC = () => {
           id: sidForked,
           stateRev: resp.summary.state_rev,
         };
-        if (sourceMsgs.length > 0) {
+        if (truncatedMsgs.length > 0) {
           setMessagesBySession((prev) => ({
             ...prev,
-            [sidForked]: sourceMsgs.map((m, i) => ({
+            [sidForked]: truncatedMsgs.map((m, i) => ({
               ...m,
               id: `fork-${sidForked}-${i}`,
             })),
           }));
+        } else {
+          setMessagesBySession((prev) => ({ ...prev, [sidForked]: [] }));
         }
-        void nexusBridge.attachSession(sidForked, 0, 0).catch(() => {});
+        try {
+          const [attached, timelineMeta] = await Promise.all([
+            nexusBridge.attachSession(sidForked, 0, 0),
+            nexusBridge.getSessionTimelineMeta(sidForked, 0).catch(() => null),
+          ]);
+          if (attached.kind === "attached") {
+            applyAttachedSessionResponse(sidForked, attached, timelineMeta);
+          }
+        } catch (err) {
+          console.warn("[App] attachSession after fork failed:", err);
+        }
         showToast(dictRef.current.toasts.threadForked(resp.summary.title));
       } else if (resp.kind === "error") {
         showToast(`${resp.code}: ${resp.message}`);
       }
     },
-    [messagesBySession, showToast]
+    [messagesBySession, showToast, applyAttachedSessionResponse]
   );
 
   const handleRenameSession = useCallback(
@@ -5616,18 +5769,23 @@ export const App: React.FC = () => {
   };
 
   const spawnTerminalPty = async (sessionId: string, title: string): Promise<number> => {
+    const isEnLocale = locale === "en-US";
     const response = await nexusBridge.spawnSessionPty(sessionId);
     if (response.kind !== "session_pty_spawned") {
-      throw new Error(response.kind === "error" ? response.message : "PTY 创建失败");
+      throw new Error(
+        response.kind === "error"
+          ? response.message
+          : isEnLocale
+            ? "Failed to start terminal session"
+            : "终端创建失败"
+      );
     }
     const ptyId = response.pty_id;
-    const outputChunks = [
-      ...(pendingPtyOutputRef.current[ptyId] ?? []),
-      ...(pendingPtyOutputRef.current[0] ?? []),
-    ];
+    // Strictly isolate user terminal output to its explicit ptyId (NEVER merge channel 0!)
+    const initialChunks = [...(pendingPtyOutputRef.current[ptyId] ?? [])];
     delete pendingPtyOutputRef.current[ptyId];
-    delete pendingPtyOutputRef.current[0];
-    const tabs = [...(ptyTabsRef.current[sessionId] ?? []), { ptyId, title, outputChunks }];
+    ptyOutputRingRef.current[ptyId] = initialChunks;
+    const tabs = [...(ptyTabsRef.current[sessionId] ?? []), { ptyId, title, outputChunks: [] }];
     ptyTabsRef.current = { ...ptyTabsRef.current, [sessionId]: tabs };
     setPtyTabsBySession((prev) => ({ ...prev, [sessionId]: tabs }));
     activePtyIdRef.current = ptyId;
@@ -5635,18 +5793,30 @@ export const App: React.FC = () => {
     return ptyId;
   };
 
+  const getBufferedPtyChunks = useCallback((ptyId: number): Uint8Array[] => {
+    return ptyOutputRingRef.current[ptyId] ?? [];
+  }, []);
+
+  const handleResizeTerminalPty = useCallback((ptyId: number, rows: number, cols: number) => {
+    const targetSid = activeSessionRef.current.id;
+    if (!targetSid) return;
+    void nexusBridge.resizeSessionPty(targetSid, ptyId, rows, cols);
+  }, []);
+
   const ensureTerminalPty = async (sessionId: string): Promise<number | null> => {
     const tabs = ptyTabsRef.current[sessionId] ?? [];
     if (tabs.length) return activePtyIdsBySession[sessionId] ?? tabs[tabs.length - 1].ptyId;
     if (!sessionId) return null;
     if (!ptySpawnPromisesRef.current[sessionId]) {
-      ptySpawnPromisesRef.current[sessionId] = spawnTerminalPty(sessionId, "终端 1")
+      const defaultTitle = locale === "en-US" ? "Terminal 1" : "终端 1";
+      ptySpawnPromisesRef.current[sessionId] = spawnTerminalPty(sessionId, defaultTitle)
         .finally(() => { delete ptySpawnPromisesRef.current[sessionId]; });
     }
     return ptySpawnPromisesRef.current[sessionId];
   };
 
   const handleTerminalStdin = async (data: string) => {
+    const isEnLocale = locale === "en-US";
     try {
       let targetSid = activeSessionId || activeSession?.session_id || activeSessionRef.current.id;
       if (!targetSid) {
@@ -5654,21 +5824,34 @@ export const App: React.FC = () => {
         targetSid = ensured?.session_id ?? "";
       }
       if (!targetSid) {
-        showToast("终端输入失败：当前无可用会话");
+        showToast(
+          isEnLocale
+            ? "Terminal input failed: no active session"
+            : "终端输入失败：当前无可用会话"
+        );
         return;
       }
       const ptyId = activePtyIdsBySession[targetSid] ?? (await ensureTerminalPty(targetSid));
       if (ptyId === null || ptyId === undefined) {
-        showToast("终端输入失败：PTY 通道尚未就绪");
+        showToast(
+          isEnLocale
+            ? "Terminal input failed: terminal channel is not ready"
+            : "终端输入失败：终端通道尚未就绪"
+        );
         return;
       }
       await nexusBridge.writeSessionPtyStdin(targetSid, ptyId, data);
     } catch (error) {
-      showToast(`终端输入失败：${String(error)}`);
+      showToast(
+        isEnLocale
+          ? `Terminal input failed: ${String(error)}`
+          : `终端输入失败：${String(error)}`
+      );
     }
   };
 
   const handleCreateTerminalPty = () => {
+    const isEnLocale = locale === "en-US";
     void (async () => {
       try {
         let targetSid = activeSessionId || activeSession?.session_id || activeSessionRef.current.id;
@@ -5677,10 +5860,15 @@ export const App: React.FC = () => {
           targetSid = ensured?.session_id ?? "";
         }
         if (!targetSid) return;
-        const title = `终端 ${(ptyTabsRef.current[targetSid]?.length ?? 0) + 1}`;
+        const idx = (ptyTabsRef.current[targetSid]?.length ?? 0) + 1;
+        const title = isEnLocale ? `Terminal ${idx}` : `终端 ${idx}`;
         await spawnTerminalPty(targetSid, title);
       } catch (error) {
-        showToast(`终端创建失败：${String(error)}`);
+        showToast(
+          isEnLocale
+            ? `Failed to open terminal: ${String(error)}`
+            : `终端创建失败：${String(error)}`
+        );
       }
     })();
   };
@@ -5693,6 +5881,7 @@ export const App: React.FC = () => {
   };
 
   const handleCloseTerminalPty = (ptyId: number) => {
+    const isEnLocale = locale === "en-US";
     const targetSid = activeSessionId || activeSession?.session_id || activeSessionRef.current.id;
     if (!targetSid) return;
     const tabs = ptyTabsRef.current[targetSid] ?? [];
@@ -5703,6 +5892,7 @@ export const App: React.FC = () => {
       activePtyIdsBySession[targetSid] === ptyId
         ? nextTabs[Math.min(index, nextTabs.length - 1)].ptyId
         : activePtyIdsBySession[targetSid];
+    delete ptyOutputRingRef.current[ptyId];
     ptyTabsRef.current = { ...ptyTabsRef.current, [targetSid]: nextTabs };
     setPtyTabsBySession((prev) => ({ ...prev, [targetSid]: nextTabs }));
     if (nextActive !== undefined && nextActive !== null) {
@@ -5711,7 +5901,13 @@ export const App: React.FC = () => {
     }
     void nexusBridge
       .closeSessionPty(targetSid, ptyId)
-      .catch((error) => showToast(`终端关闭失败：${String(error)}`));
+      .catch((error) =>
+        showToast(
+          isEnLocale
+            ? `Failed to close terminal: ${String(error)}`
+            : `终端关闭失败：${String(error)}`
+        )
+      );
   };
 
   const openSettingsOnTab = useCallback((tab?: SettingsTab) => {
@@ -5933,8 +6129,8 @@ export const App: React.FC = () => {
     const markdown =
       collected?.markdown_summary ||
       buildClientFallbackDiagnosticsMarkdown({
-        appVersion: "0.2.7",
-        daemonVersion: "0.2.7",
+        appVersion: APP_VERSION,
+        daemonVersion: bootstrap.daemonVersion || APP_VERSION,
         transportMode: bootstrap.transportMode,
         daemonBootId: bootstrap.daemonBootId,
         repoSlug: feedbackRepoSlug,
@@ -6062,6 +6258,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!isTerminalVisible) return;
+    setTerminalEverOpened(true);
     let cancelled = false;
     void (async () => {
       try {
@@ -6070,7 +6267,13 @@ export const App: React.FC = () => {
           await ensureTerminalPty(targetSid);
         }
       } catch (error) {
-        if (!cancelled) showToast(`终端启动失败：${String(error)}`);
+        if (!cancelled) {
+          showToast(
+            locale === "en-US"
+              ? `Failed to start terminal: ${String(error)}`
+              : `终端启动失败：${String(error)}`
+          );
+        }
       }
     })();
     return () => {
@@ -6078,6 +6281,125 @@ export const App: React.FC = () => {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isTerminalVisible, sid]);
+
+  // Stable memoized callbacks for ConversationCanvas (prevents 60FPS inlineCtx & React.memo invalidation!)
+  const activeSessionObjRef = useRef(activeSession);
+  activeSessionObjRef.current = activeSession;
+  const terminalDockRef = useRef(terminalDock);
+  terminalDockRef.current = terminalDock;
+
+  const handleCanvasSelectModel = useCallback(
+    (m: string) => handleSelectRoleModel("session_primary", m),
+    [handleSelectRoleModel]
+  );
+  const handleCanvasSelectPermissionMode = useCallback(
+    (m: PermissionMode) => {
+      void handleSelectPermissionMode(m);
+    },
+    [handleSelectPermissionMode]
+  );
+  const handleCanvasToggleRwiMode = useCallback(() => {
+    setRwiModeEnabled((prev) => {
+      const next = !prev;
+      if (next) refreshRwiStatus();
+      return next;
+    });
+  }, [refreshRwiStatus]);
+  const handleCanvasPinAnnotation = useCallback(
+    (text: string) => handleUpsertAnnotation(text, 2.5, true, null),
+    [handleUpsertAnnotation]
+  );
+  const handleCanvasForkAtMessage = useCallback(
+    (seq?: number) => {
+      const cur = activeSessionObjRef.current;
+      if (cur) void handleForkSession(cur, seq);
+    },
+    [handleForkSession]
+  );
+  const handleCanvasCopyCliRelay = useCallback(() => {
+    const curSid = activeSessionRef.current.id;
+    if (curSid) handleCopyCliRelay(curSid);
+  }, [handleCopyCliRelay]);
+  const handleCanvasInspectDiffBatch = useCallback(() => {
+    handleOpenInspectorTab("diff");
+  }, [handleOpenInspectorTab]);
+  const handleCanvasOpenFilePreview = useCallback(
+    (filePath: string, line?: number) => {
+      void handleOpenFilePreview(filePath, line);
+    },
+    [handleOpenFilePreview]
+  );
+  const handleCanvasOpenGitPanel = useCallback(() => {
+    setInspectorTab("git");
+    setInspectorOpen(true);
+    void refreshGitStatus();
+  }, [refreshGitStatus]);
+  const handleCanvasOpenBottomTerminal = useCallback(() => {
+    if (terminalDockRef.current === "bottom") {
+      setBottomTerminalOpen(true);
+    } else {
+      setInspectorTab("terminal");
+      setInspectorOpen(true);
+    }
+  }, []);
+  const handleCanvasRefreshModels = useCallback(() => {
+    void refreshAvailableModels(true);
+  }, [refreshAvailableModels]);
+  const handleCanvasInspectToolTrace = useCallback(() => {
+    handleOpenInspectorTab("trace");
+  }, [handleOpenInspectorTab]);
+  const handleCanvasRegenerateTurn = useCallback(
+    async (promptText: string) => {
+      if (!promptText.trim()) return;
+      await handleSubmitPrompt(promptText);
+    },
+    [handleSubmitPrompt]
+  );
+  const handleCanvasExportSession = useCallback(async () => {
+    const curSid = activeSessionRef.current.id;
+    if (!curSid) return;
+    const resp = await nexusBridge.exportSession(curSid, "markdown");
+    if (resp.kind === "session_exported") {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(resp.content).catch(() => {});
+      }
+      showToast(
+        locale === "en-US"
+          ? "Session Markdown exported to clipboard."
+          : "已导出会话 Markdown 到剪贴板"
+      );
+    } else if (resp.kind === "error") {
+      showToast(`${resp.code}: ${resp.message}`);
+    }
+  }, [locale, showToast]);
+  const handleReconnectDaemon = useCallback(
+    async (forceLoopback: boolean) => {
+      setConnectionState((prev) => ({ ...prev, status: "reconnecting" }));
+      try {
+        const nextBoot = await nexusBridge.reconnectDaemonSocket(forceLoopback);
+        setBootstrap(nextBoot);
+        setConnectionState({
+          status: nextBoot.transportMode === "offline" ? "disconnected" : "connected",
+          error: nextBoot.transportMode === "offline" ? "Daemon still offline" : null,
+          attempt: 0,
+        });
+        if (nextBoot.transportMode !== "offline" && activeSessionRef.current.id) {
+          void hydrateSessionIfNeeded(activeSessionRef.current.id);
+        }
+      } catch (err) {
+        setConnectionState((prev) => ({
+          status: "disconnected",
+          error: String(err),
+          attempt: prev.attempt + 1,
+        }));
+      }
+    },
+    [hydrateSessionIfNeeded]
+  );
+  const activeHtmlCards = useMemo(
+    () => (sid ? (htmlCardsBySession[sid] ?? []) : []),
+    [sid, htmlCardsBySession]
+  );
 
   return (
     <div className="nx-root">
@@ -6101,6 +6423,8 @@ export const App: React.FC = () => {
           locale={locale}
           themePreference={themePreference}
           transportMode={bootstrap.transportMode}
+          connectionStatus={connectionState.status}
+          unreadSessionIds={unreadSessionIds}
           projects={projects}
           sections={sections}
           sessions={sessions}
@@ -6232,6 +6556,60 @@ export const App: React.FC = () => {
             onOpenAbout={handleOpenAboutModal}
             locale={locale}
           />
+
+          {(bootstrap.transportMode === "offline" || connectionState.status !== "connected") && (
+            <div className="nx-offline-banner-slot">
+              <div
+                className="nx-offline-banner"
+                role="alert"
+                aria-live="polite"
+                {...axProps(
+                  "nx-daemon-offline-banner",
+                  locale === "en-US" ? "Daemon connection status banner" : "后台服务连接状态横幅"
+                )}
+              >
+                <AlertTriangle size={14} strokeWidth={2} aria-hidden="true" />
+                <div className="nx-offline-banner-copy">
+                  <strong>
+                    {connectionState.status === "reconnecting"
+                      ? locale === "en-US"
+                        ? `Reconnecting to background service (attempt ${connectionState.attempt})…`
+                        : `正在自动重连后台服务（第 ${connectionState.attempt} 次尝试）…`
+                      : locale === "en-US"
+                        ? "Background service disconnected"
+                        : "后台服务已断开连接"}
+                  </strong>
+                  {connectionState.error && (
+                    <span className="nx-offline-banner-detail">{connectionState.error}</span>
+                  )}
+                </div>
+                <div className="nx-offline-banner-actions">
+                  <button
+                    type="button"
+                    className="nx-primary-btn"
+                    onClick={() => void handleReconnectDaemon(false)}
+                    {...axProps(
+                      "nx-offline-btn-retry",
+                      locale === "en-US" ? "Retry connection" : "立即重连"
+                    )}
+                  >
+                    {locale === "en-US" ? "Retry Reconnect" : "立即重连"}
+                  </button>
+                  <button
+                    type="button"
+                    className="nx-secondary-btn"
+                    onClick={() => void handleReconnectDaemon(true)}
+                    {...axProps(
+                      "nx-offline-btn-loopback",
+                      locale === "en-US" ? "Open Offline Demo" : "进入离线演示模式"
+                    )}
+                  >
+                    {locale === "en-US" ? "Offline Demo" : "离线演示模式"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {pendingRestartKeys.length > 0 && (
             <div className="nx-restart-banner-slot">
@@ -6431,15 +6809,9 @@ export const App: React.FC = () => {
                   rwiModeEnabled={rwiModeEnabled}
                   rwiStatus={rwiStatus}
                   composerInputRef={composerInputRef}
-                  onSelectModel={(m) => handleSelectRoleModel("session_primary", m)}
-                  onSelectPermissionMode={(m) => void handleSelectPermissionMode(m)}
-                  onToggleRwiMode={() => {
-                    setRwiModeEnabled((prev) => {
-                      const next = !prev;
-                      if (next) refreshRwiStatus();
-                      return next;
-                    });
-                  }}
+                  onSelectModel={handleCanvasSelectModel}
+                  onSelectPermissionMode={handleCanvasSelectPermissionMode}
+                  onToggleRwiMode={handleCanvasToggleRwiMode}
                   onSubmitPrompt={handleSubmitPrompt}
                   onCancelTurn={handleCancelTurn}
                   onSteerTurn={handleSteerTurn}
@@ -6450,50 +6822,41 @@ export const App: React.FC = () => {
                   onPromoteQueuedPrompt={handlePromoteQueuedPrompt}
                   onApprovePlan={handleApprovePlan}
                   onRejectPlan={handleRejectPlan}
-                  onPinAnnotation={(text) => handleUpsertAnnotation(text, 2.5, true, null)}
+                  onPinAnnotation={handleCanvasPinAnnotation}
                   pendingInlineAnnotations={activePendingInlineAnnotations}
                   onAddInlineAnnotation={handleAddInlineAnnotation}
                   onDismissInlineAnnotation={handleDismissInlineAnnotation}
                   onUndoLastTurn={handleUndoLastTurn}
-                  onForkAtMessage={(seq) => {
-                    if (activeSession) void handleForkSession(activeSession, seq);
-                  }}
-                  onCopyCliRelay={() => {
-                    if (sid) handleCopyCliRelay(sid);
-                  }}
-                  onInspectDiffBatch={() => handleOpenInspectorTab("diff")}
+                  onForkAtMessage={handleCanvasForkAtMessage}
+                  onCopyCliRelay={handleCanvasCopyCliRelay}
+                  onInspectDiffBatch={handleCanvasInspectDiffBatch}
                   onRollbackDiffBatch={handleRollbackDiffBatch}
                   onAnswerUserQuestion={handleAnswerUserQuestion}
-                  onOpenFilePreview={(filePath, line) => void handleOpenFilePreview(filePath, line)}
+                  onOpenFilePreview={handleCanvasOpenFilePreview}
                   onOpenUrlPreview={handleOpenUrlPreview}
-                  onOpenGitPanel={() => {
-                    setInspectorTab("git");
-                    setInspectorOpen(true);
-                    void refreshGitStatus();
-                  }}
-                  onOpenBottomTerminal={() => {
-                    if (terminalDock === "bottom") {
-                      setBottomTerminalOpen(true);
-                    } else {
-                      setInspectorTab("terminal");
-                      setInspectorOpen(true);
-                    }
-                  }}
+                  onOpenGitPanel={handleCanvasOpenGitPanel}
+                  onOpenBottomTerminal={handleCanvasOpenBottomTerminal}
                   onCopySessionId={handleCopySessionId}
                   contextBudget={activeContextBreakdown}
                   sessionCost={activeSessionCost}
                   availableModels={availableModels}
                   modelCatalogSource={modelCatalogSource}
                   modelCatalogLoading={modelCatalogLoading}
-                  onRefreshModels={() => refreshAvailableModels(true)}
+                  onRefreshModels={handleCanvasRefreshModels}
+                  renderedHtmlCards={activeHtmlCards}
+                  onInspectToolTrace={handleCanvasInspectToolTrace}
+                  onRegenerateTurn={handleCanvasRegenerateTurn}
+                  onExportSession={handleCanvasExportSession}
                 />
               )}
 
-              {terminalDock === "bottom" && bottomTerminalOpen && (
+              {/* Lazily mount bottom-docked XtermTerminalPanel on first open, then keep alive via CSS hide across collapse */}
+              {terminalDock === "bottom" && (bottomTerminalOpen || terminalEverOpened) && (
                 <section
-                  className="nx-bottom-terminal-drawer"
-                  style={{ height: `${bottomTerminalHeight}px` }}
+                  className={`nx-bottom-terminal-drawer ${bottomTerminalOpen ? "" : "is-collapsed-hidden"}`}
+                  style={bottomTerminalOpen ? { height: `${bottomTerminalHeight}px` } : undefined}
                   aria-label={dict.inspector.terminalTitle}
+                  aria-hidden={!bottomTerminalOpen || undefined}
                 >
                   <div
                     role="separator"
@@ -6513,9 +6876,12 @@ export const App: React.FC = () => {
                       onSelectPty={handleSelectTerminalPty}
                       onCreatePty={handleCreateTerminalPty}
                       onClosePty={handleCloseTerminalPty}
+                      onResizePty={handleResizeTerminalPty}
+                      getBufferedChunks={getBufferedPtyChunks}
                       dockPosition="bottom"
                       onToggleDock={handleToggleTerminalDock}
                       onCollapse={() => setBottomTerminalOpen(false)}
+                      visible={bottomTerminalOpen}
                     />
                   </div>
                 </section>
@@ -6621,6 +6987,9 @@ export const App: React.FC = () => {
               onSelectPty={handleSelectTerminalPty}
               onCreatePty={handleCreateTerminalPty}
               onClosePty={handleCloseTerminalPty}
+              onResizePty={handleResizeTerminalPty}
+              getBufferedPtyChunks={getBufferedPtyChunks}
+              terminalDockPosition={terminalDock}
               onRefreshRwi={refreshRwiStatus}
               onEmergencyStopRwi={handleEmergencyStopRwi}
               onRefreshHealth={refreshHealthStatus}
@@ -6770,8 +7139,8 @@ export const App: React.FC = () => {
         open={aboutOpen}
         onClose={() => setAboutOpen(false)}
         locale={locale}
-        appVersion="0.2.7"
-        daemonVersion="0.2.7"
+        appVersion={APP_VERSION}
+        daemonVersion={bootstrap.daemonVersion || APP_VERSION}
         transportMode={bootstrap.transportMode}
         daemonBootId={bootstrap.daemonBootId}
         repoUrl={`https://github.com/${feedbackRepoSlug}`}
@@ -6783,7 +7152,7 @@ export const App: React.FC = () => {
         open={feedbackOpen}
         onClose={() => setFeedbackOpen(false)}
         locale={locale}
-        appVersion="0.2.7"
+        appVersion={APP_VERSION}
         defaultRepoSlug={feedbackRepoSlug}
         initialCategory={feedbackDraft.category}
         initialTitle={feedbackDraft.title}

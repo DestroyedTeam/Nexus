@@ -34,6 +34,7 @@ const PTY_STDIN_CHUNK_MAX: usize = 64 * 1024;
 pub enum TransportMode {
     LiveUds,
     LoopbackWire,
+    Offline,
 }
 
 impl TransportMode {
@@ -41,8 +42,21 @@ impl TransportMode {
         match self {
             Self::LiveUds => "live_uds",
             Self::LoopbackWire => "loopback_wire",
+            Self::Offline => "offline",
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionStateEvent {
+    pub status: String,
+    pub transport_mode: String,
+    pub socket_path: String,
+    pub daemon_boot_id: String,
+    pub daemon_version: String,
+    pub error: Option<String>,
+    pub attempt: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -167,6 +181,10 @@ pub struct UdsMultiplexClient {
     mode: TransportMode,
     socket_path: PathBuf,
     daemon_boot_id: RwLock<String>,
+    daemon_version: RwLock<String>,
+    disconnect_reason: RwLock<Option<String>>,
+    disconnected_notify: Arc<tokio::sync::Notify>,
+    is_disconnected: Arc<std::sync::atomic::AtomicBool>,
     next_rpc_channel: AtomicU32,
     inbound_stream_seq: Arc<AtomicU64>,
     outbound: PriorityOutboundQueues,
@@ -245,9 +263,11 @@ impl UdsMultiplexClient {
                     }
                     Err(err) if require_live => return Err(err),
                     Err(err) => {
-                        tracing::warn!(
-                            "Auto-spawned nexusd socket handshake failed ({err}); falling back to clean LoopbackDaemon"
+                        let reason = format!(
+                            "Auto-spawned nexusd socket handshake failed ({err}); entering honest offline mode"
                         );
+                        tracing::warn!("{reason}");
+                        return Ok(Self::offline(socket_path, shared_raw_tx, reason));
                     }
                 },
                 Err(spawn_err) => {
@@ -257,15 +277,57 @@ impl UdsMultiplexClient {
                             socket_path.display()
                         ));
                     }
-                    tracing::warn!(
-                        "Could not auto-spawn live nexusd ({spawn_err}); falling back to clean LoopbackDaemon wire pair"
+                    let reason = format!(
+                        "Could not connect to or auto-spawn live nexusd ({spawn_err}); entering honest offline mode"
                     );
+                    tracing::warn!("{reason}");
+                    return Ok(Self::offline(socket_path, shared_raw_tx, reason));
                 }
             }
         }
 
-        // Only seed demo sessions/approvals when explicitly forced into loopback dev mode.
-        Self::from_embedded_loopback_with_seed(socket_path, shared_raw_tx, force_loopback).await
+        // Only enter embedded LoopbackDaemon when explicitly forced (e.g. `--loopback` / `--dev-mock`).
+        Self::from_embedded_loopback_with_seed(socket_path, shared_raw_tx, true).await
+    }
+
+    /// Creates an honest disconnected/offline client shell that surfaces clear `DAEMON_OFFLINE`
+    /// errors instead of silently pretending to be a live daemon via embedded loopback.
+    pub fn offline(
+        socket_path: PathBuf,
+        raw_wire_tx: broadcast::Sender<Bytes>,
+        reason: String,
+    ) -> Arc<Self> {
+        let (control_tx, _control_rx) = mpsc::unbounded_channel::<WireFrame>();
+        let (pty_tx, _pty_rx) = mpsc::unbounded_channel::<WireFrame>();
+        Arc::new(Self {
+            mode: TransportMode::Offline,
+            socket_path,
+            daemon_boot_id: RwLock::new("offline".to_string()),
+            daemon_version: RwLock::new(String::new()),
+            disconnect_reason: RwLock::new(Some(reason)),
+            disconnected_notify: Arc::new(tokio::sync::Notify::new()),
+            is_disconnected: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            next_rpc_channel: AtomicU32::new(1),
+            inbound_stream_seq: Arc::new(AtomicU64::new(0)),
+            outbound: PriorityOutboundQueues { control_tx, pty_tx },
+            pending_rpcs: Arc::new(Mutex::new(HashMap::new())),
+            raw_wire_tx,
+            loopback_handle: None,
+            task_aborts: Vec::new(),
+        })
+    }
+
+    pub async fn connect_live_or_spawn(
+        socket_path: &Path,
+        shared_raw_tx: broadcast::Sender<Bytes>,
+    ) -> Result<Arc<Self>, String> {
+        if socket_path.exists()
+            && let Ok(client) = Self::from_live_socket(socket_path, shared_raw_tx.clone()).await
+        {
+            return Ok(client);
+        }
+        try_auto_spawn_nexusd(socket_path).await?;
+        Self::from_live_socket(socket_path, shared_raw_tx).await
     }
 
     pub async fn from_live_socket(
@@ -351,25 +413,63 @@ impl UdsMultiplexClient {
         let pending_clone = pending_rpcs.clone();
         let raw_tx_clone = raw_wire_tx.clone();
         let seq_clone = inbound_stream_seq.clone();
+        let disconnected_notify = Arc::new(tokio::sync::Notify::new());
+        let disconnected_notify_clone = disconnected_notify.clone();
+        let is_disconnected = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let is_disconnected_clone = is_disconnected.clone();
+        let disconnect_reason: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
+        let disconnect_reason_reader = disconnect_reason.clone();
 
         let reader_task = tokio::spawn(async move {
             let mut read_buf = BytesMut::with_capacity(64 * 1024);
             let mut scratch = [0u8; 16 * 1024];
+            let fatal_reason: Option<String>;
             'read_outer: loop {
                 match rd.read(&mut scratch).await {
-                    Ok(0) | Err(_) => break 'read_outer,
+                    Ok(0) => {
+                        fatal_reason = Some("UDS connection closed by nexusd (EOF)".to_string());
+                        break 'read_outer;
+                    }
+                    Err(err) => {
+                        fatal_reason = Some(format!("UDS socket read error: {err}"));
+                        break 'read_outer;
+                    }
                     Ok(n) => {
                         read_buf.extend_from_slice(&scratch[..n]);
                         loop {
                             match WireFrame::try_decode(&mut read_buf) {
                                 Ok(Some(frame)) => match frame.tag {
                                     FrameTag::ControlRpc => {
-                                        if let Ok(resp) =
-                                            serde_json::from_slice::<ServerResponse>(&frame.payload)
-                                            && let Some(waiter) =
-                                                pending_clone.lock().await.remove(&frame.channel_id)
-                                        {
-                                            let _ = waiter.send(resp);
+                                        match serde_json::from_slice::<ServerResponse>(
+                                            &frame.payload,
+                                        ) {
+                                            Ok(resp) => {
+                                                if let Some(waiter) = pending_clone
+                                                    .lock()
+                                                    .await
+                                                    .remove(&frame.channel_id)
+                                                {
+                                                    let _ = waiter.send(resp);
+                                                }
+                                            }
+                                            Err(err) => {
+                                                tracing::error!(
+                                                    "Failed to decode ServerResponse on channel #{}: {err}",
+                                                    frame.channel_id
+                                                );
+                                                if let Some(waiter) = pending_clone
+                                                    .lock()
+                                                    .await
+                                                    .remove(&frame.channel_id)
+                                                {
+                                                    let _ = waiter.send(ServerResponse::Error {
+                                                        code: "WIRE_DECODE_ERROR".to_string(),
+                                                        message: format!(
+                                                            "Failed to decode ServerResponse: {err}"
+                                                        ),
+                                                    });
+                                                }
+                                            }
                                         }
                                     }
                                     FrameTag::SemanticEvent
@@ -384,6 +484,8 @@ impl UdsMultiplexClient {
                                 Ok(None) => break,
                                 Err(err) => {
                                     tracing::error!("Fatal UDS WireFrame decode error: {err}");
+                                    fatal_reason =
+                                        Some(format!("Fatal UDS WireFrame decode error: {err}"));
                                     break 'read_outer;
                                 }
                             }
@@ -393,6 +495,9 @@ impl UdsMultiplexClient {
             }
             // Fail all in-flight RPCs immediately on socket close or framing error
             pending_clone.lock().await.clear();
+            *disconnect_reason_reader.write().await = fatal_reason;
+            is_disconnected_clone.store(true, Ordering::SeqCst);
+            disconnected_notify_clone.notify_waiters();
         });
 
         let mut task_aborts = vec![writer_task.abort_handle(), reader_task.abort_handle()];
@@ -400,10 +505,15 @@ impl UdsMultiplexClient {
             let _ = lb;
         }
 
-        Arc::new(Self {
+        let initial_disconnect_reason = RwLock::new(None);
+        let client = Arc::new(Self {
             mode,
             socket_path,
             daemon_boot_id: RwLock::new("connecting".to_string()),
+            daemon_version: RwLock::new(String::new()),
+            disconnect_reason: initial_disconnect_reason,
+            disconnected_notify,
+            is_disconnected,
             next_rpc_channel: AtomicU32::new(1),
             inbound_stream_seq,
             outbound: PriorityOutboundQueues { control_tx, pty_tx },
@@ -411,20 +521,39 @@ impl UdsMultiplexClient {
             raw_wire_tx,
             loopback_handle,
             task_aborts: std::mem::take(&mut task_aborts),
-        })
+        });
+        // Mirror reader's disconnect reason into client's disconnect_reason once triggered
+        let client_weak = Arc::downgrade(&client);
+        let notify_mirror = client.disconnected_notify.clone();
+        tokio::spawn(async move {
+            notify_mirror.notified().await;
+            if let Some(strong) = client_weak.upgrade() {
+                let reason = disconnect_reason.read().await.clone();
+                *strong.disconnect_reason.write().await = reason;
+            }
+        });
+        client
     }
 
     async fn perform_hello_handshake(&self) -> Result<(), String> {
         let resp = self
-            .send_rpc(ClientRequest::Hello {
-                protocol_version: PROTOCOL_VERSION,
-                client_kind: ClientKind::MacOsDesktop,
-                client_version: env!("CARGO_PKG_VERSION").to_string(),
-            })
+            .send_rpc_with_timeout(
+                ClientRequest::Hello {
+                    protocol_version: PROTOCOL_VERSION,
+                    client_kind: ClientKind::MacOsDesktop,
+                    client_version: env!("CARGO_PKG_VERSION").to_string(),
+                },
+                std::time::Duration::from_secs(10),
+            )
             .await?;
         match resp {
-            ServerResponse::HelloAck { daemon_boot_id, .. } => {
+            ServerResponse::HelloAck {
+                daemon_boot_id,
+                daemon_version,
+                ..
+            } => {
                 *self.daemon_boot_id.write().await = daemon_boot_id;
+                *self.daemon_version.write().await = daemon_version;
                 Ok(())
             }
             ServerResponse::Error { code, message } => {
@@ -446,6 +575,25 @@ impl UdsMultiplexClient {
         self.daemon_boot_id.read().await.clone()
     }
 
+    pub async fn daemon_version(&self) -> String {
+        self.daemon_version.read().await.clone()
+    }
+
+    pub fn is_disconnected(&self) -> bool {
+        self.is_disconnected.load(Ordering::SeqCst)
+    }
+
+    pub async fn disconnect_reason(&self) -> Option<String> {
+        self.disconnect_reason.read().await.clone()
+    }
+
+    pub async fn wait_disconnected(&self) {
+        if self.is_disconnected() {
+            return;
+        }
+        self.disconnected_notify.notified().await;
+    }
+
     pub fn daemon_stream_seq(&self) -> u64 {
         self.inbound_stream_seq.load(Ordering::SeqCst)
     }
@@ -455,6 +603,27 @@ impl UdsMultiplexClient {
     }
 
     pub async fn send_rpc(&self, req: ClientRequest) -> Result<ServerResponse, String> {
+        self.send_rpc_with_timeout(req, std::time::Duration::from_secs(120))
+            .await
+    }
+
+    async fn send_rpc_with_timeout(
+        &self,
+        req: ClientRequest,
+        timeout: std::time::Duration,
+    ) -> Result<ServerResponse, String> {
+        if self.mode == TransportMode::Offline || self.is_disconnected() {
+            let reason = self
+                .disconnect_reason
+                .read()
+                .await
+                .clone()
+                .unwrap_or_else(|| "nexusd daemon is offline".to_string());
+            return Ok(ServerResponse::Error {
+                code: "DAEMON_OFFLINE".to_string(),
+                message: reason,
+            });
+        }
         let payload = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
         if payload.len() > MAX_FRAME_PAYLOAD_LEN {
             return Err(format!(
@@ -477,7 +646,7 @@ impl UdsMultiplexClient {
             return Err("UDS ControlRpc lane closed".to_string());
         }
 
-        match tokio::time::timeout(std::time::Duration::from_secs(10), rx).await {
+        match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(resp)) => Ok(resp),
             Ok(Err(_)) => {
                 self.pending_rpcs.lock().await.remove(&channel_id);
@@ -485,7 +654,10 @@ impl UdsMultiplexClient {
             }
             Err(_) => {
                 self.pending_rpcs.lock().await.remove(&channel_id);
-                Err(format!("UDS ControlRpc timeout on channel #{channel_id}"))
+                Err(format!(
+                    "UDS ControlRpc timeout on channel #{channel_id} after {}s",
+                    timeout.as_secs()
+                ))
             }
         }
     }
@@ -1481,9 +1653,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn non_forced_loopback_fallback_injects_zero_demo_sessions_and_approvals() {
+    async fn non_forced_live_failure_enters_honest_offline_mode_without_fake_loopback() {
         let (shared_tx, _) = broadcast::channel::<Bytes>(256);
-        let fallback_client = UdsMultiplexClient::connect_or_loopback_with_spawner(
+        let offline_client = UdsMultiplexClient::connect_or_loopback_with_spawner(
             false,
             PathBuf::from("/tmp/nexus-nonexistent-fallback-v022.sock"),
             false,
@@ -1492,21 +1664,17 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(fallback_client.mode(), TransportMode::LoopbackWire);
+        assert_eq!(offline_client.mode(), TransportMode::Offline);
+        assert!(offline_client.is_disconnected());
 
-        let sessions = match fallback_client
+        let resp = offline_client
             .send_rpc(ClientRequest::ListSessions)
             .await
-            .unwrap()
-        {
-            ServerResponse::SessionList { sessions } => sessions,
-            other => panic!("expected SessionList, got {other:?}"),
-        };
-        assert!(
-            sessions.is_empty(),
-            "non-forced fallback MUST stay clean with 0 sessions, got {}",
-            sessions.len()
-        );
+            .unwrap();
+        match resp {
+            ServerResponse::Error { code, .. } => assert_eq!(code, "DAEMON_OFFLINE"),
+            other => panic!("expected DAEMON_OFFLINE error, got {other:?}"),
+        }
 
         let clean_client = UdsMultiplexClient::from_embedded_loopback_with_seed(
             PathBuf::from("/tmp/nexus-clean-loopback-v022.sock"),

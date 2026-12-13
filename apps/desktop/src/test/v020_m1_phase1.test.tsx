@@ -118,16 +118,21 @@ describe("Nexus v0.2.0-M1 Phase 1 Integration & Regression Suite", () => {
     const collapseBtn = screen.getByRole("button", { name: "收起终端" });
     expect(collapseBtn).toHaveClass("nx-bottom-terminal-collapse-btn");
 
-    // Clicking collapse button collapses bottom drawer cleanly
+    // Clicking collapse button hides bottom drawer via CSS keep-alive without disposing xterm
     fireEvent.click(collapseBtn);
     await waitFor(() => {
-      expect(container.querySelector(".nx-bottom-terminal-drawer")).toBeNull();
+      const collapsedDrawer = container.querySelector(".nx-bottom-terminal-drawer");
+      expect(collapsedDrawer).not.toBeNull();
+      expect(collapsedDrawer).toHaveClass("is-collapsed-hidden");
+      expect(collapsedDrawer).toHaveAttribute("aria-hidden", "true");
     });
 
     // Reopen via Cmd+J
     fireEvent.keyDown(window, { key: "j", metaKey: true });
     await waitFor(() => {
-      expect(container.querySelector(".nx-bottom-terminal-drawer")).not.toBeNull();
+      const reopenedDrawer = container.querySelector(".nx-bottom-terminal-drawer");
+      expect(reopenedDrawer).not.toBeNull();
+      expect(reopenedDrawer).not.toHaveClass("is-collapsed-hidden");
     });
 
     // Execute a quick command to populate PTY buffer before docking switch

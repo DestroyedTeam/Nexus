@@ -54,6 +54,8 @@ export type DiagnosticErrorListener = (
   recent: DiagnosticErrorEntry[]
 ) => void;
 
+import { APP_VERSION } from "./appVersion";
+
 export const DEFAULT_GITHUB_REPO_SLUG = "DestroyedTeam/Nexus";
 export const MAX_DIAGNOSTIC_ERRORS = 30;
 export const UNACKED_CRASH_STORAGE_KEY = "nexus.feedback.unacked_crash.v1";
@@ -400,7 +402,9 @@ export function buildClientFallbackDiagnosticsMarkdown(
   options: ClientFallbackDiagnosticsOptions = {}
 ): string {
   const repoSlug = normalizeRepoSlug(options.repoSlug);
-  const appVersion = options.appVersion ? `v${options.appVersion.replace(/^v/i, "")}` : "v0.2.7";
+  const appVersion = options.appVersion
+    ? `v${options.appVersion.replace(/^v/i, "")}`
+    : `v${APP_VERSION}`;
   const daemonInfo = options.daemonVersion
     ? `${options.daemonVersion}${options.transportMode ? ` (${options.transportMode})` : ""}`
     : options.transportMode || "nexusd · UDS v1";

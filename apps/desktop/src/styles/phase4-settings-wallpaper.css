@@ -586,8 +586,13 @@
   border-radius: 8px;
   border: 1px solid var(--nx-border-strong);
   background: color-mix(in srgb, var(--nx-modal-bg) 72%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: var(--nx-glass-blur-sm, none);
+  -webkit-backdrop-filter: var(--nx-glass-blur-sm, none);
+}
+
+:root[data-material="neural-console"] .nx-wp-preview-mock {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .nx-wp-preview-mock strong {

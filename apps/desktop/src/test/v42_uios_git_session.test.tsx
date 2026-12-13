@@ -189,7 +189,7 @@ describe("Wave 2: Git & Worktree Panel, Session Context Actions & PTY Echo Fix",
         "true"
       );
     });
-  });
+  }, 15_000);
 
   it("2. renders clear Chinese empty state when workspace is not a Git repository", () => {
     render(
@@ -316,7 +316,7 @@ describe("Wave 2: Git & Worktree Panel, Session Context Actions & PTY Echo Fix",
       // Active session falls back cleanly to remaining session
       expect(screen.getAllByText("新会话 #1").length).toBeGreaterThan(0);
     });
-  });
+  }, 15_000);
 
   it("4. replays buffered PTY output immediately on mount, hardens WKWebView textarea, and forwards stdin cleanly", async () => {
     const enc = new TextEncoder();

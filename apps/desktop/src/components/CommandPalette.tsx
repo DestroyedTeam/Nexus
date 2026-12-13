@@ -5,6 +5,7 @@ import {
   CalendarClock,
   Database,
   FileDiff,
+  FileSearch,
   FolderPlus,
   GitBranch,
   GitFork,
@@ -24,8 +25,9 @@ import {
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
 import { useWkWebViewImeGuard } from "../lib/imeGuard";
+import { nexusBridge } from "../lib/tauriBridge";
 import type { ThemePreference } from "../lib/useAppearance";
-import type { SessionSummary } from "../lib/wireProtocol";
+import type { SessionSearchHit, SessionSummary } from "../lib/wireProtocol";
 import type { InspectorTab } from "../lib/types";
 
 export interface CommandPaletteProps {
@@ -34,7 +36,7 @@ export interface CommandPaletteProps {
   sessions: SessionSummary[];
   onClose: () => void;
   onCreateSession: () => void;
-  onSelectSession: (sessionId: string) => void;
+  onSelectSession: (sessionId: string, targetLedgerSeq?: number) => void;
   onOpenSettings: () => void;
   onOpenMarketplace: () => void;
   onOpenRag: () => void;
@@ -47,8 +49,9 @@ export interface CommandPaletteProps {
 
 interface PaletteEntry {
   id: string;
-  group: "actions" | "appearance" | "threads";
+  group: "actions" | "appearance" | "threads" | "fts";
   label: string;
+  snippet?: string;
   icon: React.ReactNode;
   run: () => void;
 }
@@ -70,15 +73,50 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onSelectTheme,
 }) => {
   const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [ftsHits, setFtsHits] = useState<SessionSearchHit[]>([]);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const ime = useWkWebViewImeGuard();
 
   useEffect(() => {
     if (open) {
       setQuery("");
+      setActiveIndex(0);
+      setFtsHits([]);
       requestAnimationFrame(() => inputRef.current?.focus());
     }
   }, [open]);
+
+  // Debounced cross-session FTS5 full-text search via `rpc_search_sessions`
+  useEffect(() => {
+    if (!open) return;
+    const trimmed = query.trim();
+    if (trimmed.length < 2) {
+      setFtsHits([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void nexusBridge
+        .searchSessions(trimmed, 15)
+        .then((resp) => {
+          if (cancelled) return;
+          if (resp.kind === "session_search_results") {
+            setFtsHits(resp.hits);
+          } else {
+            setFtsHits([]);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setFtsHits([]);
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, query]);
 
   const entries = useMemo<PaletteEntry[]>(() => {
     const base: PaletteEntry[] = [
@@ -229,12 +267,26 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
 
     const q = query.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter((e) => e.label.toLowerCase().includes(q));
+    const filtered = q ? base.filter((e) => e.label.toLowerCase().includes(q)) : base;
+
+    if (q && ftsHits.length > 0) {
+      const ftsEntries: PaletteEntry[] = ftsHits.map((hit, idx) => ({
+        id: `fts-${hit.session_id.toLowerCase().replace(/[^a-z0-9-]/g, "-")}-${hit.ledger_seq}-${idx}`,
+        group: "fts",
+        label: hit.title || hit.session_id,
+        snippet: hit.snippet,
+        icon: <FileSearch size={14} strokeWidth={1.75} aria-hidden="true" />,
+        run: () => onSelectSession(hit.session_id, hit.ledger_seq),
+      }));
+      return [...filtered, ...ftsEntries];
+    }
+
+    return filtered;
   }, [
     dict,
     sessions,
     query,
+    ftsHits,
     onCreateSession,
     onOpenSettings,
     onOpenMarketplace,
@@ -247,7 +299,25 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onSelectSession,
   ]);
 
+  // Reset / clamp activeIndex whenever entries or query change
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
+  const clampedIndex = entries.length > 0 ? Math.min(activeIndex, entries.length - 1) : -1;
+
+  useEffect(() => {
+    if (clampedIndex < 0) return;
+    const node = itemRefs.current[clampedIndex];
+    if (node && typeof node.scrollIntoView === "function") {
+      node.scrollIntoView({ block: "nearest" });
+    }
+  }, [clampedIndex]);
+
   if (!open) return null;
+
+  const activeEntry = clampedIndex >= 0 ? entries[clampedIndex] : null;
+  const activeDescendantId = activeEntry ? `nx-palette-item-${activeEntry.id}` : undefined;
 
   return (
     <div
@@ -268,6 +338,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           <input
             ref={inputRef}
             type="search"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="nx-palette-listbox"
+            aria-activedescendant={activeDescendantId}
             value={query}
             placeholder={dict.palette.inputPlaceholder}
             className="nx-palette-input"
@@ -279,37 +353,73 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               if (ime.shouldSuppressKeyDown(e)) return;
               if (e.key === "Escape") {
                 e.preventDefault();
+                e.stopPropagation();
                 onClose();
-              } else if (e.key === "Enter" && entries.length > 0) {
+              } else if (e.key === "ArrowDown") {
+                if (entries.length === 0) return;
                 e.preventDefault();
-                entries[0].run();
+                setActiveIndex((prev) => (prev + 1) % entries.length);
+              } else if (e.key === "ArrowUp") {
+                if (entries.length === 0) return;
+                e.preventDefault();
+                setActiveIndex((prev) => (prev - 1 + entries.length) % entries.length);
+              } else if (e.key === "Home") {
+                if (entries.length === 0) return;
+                e.preventDefault();
+                setActiveIndex(0);
+              } else if (e.key === "End") {
+                if (entries.length === 0) return;
+                e.preventDefault();
+                setActiveIndex(entries.length - 1);
+              } else if (e.key === "Enter" && activeEntry) {
+                e.preventDefault();
+                activeEntry.run();
                 onClose();
               }
             }}
             {...axProps("nx-palette-input-search", dict.palette.inputAria)}
           />
-          <kbd className="nx-kbd">ESC</kbd>
+          <kbd className="nx-kbd" aria-hidden="true">Esc</kbd>
         </div>
 
-        <div className="nx-palette-results">
+        <div
+          id="nx-palette-listbox"
+          role="listbox"
+          className="nx-palette-results"
+          aria-label={dict.palette.dialogAria}
+        >
           {entries.length === 0 ? (
             <div className="nx-palette-empty">{dict.palette.empty}</div>
           ) : (
-            entries.map((entry) => (
-              <button
-                key={entry.id}
-                type="button"
-                className="nx-palette-item"
-                onClick={() => {
-                  entry.run();
-                  onClose();
-                }}
-                {...axProps(`nx-palette-item-${entry.id}`, entry.label)}
-              >
-                {entry.icon}
-                <span>{entry.label}</span>
-              </button>
-            ))
+            entries.map((entry, idx) => {
+              const isSelected = idx === clampedIndex;
+              return (
+                <button
+                  key={entry.id}
+                  ref={(el) => {
+                    itemRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  className={`nx-palette-item ${isSelected ? "is-active" : ""}`}
+                  onMouseEnter={() => setActiveIndex(idx)}
+                  onClick={() => {
+                    entry.run();
+                    onClose();
+                  }}
+                  {...axProps(`nx-palette-item-${entry.id}`, entry.label)}
+                >
+                  {entry.icon}
+                  <span className="nx-palette-item-body">
+                    <span className="nx-palette-item-label">{entry.label}</span>
+                    {entry.snippet && (
+                      <span className="nx-palette-item-snippet">{entry.snippet}</span>
+                    )}
+                  </span>
+                </button>
+              );
+            })
           )}
         </div>
       </dialog>
