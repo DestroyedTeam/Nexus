@@ -781,8 +781,15 @@ impl NexusEcosystemHub {
                 eng.ledger.clone(),
             )
         };
-        self.persist_reorientation_ledger(&session_id, &ledger_snapshot)
-            .await;
+        // Persist initial/re-anchored ledger asynchronously so turn-start SQLite fsync never
+        // stalls time-to-first-LLM-request; subsequent tool steps durably await persistence.
+        let hub_bg = self.clone();
+        let sid_bg = session_id.clone();
+        tokio::spawn(async move {
+            hub_bg
+                .persist_reorientation_ledger(&sid_bg, &ledger_snapshot)
+                .await;
+        });
 
         let pinned_constraints = self.pinned_constraints(&session_id);
         let compacted_through = self

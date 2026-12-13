@@ -1760,6 +1760,9 @@ impl NexusEcosystemHub {
         summary: &SessionSummary,
         first_prompt: &str,
     ) -> Option<(String, u64)> {
+        if !is_default_session_title(&summary.title) {
+            return None;
+        }
         let live_title = actor
             .summary()
             .await
