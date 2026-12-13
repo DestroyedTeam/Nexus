@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, ShortcutState};
 use tokio::sync::broadcast;
 use touch_id::L2SecurityBridge;
-use uds_client::UdsMultiplexClient;
+use uds_client::{ConnectionStateEvent, TransportMode, UdsMultiplexClient};
 
 /// Opt-in global shortcuts registered ONLY when the user explicitly enables
 /// macOS global shortcuts in Settings (strictly OFF by default on cold launch
@@ -292,13 +292,115 @@ pub fn run() {
                 }
             }
 
-            let app_for_events = app.handle().clone();
-            uds_client::spawn_semantic_event_forwarder(
-                shell_state.shared_wire_tx.subscribe(),
-                move |event| {
-                    let _ = app_for_events.emit("nexus://semantic-event", &event);
-                },
-            );
+            // Spawn background UDS connection lifecycle monitor & auto-reconnector.
+            // Note: SemanticEvent forwarding happens over the binary `subscribe_wire_stream`
+            // channel exclusively (eliminating double-delivery via `nexus://semantic-event`).
+            if !force_loopback {
+                let state_for_reconnect = shell_state.clone();
+                let app_for_conn = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        let current = state_for_reconnect.uds.read().await.clone();
+                        if current.mode() == TransportMode::LoopbackWire {
+                            // User explicitly opted into loopback mode; wait before checking again
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                            continue;
+                        }
+                        if current.mode() == TransportMode::LiveUds {
+                            current.wait_disconnected().await;
+                        }
+                        let reason = current.disconnect_reason().await;
+                        let socket_path = current.socket_path().to_path_buf();
+                        let _ = app_for_conn.emit(
+                            "nexus://connection-state",
+                            ConnectionStateEvent {
+                                status: "disconnected".to_string(),
+                                transport_mode: TransportMode::Offline.as_str().to_string(),
+                                socket_path: socket_path.display().to_string(),
+                                daemon_boot_id: "offline".to_string(),
+                                daemon_version: String::new(),
+                                error: reason.clone(),
+                                attempt: 0,
+                            },
+                        );
+
+                        let mut attempt: u32 = 0;
+                        let mut backoff_ms: u64 = 500;
+                        loop {
+                            // If a manual reconnect already swapped in a connected live/loopback client, stop looping
+                            let latest = state_for_reconnect.uds.read().await.clone();
+                            if !Arc::ptr_eq(&latest, &current)
+                                && ((latest.mode() == TransportMode::LiveUds
+                                    && !latest.is_disconnected())
+                                    || latest.mode() == TransportMode::LoopbackWire)
+                            {
+                                break;
+                            }
+
+                            attempt = attempt.saturating_add(1);
+                            let _ = app_for_conn.emit(
+                                "nexus://connection-state",
+                                ConnectionStateEvent {
+                                    status: "reconnecting".to_string(),
+                                    transport_mode: TransportMode::Offline.as_str().to_string(),
+                                    socket_path: socket_path.display().to_string(),
+                                    daemon_boot_id: "offline".to_string(),
+                                    daemon_version: String::new(),
+                                    error: reason.clone(),
+                                    attempt,
+                                },
+                            );
+
+                            match UdsMultiplexClient::connect_live_or_spawn(
+                                &socket_path,
+                                state_for_reconnect.shared_wire_tx.clone(),
+                            )
+                            .await
+                            {
+                                Ok(next_client) => {
+                                    let boot_id = next_client.daemon_boot_id().await;
+                                    let daemon_version = next_client.daemon_version().await;
+                                    let mode_str = next_client.mode().as_str().to_string();
+                                    let sock_str = next_client.socket_path().display().to_string();
+                                    *state_for_reconnect.uds.write().await = next_client;
+                                    let _ = app_for_conn.emit(
+                                        "nexus://connection-state",
+                                        ConnectionStateEvent {
+                                            status: "connected".to_string(),
+                                            transport_mode: mode_str,
+                                            socket_path: sock_str,
+                                            daemon_boot_id: boot_id,
+                                            daemon_version,
+                                            error: None,
+                                            attempt,
+                                        },
+                                    );
+                                    break;
+                                }
+                                Err(err) => {
+                                    let _ = app_for_conn.emit(
+                                        "nexus://connection-state",
+                                        ConnectionStateEvent {
+                                            status: "disconnected".to_string(),
+                                            transport_mode: TransportMode::Offline.as_str().to_string(),
+                                            socket_path: socket_path.display().to_string(),
+                                            daemon_boot_id: "offline".to_string(),
+                                            daemon_version: String::new(),
+                                            error: Some(err),
+                                            attempt,
+                                        },
+                                    );
+                                    tokio::time::sleep(std::time::Duration::from_millis(
+                                        backoff_ms,
+                                    ))
+                                    .await;
+                                    backoff_ms = (backoff_ms * 2).min(15_000);
+                                }
+                            }
+                        }
+                    }
+                });
+            }
 
             // Spawn purely async external E2E probe socket (zero `blocking_read` / `block_on`)
             let state_for_probe = shell_state.clone();
@@ -506,8 +608,42 @@ pub fn run() {
             global_shortcut_commands::get_global_shortcut_enabled,
             global_shortcut_commands::set_global_shortcut_enabled,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Nexus macOS Desktop");
+        .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == "main"
+            {
+                // Standard macOS ⌘W behavior: hide main window so clicking Dock restores instantly
+                // without losing WebView state or becoming a zombie process.
+                let _ = window.hide();
+                api.prevent_close();
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Nexus macOS Desktop")
+        .run(|app_handle, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } = event
+                && !has_visible_windows
+            {
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.unminimize();
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                } else if let Some(win_cfg) = app_handle.config().app.windows.first()
+                    && let Ok(recreated) =
+                        tauri::WebviewWindowBuilder::from_config(app_handle, win_cfg)
+                            .and_then(|builder| builder.build())
+                {
+                    let _ = recreated.show();
+                    let _ = recreated.set_focus();
+                }
+            }
+            let _ = (app_handle, event);
+        });
 }
 
 #[cfg(test)]

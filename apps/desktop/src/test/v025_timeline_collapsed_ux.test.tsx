@@ -102,8 +102,9 @@ describe("v0.2.5 chronological timeline and collapsed UX", () => {
 
     const body = container.textContent ?? "";
     expect(body.indexOf("first thought")).toBeLessThan(body.indexOf("interim answer"));
-    expect(body.indexOf("interim answer")).toBeLessThan(body.indexOf("Read crates/nexusd/src/turn.rs"));
-    expect(body.indexOf("Read crates/nexusd/src/turn.rs")).toBeLessThan(body.indexOf("second thought"));
+    // v0.3.0 strict L0 semantic capsule hides raw file path until expanded to L1
+    expect(body.indexOf("interim answer")).toBeLessThan(body.indexOf("已探索 1 个文件"));
+    expect(body.indexOf("已探索 1 个文件")).toBeLessThan(body.indexOf("second thought"));
     expect(body.indexOf("second thought")).toBeLessThan(body.indexOf("final answer"));
   });
 

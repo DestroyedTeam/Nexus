@@ -47,6 +47,7 @@ import type {
   ProjectRecord,
   SectionRecord,
   SessionOrganizationMeta,
+  SessionSearchHit,
   SessionSummary,
 } from "../lib/wireProtocol";
 
@@ -56,7 +57,9 @@ export interface SidebarNavProps {
   dict: Dictionary;
   locale: Locale;
   themePreference: ThemePreference;
-  transportMode: "live_uds" | "loopback_wire";
+  transportMode: "live_uds" | "loopback_wire" | "offline";
+  connectionStatus?: "connected" | "reconnecting" | "disconnected";
+  unreadSessionIds?: Record<string, number>;
   projects: ProjectRecord[];
   sections: SectionRecord[];
   sessions: SessionSummary[];
@@ -65,7 +68,7 @@ export interface SidebarNavProps {
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   archivedSessionIds?: string[];
   onToggleSidebar: () => void;
-  onSelectSession: (sessionId: string) => void;
+  onSelectSession: (sessionId: string, targetLedgerSeq?: number) => void;
   onCreateSession: (projectId?: string) => void;
   onForkSession: (session: SessionSummary) => void;
   onTogglePinSession: (sessionId: string, pinned: boolean) => void;
@@ -137,6 +140,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   locale,
   themePreference,
   transportMode,
+  connectionStatus = "connected",
+  unreadSessionIds,
   projects,
   sections,
   sessions,
@@ -174,6 +179,38 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   onOpenAbout,
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
+  const [ftsHits, setFtsHits] = useState<SessionSearchHit[]>([]);
+  const [ftsSearching, setFtsSearching] = useState(false);
+
+  // Cross-session FTS5 full-text search via `rpc_search_sessions`
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (trimmed.length < 2) {
+      setFtsHits([]);
+      setFtsSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setFtsSearching(true);
+    const timer = window.setTimeout(() => {
+      void nexusBridge
+        .searchSessions(trimmed, 20)
+        .then((resp) => {
+          if (cancelled) return;
+          setFtsHits(resp.kind === "session_search_results" ? resp.hits : []);
+        })
+        .catch(() => {
+          if (!cancelled) setFtsHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setFtsSearching(false);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery]);
   const [copiedSessionIdToast, setCopiedSessionIdToast] = useState<string | null>(null);
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
   const [addingSectionForProject, setAddingSectionForProject] = useState<string | null>(null);
@@ -528,6 +565,18 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               <span className={`nx-status-dot ${statusClass}`} aria-hidden="true" />
             )}
             <span className="nx-thread-title">{session.title}</span>
+            {(unreadSessionIds?.[session.session_id] ?? 0) > 0 && !selected && (
+              <span
+                className="nx-unread-badge"
+                aria-label={
+                  locale === "en-US"
+                    ? `${unreadSessionIds![session.session_id]} unread updates`
+                    : `${unreadSessionIds![session.session_id]} 条未读更新`
+                }
+              >
+                {unreadSessionIds![session.session_id] > 9 ? "9+" : unreadSessionIds![session.session_id]}
+              </span>
+            )}
             {pinned && !isArchivedRow && (
               <Pin
                 size={10}
@@ -719,6 +768,40 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           <kbd className="nx-kbd">⌘K</kbd>
         )}
       </div>
+
+      {/* Cross-Session FTS5 Full-Text Search Matches */}
+      {searchQuery.trim().length >= 2 && (ftsHits.length > 0 || ftsSearching) && (
+        <div
+          className="nx-sidebar-fts-results"
+          role="region"
+          aria-label={locale === "en-US" ? "Full-text search matches" : "全文检索匹配"}
+        >
+          <div className="nx-sidebar-fts-header">
+            <span>
+              {locale === "en-US"
+                ? `Message matches (${ftsHits.length})`
+                : `消息全文匹配 (${ftsHits.length})`}
+            </span>
+          </div>
+          {ftsHits.map((hit, idx) => (
+            <button
+              key={`fts-${hit.session_id}-${hit.ledger_seq}-${idx}`}
+              type="button"
+              className="nx-sidebar-fts-hit"
+              onClick={() => {
+                onSelectSession(hit.session_id, hit.ledger_seq);
+              }}
+              {...axProps(
+                `nx-sidebar-fts-hit-${idx}`,
+                `${hit.title || hit.session_id}: ${hit.snippet}`
+              )}
+            >
+              <span className="nx-sidebar-fts-title">{hit.title || hit.session_id}</span>
+              <span className="nx-sidebar-fts-snippet">{hit.snippet}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* 4-Level Hierarchical Tree: Projects -> Sections -> Sessions -> Forks / Subagents */}
       <div
@@ -1289,58 +1372,64 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             {dict.toasts.sessionIdCopied(copiedSessionIdToast)}
           </div>
         )}
-        <div className="nx-sidebar-rail-nav">
+        {/* Consolidated Single-Row Workspace Tools Dock (replaces bloated 6-row nav stack) */}
+        <div
+          className="nx-sidebar-tools-dock"
+          role="toolbar"
+          aria-label={locale === "en-US" ? "Workspace tools" : "工作台工具"}
+        >
           <button
             type="button"
-            className="nx-rail-btn"
+            className="nx-rail-tool-icon-btn"
+            title={dict.sidebar.marketplace}
             onClick={onOpenMarketplace}
             {...axProps("nx-sidebar-btn-marketplace", dict.sidebar.marketplaceAria)}
           >
             <Blocks size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-            <span>{dict.sidebar.marketplace}</span>
           </button>
 
           <button
             type="button"
-            className="nx-rail-btn"
+            className="nx-rail-tool-icon-btn"
+            title={dict.sidebar.rag}
             onClick={onOpenRag}
             {...axProps("nx-sidebar-btn-rag", dict.sidebar.ragAria)}
           >
             <Database size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-            <span>{dict.sidebar.rag}</span>
           </button>
 
           {onOpenPrConsole && (
             <button
               type="button"
-              className={`nx-rail-btn ${activeMainView === "prs" ? "is-active" : ""}`}
+              className={`nx-rail-tool-icon-btn ${activeMainView === "prs" ? "is-active" : ""}`}
               aria-current={activeMainView === "prs" ? "page" : undefined}
+              title={dict.sidebar.prConsoleNav}
               onClick={onOpenPrConsole}
               {...axProps("nx-sidebar-btn-pr-console", dict.sidebar.prConsoleNavAria)}
             >
               <GitPullRequest size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-              <span>{dict.sidebar.prConsoleNav}</span>
             </button>
           )}
 
           {onOpenIssueConsole && (
             <button
               type="button"
-              className={`nx-rail-btn ${activeMainView === "issues" ? "is-active" : ""}`}
+              className={`nx-rail-tool-icon-btn ${activeMainView === "issues" ? "is-active" : ""}`}
               aria-current={activeMainView === "issues" ? "page" : undefined}
+              title={dict.sidebar.issueConsoleNav}
               onClick={onOpenIssueConsole}
               {...axProps("nx-sidebar-btn-issue-console", dict.sidebar.issueConsoleNavAria)}
             >
               <CircleDot size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-              <span>{dict.sidebar.issueConsoleNav}</span>
             </button>
           )}
 
           {onOpenUsageLeaderboard && (
             <button
               type="button"
-              className={`nx-rail-btn ${activeMainView === "usage" ? "is-active" : ""}`}
+              className={`nx-rail-tool-icon-btn ${activeMainView === "usage" ? "is-active" : ""}`}
               aria-current={activeMainView === "usage" ? "page" : undefined}
+              title={dict.sidebar.usageLeaderboardNav}
               onClick={onOpenUsageLeaderboard}
               {...axProps(
                 "nx-sidebar-btn-usage-leaderboard",
@@ -1348,14 +1437,14 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               )}
             >
               <BarChart3 size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-              <span>{dict.sidebar.usageLeaderboardNav}</span>
             </button>
           )}
 
           {onOpenScheduledTasksView && (
             <button
               type="button"
-              className="nx-rail-btn"
+              className="nx-rail-tool-icon-btn"
+              title={locale === "en-US" ? "Scheduled Tasks" : "定时任务"}
               onClick={onOpenScheduledTasksView}
               {...axProps(
                 "nx-sidebar-btn-scheduled-tasks",
@@ -1363,10 +1452,11 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               )}
             >
               <CalendarClock size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-              <span>{locale === "en-US" ? "Scheduled Tasks" : "定时任务"}</span>
             </button>
           )}
+        </div>
 
+        <div className="nx-sidebar-rail-nav">
           <button
             type="button"
             className="nx-rail-btn"
@@ -1383,19 +1473,43 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           <span
             className="nx-conn-indicator"
             title={
-              transportMode === "live_uds"
-                ? dict.sidebar.connectedLive
-                : dict.sidebar.connectedLoopback
+              transportMode === "offline" || connectionStatus === "disconnected"
+                ? locale === "en-US"
+                  ? "Service Disconnected"
+                  : "后台服务已断开"
+                : connectionStatus === "reconnecting"
+                  ? locale === "en-US"
+                    ? "Reconnecting to service…"
+                    : "正在重连后台服务…"
+                  : transportMode === "live_uds"
+                    ? dict.sidebar.connectedLive
+                    : dict.sidebar.connectedLoopback
             }
           >
             <span
-              className={`nx-conn-dot ${transportMode === "live_uds" ? "is-live" : "is-loopback"}`}
+              className={`nx-conn-dot ${
+                transportMode === "offline" || connectionStatus === "disconnected"
+                  ? "is-offline"
+                  : connectionStatus === "reconnecting"
+                    ? "is-reconnecting"
+                    : transportMode === "live_uds"
+                      ? "is-live"
+                      : "is-loopback"
+              }`}
               aria-hidden="true"
             />
             <span className="nx-conn-label">
-              {transportMode === "live_uds"
-                ? dict.sidebar.connectedLive
-                : dict.sidebar.connectedLoopback}
+              {transportMode === "offline" || connectionStatus === "disconnected"
+                ? locale === "en-US"
+                  ? "Offline"
+                  : "服务离线"
+                : connectionStatus === "reconnecting"
+                  ? locale === "en-US"
+                    ? "Reconnecting…"
+                    : "重连中…"
+                  : transportMode === "live_uds"
+                    ? dict.sidebar.connectedLive
+                    : dict.sidebar.connectedLoopback}
             </span>
           </span>
 

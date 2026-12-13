@@ -311,23 +311,64 @@ function htmlToTokens(html: string): SyntaxHighlightToken[] {
   return tokens.length > 0 ? tokens : [{ kind: "plain", text: "" }];
 }
 
-const lineCache = new Map<string, React.ReactNode[]>();
+// A bounded LRU shared by the diff viewer, file preview and Markdown. Keep the
+// HTML lazy conversions together so a second representation never reruns hljs.
+interface HighlightEntry {
+  html: string;
+  nodes?: React.ReactNode[];
+  tokens?: SyntaxHighlightToken[];
+  lines?: SyntaxHighlightToken[][];
+}
+const lineCache = new Map<string, HighlightEntry>();
 const LINE_CACHE_LIMIT = 2400;
+const CACHE_CHAR_LIMIT = 1_000_000;
+let cachedChars = 0;
+
+function cachedHighlight(source: string, langOrPath?: string | null): HighlightEntry {
+  const language = resolveLanguage(langOrPath) ?? "text";
+  const key = `${language}\u0000${source}`;
+  const cached = lineCache.get(key);
+  if (cached) {
+    lineCache.delete(key);
+    lineCache.set(key, cached);
+    return cached;
+  }
+  const entry = { html: highlightCodeToHtml(source, language) };
+  const cost = key.length + entry.html.length;
+  if (cost > CACHE_CHAR_LIMIT) return entry;
+  while (lineCache.size >= LINE_CACHE_LIMIT || cachedChars + cost > CACHE_CHAR_LIMIT) {
+    const oldest = lineCache.keys().next().value!;
+    cachedChars -= oldest.length + lineCache.get(oldest)!.html.length;
+    lineCache.delete(oldest);
+  }
+  cachedChars += cost;
+  lineCache.set(key, entry);
+  return entry;
+}
 
 export function highlightCodeLine(line: string, langOrPath?: string | null): React.ReactNode {
-  const language = resolveLanguage(langOrPath) ?? "text";
-  const key = `${language}\u0000${line}`;
-  const cached = lineCache.get(key);
-  if (cached) return cached;
-  const result = htmlToReactNodes(highlightCodeToHtml(line, language));
-  lineCache.set(key, result);
-  if (lineCache.size > LINE_CACHE_LIMIT) lineCache.delete(lineCache.keys().next().value!);
-  return result;
+  const entry = cachedHighlight(line, langOrPath);
+  return entry.nodes ??= htmlToReactNodes(entry.html);
 }
 
 export function highlightCodeLineTokens(line: string, langOrPath?: string | null): SyntaxHighlightToken[] {
-  const language = resolveLanguage(langOrPath) ?? "text";
-  return htmlToTokens(highlightCodeToHtml(line, language));
+  const entry = cachedHighlight(line, langOrPath);
+  return entry.tokens ??= htmlToTokens(entry.html);
+}
+
+/** Tokenize once with full lexical context, then split spans at line boundaries. */
+export function highlightCodeBlockLines(source: string, langOrPath?: string | null): SyntaxHighlightToken[][] {
+  const entry = cachedHighlight(source, langOrPath);
+  if (entry.lines) return entry.lines;
+  const lines: SyntaxHighlightToken[][] = [[]];
+  for (const token of entry.tokens ??= htmlToTokens(entry.html)) {
+    const kind = token.kind.replace(/^hljs-/, "");
+    token.text.split("\n").forEach((text, index) => {
+      if (index) lines.push([]);
+      if (text) lines[lines.length - 1].push({ kind, text });
+    });
+  }
+  return entry.lines = lines;
 }
 
 export function highlightUnifiedDiffLine(rawLine: string, filePath?: string | null): {

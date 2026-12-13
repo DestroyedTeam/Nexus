@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Activity,
   ExternalLink,
@@ -135,6 +135,9 @@ export interface InspectorDrawerProps {
   onSelectPty: (ptyId: number) => void;
   onCreatePty: () => void;
   onClosePty: (ptyId: number) => void;
+  onResizePty?: (ptyId: number, rows: number, cols: number) => void;
+  getBufferedPtyChunks?: (ptyId: number) => Uint8Array[];
+  terminalDockPosition?: "bottom" | "right";
   onRefreshRwi: () => void;
   onEmergencyStopRwi: () => void;
   onRefreshHealth: () => void;
@@ -244,6 +247,9 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   onSelectPty,
   onCreatePty,
   onClosePty,
+  onResizePty,
+  getBufferedPtyChunks,
+  terminalDockPosition = "right",
   onRefreshRwi,
   onEmergencyStopRwi,
   onRefreshHealth,
@@ -259,6 +265,13 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
 }) => {
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
+  const [rightTerminalMounted, setRightTerminalMounted] = useState(false);
+
+  useEffect(() => {
+    if (open && activeTab === "terminal" && terminalDockPosition === "right") {
+      setRightTerminalMounted(true);
+    }
+  }, [open, activeTab, terminalDockPosition]);
 
   if (!open) {
     return null;
@@ -641,7 +654,8 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
           </div>
         )}
 
-        {activeTab === "terminal" && (
+        {/* Lazily mount right-docked XtermTerminalPanel on first open, then keep alive via CSS hide across tab switches */}
+        {terminalDockPosition === "right" && (activeTab === "terminal" || rightTerminalMounted) && (
           <XtermTerminalPanel
             dict={dict}
             terminalRef={terminalRef}
@@ -652,8 +666,11 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
             onSelectPty={onSelectPty}
             onCreatePty={onCreatePty}
             onClosePty={onClosePty}
+            onResizePty={onResizePty}
+            getBufferedChunks={getBufferedPtyChunks}
             dockPosition="right"
             onToggleDock={onToggleTerminalDock}
+            visible={activeTab === "terminal"}
           />
         )}
 

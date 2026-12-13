@@ -11,6 +11,7 @@ import {
   Tag,
   X,
 } from "lucide-react";
+import { APP_VERSION } from "../lib/appVersion";
 import { axProps } from "../lib/axContract";
 import {
   buildClientFallbackDiagnosticsMarkdown,
@@ -39,7 +40,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
   open,
   onClose,
   locale = "zh-CN",
-  appVersion = "0.2.7",
+  appVersion = APP_VERSION,
   daemonVersion,
   transportMode,
   daemonBootId,
@@ -74,7 +75,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
   }, []);
 
   const versionCapsule = useMemo(() => {
-    const clean = (appVersion || "0.2.7").trim().replace(/^v/i, "");
+    const clean = (appVersion || APP_VERSION).trim().replace(/^v/i, "");
     return `v${clean}`;
   }, [appVersion]);
 
@@ -93,6 +94,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
     const normalized = raw.toLowerCase();
     if (normalized === "live_uds") return isEn ? "Live UDS" : "实时 UDS";
     if (normalized === "loopback_wire") return isEn ? "Loopback" : "本地演示";
+    if (normalized === "offline") return isEn ? "Offline" : "离线";
     return raw;
   }, [transportMode, isEn]);
 

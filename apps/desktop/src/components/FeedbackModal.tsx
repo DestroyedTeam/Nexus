@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
+import { APP_VERSION } from "../lib/appVersion";
 import { axProps } from "../lib/axContract";
 import {
   buildClientFallbackDiagnosticsMarkdown,
@@ -96,7 +97,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   open,
   onClose,
   locale = "zh-CN",
-  appVersion = "0.2.7",
+  appVersion = APP_VERSION,
   defaultRepoSlug = DEFAULT_GITHUB_REPO_SLUG,
   initialCategory = "bug",
   initialTitle = "",
