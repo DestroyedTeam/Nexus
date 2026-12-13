@@ -172,12 +172,15 @@ jobs:
             apps/desktop/src-tauri -> target
 
       - name: Import Apple Developer ID signing certificate (when configured)
-        if: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
         env:
           APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         run: |
           set -euo pipefail
+          if [[ -z "${APPLE_CERTIFICATE_P12_BASE64:-}" || -z "${APPLE_CERTIFICATE_PASSWORD:-}" ]]; then
+            echo "No Developer ID certificate secrets configured; skipping keychain import."
+            exit 0
+          fi
           KEYCHAIN_PATH="${RUNNER_TEMP}/nexus-signing.keychain-db"
           KEYCHAIN_PASS="$(openssl rand -hex 24)"
           CERT_PATH="${RUNNER_TEMP}/developer-id.p12"
