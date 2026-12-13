@@ -135,6 +135,41 @@ pub(crate) async fn handle(
         ClientRequest::ListModelCapabilities => {
             let result = super::model_catalog::list(h, false).await;
             let mut items = result.items;
+            if items.is_empty() {
+                let view = h
+                    .vault
+                    .redacted_config_view()
+                    .unwrap_or_else(|_| serde_json::json!({}));
+                let primary_model = view
+                    .pointer("/routing/session_primary/model")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && nexus_providers::is_magpie_model_slot(s))
+                    .unwrap_or("auto/deepseek-v4-pro")
+                    .to_string();
+                items.push(nexus_types::ModelOptionSchema {
+                    model_id: primary_model.clone(),
+                    provider: "magpie".into(),
+                    context_window: 128_000,
+                    max_output_tokens: 16_384,
+                    reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                    service_tiers: vec!["priority".into()],
+                    verbosities: vec!["low".into(), "medium".into(), "high".into()],
+                    supports_thinking_budget: true,
+                    supports_vision: true,
+                    supports_pdf: true,
+                    supports_prompt_caching: true,
+                    display_name: None,
+                    owned_by: Some(nexus_providers::magpie_model_family(&primary_model).into()),
+                    modalities: None,
+                    supports_reasoning: Some(true),
+                    supports_tool_call: Some(true),
+                    pricing_prompt: None,
+                    pricing_completion: None,
+                    pricing_cache_read: None,
+                    catalog_source: Some("schema_default".into()),
+                });
+            }
             for item in &mut items {
                 if item.reasoning_efforts.is_empty() { item.reasoning_efforts = vec!["low".into(), "medium".into(), "high".into()]; }
                 if item.service_tiers.is_empty() { item.service_tiers = vec!["priority".into()]; }
