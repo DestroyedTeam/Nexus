@@ -933,10 +933,22 @@ pub fn render_transcript_entry_lines(
     ) && let Some(&ledger_seq) = view.message_ledger_seqs.get(&entry_idx)
         && let Some(&timestamp_ms) = state.event_timestamps.get(&ledger_seq)
         && timestamp_ms > 0
-        && let Some(first) = lines.first_mut()
     {
         let stamp = format!("[{}] ", format_period_time_ms(timestamp_ms, loc, now_ms()));
-        first.spans.insert(0, Span::styled(stamp, pal.muted_text()));
+        let target_idx = if matches!(entry, TranscriptEntry::UserPrompt(_)) && lines.len() >= 2 {
+            // For UserPrompt, row 0 is the blank top breathing padding row; place the timestamp
+            // inside the content header row (index 1) after the left accent bar so `▎` stays aligned.
+            1
+        } else {
+            0
+        };
+        if let Some(target) = lines.get_mut(target_idx) {
+            if matches!(entry, TranscriptEntry::UserPrompt(_)) && target.spans.len() >= 2 {
+                target.spans.insert(1, Span::styled(stamp, pal.muted_text()));
+            } else {
+                target.spans.insert(0, Span::styled(stamp, pal.muted_text()));
+            }
+        }
     }
     lines
 }
@@ -1053,6 +1065,7 @@ fn render_transcript_surface(frame: &mut Frame<'_>, area: Rect, state: &TuiState
             if state.output_disclosure == nexus_types::OutputDisclosureLevel::Compact
                 && let TranscriptEntry::ToolCall(trace) = entry
             {
+                let failed = tool_call_is_failed(trace);
                 let duration = trace
                     .duration_ms
                     .map(|ms| format!(" ({ms}ms)"))
@@ -1067,13 +1080,48 @@ fn render_transcript_surface(frame: &mut Frame<'_>, area: Rect, state: &TuiState
                     super::i18n::TuiLocale::EnUs => ("Tool", "Ctrl+O to expand"),
                 };
                 let display_name = localized_tool_display_name(&trace.tool_name, loc);
-                let capsule = format!(
-                    "  ▸ [{kind_label}] {display_name}{summary}{duration} · {expand_hint}"
-                );
-                lines.push(Line::from(Span::styled(
-                    truncate_to_cols(&capsule, max_w, "…"),
-                    pal.secondary_text().add_modifier(Modifier::BOLD),
-                )));
+                if failed {
+                    let capsule = format!(
+                        "  ✗ [{kind_label}] {display_name}{summary}{duration} · {expand_hint}"
+                    );
+                    let err_style = if pal.no_color {
+                        Style::default().add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default()
+                            .fg(pal.intent_danger)
+                            .add_modifier(Modifier::BOLD)
+                    };
+                    lines.push(Line::from(Span::styled(
+                        truncate_to_cols(&capsule, max_w, "…"),
+                        err_style,
+                    )));
+                    if let Some(first_err_line) = trace
+                        .output_preview
+                        .as_deref()
+                        .and_then(|o| o.lines().find(|l| !l.trim().is_empty()))
+                    {
+                        lines.push(Line::from(Span::styled(
+                            truncate_to_cols(
+                                &format!("    ⎿ {}", sanitize_single_line(first_err_line)),
+                                max_w,
+                                "…",
+                            ),
+                            if pal.no_color {
+                                pal.muted_text()
+                            } else {
+                                Style::default().fg(pal.intent_danger)
+                            },
+                        )));
+                    }
+                } else {
+                    let capsule = format!(
+                        "  ▸ [{kind_label}] {display_name}{summary}{duration} · {expand_hint}"
+                    );
+                    lines.push(Line::from(Span::styled(
+                        truncate_to_cols(&capsule, max_w, "…"),
+                        pal.secondary_text().add_modifier(Modifier::BOLD),
+                    )));
+                }
                 idx += 1;
                 continue;
             }
@@ -1112,7 +1160,10 @@ fn render_transcript_surface(frame: &mut Frame<'_>, area: Rect, state: &TuiState
     );
 
     let visible_h = body_area.height as usize;
-    let auto_offset = lines.len().saturating_sub(visible_h) as u16;
+    let auto_offset = lines
+        .len()
+        .saturating_sub(visible_h)
+        .min(u16::MAX as usize) as u16;
     let effective_scroll_back = state
         .active_view()
         .map(|v| {
@@ -1661,7 +1712,10 @@ fn render_diff_drawer(frame: &mut Frame<'_>, area: Rect, state: &TuiState, pal: 
         .map(|v| v.diff_preview.as_str())
         .unwrap_or("");
     let lines = render_compact_diff_localized(diff_src, body_w, pal, state.locale);
-    let max_scroll = lines.len().saturating_sub(body_h) as u16;
+    let max_scroll = lines
+        .len()
+        .saturating_sub(body_h)
+        .min(u16::MAX as usize) as u16;
     let effective_scroll = state
         .active_view()
         .map(|v| {
@@ -2365,7 +2419,9 @@ fn render_session_switcher_card(
         }
     }
 
-    let scroll = (selected_idx as u16 + 1).saturating_sub(inner.height);
+    let scroll = (selected_idx.min(u16::MAX as usize) as u16)
+        .saturating_add(1)
+        .saturating_sub(inner.height);
     frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), inner);
 }
 
@@ -2547,7 +2603,10 @@ fn render_l1_approval_card(
     let diff_budget_rows = total_rows.saturating_sub(lines.len() + reserve_divider + 1);
     let diff_str = req.diff_preview.as_deref().unwrap_or("");
     let all_diff = render_compact_diff_localized(diff_str, max_w, pal, loc);
-    let max_modal_scroll = all_diff.len().saturating_sub(diff_budget_rows) as u16;
+    let max_modal_scroll = all_diff
+        .len()
+        .saturating_sub(diff_budget_rows)
+        .min(u16::MAX as usize) as u16;
     state.max_modal_diff_scroll.set(max_modal_scroll);
     let skip = (state.modal_diff_scroll.min(max_modal_scroll)) as usize;
 

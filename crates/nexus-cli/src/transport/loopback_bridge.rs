@@ -88,31 +88,6 @@ impl LoopbackTransportClient {
         self.stream_tx.subscribe()
     }
 
-    pub async fn send_pty_stdin(
-        &self,
-        channel_id: u32,
-        raw_bytes: impl Into<bytes::Bytes>,
-    ) -> Result<(), TransportError> {
-        let bytes: bytes::Bytes = raw_bytes.into();
-        let sid = self.attached.lock().await.attached_session.clone();
-        let mut echoed = Vec::with_capacity(bytes.len() + 4);
-        for &b in bytes.iter() {
-            match b {
-                b'\r' | b'\n' => echoed.extend_from_slice(b"\r\n$ "),
-                0x03 => echoed.extend_from_slice(b"^C\r\n$ "),
-                0x7f | 0x08 => echoed.extend_from_slice(b"\x08 \x08"),
-                _ => echoed.push(b),
-            }
-        }
-        let _ = self.stream_tx.send(ClientStreamItem::PtyOutput(PtyStreamEvent {
-            session_id: sid,
-            channel_id,
-            stream_seq: 0,
-            data: echoed,
-        }));
-        Ok(())
-    }
-
     pub fn emit_synthetic(&self, item: ClientStreamItem) {
         let _ = self.stream_tx.send(item);
     }
@@ -361,19 +336,10 @@ async fn serve_uds_connection(
     let mut buf = BytesMut::with_capacity(32 * 1024);
     let mut client_label = "nexus-cli".to_string();
     let initial_drop_gen = *drop_rx.borrow();
+    let mut next_pty_id: u64 = 1;
 
     loop {
         while let Ok(Some(frame)) = WireFrame::try_decode(&mut buf) {
-            if frame.tag == FrameTag::PtyStream {
-                let _ = pty_stdin_tx.send((frame.channel_id, frame.payload.to_vec()));
-                let echo = encode_pty_chunk(frame.channel_id, frame.payload.clone());
-                if let Ok(bytes) = echo.encode()
-                    && writer.write_all(&bytes).await.is_err()
-                {
-                    return;
-                }
-                continue;
-            }
             if frame.tag == FrameTag::ControlRpc
                 && let Ok(req) = serde_json::from_slice::<ClientRequest>(&frame.payload)
             {
@@ -386,9 +352,30 @@ async fn serve_uds_connection(
                         nexus_protocol::ClientKind::ExternalMcp => "nexus-mcp-external".to_string(),
                     };
                 }
-                let resp = match daemon.handle(&client_label, req).await {
-                    Ok(r) => r,
-                    Err(e) => protocol_error_to_response(e),
+                let resp = match req {
+                    ClientRequest::SpawnSessionPty { session_id } => {
+                        let pty_id = next_pty_id;
+                        next_pty_id = next_pty_id.saturating_add(1);
+                        ServerResponse::SessionPtySpawned { session_id, pty_id }
+                    }
+                    ClientRequest::WriteSessionPtyStdin { pty_id, data, .. } => {
+                        if let Ok(channel) = u32::try_from(pty_id) {
+                            let _ = pty_stdin_tx.send((channel, data.as_bytes().to_vec()));
+                        }
+                        ServerResponse::CommandApplied {
+                            command_id: CommandId::new(),
+                            new_state_rev: 0,
+                        }
+                    }
+                    ClientRequest::ResizeSessionPty { .. }
+                    | ClientRequest::CloseSessionPty { .. } => ServerResponse::CommandApplied {
+                        command_id: CommandId::new(),
+                        new_state_rev: 0,
+                    },
+                    other => match daemon.handle(&client_label, other).await {
+                        Ok(r) => r,
+                        Err(e) => protocol_error_to_response(e),
+                    },
                 };
                 if let Ok(resp_frame) = encode_control_response(frame.channel_id, &resp)
                     && let Ok(bytes) = resp_frame.encode()

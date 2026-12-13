@@ -109,6 +109,14 @@ impl SingleflightRefreshGroup {
         self.state.lock().leases.remove(account_fingerprint);
     }
 
+    // A delayed rejection from a concurrent request must not evict its replacement.
+    fn invalidate_generation(&self, fingerprint: &str, generation: u64) {
+        let mut state = self.state.lock();
+        if state.leases.get(fingerprint).is_some_and(|lease| lease.generation == generation) {
+            state.leases.remove(fingerprint);
+        }
+    }
+
     /// Inspects the currently cached lease for `account_fingerprint`, if any.
     pub fn cached_lease(&self, account_fingerprint: &str) -> Option<AuthLease> {
         self.state.lock().leases.get(account_fingerprint).cloned()
@@ -218,6 +226,7 @@ struct LeaseInvalidatingStream {
     inner: ProviderStream,
     singleflight: Arc<SingleflightRefreshGroup>,
     auth_fingerprint: String,
+    generation: u64,
 }
 
 impl Stream for LeaseInvalidatingStream {
@@ -226,7 +235,7 @@ impl Stream for LeaseInvalidatingStream {
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let poll = self.inner.as_mut().poll_next(cx);
         if let Poll::Ready(Some(Err(ProviderError::AuthRefreshFailed(_)))) = &poll {
-            self.singleflight.invalidate(&self.auth_fingerprint);
+            self.singleflight.invalidate_generation(&self.auth_fingerprint, self.generation);
         }
         poll
     }
@@ -449,10 +458,11 @@ impl SubscriptionConnector for CodexAppServerConnector {
                 inner: stream,
                 singleflight: Arc::clone(&self.singleflight),
                 auth_fingerprint: self.auth_fingerprint.clone(),
+                generation: lease.generation,
             })),
             Err(err) => {
                 if matches!(err, ProviderError::AuthRefreshFailed(_)) {
-                    self.singleflight.invalidate(&self.auth_fingerprint);
+                    self.singleflight.invalidate_generation(&self.auth_fingerprint, lease.generation);
                 }
                 Err(err)
             }
@@ -643,10 +653,11 @@ impl SubscriptionConnector for ClaudeOfficialAcpConnector {
                 inner: stream,
                 singleflight: Arc::clone(&self.singleflight),
                 auth_fingerprint: self.auth_fingerprint.clone(),
+                generation: lease.generation,
             })),
             Err(err) => {
                 if matches!(err, ProviderError::AuthRefreshFailed(_)) {
-                    self.singleflight.invalidate(&self.auth_fingerprint);
+                    self.singleflight.invalidate_generation(&self.auth_fingerprint, lease.generation);
                 }
                 Err(err)
             }

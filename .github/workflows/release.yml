@@ -7,9 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (defaults to current ref name, e.g. v0.2.1)"
+        description: "Release tag to build and publish (defaults to current ref name, e.g. v0.3.0)"
         required: false
         default: ""
+      universal:
+        description: "Build Universal macOS binary (arm64 + x86_64)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -39,9 +44,21 @@ jobs:
         run: |
           set -euo pipefail
           DIFF_OUT="$(git diff 935f49b -- \
+            apps/desktop/src/test/t10_v3_parity.test.tsx \
             apps/desktop/src/test/t25_v4_desktop_parity.test.tsx \
+            apps/desktop/src/test/workbench.test.tsx \
+            crates/nexus-cli/tests/approval_race_tui.rs \
+            crates/nexus-cli/tests/t9_real_nexusd_cli_e2e.rs \
             crates/nexus-cli/tests/v4_p0_cli_red.rs \
-            crates/nexus-cli/tests/approval_race_tui.rs)"
+            crates/nexusd/tests/redteam_and_resilience.rs \
+            crates/nexusd/tests/t1_turn_control_e2e.rs \
+            crates/nexusd/tests/t2_btw_annotations_compaction_e2e.rs \
+            crates/nexusd/tests/t3_plan_todo_goal_undo_e2e.rs \
+            crates/nexusd/tests/t4_core_tools_and_bg_pty_e2e.rs \
+            crates/nexusd/tests/t5_skills_and_hooks_e2e.rs \
+            crates/nexusd/tests/t6_external_mcp_e2e.rs \
+            crates/nexusd/tests/t7_durable_rag_web_artifacts_subagent_e2e.rs \
+            crates/nexusd/tests/t8_rwi_deep_multimodal_e2e.rs)"
           if [[ -n "$DIFF_OUT" ]]; then
             echo "::error::Frozen test baseline (935f49b) was modified!"
             exit 1
@@ -51,7 +68,7 @@ jobs:
             exit 1
           fi
           if grep -rnE 'gemini-4-neon|gemini-4-carbon|gemini-4-hydrogen|claude-opus-5-5|claude-sonnet-5-5|antigravity/' crates/ apps/desktop/src/; then
-            echo "::error::Forbidden Antigravity model ID detected!"
+            echo "::error::Forbidden Antigravity model ID detected in source!"
             exit 1
           fi
 
@@ -62,18 +79,22 @@ jobs:
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
 
-      - name: Desktop typecheck, Vitest, and build
+      - name: Desktop typecheck, Vitest, build, and dist guard
         working-directory: apps/desktop
         run: |
           npm ci
           npm run typecheck
           npm test
           npm run build
+          if grep -rnE 'gemini-4-neon|gemini-4-carbon|gemini-4-hydrogen|claude-opus-5-5|claude-sonnet-5-5|antigravity/' dist/; then
+            echo "::error::Forbidden Antigravity model ID detected in apps/desktop/dist/!"
+            exit 1
+          fi
 
-      - name: Install Rust stable toolchain (with clippy)
+      - name: Install Rust stable toolchain (with clippy & rustfmt)
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - name: Cache Rust workspace & Tauri dependencies
         uses: Swatinem/rust-cache@v2
@@ -82,11 +103,13 @@ jobs:
             . -> target
             apps/desktop/src-tauri -> target
 
-      - name: Clippy & Cargo workspace + Tauri tests
+      - name: Clippy & serialized Cargo workspace + Tauri tests
         run: |
-          cargo clippy -p nexusd --lib --bins -- -D warnings
-          cargo clippy -p nexus-cli --all-targets -- -D warnings
-          cargo test --workspace --quiet
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --workspace --exclude nexusd --quiet
+          cargo test -p nexusd --lib --bins --quiet
+          cargo test -p nexusd --tests --quiet -- --test-threads=1
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 
   package-and-release:
@@ -99,7 +122,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Resolve release tag
+      - name: Resolve release tag and target architecture
         id: meta
         run: |
           set -euo pipefail
@@ -119,8 +142,15 @@ jobs:
             ' Cargo.toml)"
             TAG="v${SEMVER}"
           fi
+          UNIVERSAL="${{ inputs.universal }}"
+          if [[ "$UNIVERSAL" == "true" ]]; then
+            ARCH="universal"
+          else
+            ARCH="$(uname -m)"
+          fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "arch=$(uname -m)" >> "$GITHUB_OUTPUT"
+          echo "arch=${ARCH}" >> "$GITHUB_OUTPUT"
+          echo "universal=${UNIVERSAL}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -131,6 +161,8 @@ jobs:
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ steps.meta.outputs.universal == 'true' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Cache Rust workspace & Tauri dependencies
         uses: Swatinem/rust-cache@v2
@@ -139,7 +171,32 @@ jobs:
             . -> target
             apps/desktop/src-tauri -> target
 
+      - name: Import Apple Developer ID signing certificate (when configured)
+        if: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+        env:
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="${RUNNER_TEMP}/nexus-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+          CERT_PATH="${RUNNER_TEMP}/developer-id.p12"
+          printf '%s' "$APPLE_CERTIFICATE_P12_BASE64" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          rm -f "$CERT_PATH"
+
       - name: Build & package macOS release artifacts
+        env:
+          NEXUS_CODESIGN_IDENTITY: ${{ secrets.NEXUS_CODESIGN_IDENTITY }}
+          NEXUS_UNIVERSAL: ${{ steps.meta.outputs.universal == 'true' && '1' || '0' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: bash scripts/package-macos.sh "${{ steps.meta.outputs.tag }}"
 
       - name: Verify release artifacts and SHA-256 checksums
@@ -163,6 +220,7 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEXUS_CODESIGN_IDENTITY: ${{ secrets.NEXUS_CODESIGN_IDENTITY }}
         run: |
           set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
@@ -170,18 +228,34 @@ jobs:
           OUT_DIR="dist/release/${TAG}"
           NOTES_FILE="$(mktemp)"
 
+          PREV_TAG="$(git tag --sort=-v:refname | grep -Fxv "$TAG" | head -n 1 || true)"
+          if [[ -n "$PREV_TAG" ]]; then
+            COMMIT_LOG="$(git log --no-merges --pretty=format:'- %s (`%h`)' "${PREV_TAG}..HEAD" | head -n 40)"
+            RANGE_LABEL="${PREV_TAG}..${TAG}"
+          else
+            COMMIT_LOG="$(git log --no-merges --pretty=format:'- %s (`%h`)' -n 25)"
+            RANGE_LABEL="${TAG}"
+          fi
+
+          if [[ "${NEXUS_CODESIGN_IDENTITY:-}" == Developer\ ID\ Application:* ]]; then
+            SIGN_NOTE="Developer ID signed (Hardened Runtime + Apple Notarized)"
+          else
+            SIGN_NOTE="Ad-hoc signed (local/preview build)"
+          fi
+
           {
             echo "## Nexus AI Harness ${TAG}"
             echo ""
-            echo "### Highlights"
-            echo "- Unified macOS release bundle (\`Nexus.app\`, \`nexus\`, \`nexusd\`, \`nexus-pty-shim\`) verified by full Rust workspace, Tauri native, Vitest, and redline guard suites."
-            echo "- \`DaemonColdConfig\` tilde path expansion & runtime OTLP/Proxy environment propagation."
-            echo "- Unified \`ERR_ORIGIN_FORBIDDEN\` enforcement across protected MCP/daemon write RPCs."
-            echo "- Full 17-key \`ConfigApplyMode::RestartRequired\` cold-start diff detection on \`RollbackConfig\`."
+            echo "### Changes (${RANGE_LABEL})"
+            if [[ -n "$COMMIT_LOG" ]]; then
+              printf '%s\n' "$COMMIT_LOG"
+            else
+              echo "- Maintenance release verified by full Rust workspace, Tauri native, Vitest, and redline guard suites."
+            fi
             echo ""
-            echo "### macOS Artifacts (\`${ARCH}\`)"
+            echo "### macOS Artifacts (\`${ARCH}\` · ${SIGN_NOTE})"
             echo "- \`Nexus-${TAG}-macos-${ARCH}.dmg\` — Drag-and-drop macOS installer image (\`Nexus.app\` + \`/Applications\` link)"
-            echo "- \`Nexus-${TAG}-macos-${ARCH}.app.tar.gz\` — Ad-hoc signed standalone \`Nexus.app\` bundle"
+            echo "- \`Nexus-${TAG}-macos-${ARCH}.app.tar.gz\` — Standalone \`Nexus.app\` bundle"
             echo "- \`nexus-cli-${TAG}-macos-${ARCH}.tar.gz\` — CLI + daemon binaries (\`nexus\`, \`nexusd\`, \`nexus-pty-shim\`)"
             echo "- \`SHA256SUMS.txt\` — SHA-256 checksums for all artifacts"
             echo ""

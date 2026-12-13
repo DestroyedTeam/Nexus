@@ -223,6 +223,7 @@ pub struct RoutingPolicy {
     pub subagent_review: String,
     pub background_utility: String,
     pub fallback_chain: Vec<String>,
+    pub first_token_timeout_ms: u32,
     pub max_retries: u32,
     pub circuit_breaker_threshold: u32,
 }
@@ -293,6 +294,13 @@ impl RoutingPolicy {
                 DEFAULT_BACKGROUND_UTILITY,
             ),
             fallback_chain,
+            first_token_timeout_ms: pointer_u32_clamped(
+                view,
+                "/routing/first_token_timeout_ms",
+                crate::DEFAULT_FIRST_TOKEN_TIMEOUT.as_millis() as u32,
+                1_000,
+                300_000,
+            ),
             max_retries: pointer_u32_clamped(
                 view,
                 "/routing/max_retries",

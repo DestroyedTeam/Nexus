@@ -83,6 +83,10 @@ pub enum ProviderError {
         status: u16,
         message: String,
     },
+    #[error("upstream HTTP {status} (retry after {retry_after_ms}ms): {message}")]
+    UpstreamBackoff { status: u16, retry_after_ms: u64, message: String },
+    #[error("provider quota exhausted: {0}")]
+    QuotaExhausted(String),
     #[error("first token timed out after {timeout_ms}ms")]
     FirstTokenTimeout {
         timeout_ms: u64,
@@ -114,6 +118,18 @@ pub enum ProviderError {
 }
 
 impl ProviderError {
+    pub fn retry_after_ms(&self) -> Option<u64> {
+        match self {
+            Self::RateLimited { retry_after_ms, .. } => *retry_after_ms,
+            Self::UpstreamBackoff { retry_after_ms, .. } => Some(*retry_after_ms),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn candidate_rejected(&self) -> bool {
+        matches!(self, Self::AuthRefreshFailed(_) | Self::QuotaExhausted(_))
+    }
+
     /// Returns `true` when an error occurring prior to content emission should put the node
     /// into `SinkState` exponential backoff and fail over to the next candidate in the pool.
     pub fn should_sink_and_failover(&self) -> bool {
@@ -121,6 +137,9 @@ impl ProviderError {
             self,
             Self::RateLimited { .. }
                 | Self::Upstream5xx { .. }
+                | Self::UpstreamBackoff { .. }
+                | Self::AuthRefreshFailed(_)
+                | Self::QuotaExhausted(_)
                 | Self::FirstTokenTimeout { .. }
                 | Self::Transport(_)
         )

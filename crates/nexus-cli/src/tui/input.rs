@@ -102,13 +102,10 @@ pub fn handle_key_event(state: &mut TuiState, key: KeyEvent) -> TuiAction {
                 state.show_help = false;
                 let open = state.toggle_pty_drawer();
                 state.set_toast(state.locale.toast_pty_toggled(open), ToastTone::Neutral);
-                return TuiAction::None;
+                return TuiAction::TogglePtyDrawer;
             }
             KeyCode::Char('o') if state.active_approval.is_none() => {
                 state.cycle_output_disclosure();
-                // Keep the established reasoning disclosure shortcut behavior while also
-                // cycling the transcript's three-level output detail setting.
-                state.toggle_reasoning_collapsed();
                 let label = state.locale.disclosure_label(state.output_disclosure);
                 let toast = match state.locale {
                     super::i18n::TuiLocale::ZhCn => format!("输出披露：{label}"),
@@ -287,14 +284,20 @@ pub fn handle_key_event(state: &mut TuiState, key: KeyEvent) -> TuiAction {
 
     // Modal Priority 2: Interactive `AskUserQuestion` Card
     if state.active_question.is_some() {
+        if key.code == KeyCode::Esc {
+            state.active_question = None;
+            return TuiAction::None;
+        }
         let mut submit_payload = None;
         if let Some(qcard) = &mut state.active_question {
             let option_shortcut_ready = !qcard.is_on_other_row();
             match key.code {
                 KeyCode::Up => qcard.move_up(),
                 KeyCode::Down => qcard.move_down(),
-                KeyCode::Tab | KeyCode::Right => qcard.next_tab(),
-                KeyCode::BackTab | KeyCode::Left => qcard.prev_tab(),
+                KeyCode::Tab => qcard.next_tab(),
+                KeyCode::Right if option_shortcut_ready => qcard.next_tab(),
+                KeyCode::BackTab => qcard.prev_tab(),
+                KeyCode::Left if option_shortcut_ready => qcard.prev_tab(),
                 KeyCode::Char(' ') if !qcard.is_on_other_row() => {
                     qcard.toggle_current();
                 }
@@ -422,8 +425,15 @@ pub fn handle_key_event(state: &mut TuiState, key: KeyEvent) -> TuiAction {
         };
     }
 
-    // `Shift+Tab` (`KeyCode::BackTab`) cycles `PermissionMode` immediately (`Plan -> Ask -> AutoEdit -> FullAccess`)!
+    // `Shift+Tab` (`KeyCode::BackTab`) cycles `PermissionMode`, requiring secondary confirmation
+    // before entering `PermissionMode::FullAccess` (parity with Desktop & `/mode full-access`).
     if key.code == KeyCode::BackTab {
+        let candidate = super::state::next_permission_mode(state.permission_mode);
+        if candidate == PermissionMode::FullAccess {
+            state.pending_full_access_confirm = true;
+            state.set_toast(state.locale.full_access_confirmation(), ToastTone::Danger);
+            return TuiAction::None;
+        }
         let next_mode = state.cycle_permission_mode();
         state.set_toast(state.locale.toast_mode_switched(next_mode), ToastTone::Positive);
         return TuiAction::SetPermissionMode(next_mode);
@@ -501,6 +511,8 @@ pub fn handle_key_event(state: &mut TuiState, key: KeyEvent) -> TuiAction {
             }
             KeyCode::Backspace => state.backspace_input(),
             KeyCode::Delete => state.delete_forward_input(),
+            KeyCode::Up => state.history_prev(),
+            KeyCode::Down => state.history_next(),
             KeyCode::Left => state.move_cursor_left(),
             KeyCode::Right => state.move_cursor_right(),
             KeyCode::Home => state.move_cursor_home(),
@@ -577,6 +589,41 @@ pub fn handle_key_event(state: &mut TuiState, key: KeyEvent) -> TuiAction {
             }
             TuiAction::None
         }
+        KeyCode::PageDown => match state.focus {
+            PaneFocus::Diff => {
+                if let Some(v) = state.active_view_mut() {
+                    let max_s = v.max_diff_scroll.get();
+                    v.diff_scroll = v.diff_scroll.min(max_s).saturating_add(10).min(max_s);
+                }
+                TuiAction::None
+            }
+            PaneFocus::Transcript => {
+                if let Some(v) = state.active_view_mut() {
+                    let max_s = v.max_transcript_scroll.get();
+                    v.transcript_scroll = v.transcript_scroll.min(max_s).saturating_sub(10);
+                }
+                TuiAction::None
+            }
+            _ => TuiAction::None,
+        },
+        KeyCode::PageUp => match state.focus {
+            PaneFocus::Diff => {
+                if let Some(v) = state.active_view_mut() {
+                    let max_s = v.max_diff_scroll.get();
+                    v.diff_scroll = v.diff_scroll.min(max_s).saturating_sub(10);
+                }
+                TuiAction::None
+            }
+            PaneFocus::Transcript => {
+                if let Some(v) = state.active_view_mut() {
+                    let max_s = v.max_transcript_scroll.get();
+                    v.transcript_scroll =
+                        v.transcript_scroll.min(max_s).saturating_add(10).min(max_s);
+                }
+                TuiAction::None
+            }
+            _ => TuiAction::None,
+        },
         KeyCode::Down | KeyCode::Char('j') => match state.focus {
             PaneFocus::Diff => {
                 if let Some(v) = state.active_view_mut() {
@@ -675,7 +722,7 @@ mod tests {
     }
 
     #[test]
-    fn full_access_slash_requires_confirmation_but_shift_tab_stays_immediate() {
+    fn full_access_slash_and_shift_tab_both_require_confirmation() {
         let mut state = TuiState::new();
         let action = try_handle_local_slash_command(&mut state, "/mode full-access");
         assert!(matches!(action, Some(TuiAction::None)));
@@ -696,9 +743,17 @@ mod tests {
             &mut state,
             KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
         );
+        assert!(matches!(action, TuiAction::None));
+        assert!(state.pending_full_access_confirm);
+
+        let confirm = handle_key_event(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        );
         assert!(matches!(
-            action,
+            confirm,
             TuiAction::SetPermissionMode(nexus_types::PermissionMode::FullAccess)
         ));
+        assert!(!state.pending_full_access_confirm);
     }
 }

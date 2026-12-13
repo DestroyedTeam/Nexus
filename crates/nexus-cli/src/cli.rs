@@ -36,6 +36,13 @@ pub struct Cli {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum Commands {
+    /// Launch interactive Primary-Screen Inline TUI (explicit alias for bare `nexus`).
+    Tui {
+        /// Optional existing session ID (`ses_...`) to attach directly.
+        #[arg(long, short = 's')]
+        session: Option<String>,
+    },
+
     /// Attach interactive TUI directly to an existing session.
     Attach {
         /// Target session ID (`ses_...`).
@@ -81,8 +88,11 @@ pub enum Commands {
         #[arg(long, env = "NEXUS_RUN_IDLE_TIMEOUT_MS", default_value_t = 120_000)]
         idle_timeout_ms: u64,
         /// Session-scoped reasoning effort applied before the prompt is submitted (`SetSessionModelOptions`).
-        #[arg(long = "reasoning-effort", env = "NEXUS_RUN_REASONING_EFFORT", value_parser = ["none", "minimal", "low", "medium", "high", "xhigh"])]
+        #[arg(long = "reasoning-effort", env = "NEXUS_RUN_REASONING_EFFORT", value_parser = ["none", "minimal", "low", "medium", "high", "xhigh", "max"])]
         reasoning_effort: Option<String>,
+        /// Do not attempt to read piped stdin even when stdin is not a TTY.
+        #[arg(long = "no-stdin", default_value_t = false)]
+        no_stdin: bool,
     },
 
     /// Manage long-lived Nexus sessions (`list | create | attach | fork | delegate | search | rename | export`).

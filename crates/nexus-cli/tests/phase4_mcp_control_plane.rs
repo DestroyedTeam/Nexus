@@ -499,7 +499,9 @@ async fn phase4_mcp_server_exposes_45_plus_tools_and_apply_mode_contract() {
     );
 
     // 9. M4-F6: resources/read nexus://config/redacted returns full catalog tree (not just ui.theme)
-    assert_eq!(responses[&10]["result"]["isError"], false);
+    // Per MCP ReadResourceResult spec, success returns `contents` without a JSON-RPC `error`.
+    assert!(responses[&10]["error"].is_null());
+    assert!(responses[&10]["result"]["contents"].is_array());
     let redacted_text = responses[&10]["result"]["contents"][0]["text"]
         .as_str()
         .expect("redacted resource text");

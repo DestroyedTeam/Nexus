@@ -208,6 +208,12 @@ pub enum ClientRequest {
         session_id: SessionId,
         pty_id: u64,
     },
+    ResizeSessionPty {
+        session_id: SessionId,
+        pty_id: u64,
+        rows: u16,
+        cols: u16,
+    },
     WriteSessionPtyStdin {
         session_id: SessionId,
         pty_id: u64,
@@ -2923,6 +2929,7 @@ impl LoopbackDaemon {
             | ClientRequest::ApplyDiffHunkDecision { .. }
             | ClientRequest::SpawnSessionPty { .. }
             | ClientRequest::CloseSessionPty { .. }
+            | ClientRequest::ResizeSessionPty { .. }
             | ClientRequest::WriteSessionPtyStdin { .. }
             | ClientRequest::SetSessionBudget { .. }
             | ClientRequest::SetSessionSsePolicy { .. }

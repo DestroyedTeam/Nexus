@@ -37,6 +37,8 @@ pub struct RunCommandOptions<'a> {
     /// Optional session-scoped reasoning effort, applied via `SetSessionModelOptions`
     /// after the session is created/attached and before the prompt is submitted.
     pub reasoning_effort: Option<&'a str>,
+    /// Skip reading piped stdin even when stdin is not a terminal.
+    pub no_stdin: bool,
 }
 
 pub fn derive_project_id(project: Option<&Path>) -> (ProjectId, String) {
@@ -99,21 +101,22 @@ pub fn load_prompt_attachments(paths: &[PathBuf]) -> Result<Vec<PromptAttachment
             "md" => ("file", "text/markdown"),
             _ => ("file", "text/plain"),
         };
+        let canonical_path = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
         out.push(PromptAttachment {
             kind: kind.to_string(),
             name,
             mime_type: mime_type.to_string(),
             data_base64: None,
-            file_path: Some(path.display().to_string()),
+            file_path: Some(canonical_path.display().to_string()),
         });
     }
     Ok(out)
 }
 
 /// Detects piped `stdin` (`!std::io::stdin().is_terminal()`) safely without hanging on `/dev/null`
-/// or idle inherited file descriptors.
-fn read_piped_stdin_if_present(prompt_was_empty: bool) -> io::Result<Option<String>> {
-    if io::stdin().is_terminal() {
+/// and without dropping slow real pipes (`S_IFIFO` / `S_IFREG`).
+fn read_piped_stdin_if_present(prompt_was_empty: bool, no_stdin: bool) -> io::Result<Option<String>> {
+    if no_stdin || io::stdin().is_terminal() {
         return Ok(None);
     }
     #[cfg(unix)]
@@ -127,13 +130,16 @@ fn read_piped_stdin_if_present(prompt_was_empty: bool) -> io::Result<Option<Stri
         if mode_type != libc::S_IFIFO && mode_type != libc::S_IFREG && mode_type != libc::S_IFSOCK {
             return Ok(None);
         }
-        if mode_type != libc::S_IFREG {
+        // Only poll for sockets (which may be inherited non-EOF daemon/test FDs); real pipes
+        // (`S_IFIFO`) and regular files (`S_IFREG`) are read cleanly until EOF so slow producers
+        // (e.g. `git diff | nexus run "review"`) are never silently dropped after 25ms.
+        if mode_type == libc::S_IFSOCK {
             let mut pfd = libc::pollfd {
                 fd: libc::STDIN_FILENO,
                 events: libc::POLLIN,
                 revents: 0,
             };
-            let wait_ms = if prompt_was_empty { 250 } else { 25 };
+            let wait_ms = if prompt_was_empty { 250 } else { 50 };
             let ready = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
             if ready <= 0 || (pfd.revents & (libc::POLLIN | libc::POLLHUP)) == 0 {
                 return Ok(None);
@@ -181,6 +187,7 @@ pub async fn execute_run(
             wait_approval,
             idle_timeout_ms,
             reasoning_effort: None,
+            no_stdin: false,
         },
     )
     .await
@@ -195,7 +202,8 @@ pub async fn execute_run_with_options(
         None => None,
     };
     let parsed_attachments = load_prompt_attachments(opts.attachments)?;
-    let piped_stdin = read_piped_stdin_if_present(opts.prompt.trim().is_empty())?;
+    let piped_stdin =
+        read_piped_stdin_if_present(opts.prompt.trim().is_empty(), opts.no_stdin)?;
     let effective_prompt = combine_prompt_and_stdin(opts.prompt, piped_stdin.as_deref());
 
     if effective_prompt.trim().is_empty() {
@@ -238,7 +246,34 @@ pub async fn execute_run_with_options(
             {
                 ServerResponse::Attached { summary, .. } => {
                     while rx.try_recv().is_ok() {}
-                    (sid, summary.state_rev, summary.last_ledger_seq)
+                    let mut rev = summary.state_rev;
+                    let mut ledger_seq = summary.last_ledger_seq;
+                    // Apply requested `--permission-mode` on existing sessions too.
+                    if opts.permission_mode != "ask"
+                        && let Ok(resp) = client
+                            .request(ClientRequest::SetSessionPermissionMode {
+                                command_id: CommandId::new(),
+                                session_id: sid.clone(),
+                                mode: permission_mode,
+                            })
+                            .await
+                    {
+                        match resp {
+                            ServerResponse::CommandApplied { new_state_rev, .. } => {
+                                rev = new_state_rev;
+                                while let Ok(evt) = rx.try_recv() {
+                                    if let ClientStreamItem::Semantic(event) = evt {
+                                        ledger_seq = ledger_seq.max(event.ledger_seq);
+                                    }
+                                }
+                            }
+                            ServerResponse::Error { code, message } => {
+                                return Err(TransportError::ServerError { code, message });
+                            }
+                            _ => {}
+                        }
+                    }
+                    (sid, rev, ledger_seq)
                 }
                 ServerResponse::Error { code, message } => {
                     return Err(TransportError::ServerError { code, message });
@@ -574,6 +609,30 @@ pub async fn execute_run_with_options(
                             );
                             return Err(failure);
                         }
+                        SemanticEventPayload::UserQuestionPending { request } => {
+                            emit_event(
+                                &mut out_seq,
+                                &session_id,
+                                opts.json_mode,
+                                "user_question_pending",
+                                Some(ev.state_rev),
+                                Some(ev.ledger_seq),
+                                None,
+                                serde_json::to_value(request).unwrap_or_default(),
+                            );
+                            let (settled_data, err) = user_question_headless_error(request);
+                            emit_event(
+                                &mut out_seq,
+                                &session_id,
+                                opts.json_mode,
+                                "stream_settled",
+                                Some(ev.state_rev),
+                                None,
+                                None,
+                                settled_data,
+                            );
+                            return Err(err);
+                        }
                         SemanticEventPayload::TurnCancelled {
                             reason,
                             partial_summary,
@@ -592,8 +651,24 @@ pub async fn execute_run_with_options(
                                     "partial_summary": partial_summary,
                                 }),
                             );
+                            emit_event(
+                                &mut out_seq,
+                                &session_id,
+                                opts.json_mode,
+                                "stream_settled",
+                                Some(ev.state_rev),
+                                None,
+                                None,
+                                serde_json::json!({
+                                    "status": "cancelled",
+                                    "reason": reason,
+                                }),
+                            );
                             debug_assert!(saw_terminal_event);
-                            return Ok(());
+                            return Err(TransportError::ServerError {
+                                code: "ERR_TURN_CANCELLED".to_string(),
+                                message: format!("turn cancelled: {reason}"),
+                            });
                         }
                         other => {
                             emit_event(
@@ -628,14 +703,17 @@ pub async fn execute_run_with_options(
                         );
                     } else {
                         match tok.lane {
-                            TokenLane::Reasoning => eprint!("{}", tok.delta),
+                            TokenLane::Reasoning => {
+                                eprint!("{}", tok.delta);
+                                let _ = io::stderr().flush();
+                            }
                             TokenLane::Assistant => {
                                 saw_assistant_delta = true;
                                 last_delta_ended_with_newline = tok.delta.ends_with('\n');
-                                print!("{}", tok.delta)
+                                print!("{}", tok.delta);
+                                let _ = io::stdout().flush();
                             }
                         }
-                        let _ = io::stdout().flush();
                     }
                 }
                 ClientStreamItem::PtyOutput(pty)
@@ -674,6 +752,106 @@ pub async fn execute_run_with_options(
                     None,
                     serde_json::json!({ "skipped": skipped }),
                 );
+                // Re-attach to catch up any missed terminal ledger event so lag never hangs 120s.
+                if let Ok(ServerResponse::Attached {
+                    summary: fresh,
+                    missed_events,
+                }) = client
+                    .request(ClientRequest::AttachSession {
+                        session_id: session_id.clone(),
+                        cursor: AttachCursor {
+                            last_ledger_seq: baseline_ledger_seq,
+                            last_stream_seq: 0,
+                        },
+                    })
+                    .await
+                {
+                    state_rev = fresh.state_rev;
+                    for ev in missed_events {
+                        if ev.ledger_seq <= baseline_ledger_seq {
+                            continue;
+                        }
+                        baseline_ledger_seq = baseline_ledger_seq.max(ev.ledger_seq);
+                        match ev.payload {
+                            SemanticEventPayload::TurnCompleted { summary, .. } => {
+                                emit_event(
+                                    &mut out_seq,
+                                    &session_id,
+                                    opts.json_mode,
+                                    "turn_completed",
+                                    Some(ev.state_rev),
+                                    Some(ev.ledger_seq),
+                                    None,
+                                    serde_json::json!({ "summary": summary }),
+                                );
+                                emit_event(
+                                    &mut out_seq,
+                                    &session_id,
+                                    opts.json_mode,
+                                    "stream_settled",
+                                    Some(ev.state_rev),
+                                    None,
+                                    None,
+                                    serde_json::json!({ "status": "ok" }),
+                                );
+                                return Ok(());
+                            }
+                            SemanticEventPayload::TurnFailed {
+                                code,
+                                message,
+                                partial_summary,
+                            } => {
+                                let (settled_data, err) = turn_failed_settlement(
+                                    &code,
+                                    &message,
+                                    partial_summary.as_deref(),
+                                );
+                                emit_event(
+                                    &mut out_seq,
+                                    &session_id,
+                                    opts.json_mode,
+                                    "stream_settled",
+                                    Some(ev.state_rev),
+                                    None,
+                                    None,
+                                    settled_data,
+                                );
+                                return Err(err);
+                            }
+                            SemanticEventPayload::TurnCancelled { reason, .. } => {
+                                emit_event(
+                                    &mut out_seq,
+                                    &session_id,
+                                    opts.json_mode,
+                                    "stream_settled",
+                                    Some(ev.state_rev),
+                                    None,
+                                    None,
+                                    serde_json::json!({ "status": "cancelled", "reason": reason }),
+                                );
+                                return Err(TransportError::ServerError {
+                                    code: "ERR_TURN_CANCELLED".into(),
+                                    message: format!("turn cancelled: {reason}"),
+                                });
+                            }
+                            SemanticEventPayload::UserQuestionPending { request } => {
+                                let (settled_data, err) = user_question_headless_error(&request);
+                                emit_event(
+                                    &mut out_seq,
+                                    &session_id,
+                                    opts.json_mode,
+                                    "stream_settled",
+                                    Some(ev.state_rev),
+                                    None,
+                                    None,
+                                    settled_data,
+                                );
+                                return Err(err);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             }
             Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
                 return Err(TransportError::Disconnected(
@@ -774,6 +952,27 @@ fn idle_timeout_status() -> &'static str {
     "timed_out"
 }
 
+fn user_question_headless_error(
+    request: &nexus_types::UserQuestionRequest,
+) -> (serde_json::Value, TransportError) {
+    let msg = format!(
+        "headless run cannot answer interactive user question `{}`",
+        request.question_id
+    );
+    (
+        serde_json::json!({
+            "status": "awaiting_user_question",
+            "error_code": "ERR_HEADLESS_QUESTION_REQUIRED",
+            "question_id": request.question_id,
+            "message": msg,
+        }),
+        TransportError::ServerError {
+            code: "ERR_HEADLESS_QUESTION_REQUIRED".to_string(),
+            message: msg,
+        },
+    )
+}
+
 fn turn_failed_settlement(
     code: &str,
     message: &str,
@@ -821,13 +1020,20 @@ fn emit_event(
     } else {
         match kind {
             "run_started" => {
-                println!(
+                eprintln!(
                     "[nexus] session={} started (rev={:?})",
                     session_id, state_rev
                 );
             }
             "user_prompt_committed" => {
-                println!("[nexus] prompt committed (ledger_seq={:?})", ledger_seq);
+                eprintln!("[nexus] prompt committed (ledger_seq={:?})", ledger_seq);
+            }
+            "user_question_pending" => {
+                let qid = data
+                    .get("question_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("question");
+                eprintln!("[nexus] interactive user question required ({qid}); failing fast in headless mode");
             }
             "approval_pending" => {
                 let title = data
@@ -928,6 +1134,23 @@ mod tests {
             error,
             TransportError::ServerError { code, message }
                 if code == "ERR_PROVIDER_STREAM" && message == "connection reset"
+        ));
+    }
+
+    #[test]
+    fn user_question_pending_fails_fast_in_headless_mode() {
+        let req = nexus_types::UserQuestionRequest {
+            question_id: nexus_types::QuestionId("q_1".into()),
+            session_id: nexus_types::SessionId("ses_1".into()),
+            title: "Clarify target".into(),
+            questions: Vec::new(),
+            created_at_ms: 1,
+        };
+        let (settled, err) = super::user_question_headless_error(&req);
+        assert_eq!(settled["error_code"], "ERR_HEADLESS_QUESTION_REQUIRED");
+        assert!(matches!(
+            err,
+            TransportError::ServerError { code, .. } if code == "ERR_HEADLESS_QUESTION_REQUIRED"
         ));
     }
 }

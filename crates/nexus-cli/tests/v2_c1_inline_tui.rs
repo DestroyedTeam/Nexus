@@ -308,10 +308,20 @@ async fn interactive_ask_user_question_card_submits_answer_and_permission_mode_s
     ];
 
     for (exp_mode, exp_color, exp_badge) in expected_cycle {
-        let act = handle_key_event(
+        let mut act = handle_key_event(
             &mut state,
             KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
         );
+        if exp_mode == PermissionMode::FullAccess {
+            assert!(
+                state.pending_full_access_confirm,
+                "Shift+Tab into FullAccess must require secondary confirmation"
+            );
+            act = handle_key_event(
+                &mut state,
+                KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+            );
+        }
         assert_eq!(state.permission_mode, exp_mode);
         dispatch_tui_action(&client, &mut state, act).await.unwrap();
         while let Ok(item) = rx.try_recv() {

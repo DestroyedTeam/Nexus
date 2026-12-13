@@ -17,7 +17,7 @@ use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
 use super::TransportError;
 use super::framing::{
     ClientStreamItem, ConnectionStatus, decode_pty_frame, decode_token_delta_frame,
-    encode_control_request, encode_pty_chunk,
+    encode_control_request,
 };
 use super::spawner::{SpawnOptions, ensure_daemon_and_connect};
 
@@ -29,6 +29,22 @@ pub struct UdsClientConfig {
     pub spawn: SpawnOptions,
     pub reconnect_max_attempts: u32,
     pub rpc_timeout: Duration,
+}
+
+// The configured deadline remains a floor for network and model-backed work.
+fn request_timeout(req: &ClientRequest, base: Duration) -> Duration {
+    use ClientRequest::*;
+    let seconds = match req {
+        AskSideQuestion { .. } | CompactSession { .. } | InvokeSkill { .. }
+        | InstallMarketplacePackage { .. } | InstallMarketplacePackageFromUrl { .. }
+        | RagIndexPaths { .. } => 180,
+        ListAvailableModels { force_refresh: true } | WebSearch { .. } | WebFetch { .. }
+        | RagQuery { .. } | PrCreate { .. } | IssueCreate { .. } | CollectDiagnostics { .. }
+        | SubmitFeedbackIssue { .. } | SearchPublicMarketplace { .. }
+        | SearchMarketplaceDetailed { .. } => 120,
+        _ => return base,
+    };
+    base.max(Duration::from_secs(seconds))
 }
 
 impl Default for UdsClientConfig {
@@ -84,7 +100,6 @@ fn next_handshake_channel(counter: &AtomicU32) -> u32 {
 #[derive(Clone)]
 pub struct UdsTransportClient {
     rpc_tx: mpsc::Sender<RpcCommand>,
-    pty_tx: mpsc::Sender<WireFrame>,
     stream_tx: broadcast::Sender<ClientStreamItem>,
     status_rx: watch::Receiver<ConnectionStatus>,
     tracker: Arc<Mutex<CursorTracker>>,
@@ -96,7 +111,6 @@ impl UdsTransportClient {
     pub async fn connect(config: UdsClientConfig) -> Result<Self, TransportError> {
         let stream = ensure_daemon_and_connect(&config.socket_path, &config.spawn).await?;
         let (rpc_tx, rpc_rx) = mpsc::channel::<RpcCommand>(128);
-        let (pty_tx, pty_rx) = mpsc::channel::<WireFrame>(256);
         let (stream_tx, _) = broadcast::channel::<ClientStreamItem>(1024);
         let (status_tx, status_rx) = watch::channel(ConnectionStatus::Connecting);
         let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>(1);
@@ -108,7 +122,6 @@ impl UdsTransportClient {
             config.clone(),
             stream,
             rpc_rx,
-            pty_rx,
             stream_tx.clone(),
             status_tx,
             tracker.clone(),
@@ -122,7 +135,6 @@ impl UdsTransportClient {
 
         Ok(Self {
             rpc_tx,
-            pty_tx,
             stream_tx,
             status_rx,
             tracker,
@@ -149,31 +161,13 @@ impl UdsTransportClient {
     }
 
     pub async fn request(&self, req: ClientRequest) -> Result<ServerResponse, TransportError> {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        self.rpc_tx
-            .send(RpcCommand {
-                req,
-                reply: reply_tx,
-            })
-            .await
-            .map_err(|_| TransportError::Disconnected("UDS supervisor closed".into()))?;
-
-        tokio::time::timeout(self.rpc_timeout, reply_rx)
-            .await
-            .map_err(|_| TransportError::RpcTimeout(self.rpc_timeout.as_millis() as u64))?
-            .map_err(|_| TransportError::Disconnected("RPC channel dropped".into()))?
-    }
-
-    pub async fn send_pty_stdin(
-        &self,
-        channel_id: u32,
-        raw_bytes: impl Into<bytes::Bytes>,
-    ) -> Result<(), TransportError> {
-        let frame = encode_pty_chunk(channel_id, raw_bytes);
-        self.pty_tx
-            .send(frame)
-            .await
-            .map_err(|_| TransportError::Disconnected("UDS PTY stdin channel closed".into()))
+        let budget = request_timeout(&req, self.rpc_timeout);
+        tokio::time::timeout(budget, async {
+            let (reply, rx) = oneshot::channel();
+            self.rpc_tx.send(RpcCommand { req, reply }).await
+                .map_err(|_| TransportError::Disconnected("UDS supervisor closed".into()))?;
+            rx.await.map_err(|_| TransportError::Disconnected("RPC channel dropped".into()))?
+        }).await.map_err(|_| TransportError::RpcTimeout(budget.as_millis() as u64))?
     }
 
     pub async fn shutdown(&self) {
@@ -186,7 +180,6 @@ async fn run_supervisor(
     config: UdsClientConfig,
     initial_stream: tokio::net::UnixStream,
     mut rpc_rx: mpsc::Receiver<RpcCommand>,
-    mut pty_rx: mpsc::Receiver<WireFrame>,
     stream_tx: broadcast::Sender<ClientStreamItem>,
     status_tx: watch::Sender<ConnectionStatus>,
     tracker: Arc<Mutex<CursorTracker>>,
@@ -294,6 +287,7 @@ async fn run_supervisor(
                     if cmd.reply.is_closed() {
                         continue;
                     }
+                    pending_rpcs.retain(|_, (_, reply)| !reply.is_closed());
                     let ch_id = next_free_channel(&next_channel, &pending_rpcs);
                     let wire = match encode_control_request(ch_id, &cmd.req) {
                         Ok(f) => match f.encode() {
@@ -313,14 +307,6 @@ async fn run_supervisor(
                         break io_err.to_string();
                     }
                     pending_rpcs.insert(ch_id, (cmd.req, cmd.reply));
-                }
-
-                Some(pty_frame) = pty_rx.recv() => {
-                    if let Ok(wire) = pty_frame.encode()
-                        && let Err(io_err) = writer.write_all(&wire).await
-                    {
-                        break io_err.to_string();
-                    }
                 }
 
                 read_res = reader.read_buf(&mut read_buf) => {
@@ -742,19 +728,10 @@ async fn dispatch_non_rpc_frame(
             }
         }
         FrameTag::PtyStream => {
-            let (attached, seq) = {
-                let mut guard = tracker.lock().await;
-                if let Some(sid) = guard.attached_session.clone() {
-                    let entry = guard.delivered_stream_seq.entry(sid.clone()).or_insert(0);
-                    *entry += 1;
-                    let s = *entry;
-                    guard.cursor.last_stream_seq = guard.cursor.last_stream_seq.max(s);
-                    (Some(sid), s)
-                } else {
-                    (None, 1)
-                }
-            };
-            let ev = decode_pty_frame(&frame, attached.as_ref(), seq);
+            // PTY frames have no sequence field. Inventing one advances the
+            // token cursor and suppresses the next genuine token on reconnect.
+            let attached = tracker.lock().await.attached_session.clone();
+            let ev = decode_pty_frame(&frame, attached.as_ref(), 0);
             let _ = stream_tx.send(ClientStreamItem::PtyOutput(ev));
         }
         FrameTag::ControlRpc => {}
@@ -765,6 +742,19 @@ async fn dispatch_non_rpc_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeout_classes_preserve_short_controls_and_custom_budgets() {
+        let short = Duration::from_millis(25);
+        assert_eq!(request_timeout(&ClientRequest::ListSessions, short), short);
+        let slow = ClientRequest::CompactSession {
+            command_id: nexus_types::CommandId::new(), session_id: SessionId("s".into()),
+            focus_instructions: None,
+        };
+        assert!(request_timeout(&slow, short) >= Duration::from_secs(120));
+        let longer = Duration::from_secs(400);
+        assert_eq!(request_timeout(&slow, longer), longer);
+    }
 
     #[test]
     fn channel_allocator_wraps_past_zero_without_duplicating_one() {

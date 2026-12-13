@@ -1035,6 +1035,7 @@ impl SessionManager {
             | ClientRequest::ApplyDiffHunkDecision { .. }
             | ClientRequest::SpawnSessionPty { .. }
             | ClientRequest::CloseSessionPty { .. }
+            | ClientRequest::ResizeSessionPty { .. }
             | ClientRequest::WriteSessionPtyStdin { .. }
             | ClientRequest::SetSessionBudget { .. }
             | ClientRequest::SetSessionSsePolicy { .. }

@@ -9,6 +9,8 @@ use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+const MAX_SSE_BYTES: usize = 8 * 1024 * 1024;
+
 /// Decoded Server-Sent Event frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SseFrame {
@@ -28,7 +30,7 @@ pub struct SseParser {
     raw_buf: Vec<u8>,
     started: bool,
     current_event: Option<String>,
-    data_lines: Vec<String>,
+    data: String,
     ready: VecDeque<SseFrame>,
 }
 
@@ -39,10 +41,15 @@ impl SseParser {
 
     /// Feeds a raw byte chunk into the parser and enqueues zero or more complete [`SseFrame`]s.
     pub fn feed_bytes(&mut self, chunk: &[u8]) -> Result<(), ProviderError> {
-        self.raw_buf.extend_from_slice(chunk);
-
-        while let Some(nl_pos) = self.raw_buf.iter().position(|&b| b == b'\n') {
-            let mut line_bytes: Vec<u8> = self.raw_buf.drain(..=nl_pos).collect();
+        for segment in chunk.split_inclusive(|byte| *byte == b'\n') {
+            if self.raw_buf.len().saturating_add(segment.len()) > MAX_SSE_BYTES {
+                return Err(ProviderError::Protocol("SSE line exceeds size limit".into()));
+            }
+            self.raw_buf.extend_from_slice(segment);
+            if !segment.ends_with(b"\n") {
+                continue;
+            }
+            let mut line_bytes = std::mem::take(&mut self.raw_buf);
             // Pop '\n'
             line_bytes.pop();
             // Pop optional '\r'
@@ -103,7 +110,11 @@ impl SseParser {
                 self.current_event = Some(value.to_string());
             }
             "data" => {
-                self.data_lines.push(value.to_string());
+                if self.data.len() + value.len() + 1 > MAX_SSE_BYTES {
+                    return Err(ProviderError::Protocol("SSE event exceeds size limit".into()));
+                }
+                self.data.push_str(value);
+                self.data.push('\n');
             }
             "id" | "retry" => {}
             _ => {}
@@ -113,16 +124,12 @@ impl SseParser {
     }
 
     fn dispatch_pending_event(&mut self) {
-        if self.data_lines.is_empty() && self.current_event.is_none() {
-            return;
-        }
         let event = self.current_event.take();
-        let data = self.data_lines.join("\n");
-        self.data_lines.clear();
-
+        let mut data = std::mem::take(&mut self.data);
+        data.pop(); // SSE joins data fields with LF, excluding the last delimiter.
         if data.trim() == "[DONE]" {
             self.ready.push_back(SseFrame::Done);
-        } else if !data.is_empty() || event.is_some() {
+        } else if !data.trim().is_empty() {
             self.ready.push_back(SseFrame::Event { event, data });
         }
     }

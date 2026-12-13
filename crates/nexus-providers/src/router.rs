@@ -1,5 +1,5 @@
 //! `RoleModelRouter`: 5-Role Model Pool, `offline_local_only` Hard Privacy Lock, Session-Sticky
-//! Prompt Cache Routing, `FirstTokenTimeout` (12s default) & `429 / 5xx Sink` Exponential Backoff,
+//! Prompt Cache Routing, `FirstTokenTimeout` (45s default) & `429 / 5xx Sink` Exponential Backoff,
 //! `SubagentReview` Cross-Model Heterogeneous Critique Switch, and automatic `BillingLedger` metering.
 
 use crate::billing::{BillingLedger, BillingPrecision, estimate_request_input_tokens, estimate_text_tokens};
@@ -18,8 +18,8 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// Default `FirstTokenTimeout` (12 seconds) enforced across stream startup + first token arrival.
-pub const DEFAULT_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(12);
+/// Default `FirstTokenTimeout` (45 seconds) enforced across stream startup + first token arrival.
+pub const DEFAULT_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Router policy & resilience configuration.
 #[derive(Debug, Clone)]
@@ -68,7 +68,7 @@ impl RouterConfig {
 
     /// Computes the sleep before retry number `attempt + 1` (`attempt` is 0-based):
     /// `min(retry_max_delay, retry_base_delay * 2^attempt)` with optional equal jitter, floored by a
-    /// `RateLimited.retry_after_ms` hint (still capped by `retry_max_delay`).
+    /// `Retry-After` hint (still capped by `retry_max_delay`).
     pub fn retry_delay_for(&self, attempt: u32, err: &ProviderError) -> Duration {
         let factor = 1u32.checked_shl(attempt.min(20)).unwrap_or(u32::MAX);
         let exp = self
@@ -87,14 +87,8 @@ impl RouterConfig {
         } else {
             exp
         };
-        let floored = match err {
-            ProviderError::RateLimited {
-                retry_after_ms: Some(ms),
-                ..
-            } => jittered.max(Duration::from_millis(*ms)),
-            _ => jittered,
-        };
-        floored.min(self.retry_max_delay)
+        jittered.max(Duration::from_millis(err.retry_after_ms().unwrap_or(0)))
+            .min(self.retry_max_delay)
     }
 }
 
@@ -181,8 +175,9 @@ struct RouterRuntimeState {
 
 /// High-availability 5-role model router with sticky Prompt Cache affinity, privacy lock
 /// enforcement, exponential sink backoff failover, heterogeneous code review routing, and billing.
+#[derive(Clone)]
 pub struct RoleModelRouter {
-    state: RwLock<RouterRuntimeState>,
+    state: Arc<RwLock<RouterRuntimeState>>,
     billing: Arc<BillingLedger>,
 }
 
@@ -195,14 +190,14 @@ impl Default for RoleModelRouter {
 impl RoleModelRouter {
     pub fn new(config: RouterConfig, billing: Arc<BillingLedger>) -> Self {
         Self {
-            state: RwLock::new(RouterRuntimeState {
+            state: Arc::new(RwLock::new(RouterRuntimeState {
                 config,
                 role_pools: BTreeMap::new(),
                 providers: HashMap::new(),
                 sticky_bindings: HashMap::new(),
                 sinks: HashMap::new(),
                 health: HashMap::new(),
-            }),
+            })),
             billing,
         }
     }
@@ -384,6 +379,7 @@ impl RoleModelRouter {
 
         for (candidate_idx, provider) in candidates.into_iter().enumerate() {
             let mut attempt: u32 = 0;
+            let mut refreshed = false;
             loop {
                 self.record_attempt(&provider);
                 match self
@@ -392,9 +388,27 @@ impl RoleModelRouter {
                 {
                     Ok(buffered_and_stream) => {
                         self.record_provider_healthy(&provider, req.session_id.as_ref(), req.role);
+                        // Once output has escaped, never replay it. Evict a failing sticky route
+                        // so the caller's next request can select the next healthy candidate.
+                        let router = self.clone();
+                        let serving = Arc::clone(&provider);
+                        let watched = buffered_and_stream.1.inspect(move |item| {
+                            if let Err(err) = item {
+                                let mut state = router.state.write();
+                                let counters = state.health.entry(serving.id().to_owned()).or_default();
+                                counters.total_successes = counters.total_successes.saturating_sub(1);
+                                drop(state);
+                                if err.should_sink_and_failover() {
+                                    router.record_transient_failure(&serving, err);
+                                    router.mark_provider_sink(&serving, err.clone());
+                                } else {
+                                    router.record_hard_failure(&serving, err);
+                                }
+                            }
+                        });
                         let metered_stream: ProviderStream = Box::pin(BillingMeteredStream::new(
                             buffered_and_stream.0,
-                            buffered_and_stream.1,
+                            Box::pin(watched),
                             Arc::clone(&self.billing),
                             provider.id().to_string(),
                             provider.model_id().to_string(),
@@ -419,7 +433,16 @@ impl RoleModelRouter {
                     }
                     Err(err) if err.should_sink_and_failover() => {
                         let consecutive = self.record_transient_failure(&provider, &err);
-                        if attempt < cfg.max_retries {
+                        // Track B invalidates rejected leases, including errors arriving as
+                        // stream items. Give it one fresh lease even with zero generic retries.
+                        if !refreshed && provider.track() == ProviderTrack::TrackBSubscriptionConnector
+                            && matches!(err, ProviderError::AuthRefreshFailed(_))
+                        {
+                            refreshed = true;
+                            retry_attempts += 1;
+                            continue;
+                        }
+                        if !err.candidate_rejected() && attempt < cfg.max_retries {
                             let delay = cfg.retry_delay_for(attempt, &err);
                             tracing::debug!(
                                 provider_id = provider.id(),
@@ -435,7 +458,7 @@ impl RoleModelRouter {
                             retry_attempts += 1;
                             continue;
                         }
-                        if consecutive >= cfg.effective_breaker_threshold() {
+                        if err.candidate_rejected() || consecutive >= cfg.effective_breaker_threshold() {
                             self.mark_provider_sink(&provider, err.clone());
                         }
                         last_error = Some(err);
@@ -611,7 +634,8 @@ impl RoleModelRouter {
         first_token_timeout: Duration,
     ) -> Result<(VecDeque<CanonicalStreamChunk>, ProviderStream), ProviderError> {
         let timeout_ms = first_token_timeout.as_millis() as u64;
-        let req_cloned = req.clone();
+        let mut req_cloned = req.clone();
+        crate::strip_foreign_reasoning(&mut req_cloned.messages, provider.model_family());
         let prov = Arc::clone(provider);
 
         let timed = tokio::time::timeout(first_token_timeout, async move {
@@ -623,11 +647,10 @@ impl RoleModelRouter {
                 let is_ready = chunk.is_substantive_or_terminal();
                 buffered.push_back(chunk);
                 if is_ready {
-                    break;
+                    return Ok((buffered, stream));
                 }
             }
-
-            Ok::<_, ProviderError>((buffered, stream))
+            Err(ProviderError::Transport("upstream closed before first output".into()))
         })
         .await;
 
@@ -695,13 +718,9 @@ impl RoleModelRouter {
         let factor = 1u32.checked_shl(shift).unwrap_or(u32::MAX);
         let computed = base.saturating_mul(factor).min(max_backoff);
 
-        let effective_backoff = match &err {
-            ProviderError::RateLimited {
-                retry_after_ms: Some(ms),
-                ..
-            } => computed.max(Duration::from_millis(*ms)),
-            _ => computed,
-        };
+        let effective_backoff = computed
+            .max(Duration::from_millis(err.retry_after_ms().unwrap_or(0)))
+            .min(max_backoff);
 
         guard.sinks.insert(
             provider.id().to_string(),

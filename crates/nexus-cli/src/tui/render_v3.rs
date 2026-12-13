@@ -181,7 +181,14 @@ pub fn render_v3_entry_lines(
                     TuiLocale::EnUs => en_lbl,
                 };
                 let pct = (tok as f64 / denom) * 100.0;
-                let row = format!("⎿ {lbl:<18} {:>8} tok  ({:>4.1}%)", format_tok(tok), pct);
+                let lbl_w = display_width(lbl);
+                let pad_spaces = 20usize.saturating_sub(lbl_w);
+                let row = format!(
+                    "⎿ {lbl}{} {:>8} tok  ({:>4.1}%)",
+                    " ".repeat(pad_spaces),
+                    format_tok(tok),
+                    pct
+                );
                 lines.push(card_row(
                     bar_color,
                     &row,

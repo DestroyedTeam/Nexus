@@ -367,7 +367,14 @@ impl NexusEcosystemHub {
         if let Some(existing) = guard.get(&req.run_id) {
             return existing.token.clone();
         }
-        let token = CancellationToken::new();
+        let token = self
+            .kernel
+            .v3
+            .active_turns
+            .lock()
+            .get(&req.parent_session_id)
+            .map(|t| t.token.child_token())
+            .unwrap_or_default();
         guard.insert(
             req.run_id.clone(),
             SubAgentRunEntry {
@@ -515,28 +522,49 @@ impl NexusEcosystemHub {
                     Ok(ShimRpcResponse::Spawned { outcome: PtySpawnOutcome::Running { initial_output, omitted_bytes, .. } }) => {
                         self.session_ptys.lock().insert((session_id.clone(), numeric_id), shim_id.clone());
                         if let Ok(actor) = sessions.get_actor(session_id) {
+                            let mut pending_tail: Vec<u8> = Vec::new();
                             if !initial_output.is_empty() {
-                                let _ = actor.emit_pty_bytes(numeric_id as u32, initial_output.clone()).await;
+                                pending_tail.extend_from_slice(&initial_output);
+                                let emit = split_complete_terminal_bytes(&mut pending_tail, false);
+                                if !emit.is_empty() {
+                                    let _ = actor.emit_pty_bytes(numeric_id as u32, emit).await;
+                                }
                             }
                             let output_actor = actor.clone();
                             let output_client = client.clone();
                             let output_pty_id = shim_id;
                             let mut sent = omitted_bytes.saturating_add(initial_output.len() as u64);
                             tokio::spawn(async move {
+                                let mut idle_polls: u8 = 0;
                                 loop {
-                                    tokio::time::sleep(Duration::from_millis(40)).await;
+                                    let sleep_ms = if idle_polls == 0 { 10 } else { 40 };
+                                    tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
                                     let snapshot = match output_client.call(&ShimRpcRequest::Poll { pty_id: output_pty_id.clone() }).await {
                                         Ok(ShimRpcResponse::Status { snapshot }) => snapshot,
                                         _ => break,
                                     };
-                                    if snapshot.total_bytes_pushed > sent {
-                                        let from = sent.saturating_sub(snapshot.omitted_bytes) as usize;
-                                        if from < snapshot.output.len() {
-                                            let _ = output_actor.emit_pty_bytes(numeric_id as u32, snapshot.output[from..].to_vec()).await;
+                                    let delta = extract_pty_delta_without_marker(&snapshot, sent);
+                                    if !delta.is_empty() {
+                                        idle_polls = 0;
+                                        pending_tail.extend_from_slice(delta);
+                                        let emit = split_complete_terminal_bytes(&mut pending_tail, snapshot.exited);
+                                        if !emit.is_empty() {
+                                            let _ = output_actor.emit_pty_bytes(numeric_id as u32, emit).await;
                                         }
                                         sent = snapshot.total_bytes_pushed;
+                                    } else {
+                                        idle_polls = idle_polls.saturating_add(1);
+                                        if !pending_tail.is_empty() && (snapshot.exited || idle_polls >= 2) {
+                                            let emit = split_complete_terminal_bytes(&mut pending_tail, true);
+                                            if !emit.is_empty() {
+                                                let _ = output_actor.emit_pty_bytes(numeric_id as u32, emit).await;
+                                            }
+                                        }
                                     }
-                                    if snapshot.exited { break; }
+                                    if snapshot.exited {
+                                        let _ = output_actor.close_pty(numeric_id as u32).await;
+                                        break;
+                                    }
                                 }
                             });
                         }
@@ -555,6 +583,34 @@ impl NexusEcosystemHub {
                     Err(e) => err("ERR_PTY_SPAWN", e.to_string()),
                 }
             }
+            ClientRequest::ResizeSessionPty { session_id, pty_id, rows, cols } => {
+                if !matches!(caller_origin, CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness) {
+                    return Some(err("ERR_AGENT_PRIVILEGE_DENIED", "session PTY requires a verified human surface"));
+                }
+                if *rows == 0 || *cols == 0 {
+                    return Some(err("ERR_PTY_INVALID_SIZE", "rows and cols must be at least 1"));
+                }
+                let Some(shim_id) = self.session_ptys.lock().get(&(session_id.clone(), *pty_id)).cloned() else {
+                    return Some(err("ERR_PTY_NOT_FOUND", "session PTY not found"));
+                };
+                let Some(socket) = self.pty_shim_socket.as_ref() else {
+                    return Some(err("ERR_PTY_UNAVAILABLE", "pty-shim socket unavailable"));
+                };
+                let result = PtyShimClient::new(socket)
+                    .call(&ShimRpcRequest::Resize { pty_id: shim_id, rows: *rows, cols: *cols })
+                    .await;
+                match result {
+                    Ok(ShimRpcResponse::Ack) => {
+                        if let Ok(actor) = sessions.get_actor(session_id) {
+                            let _ = actor.resize_pty(*pty_id as u32, *rows, *cols).await;
+                        }
+                        ServerResponse::CommandApplied { command_id: CommandId::new(), new_state_rev: 0 }
+                    }
+                    Ok(ShimRpcResponse::Error { message }) => err("ERR_PTY_RESIZE", message),
+                    Ok(other) => err("ERR_PTY_RESIZE", format!("unexpected pty-shim response: {other:?}")),
+                    Err(e) => err("ERR_PTY_RESIZE", e.to_string()),
+                }
+            }
             ClientRequest::WriteSessionPtyStdin { session_id, pty_id, data } => {
                 if !matches!(caller_origin, CallerOrigin::VerifiedHumanSurface | CallerOrigin::VerifiedE2eHarness) { return Some(err("ERR_AGENT_PRIVILEGE_DENIED", "session PTY requires a verified human surface")); }
                 let Some(shim_id) = self.session_ptys.lock().get(&(session_id.clone(), *pty_id)).cloned() else { return Some(err("ERR_PTY_NOT_FOUND", "session PTY not found")); };
@@ -567,7 +623,18 @@ impl NexusEcosystemHub {
                 let Some(shim_id) = self.session_ptys.lock().get(&(session_id.clone(), *pty_id)).cloned() else { return Some(err("ERR_PTY_NOT_FOUND", "session PTY not found")); };
                 let Some(socket) = self.pty_shim_socket.as_ref() else { return Some(err("ERR_PTY_UNAVAILABLE", "pty-shim socket unavailable")); };
                 let result = PtyShimClient::new(socket).call(&ShimRpcRequest::Kill { pty_id: shim_id }).await;
-                match result { Ok(ShimRpcResponse::Ack) => { self.session_ptys.lock().remove(&(session_id.clone(), *pty_id)); ServerResponse::CommandApplied { command_id: CommandId::new(), new_state_rev: 0 } }, Ok(ShimRpcResponse::Error { message }) => err("ERR_PTY_CLOSE", message), Ok(other) => err("ERR_PTY_CLOSE", format!("unexpected pty-shim response: {other:?}")), Err(e) => err("ERR_PTY_CLOSE", e.to_string()) }
+                match result {
+                    Ok(ShimRpcResponse::Ack) => {
+                        self.session_ptys.lock().remove(&(session_id.clone(), *pty_id));
+                        if let Ok(actor) = sessions.get_actor(session_id) {
+                            let _ = actor.close_pty(*pty_id as u32).await;
+                        }
+                        ServerResponse::CommandApplied { command_id: CommandId::new(), new_state_rev: 0 }
+                    }
+                    Ok(ShimRpcResponse::Error { message }) => err("ERR_PTY_CLOSE", message),
+                    Ok(other) => err("ERR_PTY_CLOSE", format!("unexpected pty-shim response: {other:?}")),
+                    Err(e) => err("ERR_PTY_CLOSE", e.to_string()),
+                }
             }
             ClientRequest::SearchSessions { query, limit } => {
                 let Some(storage) = self.storage.as_ref() else {
@@ -2482,6 +2549,93 @@ fn encode_base64(input: &[u8]) -> String {
     out
 }
 
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Extracts only newly produced bytes since `sent` from a `HeadTailBuffer` snapshot without
+/// ever slicing into or leaking the middle truncation banner string.
+pub(crate) fn extract_pty_delta_without_marker(
+    snapshot: &nexus_pty_shim::PtyStatusSnapshot,
+    sent: u64,
+) -> &[u8] {
+    if snapshot.total_bytes_pushed <= sent {
+        return &[];
+    }
+    let delta = (snapshot.total_bytes_pushed - sent) as usize;
+    if snapshot.omitted_bytes == 0 {
+        let take = delta.min(snapshot.output.len());
+        return &snapshot.output[snapshot.output.len() - take..];
+    }
+    let marker = format!(
+        "\r\n[... {} bytes omitted by Nexus 1MiB HeadTailBuffer ...]\r\n",
+        snapshot.omitted_bytes
+    );
+    let tail = if let Some(pos) = find_subslice(&snapshot.output, marker.as_bytes()) {
+        &snapshot.output[pos + marker.len()..]
+    } else {
+        snapshot.output.as_slice()
+    };
+    let take = delta.min(tail.len());
+    &tail[tail.len() - take..]
+}
+
+/// Splits off the longest prefix of `buf` that ends on a safe UTF-8 and CSI ANSI boundary,
+/// leaving any trailing incomplete multibyte codepoint or CSI escape in `buf` for the next chunk.
+pub(crate) fn split_complete_terminal_bytes(buf: &mut Vec<u8>, flush_all: bool) -> Vec<u8> {
+    if flush_all || buf.is_empty() {
+        return std::mem::take(buf);
+    }
+    let mut split_at = buf.len();
+
+    // 1. Check trailing incomplete UTF-8 sequence (at most last 3 bytes).
+    let utf8_scan = split_at.min(4);
+    for back in 1..=utf8_scan {
+        let idx = split_at - back;
+        let b = buf[idx];
+        if b < 0x80 {
+            break;
+        }
+        if b >= 0xC0 {
+            let expected = if b < 0xE0 {
+                2
+            } else if b < 0xF0 {
+                3
+            } else {
+                4
+            };
+            if back < expected {
+                split_at = idx;
+            }
+            break;
+        }
+    }
+
+    // 2. Check trailing incomplete ESC / CSI sequence within the last 64 bytes.
+    let esc_floor = split_at.saturating_sub(64);
+    if let Some(rel) = buf[esc_floor..split_at].iter().rposition(|&b| b == 0x1B) {
+        let esc_pos = esc_floor + rel;
+        let tail = &buf[esc_pos..split_at];
+        let incomplete_esc = match tail {
+            [0x1B] => true,
+            [0x1B, b'[', rest @ ..] => !rest.iter().any(|&b| (0x40..=0x7E).contains(&b)),
+            _ => false,
+        };
+        if incomplete_esc {
+            split_at = esc_pos;
+        }
+    }
+
+    if split_at == 0 {
+        return Vec::new();
+    }
+    let remainder = buf.split_off(split_at);
+    std::mem::replace(buf, remainder)
+}
+
 #[cfg(test)]
 mod preview_and_icon_tests {
     use super::*;
@@ -2714,5 +2868,47 @@ mod preview_and_icon_tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn pty_delta_extractor_never_leaks_head_tail_marker_and_preserves_utf8_csi_boundaries() {
+        let marker = "\r\n[... 128 bytes omitted by Nexus 1MiB HeadTailBuffer ...]\r\n";
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"HEAD_CONTENT");
+        raw.extend_from_slice(marker.as_bytes());
+        raw.extend_from_slice(b"TAIL_OLD_NEWBYTES");
+        let snap = nexus_pty_shim::PtyStatusSnapshot {
+            pty_id: "pty_1".into(),
+            child_pid: 1,
+            tty_dev: None,
+            exited: false,
+            exit_code: None,
+            output: raw,
+            total_bytes_pushed: 1000,
+            omitted_bytes: 128,
+        };
+        let delta = extract_pty_delta_without_marker(&snap, 992);
+        assert_eq!(delta, b"NEWBYTES");
+        let burst = extract_pty_delta_without_marker(&snap, 100);
+        assert_eq!(burst, b"TAIL_OLD_NEWBYTES");
+        assert!(!String::from_utf8_lossy(burst).contains("HeadTailBuffer"));
+
+        // UTF-8 multibyte + incomplete CSI sequence stay buffered until completed
+        let mut buf = Vec::new();
+        buf.extend_from_slice("hello 你".as_bytes());
+        let partial_char = "好".as_bytes();
+        buf.extend_from_slice(&partial_char[..2]);
+        let out1 = split_complete_terminal_bytes(&mut buf, false);
+        assert_eq!(std::str::from_utf8(&out1).unwrap(), "hello 你");
+        assert_eq!(buf, &partial_char[..2]);
+        buf.extend_from_slice(&partial_char[2..]);
+        buf.extend_from_slice(b"\x1b[32");
+        let out2 = split_complete_terminal_bytes(&mut buf, false);
+        assert_eq!(std::str::from_utf8(&out2).unwrap(), "好");
+        assert_eq!(buf, b"\x1b[32");
+        buf.extend_from_slice(b"mOK");
+        let out3 = split_complete_terminal_bytes(&mut buf, false);
+        assert_eq!(out3, b"\x1b[32mOK");
+        assert!(buf.is_empty());
     }
 }
