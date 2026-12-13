@@ -1,22 +1,29 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  BarChart3,
   Blocks,
   CalendarClock,
+  CircleDot,
+  Code2,
   Database,
   FileDiff,
   FileSearch,
   FolderPlus,
   GitBranch,
   GitFork,
+  GitPullRequest,
   Globe,
+  Info,
   Languages,
   Layers,
   MessageSquare,
+  MessageSquareWarning,
   Monitor,
   MonitorSmartphone,
   Moon,
   Plus,
+  ScanEye,
   Search,
   Settings,
   Sun,
@@ -40,8 +47,16 @@ export interface CommandPaletteProps {
   onOpenSettings: () => void;
   onOpenMarketplace: () => void;
   onOpenRag: () => void;
+  onOpenPrConsole?: () => void;
+  onOpenIssueConsole?: () => void;
+  onOpenUsage?: () => void;
+  onOpenUsageLeaderboard?: () => void;
   onOpenScheduledTasks?: () => void;
   onOpenProjectWizard?: () => void;
+  onOpenAbout?: () => void;
+  onOpenFeedback?: () => void;
+  onOpenPromptXRay?: () => void;
+  onOpenHtmlCard?: () => void;
   onOpenInspector: (tab: InspectorTab) => void;
   onToggleLocale: () => void;
   onSelectTheme: (mode: ThemePreference) => void;
@@ -51,6 +66,7 @@ interface PaletteEntry {
   id: string;
   group: "actions" | "appearance" | "threads" | "fts";
   label: string;
+  keywords?: string;
   snippet?: string;
   icon: React.ReactNode;
   run: () => void;
@@ -66,12 +82,21 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenSettings,
   onOpenMarketplace,
   onOpenRag,
+  onOpenPrConsole,
+  onOpenIssueConsole,
+  onOpenUsage,
+  onOpenUsageLeaderboard,
   onOpenScheduledTasks,
   onOpenProjectWizard,
+  onOpenAbout,
+  onOpenFeedback,
+  onOpenPromptXRay,
+  onOpenHtmlCard,
   onOpenInspector,
   onToggleLocale,
   onSelectTheme,
 }) => {
+  const handleOpenUsage = onOpenUsage ?? onOpenUsageLeaderboard;
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [ftsHits, setFtsHits] = useState<SessionSearchHit[]>([]);
@@ -138,6 +163,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: "open-marketplace",
         group: "actions",
         label: dict.palette.actionOpenMarketplace,
+        keywords: "marketplace plugins skills mcp 扩展市场",
         icon: <Blocks size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: onOpenMarketplace,
       },
@@ -145,17 +171,79 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: "open-rag",
         group: "actions",
         label: dict.palette.actionOpenRag,
+        keywords: "rag knowledge base vector bm25 知识库",
         icon: <Database size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: onOpenRag,
       },
+      ...(onOpenPrConsole
+        ? [
+            {
+              id: "open-pr-console",
+              group: "actions" as const,
+              label: dict.palette.actionOpenPrConsole,
+              keywords: "pr pull request github review 控制台",
+              icon: <GitPullRequest size={14} strokeWidth={1.75} aria-hidden="true" />,
+              run: onOpenPrConsole,
+            },
+          ]
+        : []),
+      ...(onOpenIssueConsole
+        ? [
+            {
+              id: "open-issue-console",
+              group: "actions" as const,
+              label: dict.palette.actionOpenIssueConsole,
+              keywords: "issue github bug triage 控制台",
+              icon: <CircleDot size={14} strokeWidth={1.75} aria-hidden="true" />,
+              run: onOpenIssueConsole,
+            },
+          ]
+        : []),
+      ...(handleOpenUsage
+        ? [
+            {
+              id: "open-usage-leaderboard",
+              group: "actions" as const,
+              label: dict.palette.actionOpenUsageLeaderboard,
+              keywords: "usage finops cost tokens leaderboard 消耗排行",
+              icon: <BarChart3 size={14} strokeWidth={1.75} aria-hidden="true" />,
+              run: handleOpenUsage,
+            },
+          ]
+        : []),
       ...(onOpenScheduledTasks
         ? [
             {
               id: "open-scheduled-tasks",
               group: "actions" as const,
               label: dict.palette.actionOpenScheduledTasks,
+              keywords: "scheduled tasks cron automation 定时任务 调度台",
               icon: <CalendarClock size={14} strokeWidth={1.75} aria-hidden="true" />,
               run: onOpenScheduledTasks,
+            },
+          ]
+        : []),
+      ...(onOpenPromptXRay
+        ? [
+            {
+              id: "open-prompt-xray",
+              group: "actions" as const,
+              label: dict.palette.actionOpenPromptXRay,
+              keywords: "prompt xray x-ray inspect 透视",
+              icon: <ScanEye size={14} strokeWidth={1.75} aria-hidden="true" />,
+              run: onOpenPromptXRay,
+            },
+          ]
+        : []),
+      ...(onOpenHtmlCard
+        ? [
+            {
+              id: "open-html-card",
+              group: "actions" as const,
+              label: dict.palette.actionOpenHtmlCard,
+              keywords: "html card sandbox interactive 富交互卡片",
+              icon: <Code2 size={14} strokeWidth={1.75} aria-hidden="true" />,
+              run: onOpenHtmlCard,
             },
           ]
         : []),
@@ -165,6 +253,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               id: "open-project-wizard",
               group: "actions" as const,
               label: dict.palette.actionOpenProjectWizard,
+              keywords: "project wizard new repo 新建项目",
               icon: <FolderPlus size={14} strokeWidth={1.75} aria-hidden="true" />,
               run: onOpenProjectWizard,
             },
@@ -230,6 +319,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: "theme-auto",
         group: "appearance",
         label: dict.palette.actionThemeAuto,
+        keywords: "theme appearance system auto 主题 外观 跟随系统",
         icon: <Monitor size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: () => onSelectTheme("auto"),
       },
@@ -237,6 +327,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: "theme-dark",
         group: "appearance",
         label: dict.palette.actionThemeDark,
+        keywords: "theme appearance dark 主题 外观 深色",
         icon: <Moon size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: () => onSelectTheme("dark"),
       },
@@ -244,6 +335,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: "theme-light",
         group: "appearance",
         label: dict.palette.actionThemeLight,
+        keywords: "theme appearance light 主题 外观 浅色",
         icon: <Sun size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: () => onSelectTheme("light"),
       },
@@ -251,9 +343,34 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: "toggle-locale",
         group: "appearance",
         label: dict.palette.actionSwitchLanguage,
+        keywords: "language locale chinese english 语言 中文 英文",
         icon: <Languages size={14} strokeWidth={1.75} aria-hidden="true" />,
         run: onToggleLocale,
       },
+      ...(onOpenAbout
+        ? [
+            {
+              id: "open-about",
+              group: "actions" as const,
+              label: dict.palette.actionOpenAbout,
+              keywords: "about version nexus 关于 版本",
+              icon: <Info size={14} strokeWidth={1.75} aria-hidden="true" />,
+              run: onOpenAbout,
+            },
+          ]
+        : []),
+      ...(onOpenFeedback
+        ? [
+            {
+              id: "open-feedback",
+              group: "actions" as const,
+              label: dict.palette.actionOpenFeedback,
+              keywords: "feedback bug report issue 反馈 问题",
+              icon: <MessageSquareWarning size={14} strokeWidth={1.75} aria-hidden="true" />,
+              run: onOpenFeedback,
+            },
+          ]
+        : []),
     ];
 
     for (const s of sessions) {
@@ -267,7 +384,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
 
     const q = query.trim().toLowerCase();
-    const filtered = q ? base.filter((e) => e.label.toLowerCase().includes(q)) : base;
+    const filtered = q
+      ? base.filter(
+          (e) =>
+            e.label.toLowerCase().includes(q) ||
+            Boolean(e.keywords && e.keywords.toLowerCase().includes(q))
+        )
+      : base;
 
     if (q && ftsHits.length > 0) {
       const ftsEntries: PaletteEntry[] = ftsHits.map((hit, idx) => ({
@@ -291,8 +414,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenSettings,
     onOpenMarketplace,
     onOpenRag,
+    onOpenPrConsole,
+    onOpenIssueConsole,
+    handleOpenUsage,
     onOpenScheduledTasks,
     onOpenProjectWizard,
+    onOpenAbout,
+    onOpenFeedback,
+    onOpenPromptXRay,
+    onOpenHtmlCard,
     onOpenInspector,
     onSelectTheme,
     onToggleLocale,

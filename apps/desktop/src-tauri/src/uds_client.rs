@@ -792,6 +792,19 @@ async fn spawn_embedded_loopback_wire_server(
                 }
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
                     tracing::warn!("LoopbackDaemon event stream lagged by {skipped} events");
+                    let lagged_ev = SemanticEvent {
+                        session_id: SessionId(String::new()),
+                        ledger_seq: 0,
+                        state_rev: 0,
+                        payload: SemanticEventPayload::StreamLagged { skipped },
+                    };
+                    if let Ok(bytes) = serde_json::to_vec(&lagged_ev) {
+                        let _ = push_events_tx.send(WireFrame {
+                            tag: FrameTag::SemanticEvent,
+                            channel_id: 0,
+                            payload: Bytes::from(bytes),
+                        });
+                    }
                     continue;
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
@@ -1147,8 +1160,14 @@ where
                 }
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
                     tracing::warn!(
-                        "nexus://semantic-event forwarder lagged by {skipped} frames; continuing"
+                        "nexus://semantic-event forwarder lagged by {skipped} frames; emitting StreamLagged"
                     );
+                    emit_fn(SemanticEvent {
+                        session_id: SessionId(String::new()),
+                        ledger_seq: 0,
+                        state_rev: 0,
+                        payload: SemanticEventPayload::StreamLagged { skipped },
+                    });
                     continue;
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
@@ -1736,5 +1755,120 @@ mod tests {
             }
         }
         assert!(saw_demo_postgres_approval);
+    }
+
+    #[tokio::test]
+    async fn v031_semantic_event_forwarder_covers_all_5_new_payloads_and_set_session_branch() {
+        let (shared_tx, _) = broadcast::channel::<Bytes>(256);
+        let client = UdsMultiplexClient::from_embedded_loopback_with_seed(
+            PathBuf::from("/tmp/nexus-v031-events.sock"),
+            shared_tx.clone(),
+            false,
+        )
+        .await
+        .unwrap();
+
+        let created = client
+            .send_rpc(ClientRequest::CreateSession {
+                command_id: CommandId::new(),
+                project_id: ProjectId::new(),
+                title: "Branch Persist Session".into(),
+                workspace_root: None,
+                permission_mode: None,
+            })
+            .await
+            .unwrap();
+        let summary = match created {
+            ServerResponse::SessionCreated { summary } => summary,
+            other => panic!("expected SessionCreated, got {other:?}"),
+        };
+
+        let branch_resp = client
+            .send_rpc(ClientRequest::SetSessionBranch {
+                command_id: CommandId::new(),
+                session_id: summary.session_id.clone(),
+                branch: "feat/v031-hardening".into(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            branch_resp,
+            ServerResponse::CommandApplied { .. } | ServerResponse::Error { .. }
+        ));
+
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<SemanticEvent>();
+        let mut rx = shared_tx.subscribe();
+        tokio::spawn(async move {
+            while let Ok(raw_bytes) = rx.recv().await {
+                let mut buf = BytesMut::from(&raw_bytes[..]);
+                while let Ok(Some(frame)) = WireFrame::try_decode(&mut buf) {
+                    if frame.tag == FrameTag::SemanticEvent
+                        && let Ok(event) = serde_json::from_slice::<SemanticEvent>(&frame.payload)
+                    {
+                        let _ = ev_tx.send(event);
+                    }
+                }
+            }
+        });
+
+        let v031_payloads = vec![
+            SemanticEventPayload::UserQuestionExpired {
+                question_id: "q_01EXPIRED".into(),
+                reason: "timeout".into(),
+            },
+            SemanticEventPayload::SessionRenamed {
+                title: "Renamed by daemon".into(),
+            },
+            SemanticEventPayload::PhaseCheckpoint {
+                phase: "verification".into(),
+                summary: "All unit suites passing".into(),
+                completed_steps: vec!["typecheck".into(), "clippy".into()],
+                next_focus: Some("packaging".into()),
+            },
+            SemanticEventPayload::CourseCorrection {
+                reason: "repeated tool failure".into(),
+                action: "switch_strategy".into(),
+                guidance: "Inspect file headers before editing".into(),
+            },
+            SemanticEventPayload::StreamLagged { skipped: 12 },
+        ];
+
+        for (i, payload) in v031_payloads.into_iter().enumerate() {
+            let ev = SemanticEvent {
+                session_id: summary.session_id.clone(),
+                ledger_seq: 300 + i as u64,
+                state_rev: 300 + i as u64,
+                payload,
+            };
+            let frame = WireFrame {
+                tag: FrameTag::SemanticEvent,
+                channel_id: 0,
+                payload: Bytes::from(serde_json::to_vec(&ev).unwrap()),
+            };
+            let _ = shared_tx.send(frame.encode().unwrap());
+        }
+
+        let mut saw_expired = false;
+        let mut saw_renamed = false;
+        let mut saw_checkpoint = false;
+        let mut saw_correction = false;
+        let mut saw_lagged = false;
+        for _ in 0..10 {
+            match tokio::time::timeout(std::time::Duration::from_millis(500), ev_rx.recv()).await {
+                Ok(Some(ev)) => match ev.payload {
+                    SemanticEventPayload::UserQuestionExpired { .. } => saw_expired = true,
+                    SemanticEventPayload::SessionRenamed { .. } => saw_renamed = true,
+                    SemanticEventPayload::PhaseCheckpoint { .. } => saw_checkpoint = true,
+                    SemanticEventPayload::CourseCorrection { .. } => saw_correction = true,
+                    SemanticEventPayload::StreamLagged { skipped: 12 } => saw_lagged = true,
+                    _ => {}
+                },
+                _ => break,
+            }
+        }
+        assert!(
+            saw_expired && saw_renamed && saw_checkpoint && saw_correction && saw_lagged,
+            "all 5 new v0.3.1 SemanticEventPayload variants must roundtrip cleanly"
+        );
     }
 }

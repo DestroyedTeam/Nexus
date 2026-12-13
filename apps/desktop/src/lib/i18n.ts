@@ -528,6 +528,13 @@ export interface Dictionary {
     actionToggleSubagents: string;
     actionOpenScheduledTasks: string;
     actionOpenProjectWizard: string;
+    actionOpenPrConsole: string;
+    actionOpenIssueConsole: string;
+    actionOpenUsageLeaderboard: string;
+    actionOpenAbout: string;
+    actionOpenFeedback: string;
+    actionOpenPromptXRay: string;
+    actionOpenHtmlCard: string;
     actionToggleRwi: string;
     actionToggleTrace: string;
     actionSwitchLanguage: string;
@@ -1063,7 +1070,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       settings: "设置",
       settingsAria: "打开设置与安全中心",
       connectedLive: "后台服务在线",
-      connectedLoopback: "本地回环",
+      connectedLoopback: "本地演示",
       collapseAria: "收起侧边栏",
       expandAria: "展开侧边栏",
       statusRunning: "执行中",
@@ -1425,7 +1432,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       securityUnlocked: "已解锁（临时硬件票据有效）",
       securityLocked: "已锁定",
       securityUnlockBtn: "使用 Touch ID 解锁",
-      securityDevUnlockBtn: "开发回环临时解锁",
+      securityDevUnlockBtn: "开发模式临时解锁",
       securityPoliciesHeading: "L2 不可变安全基线",
       securityPoliciesSub: "Seatbelt 沙箱、防自审批锁与离线锁：AI 与外部 MCP 永远无法关闭。",
       securityLockedHint: "请先完成上方 Touch ID 解锁后再调整 L2 安全策略。",
@@ -1522,6 +1529,13 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       actionToggleSubagents: "打开 SubAgents 递归树",
       actionOpenScheduledTasks: "打开定时任务调度台",
       actionOpenProjectWizard: "新建项目向导",
+      actionOpenPrConsole: "打开 PR 控制台",
+      actionOpenIssueConsole: "打开 Issue 控制台",
+      actionOpenUsageLeaderboard: "打开消耗排行与 FinOps",
+      actionOpenAbout: "关于 Nexus",
+      actionOpenFeedback: "问题反馈 / 提交 Issue",
+      actionOpenPromptXRay: "打开 Prompt X-Ray 透视",
+      actionOpenHtmlCard: "打开 HTML 富交互卡片",
       actionToggleRwi: "打开 RWI 原生操控面板",
       actionToggleTrace: "打开图引擎与熔断追踪",
       actionSwitchLanguage: "切换语言为 English",
@@ -2072,7 +2086,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       settings: "Settings",
       settingsAria: "Open Settings and Security",
       connectedLive: "Service Connected",
-      connectedLoopback: "Loopback",
+      connectedLoopback: "Local Preview",
       collapseAria: "Collapse sidebar",
       expandAria: "Expand sidebar",
       statusRunning: "Running",
@@ -2434,7 +2448,7 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       securityUnlocked: "Unlocked (ephemeral hardware ticket active)",
       securityLocked: "Locked",
       securityUnlockBtn: "Unlock with Touch ID",
-      securityDevUnlockBtn: "Dev Loopback Unlock",
+      securityDevUnlockBtn: "Dev Mode Temporary Unlock",
       securityPoliciesHeading: "L2 Immutable Security Baselines",
       securityPoliciesSub: "Seatbelt sandbox, anti-self-tamper lock, and offline lock cannot be weakened by AI/MCP.",
       securityLockedHint: "Authenticate with Touch ID above to modify L2 policy switches.",
@@ -2531,6 +2545,13 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       actionToggleSubagents: "Open SubAgents Recursive Tree",
       actionOpenScheduledTasks: "Open Scheduled Tasks Console",
       actionOpenProjectWizard: "New Project Wizard",
+      actionOpenPrConsole: "Open PR Console",
+      actionOpenIssueConsole: "Open Issue Console",
+      actionOpenUsageLeaderboard: "Open Usage & FinOps Leaderboard",
+      actionOpenAbout: "About Nexus",
+      actionOpenFeedback: "Submit Feedback / Report Issue",
+      actionOpenPromptXRay: "Open Prompt X-Ray",
+      actionOpenHtmlCard: "Open HTML Interactive Card",
       actionToggleRwi: "Open RWI Inspector",
       actionToggleTrace: "Open Trace & Health Panel",
       actionSwitchLanguage: "Switch language to 简体中文",

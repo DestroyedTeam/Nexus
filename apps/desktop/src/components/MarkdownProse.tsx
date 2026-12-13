@@ -112,16 +112,62 @@ export function parseWorkspaceFileRef(raw: string): { path: string; line?: numbe
   return { path: filePath, line: Number.isFinite(line) ? line : undefined };
 }
 
-const CJK_PUNCT_BEFORE_CLOSE_RE =
-  /([：:。，、！？；》）】」』”’"'）\]])(\*{1,3}|~~)(?=[^\s\p{P}])/gu;
-const CJK_PUNCT_AFTER_OPEN_RE =
-  /(?<=[^\s\p{P}])(\*{1,3}|~~)([（(【《「『“‘"'\[]+)/gu;
+const IS_PUNCT_OR_SYM_CHAR_RE = /^[\p{P}\p{S}]$/u;
+const IS_WORD_OR_CJK_CHAR_RE = /^[^\s\p{P}\p{S}]$/u;
+const PAIRED_STRONG_OR_STRIKE_RE = /(\*{2,3}|~~)((?!\s)(?:(?!\1).)+?(?<!\s))\1/gu;
+const CJK_SINGLE_BEFORE_CLOSE_RE =
+  /([：:。，、！？；》）】」』”’"'）\]])(?<!\*)(\*)(?!\*)(?=[^\s\p{P}*])/gu;
+const CJK_SINGLE_AFTER_OPEN_RE =
+  /(?<=[^\s\p{P}*])(?<!\*)(\*)(?!\*)([（(【《「『“‘"'\[]+)/gu;
+
+function normalizePairedCjkEmphasis(line: string): string {
+  // Preserve inline code spans verbatim using private-use placeholders so bold wrapping
+  // inline code (`在**`foo`**中`) is also flanked cleanly while `**code**` stays untouched.
+  const codeSpans: string[] = [];
+  const placeholdered = line.replace(/`+[^`]*`+/g, (span) => {
+    const idx = codeSpans.length;
+    codeSpans.push(span);
+    return `\uE000${idx}\uE001`;
+  });
+
+  const normalized = placeholdered
+    .replace(PAIRED_STRONG_OR_STRIKE_RE, (match, delim: string, inner: string, offset: number, full: string) => {
+      const prevChar = offset > 0 ? Array.from(full.slice(0, offset)).at(-1) ?? "" : "";
+      const afterOffset = offset + match.length;
+      const nextChar = afterOffset < full.length ? Array.from(full.slice(afterOffset))[0] ?? "" : "";
+      const innerChars = Array.from(inner);
+      const firstChar = innerChars[0] ?? "";
+      const lastChar = innerChars[innerChars.length - 1] ?? "";
+
+      const firstIsPunctOrCode =
+        IS_PUNCT_OR_SYM_CHAR_RE.test(firstChar) || firstChar === "\uE000";
+      const lastIsPunctOrCode =
+        IS_PUNCT_OR_SYM_CHAR_RE.test(lastChar) || lastChar === "\uE001";
+
+      const needLeadingBreak =
+        prevChar !== "" && IS_WORD_OR_CJK_CHAR_RE.test(prevChar) && firstIsPunctOrCode;
+      const needTrailingBreak =
+        nextChar !== "" && lastIsPunctOrCode && IS_WORD_OR_CJK_CHAR_RE.test(nextChar);
+
+      if (!needLeadingBreak && !needTrailingBreak) return match;
+      return `${needLeadingBreak ? "\u200A" : ""}${delim}${inner}${delim}${needTrailingBreak ? "\u200A" : ""}`;
+    })
+    .replace(CJK_SINGLE_BEFORE_CLOSE_RE, "$1$2\u200A")
+    .replace(CJK_SINGLE_AFTER_OPEN_RE, "\u200A$1$2");
+
+  if (codeSpans.length === 0) return normalized;
+  return normalized.replace(/\uE000(\d+)\uE001/g, (_, idxStr: string) => {
+    const idx = Number.parseInt(idxStr, 10);
+    return codeSpans[idx] ?? "";
+  });
+}
 
 /**
- * CommonMark strict flanking rules reject closing `**` when preceded by CJK/fullwidth
- * punctuation and immediately followed by CJK text, and reject opening `**` when preceded
- * by CJK text and followed by fullwidth opening punctuation. Inserting a U+200A hair space
- * outside fenced and inline code spans satisfies CommonMark flanking cleanly.
+ * CommonMark strict flanking rules reject closing `**` when preceded by CJK/Unicode
+ * punctuation and immediately followed by CJK/word text, and reject opening `**` when
+ * preceded by CJK/word text and followed by punctuation. Matching paired spans outside
+ * fenced and inline code blocks inserts a U+200A hair space only where flanking fails,
+ * without disturbing valid `**满减规则**，` or `（**重要**）` spans.
  */
 export function normalizeCjkEmphasisBoundaries(markdown: string): string {
   if (!markdown.includes("*") && !markdown.includes("~")) {
@@ -158,15 +204,7 @@ export function normalizeCjkEmphasisBoundaries(markdown: string): string {
         return line;
       }
 
-      return line
-        .split(/(`+[^`]*`+)/g)
-        .map((segment, idx) => {
-          if (idx % 2 === 1) return segment;
-          return segment
-            .replace(CJK_PUNCT_BEFORE_CLOSE_RE, "$1$2\u200A")
-            .replace(CJK_PUNCT_AFTER_OPEN_RE, "\u200A$1$2");
-        })
-        .join("");
+      return normalizePairedCjkEmphasis(line);
     })
     .join("\n");
 }

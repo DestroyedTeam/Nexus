@@ -98,6 +98,35 @@ impl LazyToolAssembler {
         }
     }
 
+    /// Constructs a slim v4 `LazyToolAssembler` that demotes legacy `fs_edit_cas` out of Tier-0
+    /// into the Tier-2 searchable catalog (`tool_search`), keeping it discoverable and callable
+    /// while eliminating its bulky nested CAS schema from cold turn-1 tool windows.
+    pub fn new_v4_slim() -> Self {
+        let mut assembler = Self::new();
+        assembler.demote_tier0_tool("fs_edit_cas");
+        assembler.rebuild_tier1_directory_from_catalog();
+        assembler
+    }
+
+    /// Demotes a pinned Tier-0 tool by `tool_name` into the Tier-2 searchable catalog so it is no
+    /// longer sent on cold turn-1 prompts unless hydrated via `tool_search`.
+    pub fn demote_tier0_tool(&mut self, tool_name: &str) -> bool {
+        let Some(pos) = self
+            .tier0_tools
+            .iter()
+            .position(|t| t.tool_name == tool_name || t.qualified_name == tool_name)
+        else {
+            return false;
+        };
+        let removed = self.tier0_tools.remove(pos);
+        self.active_tools
+            .retain(|t| t.qualified_name != removed.qualified_name);
+        self.mounted_qualified.remove(&removed.qualified_name);
+        self.tier0_tokens = self.tier0_tools.iter().map(estimate_descriptor_tokens).sum();
+        self.register_tool(removed);
+        true
+    }
+
     pub fn with_capacity(expected_tier2_tools: usize) -> Self {
         let mut me = Self::new();
         me.catalog.reserve(expected_tier2_tools);
@@ -266,7 +295,7 @@ impl LazyToolAssembler {
         self.mounted_tier2_tokens = self
             .active_tools
             .iter()
-            .skip(TIER0_PINNED_COUNT)
+            .skip(self.tier0_tools.len())
             .map(estimate_descriptor_tokens)
             .sum();
 
@@ -433,11 +462,14 @@ impl LazyToolAssembler {
             next_active.push(t0.clone());
         }
 
-        let prev_tier2_count = self.active_tools.len().saturating_sub(TIER0_PINNED_COUNT);
+        let prev_tier2_count = self
+            .active_tools
+            .len()
+            .saturating_sub(self.tier0_tools.len());
         let mut retained_tier2_count = 0usize;
         let mut next_tier2_tokens = 0usize;
 
-        for tool in self.active_tools.iter().skip(TIER0_PINNED_COUNT) {
+        for tool in self.active_tools.iter().skip(self.tier0_tools.len()) {
             let was_used = used_tool_names.contains(&tool.qualified_name)
                 || used_tool_names.contains(&tool.tool_name);
             if was_used && next_mounted.insert(tool.qualified_name.clone()) {

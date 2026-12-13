@@ -163,13 +163,11 @@ describe("Nexus v0.2.0-M2 Phase 1.5 + Phase 2 Integration & Regression Suite", (
 
     render(<App />);
 
-    // Open TopHeaderBar "..." menu and click SubAgents recursive tree entry
-    const moreBtn = await screen.findByRole("button", { name: "更多工作台面板" });
-    fireEvent.click(moreBtn);
-    const subagentsEntry = await screen.findByRole("button", {
-      name: "展开或收起 SubAgents 递归树与治理面板",
-    });
-    fireEvent.click(subagentsEntry);
+    // Open Right Inspector and switch to SubAgents recursive tree tab
+    const inspectorBtn = await screen.findByRole("button", { name: "切换右侧工作台检查器" });
+    fireEvent.click(inspectorBtn);
+    const subagentsTab = await screen.findByRole("tab", { name: "子代理树" });
+    fireEvent.click(subagentsTab);
 
     // Inspector opens on subagents tab with both L1 and L2 nodes visible
     const treePanel = await screen.findByLabelText("子代理递归关系树与配额治理面板");
@@ -223,8 +221,10 @@ describe("Nexus v0.2.0-M2 Phase 1.5 + Phase 2 Integration & Regression Suite", (
 
     render(<App />);
 
-    // Open primary Scheduled Tasks view from sidebar rail
-    const schedNavBtn = await screen.findByRole("button", { name: "打开定时任务" });
+    // Open primary Scheduled Tasks view from TopHeaderBar More menu (decluttered sidebar moved secondary consoles)
+    fireEvent.click(await screen.findByRole("button", { name: "更多工作台面板" }));
+    const moreGroup = screen.getByRole("group", { name: "更多工作台面板" });
+    const schedNavBtn = within(moreGroup).getByRole("button", { name: "调度台" });
     fireEvent.click(schedNavBtn);
 
     const dialog = await screen.findByRole("dialog", { name: "定时任务调度台" });
@@ -409,9 +409,9 @@ describe("Nexus v0.2.0-M2 Phase 1.5 + Phase 2 Integration & Regression Suite", (
       });
     });
 
-    // Open Diff inspector tab via TopHeaderBar "..." menu
-    fireEvent.click(screen.getByRole("button", { name: "更多工作台面板" }));
-    fireEvent.click(screen.getByRole("button", { name: "展开或收起变更与回滚面板" }));
+    // Open Right Inspector and switch to Diff & Rollback tab
+    fireEvent.click(screen.getByRole("button", { name: "切换右侧工作台检查器" }));
+    fireEvent.click(await screen.findByRole("tab", { name: /变更与回滚|变更/ }));
 
     // Click "预览源码" inside VirtualizedDiffPanel
     await waitFor(() => {
@@ -425,7 +425,12 @@ describe("Nexus v0.2.0-M2 Phase 1.5 + Phase 2 Integration & Regression Suite", (
     fireEvent.click(previewBtn);
 
     await waitFor(() => {
-      expect(previewSpy).toHaveBeenCalledWith(expect.any(String), "apps/desktop/src/App.tsx");
+      expect(previewSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        "apps/desktop/src/App.tsx",
+        undefined,
+        4
+      );
       expect(screen.getByRole("tab", { name: "内置预览" })).toHaveAttribute("aria-selected", "true");
       expect(container.querySelector(".nx-file-preview")).not.toBeNull();
       expect(screen.getByText("定位 #L4")).toBeInTheDocument();

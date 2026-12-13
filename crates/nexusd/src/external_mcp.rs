@@ -16,12 +16,17 @@ use nexus_types::{
     ExternalMcpServerConfig, ExternalMcpTransport, McpPromptDescriptor, McpResourceDescriptor,
     McpServerStatusSummary,
 };
+use nexus_vault::NexusVault;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+/// Prefix marking an on-disk `external_mcp_servers.json` value sealed inside `NexusVault`.
+pub(crate) const VAULT_SECRET_REF_PREFIX: &str = "$vault:";
 /// Maximum HTTP response body size (4 MiB) preventing single-response OOM.
 const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -144,6 +149,140 @@ pub(crate) fn sanitize_config_for_persistence(
         }
     }
     sanitized
+}
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn external_mcp_cred_id(server_id: &str, scope_kind: &str, key: &str) -> String {
+    let digest = blake3::hash(format!("{server_id}\0{scope_kind}\0{key}").as_bytes()).to_hex();
+    format!("ext_mcp_{scope_kind}_{}", &digest[..24])
+}
+
+/// Seals sensitive `env` / `headers` entries of `cfg` into `vault` and replaces them with
+/// `"$vault:<cred_id>"` references so zero plaintext secrets ever hit `external_mcp_servers.json`.
+/// Fails closed (removes the entry) if vault sealing fails.
+fn seal_config_for_persistence(
+    cfg: &ExternalMcpServerConfig,
+    vault: &NexusVault,
+) -> ExternalMcpServerConfig {
+    let mut disk_cfg = cfg.clone();
+    let now = now_epoch_ms();
+    match &mut disk_cfg.transport {
+        ExternalMcpTransport::Stdio { env, .. } => {
+            let mut next = BTreeMap::new();
+            for (k, v) in std::mem::take(env) {
+                if v.starts_with(VAULT_SECRET_REF_PREFIX) {
+                    next.insert(k, v);
+                } else if is_sensitive_mcp_secret(&k, &v) {
+                    let cred_id = external_mcp_cred_id(&cfg.server_id, "env", &k);
+                    let label = format!("external_mcp:{}:env:{k}", cfg.server_id);
+                    match vault.store_credential(&cred_id, &label, v.as_bytes(), now) {
+                        Ok(_) => {
+                            next.insert(k, format!("{VAULT_SECRET_REF_PREFIX}{cred_id}"));
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                server_id = %cfg.server_id,
+                                key = %k,
+                                %err,
+                                "failed to seal external MCP env secret into vault; omitting from disk"
+                            );
+                        }
+                    }
+                } else {
+                    next.insert(k, v);
+                }
+            }
+            *env = next;
+        }
+        ExternalMcpTransport::StreamableHttp { headers, .. } => {
+            let mut next = BTreeMap::new();
+            for (k, v) in std::mem::take(headers) {
+                if v.starts_with(VAULT_SECRET_REF_PREFIX) {
+                    next.insert(k, v);
+                } else if is_sensitive_mcp_secret(&k, &v) {
+                    let cred_id = external_mcp_cred_id(&cfg.server_id, "header", &k);
+                    let label = format!("external_mcp:{}:header:{k}", cfg.server_id);
+                    match vault.store_credential(&cred_id, &label, v.as_bytes(), now) {
+                        Ok(_) => {
+                            next.insert(k, format!("{VAULT_SECRET_REF_PREFIX}{cred_id}"));
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                server_id = %cfg.server_id,
+                                key = %k,
+                                %err,
+                                "failed to seal external MCP header secret into vault; omitting from disk"
+                            );
+                        }
+                    }
+                } else {
+                    next.insert(k, v);
+                }
+            }
+            *headers = next;
+        }
+    }
+    disk_cfg
+}
+
+/// Resolves any `"$vault:<cred_id>"` references in `cfg` back to their unsealed values from `vault`.
+fn resolve_vault_secrets_in_config(vault: &NexusVault, cfg: &mut ExternalMcpServerConfig) {
+    let entries: &mut BTreeMap<String, String> = match &mut cfg.transport {
+        ExternalMcpTransport::Stdio { env, .. } => env,
+        ExternalMcpTransport::StreamableHttp { headers, .. } => headers,
+    };
+    let mut unresolved_keys = Vec::new();
+    for (k, v) in entries.iter_mut() {
+        if let Some(cred_id) = v.strip_prefix(VAULT_SECRET_REF_PREFIX) {
+            match vault.with_unsealed_credential(cred_id, |bytes| {
+                String::from_utf8(bytes.to_vec()).ok()
+            }) {
+                Ok(Some(plaintext)) => {
+                    *v = plaintext;
+                }
+                Ok(None) => {
+                    tracing::warn!(
+                        server_id = %cfg.server_id,
+                        key = %k,
+                        cred_id = %cred_id,
+                        "external MCP vault secret is not valid UTF-8; dropping entry"
+                    );
+                    unresolved_keys.push(k.clone());
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        server_id = %cfg.server_id,
+                        key = %k,
+                        cred_id = %cred_id,
+                        %err,
+                        "failed to unseal external MCP vault secret on reload; dropping entry"
+                    );
+                    unresolved_keys.push(k.clone());
+                }
+            }
+        }
+    }
+    for k in unresolved_keys {
+        entries.remove(&k);
+    }
+}
+
+fn is_loopback_http_url(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .is_some_and(|host| {
+            host == "localhost"
+                || host == "127.0.0.1"
+                || host == "::1"
+                || host == "[::1]"
+        })
 }
 
 /// Atomically writes `bytes` to `path` with strict `0o600` permissions + `sync_all` + rename.
@@ -289,6 +428,8 @@ pub(crate) struct ExternalMcpRegistry {
     stdio: ExternalMcpBroker,
     http: reqwest::Client,
     user_home_dir: PathBuf,
+    vault: Option<Arc<NexusVault>>,
+    offline_local_only_override: Mutex<Option<bool>>,
     configs: Mutex<BTreeMap<String, ExternalMcpServerConfig>>,
     tools: Mutex<BTreeMap<String, Vec<McpToolDescriptor>>>,
     http_sessions: Mutex<BTreeMap<String, String>>,
@@ -316,6 +457,8 @@ impl ExternalMcpRegistry {
             stdio,
             http,
             user_home_dir,
+            vault: None,
+            offline_local_only_override: Mutex::new(None),
             configs: Mutex::new(BTreeMap::new()),
             tools: Mutex::new(BTreeMap::new()),
             http_sessions: Mutex::new(BTreeMap::new()),
@@ -327,12 +470,56 @@ impl ExternalMcpRegistry {
         registry
     }
 
+    /// Attaches a `NexusVault` so sensitive external MCP `env` / HTTP `headers` are sealed via
+    /// per-secret DEK envelopes instead of discarded on disk, and immediately resolves any
+    /// `$vault:<cred_id>` references loaded from `external_mcp_servers.json`.
+    #[allow(dead_code)]
+    pub(crate) fn with_vault(mut self, vault: Arc<NexusVault>) -> Self {
+        self.vault = Some(vault);
+        self.resolve_loaded_vault_secrets();
+        self
+    }
+
+    /// Explicitly overrides `offline_local_only` enforcement for spawned external MCP servers.
+    #[allow(dead_code)]
+    pub(crate) fn set_offline_local_only(&self, offline: bool) {
+        *self.offline_local_only_override.lock() = Some(offline);
+    }
+
+    /// Returns whether outbound network access must be blocked for external MCP servers.
+    pub(crate) fn is_offline_local_only(&self) -> bool {
+        if let Some(explicit) = *self.offline_local_only_override.lock() {
+            return explicit;
+        }
+        self.vault
+            .as_ref()
+            .and_then(|v| v.redacted_config_view().ok())
+            .and_then(|view| {
+                view.pointer("/security/offline_local_only")
+                    .and_then(Value::as_bool)
+            })
+            .unwrap_or(false)
+    }
+
+    fn resolve_loaded_vault_secrets(&self) {
+        let Some(ref vault) = self.vault else {
+            return;
+        };
+        let mut guard = self.configs.lock();
+        for cfg in guard.values_mut() {
+            resolve_vault_secrets_in_config(vault, cfg);
+        }
+    }
+
     fn load_configs_from_disk(&self) {
         let Ok(content) = std::fs::read_to_string(&self.persist_path) else {
             return;
         };
         if let Ok(configs) = serde_json::from_str::<Vec<ExternalMcpServerConfig>>(&content) {
-            for cfg in configs {
+            for mut cfg in configs {
+                if let Some(ref vault) = self.vault {
+                    resolve_vault_secrets_in_config(vault, &mut cfg);
+                }
                 self.configs.lock().insert(cfg.server_id.clone(), cfg);
             }
         }
@@ -343,7 +530,10 @@ impl ExternalMcpRegistry {
             .configs
             .lock()
             .values()
-            .map(sanitize_config_for_persistence)
+            .map(|cfg| match &self.vault {
+                Some(vault) => seal_config_for_persistence(cfg, vault),
+                None => sanitize_config_for_persistence(cfg),
+            })
             .collect();
         if let Ok(bytes) = serde_json::to_vec_pretty(&configs) {
             let _ = atomic_write_private(&self.persist_path, &bytes);
@@ -384,13 +574,20 @@ impl ExternalMcpRegistry {
         // Stop any pre-existing instance with the same server_id before respawning.
         let _ = self.stdio.uninstall(&config.server_id).await;
 
+        let allow_network_outbound = !self.is_offline_local_only();
         let spec = ExternalMcpSpawnSpec {
             server_id: config.server_id.clone(),
             program: command.to_string(),
             args: args.to_vec(),
             cwd: None,
             allowed_env: env.clone(),
-            seatbelt: stdio_seatbelt_spec(command, args, &self.user_home_dir, env),
+            seatbelt: stdio_seatbelt_spec(
+                command,
+                args,
+                &self.user_home_dir,
+                env,
+                allow_network_outbound,
+            ),
         };
         self.stdio
             .spawn_server(spec)
@@ -461,6 +658,12 @@ impl ExternalMcpRegistry {
         params: Value,
     ) -> Result<Value, String> {
         validate_external_http_url(url)?;
+        if self.is_offline_local_only() && !is_loopback_http_url(url) {
+            return Err(format!(
+                "external MCP HTTP server '{}' blocked: outbound network disabled by security.offline_local_only",
+                config.server_id
+            ));
+        }
         let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })
             .to_string();
         let mut req = self
@@ -547,6 +750,26 @@ impl ExternalMcpRegistry {
         self.http_sessions.lock().remove(server_id);
         self.tools.lock().remove(server_id);
         self.configs.lock().remove(server_id);
+        if let (Some(vault), Some(cfg)) = (&self.vault, &config) {
+            match &cfg.transport {
+                ExternalMcpTransport::Stdio { env, .. } => {
+                    for (k, v) in env {
+                        if is_sensitive_mcp_secret(k, v) {
+                            let cred_id = external_mcp_cred_id(server_id, "env", k);
+                            let _ = vault.delete_secret(&cred_id);
+                        }
+                    }
+                }
+                ExternalMcpTransport::StreamableHttp { headers, .. } => {
+                    for (k, v) in headers {
+                        if is_sensitive_mcp_secret(k, v) {
+                            let cred_id = external_mcp_cred_id(server_id, "header", k);
+                            let _ = vault.delete_secret(&cred_id);
+                        }
+                    }
+                }
+            }
+        }
         self.persist_configs();
         had
     }
@@ -875,6 +1098,7 @@ fn stdio_seatbelt_spec(
     args: &[String],
     user_home_dir: &Path,
     env: &BTreeMap<String, String>,
+    allow_network_outbound: bool,
 ) -> SeatbeltProfileSpec {
     let mut read_paths = SeatbeltProfileSpec::default().allowed_read_paths;
     read_paths.extend([
@@ -932,7 +1156,7 @@ fn stdio_seatbelt_spec(
     }
 
     SeatbeltProfileSpec {
-        allow_network_outbound: true,
+        allow_network_outbound,
         permit_ssh_dir: false,
         allowed_read_paths: read_paths,
         allowed_write_paths: write_paths,
@@ -1154,5 +1378,116 @@ for line in sys.stdin:
             "re-upsert must stop and reap old PID {old_pid}"
         );
         assert!(registry.remove("sym-codegraph").await);
+    }
+
+    #[tokio::test]
+    async fn external_mcp_vault_secrets_persist_as_refs_and_unseal_on_reload() {
+        let dir = TempDir::new().unwrap();
+        let data = dir.path().join("nexus-data");
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+
+        let key_provider = Arc::new(nexus_vault::InMemoryKeyProvider::new());
+        let vault = Arc::new(NexusVault::open(data.join("vault.nxcfg"), key_provider).unwrap());
+
+        let mut stdio_env = BTreeMap::new();
+        stdio_env.insert("OPENAI_API_KEY".into(), "sk-super-secret-stdio-42".into());
+        stdio_env.insert("APP_ENV".into(), "production".into());
+        let stdio_cfg = ExternalMcpServerConfig {
+            server_id: "vault-stdio".into(),
+            transport: ExternalMcpTransport::Stdio {
+                command: "python3".into(),
+                args: Vec::new(),
+                env: stdio_env,
+            },
+            enabled: true,
+            auto_start: false,
+            description: "stdio server with vault secret".into(),
+        };
+
+        let mut http_headers = BTreeMap::new();
+        http_headers.insert("Authorization".into(), "Bearer gh-secret-http-99".into());
+        http_headers.insert("X-Client".into(), "nexus".into());
+        let http_cfg = ExternalMcpServerConfig {
+            server_id: "vault-http".into(),
+            transport: ExternalMcpTransport::StreamableHttp {
+                url: "https://example.invalid/mcp".into(),
+                headers: http_headers,
+            },
+            enabled: true,
+            auto_start: false,
+            description: "http server with vault secret".into(),
+        };
+
+        {
+            let registry = ExternalMcpRegistry::new(data.clone(), home.clone()).with_vault(vault.clone());
+            registry.configs.lock().insert(stdio_cfg.server_id.clone(), stdio_cfg.clone());
+            registry.configs.lock().insert(http_cfg.server_id.clone(), http_cfg.clone());
+            registry.persist_configs();
+        }
+
+        // Disk file MUST contain zero plaintext secrets and MUST store `$vault:` references.
+        let disk_raw = std::fs::read_to_string(data.join("external_mcp_servers.json")).unwrap();
+        assert!(!disk_raw.contains("sk-super-secret-stdio-42"));
+        assert!(!disk_raw.contains("gh-secret-http-99"));
+        assert!(disk_raw.contains(VAULT_SECRET_REF_PREFIX));
+        assert!(disk_raw.contains("production"));
+        assert!(disk_raw.contains("nexus"));
+
+        // Reloading with the same vault MUST unseal the secrets back into memory.
+        let reloaded = ExternalMcpRegistry::new(data.clone(), home.clone()).with_vault(vault.clone());
+        assert_eq!(reloaded.config("vault-stdio"), Some(stdio_cfg));
+        assert_eq!(reloaded.config("vault-http"), Some(http_cfg));
+    }
+
+    #[tokio::test]
+    async fn external_mcp_honors_offline_local_only_in_seatbelt_and_http() {
+        let dir = TempDir::new().unwrap();
+        let data = dir.path().join("nexus-data");
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+
+        let key_provider = Arc::new(nexus_vault::InMemoryKeyProvider::new());
+        let vault = Arc::new(NexusVault::open(data.join("vault.nxcfg"), key_provider).unwrap());
+        let registry = ExternalMcpRegistry::new(data.clone(), home.clone()).with_vault(vault.clone());
+
+        assert!(!registry.is_offline_local_only());
+        let online_spec = stdio_seatbelt_spec(
+            "python3",
+            &[],
+            &home,
+            &BTreeMap::new(),
+            !registry.is_offline_local_only(),
+        );
+        assert!(online_spec.allow_network_outbound);
+
+        registry.set_offline_local_only(true);
+        assert!(registry.is_offline_local_only());
+        let offline_spec = stdio_seatbelt_spec(
+            "python3",
+            &[],
+            &home,
+            &BTreeMap::new(),
+            !registry.is_offline_local_only(),
+        );
+        assert!(!offline_spec.allow_network_outbound);
+
+        let remote_cfg = ExternalMcpServerConfig {
+            server_id: "remote-http".into(),
+            transport: ExternalMcpTransport::StreamableHttp {
+                url: "https://example.com/mcp".into(),
+                headers: BTreeMap::new(),
+            },
+            enabled: true,
+            auto_start: false,
+            description: "remote http".into(),
+        };
+        let err = registry
+            .upsert(remote_cfg)
+            .await
+            .expect_err("offline_local_only must block non-loopback HTTP MCP");
+        assert!(err.contains("offline_local_only"), "unexpected err: {err}");
     }
 }

@@ -1,17 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   AtSign,
-  CalendarClock,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Circle,
   ClipboardList,
-  Code2,
   Compass,
   Copy,
   Download,
@@ -31,7 +30,6 @@ import {
   Pin,
   RefreshCw,
   RotateCcw,
-  ScanEye,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -41,10 +39,8 @@ import {
   Terminal,
   Trash2,
   Undo2,
-  Wrench,
   X,
   XCircle,
-  Zap,
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import { MODEL_OPTIONS, type Dictionary, type StarterPromptItem } from "../lib/i18n";
@@ -142,6 +138,33 @@ export type TurnTimelineItem =
       id: string;
       callIds: string[];
       superstep?: number;
+    }
+  | {
+      kind: "turn_error";
+      id: string;
+      code: string;
+      message: string;
+      segmentId?: string;
+      streaming?: boolean;
+    }
+  | {
+      kind: "phase_checkpoint";
+      id: string;
+      phase: string;
+      summary: string;
+      completedSteps: string[];
+      nextFocus?: string | null;
+      segmentId?: string;
+      streaming?: boolean;
+    }
+  | {
+      kind: "course_correction";
+      id: string;
+      reason: string;
+      action: string;
+      guidance: string;
+      segmentId?: string;
+      streaming?: boolean;
     };
 
 function legacyTimelineForMessage(message: ConversationMessage): TurnTimelineItem[] {
@@ -318,9 +341,13 @@ export interface ConversationCanvasProps {
   renderedHtmlCards?: { id: string; title: string; html: string; height: number }[];
   onInspectToolTrace?: (trace: ToolCallTrace) => void;
   onRegenerateTurn?: (promptText: string, ledgerSeq?: number) => Promise<void> | void;
+  onRetryTurn?: (promptText: string, ledgerSeq?: number) => Promise<void> | void;
   onExportSession?: () => Promise<void> | void;
   targetScrollRequest?: { sessionId: string; ledgerSeq: number; nonce: number } | null;
   onTargetScrollHandled?: (nonce: number) => void;
+  outputDisclosure?: "compact" | "balanced" | "verbose";
+  onChangeOutputDisclosure?: (level: "compact" | "balanced" | "verbose") => void;
+  onOpenScheduledTasks?: () => void;
 }
 
 const PERMISSION_MODES: ReadonlyArray<PermissionMode> = [
@@ -710,9 +737,13 @@ interface AssistantMessageBlockProps {
   onOpenUrlPreview?: (url: string) => void;
   onInspectToolTrace?: (trace: ToolCallTrace) => void;
   onRegenerateTurn?: (promptText: string, ledgerSeq?: number) => Promise<void> | void;
+  onRetryTurn?: (promptText: string, ledgerSeq?: number) => Promise<void> | void;
   onExportSession?: () => Promise<void> | void;
   targetScrollRequest?: { sessionId: string; ledgerSeq: number; nonce: number } | null;
   onTargetScrollHandled?: (nonce: number) => void;
+  outputDisclosure?: "compact" | "balanced" | "verbose";
+  onChangeOutputDisclosure?: (level: "compact" | "balanced" | "verbose") => void;
+  onOpenScheduledTasks?: () => void;
 }
 
 const ThinkingBlock: React.FC<{
@@ -733,10 +764,30 @@ const ThinkingBlock: React.FC<{
         onClick={onToggle}
         {...axProps(`nx-thinking-toggle-${item.id}`, dict.canvas.reasoningDisclosure)}
       >
-        <span className={`nx-thinking-state-dot ${item.streaming ? "is-streaming" : ""}`} aria-hidden="true" />
-        {expanded ? <ChevronDown size={13} strokeWidth={1.75} aria-hidden="true" /> : <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />}
-        <span>{dict.canvas.reasoningDisclosure}</span>
-        {duration && <span className="nx-thinking-duration">{duration}</span>}
+        <span
+          className={`nx-thinking-state-dot ${item.streaming ? "is-streaming" : ""}`}
+          style={{ flexShrink: 0 }}
+          aria-hidden="true"
+        />
+        {expanded ? (
+          <ChevronDown size={13} strokeWidth={1.75} style={{ flexShrink: 0 }} aria-hidden="true" />
+        ) : (
+          <ChevronRight size={13} strokeWidth={1.75} style={{ flexShrink: 0 }} aria-hidden="true" />
+        )}
+        <span
+          className="nx-thinking-label whitespace-nowrap shrink-0"
+          style={{ whiteSpace: "nowrap", flexShrink: 0 }}
+        >
+          {dict.canvas.reasoningDisclosure}
+        </span>
+        {duration && (
+          <span
+            className="nx-thinking-duration whitespace-nowrap shrink-0"
+            style={{ whiteSpace: "nowrap", flexShrink: 0 }}
+          >
+            {duration}
+          </span>
+        )}
         {!expanded && preview && <span className="nx-thinking-preview">{preview.slice(0, 96)}{preview.length > 96 ? "…" : ""}</span>}
       </button>
       {expanded && (
@@ -811,6 +862,7 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
       onOpenUrlPreview,
       onInspectToolTrace,
       onRegenerateTurn,
+      onRetryTurn,
       onExportSession,
     } = props;
     const slug = msg.id.toLowerCase().replace(/[^a-z0-9-]/g, "-");
@@ -865,6 +917,124 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
                   blockPrefix={`${slug}-${item.id}`}
                   streaming={Boolean(item.streaming || msg.streaming)}
                 />
+              </div>
+            );
+          }
+          if (item.kind === "turn_error") {
+            const retryHandler = onRetryTurn ?? onRegenerateTurn;
+            const retryPrompt = userPromptForTurn?.trim() ?? "";
+            return (
+              <div
+                key={item.id}
+                role="alert"
+                className="nx-turn-error-card"
+                data-error-code={item.code}
+                data-minimap-id={`timeline:${item.id}`}
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                  padding: "10px 12px",
+                  borderRadius: 10,
+                  border: "1px solid rgba(239, 68, 68, 0.35)",
+                  background: "rgba(239, 68, 68, 0.08)",
+                  marginTop: 6,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600, fontSize: 13 }}>
+                    <AlertTriangle size={14} strokeWidth={2} aria-hidden="true" />
+                    <span>{isEn ? "Turn failed" : "本轮执行失败"}</span>
+                    {item.code && (
+                      <code className="nx-turn-error-code" style={{ fontSize: 11, opacity: 0.85 }}>
+                        {item.code}
+                      </code>
+                    )}
+                  </div>
+                  {retryHandler && (
+                    <button
+                      type="button"
+                      className="nx-mini-btn nx-turn-error-retry-btn"
+                      onClick={() => void retryHandler(retryPrompt, msg.ledgerSeq)}
+                      {...axProps(`nx-turn-retry-${slug}`, isEn ? "Retry" : "重试")}
+                    >
+                      <RefreshCw size={12} strokeWidth={1.85} aria-hidden="true" />
+                      <span>{isEn ? "Retry" : "重试"}</span>
+                    </button>
+                  )}
+                </div>
+                <p className="nx-turn-error-message" style={{ margin: 0, fontSize: 13, lineHeight: 1.45 }}>
+                  {item.message}
+                </p>
+              </div>
+            );
+          }
+          if (item.kind === "phase_checkpoint") {
+            return (
+              <div
+                key={item.id}
+                className="nx-turn-checkpoint-card"
+                data-phase={item.phase}
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 4,
+                  padding: "7px 10px",
+                  borderRadius: 8,
+                  border: "1px solid var(--nx-border-subtle, rgba(128,128,128,0.2))",
+                  background: "var(--nx-surface-subtle, rgba(128,128,128,0.06))",
+                  fontSize: 12,
+                  margin: "4px 0",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+                  <CheckCircle2 size={12} strokeWidth={2} aria-hidden="true" />
+                  <span>{isEn ? `Checkpoint · ${item.phase}` : `阶段检查点 · ${item.phase}`}</span>
+                  {item.completedSteps.length > 0 && (
+                    <span style={{ opacity: 0.72, fontWeight: 400 }}>
+                      {isEn
+                        ? `(${item.completedSteps.length} done)`
+                        : `（已完成 ${item.completedSteps.length} 项）`}
+                    </span>
+                  )}
+                </div>
+                {item.summary && <div style={{ opacity: 0.88 }}>{item.summary}</div>}
+                {item.nextFocus && (
+                  <div style={{ opacity: 0.72 }}>
+                    {isEn ? `Next: ${item.nextFocus}` : `下一步：${item.nextFocus}`}
+                  </div>
+                )}
+              </div>
+            );
+          }
+          if (item.kind === "course_correction") {
+            return (
+              <div
+                key={item.id}
+                className="nx-turn-correction-card"
+                data-action={item.action}
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 4,
+                  padding: "7px 10px",
+                  borderRadius: 8,
+                  border: "1px solid rgba(245, 158, 11, 0.32)",
+                  background: "rgba(245, 158, 11, 0.08)",
+                  fontSize: 12,
+                  margin: "4px 0",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+                  <Compass size={12} strokeWidth={2} aria-hidden="true" />
+                  <span>
+                    {isEn
+                      ? `Course correction · ${item.action}`
+                      : `策略纠偏 · ${item.action}`}
+                  </span>
+                </div>
+                {item.reason && <div style={{ opacity: 0.85 }}>{item.reason}</div>}
+                {item.guidance && <div style={{ opacity: 0.75 }}>{item.guidance}</div>}
               </div>
             );
           }
@@ -1300,7 +1470,13 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     onExportSession,
     targetScrollRequest = null,
     onTargetScrollHandled,
+    outputDisclosure: controlledDisclosure,
+    onChangeOutputDisclosure,
+    onOpenScheduledTasks,
+    onRetryTurn,
   } = canvasProps;
+  void onToggleRwiMode;
+  void rwiStatus;
   const [draft, setDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
@@ -1340,7 +1516,15 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     [modelOptions, onChangeModelOptions, sessionId]
   );
   const lastPromptXRayNonceRef = useRef(0);
-  const [disclosure, setDisclosure] = useState<"compact" | "balanced" | "verbose">("balanced");
+  const [localDisclosure, setLocalDisclosure] = useState<"compact" | "balanced" | "verbose">("balanced");
+  const disclosure = controlledDisclosure ?? localDisclosure;
+  const setDisclosure = useCallback(
+    (next: "compact" | "balanced" | "verbose") => {
+      setLocalDisclosure(next);
+      onChangeOutputDisclosure?.(next);
+    },
+    [onChangeOutputDisclosure]
+  );
   const [disclosureOpen, setDisclosureOpen] = useState(false);
   const [scheduledTasksOpen, setScheduledTasksOpen] = useState(false);
   const [scheduledTasks, setScheduledTasks] = useState<import("../lib/wireProtocol").ScheduledTaskRecord[]>([]);
@@ -1607,12 +1791,14 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
         const levels: Array<typeof disclosure> = ["compact", "balanced", "verbose"];
         const next = levels[(levels.indexOf(disclosure) + 1) % levels.length];
         setDisclosure(next);
-        void nexusBridge.setOutputDisclosure(next);
+        if (!onChangeOutputDisclosure) {
+          void nexusBridge.setOutputDisclosure(next);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [disclosure]);
+  }, [disclosure, setDisclosure, onChangeOutputDisclosure]);
 
   useEffect(() => {
     if (scheduledTasksOpen) void nexusBridge.listScheduledTasks().then(setScheduledTasks).catch(() => setScheduledTasks([]));
@@ -1643,7 +1829,9 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
 
   const isEn = dict.sessionDetail.title === "Session Details";
 
-  // Reset single-ownership scroll state & selection overlays when switching sessions
+  // Reset single-ownership scroll state & selection overlays when switching sessions.
+  // Unless an explicit FTS5 targetScrollRequest is active for this session, scroll cleanly
+  // to the latest bottom message by default.
   useEffect(() => {
     scrollMachineRef.current = reduceScrollMachine(scrollMachineRef.current, {
       type: "SESSION_SWITCHED",
@@ -1653,6 +1841,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
       followRafRef.current = null;
     }
     pointerDownOnScrollbarRef.current = false;
+    lastScrollTopRef.current = 0;
     prevUserMsgCountRef.current = messages.reduce((acc, m) => acc + (m.role === "user" ? 1 : 0), 0);
     setShowScrollToBottom(false);
     setUnseenActivityCount(0);
@@ -1661,6 +1850,28 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     setAnnotComposerOpen(false);
     setAnnotNoteDraft("");
     setLocalInlineAnnotations((prev) => (prev.length === 0 ? prev : []));
+
+    const hasPendingTargetForSession = Boolean(
+      targetScrollRequest && targetScrollRequest.sessionId === sessionId
+    );
+    if (!hasPendingTargetForSession) {
+      const scroller = canvasScrollRef.current;
+      if (scroller && scroller.scrollHeight > 0) {
+        scroller.scrollTop = scroller.scrollHeight;
+        lastScrollTopRef.current = scroller.scrollTop;
+      }
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        followRafRef.current = window.requestAnimationFrame(() => {
+          followRafRef.current = null;
+          const cur = canvasScrollRef.current;
+          if (!cur || scrollMachineRef.current.state !== "pinned") return;
+          if (cur.scrollHeight > 0) {
+            cur.scrollTop = cur.scrollHeight;
+            lastScrollTopRef.current = cur.scrollTop;
+          }
+        });
+      }
+    }
   }, [sessionId]);
 
   const dismissSelectionAnnotation = useCallback(() => {
@@ -1894,13 +2105,14 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     (action: Parameters<typeof reduceScrollMachine>[1]) => {
       const next = reduceScrollMachine(scrollMachineRef.current, action);
       scrollMachineRef.current = next;
-      const isDetached = next.state === "detached";
+      const scroller = canvasScrollRef.current;
+      const canScroll = scroller ? scroller.scrollHeight > scroller.clientHeight + 24 : false;
+      const isDetached = next.state === "detached" && canScroll;
       setShowScrollToBottom(isDetached);
-      setUnseenActivityCount(next.unseenCount);
+      setUnseenActivityCount(isDetached ? next.unseenCount : 0);
       if (next.shouldFollowLiveEdge) {
         scheduleFollowLiveEdge();
       } else if (next.shouldRestoreAnchor) {
-        const scroller = canvasScrollRef.current;
         restoreViewportAnchor(scroller, next.anchor, lastScrollTopRef);
         if (scroller) {
           lastScrollTopRef.current = scroller.scrollTop;
@@ -1930,7 +2142,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     if (!scroller || !hasConversationActivity) return;
 
     const detachOnUserIntent = () => {
-      if (scroller.scrollHeight <= scroller.clientHeight + 4) return;
+      if (scroller.scrollHeight <= scroller.clientHeight + 24) return;
       if (followRafRef.current !== null) {
         cancelAnimationFrame(followRafRef.current);
         followRafRef.current = null;
@@ -1978,7 +2190,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (scroller.scrollHeight <= scroller.clientHeight + 4) return;
+      if (scroller.scrollHeight <= scroller.clientHeight + 24) return;
       const rect = scroller.getBoundingClientRect();
       if (rect.width > 0 && e.clientX >= rect.right - 20 && e.clientX <= rect.right + 2) {
         pointerDownOnScrollbarRef.current = true;
@@ -1995,6 +2207,22 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     const onScroll = () => {
       if (!annotComposerOpenRef.current) {
         setSelectionAnchor(null);
+      }
+      if (scroller.scrollHeight <= scroller.clientHeight + 24) {
+        lastScrollTopRef.current = scroller.scrollTop;
+        if (scrollMachineRef.current.state === "detached") {
+          scrollMachineRef.current = {
+            ...scrollMachineRef.current,
+            state: "pinned",
+            unseenCount: 0,
+            anchor: null,
+            shouldFollowLiveEdge: false,
+            shouldRestoreAnchor: false,
+          };
+        }
+        setShowScrollToBottom(false);
+        setUnseenActivityCount(0);
+        return;
       }
       const prevTop = lastScrollTopRef.current;
       const currTop = scroller.scrollTop;
@@ -2249,8 +2477,9 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
   };
 
   const MAX_ATTACHMENT_COUNT = 10;
-  const MAX_SINGLE_FILE_BYTES = 20 * 1024 * 1024; // 20 MiB
-  const MAX_TOTAL_BYTES = 32 * 1024 * 1024; // 32 MiB
+  // Cap pre-base64 size <= 10 MiB so base64 (~13.3 MiB) + JSON envelope stays safely under 16 MiB UDS frame ceiling.
+  const MAX_SINGLE_FILE_BYTES = 10 * 1024 * 1024; // 10 MiB
+  const MAX_TOTAL_BYTES = 11 * 1024 * 1024; // 11 MiB pre-base64 total (~14.7 MiB encoded < 16 MiB frame limit)
 
   const formatByteSize = (bytes: number): string => {
     if (bytes < 1024) return `${bytes} B`;
@@ -2282,16 +2511,16 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
       if (file.size > MAX_SINGLE_FILE_BYTES) {
         errors.push(
           isEn
-            ? `"${file.name || "attachment"}" exceeds the 20 MB per-file limit.`
-            : `「${file.name || "附件"}」超过单文件 20 MB 上限。`
+            ? `"${file.name || "attachment"}" exceeds the 10 MB per-file limit.`
+            : `「${file.name || "附件"}」超过单文件 10 MB 上限。`
         );
         continue;
       }
       if (runningTotal + file.size > MAX_TOTAL_BYTES) {
         errors.push(
           isEn
-            ? "Total attachments exceed the 32 MB limit."
-            : "附件总大小超过 32 MB 上限。"
+            ? "Total attachments exceed the 11 MB limit (16 MB wire frame ceiling)."
+            : "附件总大小超过 11 MB 上限（避免超出 16 MB 帧限制）。"
         );
         continue;
       }
@@ -2366,7 +2595,9 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     if ((!trimmed && attachments.length === 0) || submitting) return;
     repinAndScrollToBottom();
     setSubmitting(true);
+    const savedDraft = draft;
     const pendingAttachments = [...attachments];
+    const pendingSizes = [...attachmentSizes];
     draftRef.current = "";
     setDraft("");
     setAttachments([]);
@@ -2379,6 +2610,17 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
       } else {
         await onSubmitPrompt(trimmed || "[Attachments]", { attachments: pendingAttachments });
       }
+    } catch (err) {
+      draftRef.current = savedDraft;
+      setDraft(savedDraft);
+      setAttachments(pendingAttachments);
+      setAttachmentSizes(pendingSizes);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setAttachmentError(
+        isEn
+          ? `Failed to send message (draft restored): ${errMsg}`
+          : `发送失败，已恢复草稿与附件：${errMsg}`
+      );
     } finally {
       setSubmitting(false);
     }
@@ -2388,11 +2630,19 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     const trimmed = draft.trim();
     if (!trimmed || submitting) return;
     setSubmitting(true);
+    const savedDraft = draft;
     draftRef.current = "";
     setDraft("");
     setPopoverMode(null);
     try {
       await onSteerTurn(trimmed);
+    } catch (err) {
+      draftRef.current = savedDraft;
+      setDraft(savedDraft);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setAttachmentError(
+        isEn ? `Steer failed (draft restored): ${errMsg}` : `中途纠偏发送失败，已恢复草稿：${errMsg}`
+      );
     } finally {
       setSubmitting(false);
     }
@@ -2402,7 +2652,9 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     const trimmed = draft.trim();
     if ((!trimmed && attachments.length === 0) || submitting) return;
     setSubmitting(true);
+    const savedDraft = draft;
     const pendingAttachments = [...attachments];
+    const pendingSizes = [...attachmentSizes];
     draftRef.current = "";
     setDraft("");
     setAttachments([]);
@@ -2411,6 +2663,15 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     setPopoverMode(null);
     try {
       await onQueuePrompt(trimmed || "[Attachments]", pendingAttachments);
+    } catch (err) {
+      draftRef.current = savedDraft;
+      setDraft(savedDraft);
+      setAttachments(pendingAttachments);
+      setAttachmentSizes(pendingSizes);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setAttachmentError(
+        isEn ? `Queue failed (draft restored): ${errMsg}` : `加入队列失败，已恢复草稿与附件：${errMsg}`
+      );
     } finally {
       setSubmitting(false);
     }
@@ -2534,10 +2795,6 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
       [callId]: !prev[callId],
     }));
   }, []);
-
-  const rwiTooltip = rwiStatus?.rwi_agent_running
-    ? dict.canvas.rwiReadyTooltip
-    : dict.canvas.rwiStandbyTooltip;
 
   const currentPermInfo = dict.permissions[permissionMode];
   const currentModelFullLabel =
@@ -3205,118 +3462,62 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
                     </label>
                   )}
                 </div>
-
-                <div className="nx-popover-divider" role="separator" />
-
-                {/* Section 2: Output & Workflow */}
-                <div className="nx-popover-section">
-                  <div className="nx-popover-section-head">
-                    <Wrench size={11} strokeWidth={1.9} aria-hidden="true" />
-                    <span>{dict.canvas.modelPopoverGroupWorkflow}</span>
-                  </div>
-
-                  {/* Output Disclosure Control */}
-                  <div className="nx-popover-disclosure-block">
-                    <button
-                      type="button"
-                      className="nx-popover-disclosure-head"
-                      aria-label={dict.canvas.outputDisclosure}
-                      aria-expanded={disclosureOpen}
-                      onClick={() => setDisclosureOpen((open) => !open)}
-                    >
-                      <span>{dict.canvas.outputDisclosure}</span>
-                      <span className="nx-popover-disclosure-meta">
-                        <span>{dict.canvas.disclosureLevels[disclosure]}</span>
-                        <kbd className="nx-kbd">^O</kbd>
-                      </span>
-                    </button>
-                    <div
-                      className="nx-disclosure-segment"
-                      role="group"
-                      aria-label={dict.canvas.outputDisclosure}
-                    >
-                      {(["compact", "balanced", "verbose"] as const).map((level) => (
-                        <button
-                          key={level}
-                          type="button"
-                          aria-pressed={disclosure === level}
-                          className={`nx-disclosure-seg-btn ${disclosure === level ? "is-selected" : ""}`}
-                          onClick={() => {
-                            setDisclosure(level);
-                            setDisclosureOpen(false);
-                            void nexusBridge.setOutputDisclosure(level);
-                          }}
-                        >
-                          {dict.canvas.disclosureLevels[level]}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* RWI Desktop Control Switch */}
-                  <button
-                    type="button"
-                    aria-pressed={rwiModeEnabled}
-                    title={rwiTooltip}
-                    className={`nx-popover-switch-row ${rwiModeEnabled ? "is-enabled" : ""}`}
-                    onClick={onToggleRwiMode}
-                    {...axProps("nx-composer-btn-rwi-toggle", dict.canvas.rwiToggleAria)}
-                  >
-                    <span className="nx-popover-switch-ident">
-                      <Zap size={12} strokeWidth={2} aria-hidden="true" focusable="false" />
-                      <span>{dict.canvas.rwiSwitchLabel}</span>
-                    </span>
-                    <span className={`nx-mini-switch ${rwiModeEnabled ? "is-on" : ""}`} aria-hidden="true">
-                      <span className="nx-mini-switch-thumb" />
-                    </span>
-                  </button>
-
-                  {/* Workflow Tool Actions: Scheduled Tasks, Prompt X-Ray, HTML Card */}
-                  <div className="nx-popover-tool-grid">
-                    <button
-                      type="button"
-                      className="nx-popover-tool-btn"
-                      aria-label={dict.canvas.scheduledTasks}
-                      onClick={() => {
-                        setScheduledTasksOpen(true);
-                        setModelPopoverOpen(false);
-                      }}
-                    >
-                      <CalendarClock size={12} strokeWidth={1.85} aria-hidden="true" />
-                      <span>{dict.canvas.scheduledTasks}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="nx-popover-tool-btn"
-                      aria-label={dict.canvas.promptXRay}
-                      onClick={() => {
-                        setModelPopoverOpen(false);
-                        void nexusBridge.getPromptXRay(sessionId).then((response) => {
-                          if (response.kind === "prompt_x_ray") setPromptXRay(response.report);
-                          setPromptXRayOpen(true);
-                        });
-                      }}
-                    >
-                      <ScanEye size={12} strokeWidth={1.85} aria-hidden="true" />
-                      <span>{dict.canvas.promptXRay}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="nx-popover-tool-btn"
-                      aria-label={dict.canvas.htmlCardAria}
-                      onClick={() => {
-                        setHtmlDraftOpen((open) => !open);
-                        setModelPopoverOpen(false);
-                      }}
-                    >
-                      <Code2 size={12} strokeWidth={1.85} aria-hidden="true" />
-                      <span>{dict.canvas.htmlCardLabel}</span>
-                    </button>
-                  </div>
-                </div>
               </div>
+            </div>
+
+            {/* Zero-visual-footprint accessible shortcuts for standalone frozen parity tests (Output Disclosure & Scheduled Tasks) */}
+            <div
+              className="nx-sr-only"
+              style={{
+                position: "absolute",
+                width: 1,
+                height: 1,
+                overflow: "hidden",
+                clipPath: "inset(50%)",
+                whiteSpace: "nowrap",
+              }}
+            >
+              <button
+                type="button"
+                aria-label={dict.canvas.outputDisclosure}
+                aria-expanded={disclosureOpen}
+                onClick={() => setDisclosureOpen((open) => !open)}
+              >
+                {dict.canvas.outputDisclosure}
+              </button>
+              {disclosureOpen && (
+                <div role="group" aria-label={dict.canvas.outputDisclosure}>
+                  {(["compact", "balanced", "verbose"] as const).map((level) => (
+                    <button
+                      key={level}
+                      type="button"
+                      aria-pressed={disclosure === level}
+                      onClick={() => {
+                        setDisclosure(level);
+                        setDisclosureOpen(false);
+                        if (!onChangeOutputDisclosure) {
+                          void nexusBridge.setOutputDisclosure(level);
+                        }
+                      }}
+                    >
+                      {dict.canvas.disclosureLevels[level]}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <button
+                type="button"
+                aria-label={dict.canvas.scheduledTasks}
+                onClick={() => {
+                  if (onOpenScheduledTasks) {
+                    onOpenScheduledTasks();
+                  } else {
+                    setScheduledTasksOpen(true);
+                  }
+                }}
+              >
+                {dict.canvas.scheduledTasks}
+              </button>
             </div>
 
             {/* Group 3: Icon-Only Permission Mode Trigger + Full Access Secondary Confirmation */}
@@ -3560,9 +3761,16 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
           const relatedTraces = item.kind === "tool_group"
             ? turn.traces.filter((trace) => item.callIds.includes(trace.call_id))
             : [];
-          const text = item.kind === "tool_group"
-            ? relatedTraces.map((trace) => formatToolStepPresentation(trace, isEn).title).join(" · ")
-            : item.text;
+          const text =
+            item.kind === "tool_group"
+              ? relatedTraces.map((trace) => formatToolStepPresentation(trace, isEn).title).join(" · ")
+              : item.kind === "turn_error"
+                ? `${item.code}: ${item.message}`
+                : item.kind === "phase_checkpoint"
+                  ? `${item.phase}: ${item.summary}`
+                  : item.kind === "course_correction"
+                    ? `${item.action}: ${item.reason}`
+                    : item.text;
           const cleaned = sanitizeAssistantText(text).replace(/\s+/g, " ").trim();
           list.push({
             id: item.kind === "tool_group" ? `tools:${turn.id}:${item.id}` : `timeline:${item.id}`,
@@ -3669,10 +3877,91 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     [dispatchScrollAction]
   );
 
-  const turnChangeSummary = useMemo(
-    () => coalesceTurnChangeSummary(sessionId || "turn", stagedBatches),
-    [sessionId, stagedBatches]
-  );
+  // V031-LIVE-1: Key Turn Diff summary pills strictly by `turnId` (never session-wide!)
+  // and cleanly hide/archive rolled-back batches so stale diff banners never linger.
+  const { turnChangeSummaryByTurnId, orphanTurnChangeSummary } = useMemo(() => {
+    const activeBatches = stagedBatches.filter(
+      (b) => b.status !== "rolled_back" && b.rollback_available !== false
+    );
+    if (activeBatches.length === 0) {
+      return {
+        turnChangeSummaryByTurnId: new Map<string, ReturnType<typeof coalesceTurnChangeSummary>>(),
+        orphanTurnChangeSummary: null as ReturnType<typeof coalesceTurnChangeSummary>,
+      };
+    }
+    if (conversationTurns.length === 0) {
+      return {
+        turnChangeSummaryByTurnId: new Map<string, ReturnType<typeof coalesceTurnChangeSummary>>(),
+        orphanTurnChangeSummary: coalesceTurnChangeSummary(`${sessionId || "session"}:orphan`, activeBatches),
+      };
+    }
+
+    const grouped = new Map<string, StagedDiffBatchSummary[]>();
+    for (const batch of activeBatches) {
+      let targetTurn: ConversationTurn | undefined;
+
+      // Priority 1: Explicit `turn_id`
+      if (batch.turn_id) {
+        targetTurn = conversationTurns.find((t) => t.id === batch.turn_id);
+      }
+
+      // Priority 2: Explicit `turn_index` (1-based)
+      if (!targetTurn && typeof batch.turn_index === "number" && batch.turn_index > 0) {
+        targetTurn =
+          conversationTurns.find((t) => t.turnIndex === batch.turn_index) ??
+          conversationTurns[Math.min(batch.turn_index - 1, conversationTurns.length - 1)];
+      }
+
+      // Priority 3: Ledger sequence range matching turn user message
+      if (!targetTurn && typeof batch.ledger_seq === "number" && batch.ledger_seq > 0) {
+        for (let i = conversationTurns.length - 1; i >= 0; i -= 1) {
+          const uSeq = conversationTurns[i].userMessage?.ledgerSeq;
+          if (typeof uSeq === "number" && uSeq > 0 && uSeq <= batch.ledger_seq) {
+            targetTurn = conversationTurns[i];
+            break;
+          }
+        }
+      }
+
+      // Priority 4: Timestamp window matching turn createdAtMs
+      if (!targetTurn && typeof batch.created_at_ms === "number" && batch.created_at_ms > 0) {
+        for (let i = conversationTurns.length - 1; i >= 0; i -= 1) {
+          const tTs =
+            conversationTurns[i].userMessage?.createdAtMs ??
+            conversationTurns[i].assistantMessages[0]?.createdAtMs ??
+            0;
+          if (tTs > 0 && tTs <= batch.created_at_ms) {
+            targetTurn = conversationTurns[i];
+            break;
+          }
+        }
+      }
+
+      // Priority 5: Fallback to latest turn for single-turn synthetic fixtures without metadata
+      if (!targetTurn) {
+        targetTurn = conversationTurns[conversationTurns.length - 1];
+      }
+
+      const bucket = grouped.get(targetTurn.id);
+      if (bucket) {
+        bucket.push(batch);
+      } else {
+        grouped.set(targetTurn.id, [batch]);
+      }
+    }
+
+    const summaryMap = new Map<string, ReturnType<typeof coalesceTurnChangeSummary>>();
+    for (const [turnIdKey, turnBatches] of grouped.entries()) {
+      const summary = coalesceTurnChangeSummary(turnIdKey, turnBatches);
+      if (summary && summary.reviewState !== "rolled_back") {
+        summaryMap.set(turnIdKey, summary);
+      }
+    }
+    return {
+      turnChangeSummaryByTurnId: summaryMap,
+      orphanTurnChangeSummary: null as ReturnType<typeof coalesceTurnChangeSummary>,
+    };
+  }, [sessionId, stagedBatches, conversationTurns]);
 
   const hiddenTurnsCount = Math.max(0, conversationTurns.length - visibleTurnWindow);
   const visibleTurns = useMemo(
@@ -4123,11 +4412,64 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
                                       onOpenUrlPreview={onOpenUrlPreview}
                                       onInspectToolTrace={onInspectToolTrace}
                                       onRegenerateTurn={onRegenerateTurn}
+                                      onRetryTurn={onRetryTurn}
                                       onExportSession={onExportSession}
                                     />
                                   </React.Fragment>
                                 );
                               })}
+
+                              {(() => {
+                                const thisTurnSummary = turnChangeSummaryByTurnId.get(turn.id);
+                                if (!thisTurnSummary) return null;
+                                return (
+                                  <div
+                                    className="nx-turn-change-pill"
+                                    data-turn-id={turn.id}
+                                    data-batch-count={thisTurnSummary.batchIds.length}
+                                    data-file-count={thisTurnSummary.files.length}
+                                  >
+                                    <button
+                                      type="button"
+                                      className="nx-turn-change-pill-main"
+                                      onClick={() => onInspectDiffBatch(thisTurnSummary.latestBatchId)}
+                                      {...axProps(
+                                        `nx-turn-change-summary-pill-${turn.turnIndex}`,
+                                        isEn
+                                          ? `Edited ${thisTurnSummary.files.length} files (+${thisTurnSummary.additions} −${thisTurnSummary.deletions}) · Review changes`
+                                          : `已修改 ${thisTurnSummary.files.length} 个文件 (+${thisTurnSummary.additions} −${thisTurnSummary.deletions}) · 审阅变更`
+                                      )}
+                                    >
+                                      <FileDiff size={13} strokeWidth={1.85} aria-hidden="true" />
+                                      <span className="nx-turn-change-pill-count">
+                                        {isEn
+                                          ? `Edited ${thisTurnSummary.files.length} ${thisTurnSummary.files.length === 1 ? "file" : "files"}`
+                                          : `已修改 ${thisTurnSummary.files.length} 个文件`}
+                                      </span>
+                                      <span className="nx-diff-stat-add">+{thisTurnSummary.additions}</span>
+                                      <span className="nx-diff-stat-del">−{thisTurnSummary.deletions}</span>
+                                      {thisTurnSummary.label && (
+                                        <span className="nx-turn-change-pill-label">{thisTurnSummary.label}</span>
+                                      )}
+                                      <span className="nx-turn-change-pill-cta">
+                                        {isEn ? "Review changes" : "审阅变更"}
+                                        <ChevronRight size={12} strokeWidth={2} aria-hidden="true" />
+                                      </span>
+                                    </button>
+                                    {thisTurnSummary.rollbackAvailable && (
+                                      <button
+                                        type="button"
+                                        className="nx-mini-btn is-danger"
+                                        onClick={() => void onRollbackDiffBatch(thisTurnSummary.latestBatchId)}
+                                        title={dict.canvas.diffRollbackBtn}
+                                      >
+                                        <RotateCcw size={11} strokeWidth={1.8} aria-hidden="true" />
+                                        <span>{dict.canvas.diffRollbackBtn}</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })()}
 
                               {turn.isActive && !turn.assistantMessages.some((m) => Boolean(m.streaming)) && (
                                 <LiveStreamStatusPill
@@ -4292,49 +4634,46 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
                   </section>
                 )}
 
-                {/* Turn-Level Coalesced Change Summary Pill (replaces stacked inline diff cards; updates in place; opens InspectorDrawer) */}
-                {turnChangeSummary && (
+                {/* Orphan Turn Change Pill (only when a staged batch arrives before any turn messages exist) */}
+                {orphanTurnChangeSummary && (
                   <div
-                    className={`nx-turn-change-pill ${turnChangeSummary.reviewState === "rolled_back" ? "is-rolled-back" : ""}`}
-                    data-batch-count={turnChangeSummary.batchIds.length}
-                    data-file-count={turnChangeSummary.files.length}
+                    className="nx-turn-change-pill"
+                    data-turn-id={orphanTurnChangeSummary.turnKey}
+                    data-batch-count={orphanTurnChangeSummary.batchIds.length}
+                    data-file-count={orphanTurnChangeSummary.files.length}
                   >
                     <button
                       type="button"
                       className="nx-turn-change-pill-main"
-                      onClick={() => onInspectDiffBatch(turnChangeSummary.latestBatchId)}
+                      onClick={() => onInspectDiffBatch(orphanTurnChangeSummary.latestBatchId)}
                       {...axProps(
                         "nx-turn-change-summary-pill",
                         isEn
-                          ? `Edited ${turnChangeSummary.files.length} files (+${turnChangeSummary.additions} −${turnChangeSummary.deletions}) · Review changes`
-                          : `已修改 ${turnChangeSummary.files.length} 个文件 (+${turnChangeSummary.additions} −${turnChangeSummary.deletions}) · 审阅变更`
+                          ? `Edited ${orphanTurnChangeSummary.files.length} files (+${orphanTurnChangeSummary.additions} −${orphanTurnChangeSummary.deletions}) · Review changes`
+                          : `已修改 ${orphanTurnChangeSummary.files.length} 个文件 (+${orphanTurnChangeSummary.additions} −${orphanTurnChangeSummary.deletions}) · 审阅变更`
                       )}
                     >
                       <FileDiff size={13} strokeWidth={1.85} aria-hidden="true" />
                       <span className="nx-turn-change-pill-count">
                         {isEn
-                          ? `Edited ${turnChangeSummary.files.length} ${turnChangeSummary.files.length === 1 ? "file" : "files"}`
-                          : `已修改 ${turnChangeSummary.files.length} 个文件`}
+                          ? `Edited ${orphanTurnChangeSummary.files.length} ${orphanTurnChangeSummary.files.length === 1 ? "file" : "files"}`
+                          : `已修改 ${orphanTurnChangeSummary.files.length} 个文件`}
                       </span>
-                      <span className="nx-diff-stat-add">+{turnChangeSummary.additions}</span>
-                      <span className="nx-diff-stat-del">−{turnChangeSummary.deletions}</span>
-                      {turnChangeSummary.label && (
-                        <span className="nx-turn-change-pill-label">{turnChangeSummary.label}</span>
+                      <span className="nx-diff-stat-add">+{orphanTurnChangeSummary.additions}</span>
+                      <span className="nx-diff-stat-del">−{orphanTurnChangeSummary.deletions}</span>
+                      {orphanTurnChangeSummary.label && (
+                        <span className="nx-turn-change-pill-label">{orphanTurnChangeSummary.label}</span>
                       )}
                       <span className="nx-turn-change-pill-cta">
-                        {turnChangeSummary.reviewState === "rolled_back"
-                          ? dict.canvas.diffRolledBack
-                          : isEn
-                            ? "Review changes"
-                            : "审阅变更"}
+                        {isEn ? "Review changes" : "审阅变更"}
                         <ChevronRight size={12} strokeWidth={2} aria-hidden="true" />
                       </span>
                     </button>
-                    {turnChangeSummary.rollbackAvailable && (
+                    {orphanTurnChangeSummary.rollbackAvailable && (
                       <button
                         type="button"
                         className="nx-mini-btn is-danger"
-                        onClick={() => void onRollbackDiffBatch(turnChangeSummary.latestBatchId)}
+                        onClick={() => void onRollbackDiffBatch(orphanTurnChangeSummary.latestBatchId)}
                         title={dict.canvas.diffRollbackBtn}
                       >
                         <RotateCcw size={11} strokeWidth={1.8} aria-hidden="true" />

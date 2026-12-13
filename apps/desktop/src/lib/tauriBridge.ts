@@ -815,13 +815,15 @@ export const nexusBridge = {
   async readWorkspaceFilePreview(
     workspaceRoot: string,
     relPath: string,
-    maxBytes?: number | null
+    maxBytes?: number | null,
+    aroundLine?: number | null
   ): Promise<ServerResponse> {
     if (isTauriRuntime()) {
       return invoke<ServerResponse>("rpc_read_workspace_file_preview", {
         workspaceRoot,
         relPath,
         maxBytes: maxBytes ?? null,
+        aroundLine: typeof aroundLine === "number" && Number.isFinite(aroundLine) ? aroundLine : null,
       });
     }
     return (await getPreviewFallback()).readWorkspaceFilePreview(workspaceRoot, relPath, maxBytes);

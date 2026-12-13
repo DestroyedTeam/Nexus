@@ -191,6 +191,7 @@ pub fn run() {
     let shell_state = Arc::new(DesktopShellState {
         uds: tokio::sync::RwLock::new(uds_client),
         shared_wire_tx,
+        wire_stream_task: tokio::sync::Mutex::new(None),
         l2_security: L2SecurityBridge::new(dev_fallback_ok),
         e2e_gate: e2e_gate.clone(),
         dev_controls_permitted: dev_fallback_ok,
@@ -611,6 +612,12 @@ pub fn run() {
             global_shortcut_commands::set_global_shortcut_enabled,
         ])
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event
+                && window.label() == "main"
+                && let Some(state) = window.try_state::<Arc<DesktopShellState>>()
+            {
+                state.abort_wire_stream_task_now();
+            }
             #[cfg(target_os = "macos")]
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
                 && window.label() == "main"
@@ -624,6 +631,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Nexus macOS Desktop")
         .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event
+                && let Some(state) = app_handle.try_state::<Arc<DesktopShellState>>()
+            {
+                state.abort_wire_stream_task_now();
+            }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen {
                 has_visible_windows,

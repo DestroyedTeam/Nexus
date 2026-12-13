@@ -699,6 +699,7 @@ fn check_agent_rpc_policy(
             | ClientRequest::ListPermissionRules
             | ClientRequest::ListQueuedPrompts { .. }
             | ClientRequest::ListAnnotations { .. }
+            | ClientRequest::ListPendingQuestions { .. }
             | ClientRequest::GetContextBudget { .. }
             | ClientRequest::GetSessionCost { .. }
             | ClientRequest::GetSessionPlan { .. }
@@ -1071,6 +1072,26 @@ async fn serve_connection(
                                     }
                                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                                         tracing::warn!(skipped, "desktop lifecycle forwarder lagged");
+                                        let lag_ev = nexus_protocol::SemanticEvent {
+                                            session_id: nexus_types::SessionId(String::new()),
+                                            ledger_seq: 0,
+                                            state_rev: 0,
+                                            payload: nexus_protocol::SemanticEventPayload::StreamLagged {
+                                                skipped,
+                                            },
+                                        };
+                                        if let Ok(bytes) = serde_json::to_vec(&lag_ev)
+                                            && tx_life
+                                                .send(WireFrame {
+                                                    tag: FrameTag::SemanticEvent,
+                                                    channel_id: 0,
+                                                    payload: Bytes::from(bytes),
+                                                })
+                                                .await
+                                                .is_err()
+                                        {
+                                            break;
+                                        }
                                         continue;
                                     }
                                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -1369,6 +1390,7 @@ async fn ensure_session_forwarders(
     };
 
     let tx_sem_clone = tx_sem.clone();
+    let tx_sem_hot = tx_sem.clone();
     let tx_tok_clone = tx_tok.clone();
     let tx_pty_clone = tx_pty.clone();
     let catchup_tok = tx_tok.clone();
@@ -1382,6 +1404,24 @@ async fn ensure_session_forwarders(
                 Ok(ev) => ev,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                     tracing::warn!(session_id = %sid_for_sem, skipped, "semantic event forwarder lagged");
+                    let lag_ev = nexus_protocol::SemanticEvent {
+                        session_id: sid_for_sem.clone(),
+                        ledger_seq: 0,
+                        state_rev: 0,
+                        payload: nexus_protocol::SemanticEventPayload::StreamLagged { skipped },
+                    };
+                    if let Ok(vec) = serde_json::to_vec(&lag_ev)
+                        && tx_sem_clone
+                            .send(WireFrame {
+                                tag: FrameTag::SemanticEvent,
+                                channel_id: 0,
+                                payload: Bytes::from(vec),
+                            })
+                            .await
+                            .is_err()
+                    {
+                        break;
+                    }
                     continue;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -1445,6 +1485,24 @@ async fn ensure_session_forwarders(
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                     tracing::warn!(session_id = %sid_for_hot, skipped, "hot stream forwarder lagged");
+                    let lag_ev = nexus_protocol::SemanticEvent {
+                        session_id: sid_for_hot.clone(),
+                        ledger_seq: 0,
+                        state_rev: 0,
+                        payload: nexus_protocol::SemanticEventPayload::StreamLagged { skipped },
+                    };
+                    if let Ok(vec) = serde_json::to_vec(&lag_ev)
+                        && tx_sem_hot
+                            .send(WireFrame {
+                                tag: FrameTag::SemanticEvent,
+                                channel_id: 0,
+                                payload: Bytes::from(vec),
+                            })
+                            .await
+                            .is_err()
+                    {
+                        break;
+                    }
                     continue;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,

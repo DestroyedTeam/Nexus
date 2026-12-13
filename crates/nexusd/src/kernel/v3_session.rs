@@ -687,12 +687,66 @@ impl NexusEcosystemHub {
                 if t.is_empty() {
                     return Some(err("ERR_INVALID_TITLE", "title must not be empty"));
                 }
-                match actor.rename(bounded_preview(t, 200)).await {
+                let clean_title = bounded_preview(t, 200);
+                match actor.rename(clean_title.clone()).await {
+                    Ok(summary) => {
+                        let rev = actor
+                            .commit_event(
+                                SemanticEventPayload::SessionRenamed { title: clean_title },
+                                None,
+                            )
+                            .await
+                            .map(|ev| ev.state_rev)
+                            .unwrap_or(summary.state_rev);
+                        ServerResponse::CommandApplied {
+                            command_id: command_id.clone(),
+                            new_state_rev: rev,
+                        }
+                    }
+                    Err(e) => e.to_server_error_response(),
+                }
+            }
+            ClientRequest::SetSessionBranch {
+                command_id,
+                session_id,
+                branch,
+            } => {
+                let Ok(actor) = sessions.get_actor(session_id) else {
+                    return Some(err(
+                        "SESSION_NOT_FOUND",
+                        format!("session not found: {session_id}"),
+                    ));
+                };
+                let br = branch.trim();
+                if br.is_empty() {
+                    return Some(err("ERR_INVALID_BRANCH", "branch must not be empty"));
+                }
+                if br.starts_with('-') || br.contains("..") || br.contains('\0') {
+                    return Some(err(
+                        "ERR_INVALID_BRANCH",
+                        format!("invalid git branch name: {br}"),
+                    ));
+                }
+                match actor.set_branch(Some(br.to_string())).await {
                     Ok(summary) => ServerResponse::CommandApplied {
                         command_id: command_id.clone(),
                         new_state_rev: summary.state_rev,
                     },
                     Err(e) => e.to_server_error_response(),
+                }
+            }
+            ClientRequest::MarkSessionHeadless {
+                session_id,
+                headless,
+            } => {
+                self.set_session_headless(session_id, *headless);
+                let rev = match sessions.get_actor(session_id) {
+                    Ok(actor) => actor.summary().await.map(|s| s.state_rev).unwrap_or(0),
+                    Err(_) => 0,
+                };
+                ServerResponse::CommandApplied {
+                    command_id: CommandId::new(),
+                    new_state_rev: rev,
                 }
             }
             ClientRequest::ExportSession { session_id, format } => {

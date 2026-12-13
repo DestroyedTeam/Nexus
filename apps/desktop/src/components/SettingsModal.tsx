@@ -1,15 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
   AppWindow,
+  BarChart3,
   BatteryCharging,
+  Blocks,
   Bot,
+  CalendarClock,
   Check,
+  CircleDot,
   Copy,
   Cpu,
+  Database,
   Fingerprint,
   Flame,
   GitBranch,
+  GitPullRequest,
   History,
   Image as ImageIcon,
   Info,
@@ -30,6 +37,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Stethoscope,
   Sun,
   Trash2,
   X,
@@ -172,6 +180,20 @@ export interface SettingsModalProps {
   onSaveSubagentGovernance?: (cfg: SettingsSubagentGovernance) => Promise<void> | void;
   onOpenAbout?: () => void;
   onOpenFeedback?: () => void;
+  onOpenMarketplace?: () => void;
+  onOpenRag?: () => void;
+  onOpenPrConsole?: () => void;
+  onOpenIssueConsole?: () => void;
+  onOpenUsage?: () => void;
+  onOpenUsageLeaderboard?: () => void;
+  onOpenScheduledTasks?: () => void;
+  outputDisclosure?: "compact" | "balanced" | "verbose";
+  onChangeOutputDisclosure?: (level: "compact" | "balanced" | "verbose") => void;
+  transportMode?: "live_uds" | "loopback_wire" | "offline";
+  connectionStatus?: "connected" | "reconnecting" | "disconnected";
+  daemonVersion?: string;
+  daemonBootId?: string | null;
+  onRunDaemonDoctor?: () => Promise<string | void> | string | void;
   availableModels?: ModelOptionSchema[];
   modelCatalogSource?: "live" | "fallback";
   modelCatalogLoading?: boolean;
@@ -396,6 +418,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSaveSubagentGovernance,
   onOpenAbout,
   onOpenFeedback,
+  onOpenMarketplace,
+  onOpenRag,
+  onOpenPrConsole,
+  onOpenIssueConsole,
+  onOpenUsage,
+  onOpenUsageLeaderboard,
+  onOpenScheduledTasks,
+  outputDisclosure: controlledOutputDisclosure,
+  onChangeOutputDisclosure,
+  transportMode = "live_uds",
+  connectionStatus = "connected",
+  daemonVersion,
+  daemonBootId,
+  onRunDaemonDoctor,
   availableModels = [],
   modelCatalogSource = "fallback",
   modelCatalogLoading = false,
@@ -419,12 +455,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [localWallpapers, setLocalWallpapers] = useState<AllSceneWallpapers>(
     controlledWallpapers ?? DEFAULT_SCENE_WALLPAPERS
   );
+  const [localDisclosure, setLocalDisclosure] = useState<"compact" | "balanced" | "verbose">(() => {
+    try {
+      const saved = window.localStorage?.getItem("nx-output-disclosure");
+      if (saved === "compact" || saved === "balanced" || saved === "verbose") return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return "balanced";
+  });
+  const [doctorBusy, setDoctorBusy] = useState(false);
+  const [doctorNotice, setDoctorNotice] = useState<InlineNoticeState | null>(null);
   const [selectedWpScene, setSelectedWpScene] = useState<WallpaperScene>("workspace");
   const [applyingPreset, setApplyingPreset] = useState<PerformanceProfileId | null>(null);
 
   const effectiveProfile = controlledProfile ?? localProfile;
   const effectiveGpuBudget = controlledGpuBudget ?? localGpuBudget;
   const effectiveWallpapers = controlledWallpapers ?? localWallpapers;
+  const effectiveDisclosure = controlledOutputDisclosure ?? localDisclosure;
+  const handleUsageLaunch = onOpenUsage ?? onOpenUsageLeaderboard;
 
   // Models & Vault drafts
   const [secretDrafts, setSecretDrafts] = useState<Record<string, string>>({});
@@ -902,6 +951,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     window.setTimeout(() => setCopiedMcpCmd(false), 1600);
   };
 
+  const handleSelectOutputDisclosure = (level: "compact" | "balanced" | "verbose") => {
+    setLocalDisclosure(level);
+    try {
+      window.localStorage?.setItem("nx-output-disclosure", level);
+    } catch {
+      // ignore storage errors
+    }
+    onChangeOutputDisclosure?.(level);
+  };
+
+  const handleRunDoctor = async () => {
+    if (doctorBusy) return;
+    setDoctorBusy(true);
+    setDoctorNotice(null);
+    try {
+      if (onRunDaemonDoctor) {
+        const res = await onRunDaemonDoctor();
+        setDoctorNotice({
+          text:
+            typeof res === "string" && res.trim()
+              ? res
+              : isEn
+                ? "Daemon doctor check passed."
+                : "后台守护进程自检通过。",
+        });
+      } else {
+        const resp = await nexusBridge.collectDiagnostics("settings_doctor", []);
+        if (resp.kind === "diagnostic_bundle_result") {
+          setDoctorNotice({
+            text: isEn
+              ? `Doctor healthy · nexusd v${resp.bundle.daemon_version} (${resp.bundle.os}/${resp.bundle.arch})`
+              : `自检正常 · nexusd v${resp.bundle.daemon_version}（${resp.bundle.os}/${resp.bundle.arch}）`,
+          });
+        } else {
+          setDoctorNotice({
+            text: isEn ? "Daemon diagnostics collected." : "已完成守护进程诊断检查。",
+          });
+        }
+      }
+    } catch (err) {
+      setDoctorNotice({
+        text: isEn ? `Doctor check failed: ${String(err)}` : `自检失败：${String(err)}`,
+        isError: true,
+      });
+    } finally {
+      setDoctorBusy(false);
+    }
+  };
+
   const normalizedTab: Exclude<SettingsTab, "history"> =
     activeTab === "history" ? "daemon_mcp" : activeTab;
 
@@ -938,7 +1036,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     },
     {
       id: "daemon_mcp",
-      label: isEn ? "MCP & Daemon" : "MCP 与守护进程",
+      label: isEn ? "Extensions, MCP & Diagnostics" : "扩展、MCP 与诊断",
       icon: <Server size={15} strokeWidth={1.75} aria-hidden="true" />,
       badgeCount: mergedPendingRestartKeys.length,
     },
@@ -1724,6 +1822,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </button>
                           ))}
                         </div>
+                      </div>
+                    </div>
+
+                    <div className="nx-settings-group">
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">
+                          {isEn ? "Default Output Disclosure" : "默认输出披露层级"}
+                        </h3>
+                        <ApplyModeBadge mode="hot_reload" isEn={isEn} />
+                      </div>
+                      <p className="nx-settings-sub">
+                        {isEn
+                          ? "Choose how much tool execution detail is shown by default in conversation turns."
+                          : "控制对话中工具调用与思考轨迹的默认展开详略程度。"}
+                      </p>
+                      <div className="nx-segment-row">
+                        {(["compact", "balanced", "verbose"] as const).map((level) => (
+                          <button
+                            key={level}
+                            type="button"
+                            aria-pressed={effectiveDisclosure === level}
+                            className={`nx-segment-choice ${
+                              effectiveDisclosure === level ? "is-selected" : ""
+                            }`}
+                            onClick={() => handleSelectOutputDisclosure(level)}
+                            {...axProps(
+                              `nx-settings-btn-disclosure-${level}`,
+                              dict.canvas.disclosureLevels[level]
+                            )}
+                          >
+                            {dict.canvas.disclosureLevels[level]}
+                          </button>
+                        ))}
                       </div>
                     </div>
 
@@ -2935,9 +3066,201 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 )}
 
-                {/* TAB 6: MCP External Control Plane, Daemon Cold-Start & Audit History */}
+                {/* TAB 6: Extensions & Automation, Diagnostics & About, MCP Control Plane, Daemon Cold-Start & Audit History */}
                 {normalizedTab === "daemon_mcp" && (
                   <div className="nx-settings-stack">
+                    {/* Extensions & Automation — 1-Click Secondary Console Launchers */}
+                    <div
+                      className="nx-settings-group"
+                      {...axProps(
+                        "nx-settings-extensions-section",
+                        isEn ? "Extensions and Automation" : "扩展与自动化控制台"
+                      )}
+                    >
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">
+                          <Blocks size={14} strokeWidth={1.85} aria-hidden="true" />
+                          <span>{isEn ? "Extensions & Automation" : "扩展与自动化"}</span>
+                        </h3>
+                      </div>
+                      <p className="nx-settings-sub">
+                        {isEn
+                          ? "Launch workspace consoles on demand without cluttering the sidebar."
+                          : "按需一键直达 6 大扩展与自动化控制台，保持主工作区纯净聚焦。"}
+                      </p>
+                      <div className="nx-settings-console-grid">
+                        {[
+                          {
+                            id: "marketplace",
+                            label: dict.sidebar.marketplace,
+                            desc: isEn ? "Skills, Plugins & MCP servers" : "Skills、插件与外部 MCP",
+                            icon: <Blocks size={14} strokeWidth={1.8} aria-hidden="true" />,
+                            onClick: onOpenMarketplace,
+                          },
+                          {
+                            id: "rag",
+                            label: dict.sidebar.rag,
+                            desc: isEn ? "Hybrid BM25 + Vector index" : "本地混合知识库索引与检索",
+                            icon: <Database size={14} strokeWidth={1.8} aria-hidden="true" />,
+                            onClick: onOpenRag,
+                          },
+                          {
+                            id: "prs",
+                            label: dict.sidebar.prConsoleNav,
+                            desc: isEn ? "Pull request review & triage" : "PR 审阅、CI 与合并工作流",
+                            icon: <GitPullRequest size={14} strokeWidth={1.8} aria-hidden="true" />,
+                            onClick: onOpenPrConsole,
+                          },
+                          {
+                            id: "issues",
+                            label: dict.sidebar.issueConsoleNav,
+                            desc: isEn ? "Issue queue & fix dispatch" : "Issue 列表与自动修复分派",
+                            icon: <CircleDot size={14} strokeWidth={1.8} aria-hidden="true" />,
+                            onClick: onOpenIssueConsole,
+                          },
+                          {
+                            id: "usage",
+                            label: dict.sidebar.usageLeaderboardNav,
+                            desc: isEn ? "Token usage & FinOps breakdown" : "项目 Token 消耗与 FinOps 排行",
+                            icon: <BarChart3 size={14} strokeWidth={1.8} aria-hidden="true" />,
+                            onClick: handleUsageLaunch,
+                          },
+                          {
+                            id: "scheduled-tasks",
+                            label: dict.sidebar.scheduledTasksNav,
+                            desc: isEn ? "Recurring cron & autonomous jobs" : "周期 Cron 与自动巡检调度",
+                            icon: <CalendarClock size={14} strokeWidth={1.8} aria-hidden="true" />,
+                            onClick: onOpenScheduledTasks,
+                          },
+                        ].map((consoleItem) => (
+                          <button
+                            key={consoleItem.id}
+                            type="button"
+                            className="nx-settings-console-card"
+                            disabled={!consoleItem.onClick}
+                            onClick={() => {
+                              if (!consoleItem.onClick) return;
+                              onClose();
+                              consoleItem.onClick();
+                            }}
+                            {...axProps(
+                              `nx-settings-launch-${consoleItem.id}`,
+                              consoleItem.label
+                            )}
+                          >
+                            <span className="nx-settings-console-icon">{consoleItem.icon}</span>
+                            <span className="nx-settings-console-copy">
+                              <span className="nx-settings-console-title">{consoleItem.label}</span>
+                              <span className="nx-settings-console-desc">{consoleItem.desc}</span>
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Diagnostics & About — Daemon Live Status + Doctor + About + Feedback */}
+                    <div
+                      className="nx-settings-group"
+                      {...axProps(
+                        "nx-settings-diagnostics-section",
+                        isEn ? "Diagnostics and About" : "运行诊断与关于"
+                      )}
+                    >
+                      <div className="nx-settings-h3-row">
+                        <h3 className="nx-settings-h3">
+                          <Activity size={14} strokeWidth={1.85} aria-hidden="true" />
+                          <span>{isEn ? "Diagnostics & About" : "运行诊断与关于"}</span>
+                        </h3>
+                        <span
+                          className={`nx-rwi-pill ${
+                            transportMode === "offline" || connectionStatus === "disconnected"
+                              ? "is-danger"
+                              : connectionStatus === "reconnecting"
+                                ? "is-warn"
+                                : "is-ok"
+                          }`}
+                        >
+                          {transportMode === "offline" || connectionStatus === "disconnected"
+                            ? isEn
+                              ? "Daemon Offline"
+                              : "服务离线"
+                            : connectionStatus === "reconnecting"
+                              ? isEn
+                                ? "Reconnecting…"
+                                : "正在重连…"
+                              : transportMode === "live_uds"
+                                ? dict.sidebar.connectedLive
+                                : dict.sidebar.connectedLoopback}
+                        </span>
+                      </div>
+                      <p className="nx-settings-sub">
+                        {daemonVersion
+                          ? isEn
+                            ? `Daemon nexusd v${daemonVersion}${daemonBootId ? ` · Boot ${daemonBootId.slice(0, 12)}` : ""}`
+                            : `守护进程 nexusd v${daemonVersion}${daemonBootId ? ` · 启动标识 ${daemonBootId.slice(0, 12)}` : ""}`
+                          : isEn
+                            ? "Inspect daemon health, run diagnostics, view version info, or report an issue."
+                            : "查看后台守护进程实时状态、运行自检诊断、查看版本信息或提交问题反馈。"}
+                      </p>
+                      {doctorNotice && (
+                        <div
+                          className={`nx-inline-notice ${doctorNotice.isError ? "is-error" : ""}`}
+                          role={doctorNotice.isError ? "alert" : "status"}
+                        >
+                          {doctorNotice.text}
+                        </div>
+                      )}
+                      <div className="nx-settings-diag-actions">
+                        <button
+                          type="button"
+                          className="nx-secondary-btn"
+                          disabled={doctorBusy}
+                          onClick={() => void handleRunDoctor()}
+                          {...axProps(
+                            "nx-settings-btn-daemon-doctor",
+                            isEn ? "Run Daemon Doctor" : "运行守护进程自检"
+                          )}
+                        >
+                          {doctorBusy ? (
+                            <Loader2 size={13} className="nx-spin" aria-hidden="true" />
+                          ) : (
+                            <Stethoscope size={13} strokeWidth={1.8} aria-hidden="true" />
+                          )}
+                          <span>{isEn ? "Run Doctor" : "运行自检 Doctor"}</span>
+                        </button>
+
+                        {onOpenAbout && (
+                          <button
+                            type="button"
+                            className="nx-secondary-btn"
+                            onClick={onOpenAbout}
+                            {...axProps(
+                              "nx-settings-diag-btn-about",
+                              isEn ? "About Nexus" : "关于 Nexus"
+                            )}
+                          >
+                            <Info size={13} strokeWidth={1.8} aria-hidden="true" />
+                            <span>{isEn ? "About Nexus" : "关于 Nexus"}</span>
+                          </button>
+                        )}
+
+                        {onOpenFeedback && (
+                          <button
+                            type="button"
+                            className="nx-secondary-btn"
+                            onClick={onOpenFeedback}
+                            {...axProps(
+                              "nx-settings-diag-btn-feedback",
+                              isEn ? "Submit Feedback" : "问题反馈"
+                            )}
+                          >
+                            <MessageSquareWarning size={13} strokeWidth={1.8} aria-hidden="true" />
+                            <span>{isEn ? "Submit Feedback" : "问题反馈"}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
                     {/* Pending Restart Alert Box */}
                     {mergedPendingRestartKeys.length > 0 && (
                       <div className="nx-restart-banner" role="status">

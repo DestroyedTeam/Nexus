@@ -6,10 +6,10 @@ use crate::ecosystem::{NexusEcosystemHub, SqliteEffectWalSink, command_requires_
 use crate::kernel::{PendingQuestion, bounded_preview, sha256_hex};
 use nexus_mcp::{classify_rwi_tool_call, classify_rwi_tool_risk};
 use nexus_policy::{
-    PermissionContext, PermissionVerdict, ToolMutationClass, approval_cache_key,
-    classify_computer_use, classify_tool, evaluate_tool_permission,
-    match_structured_command_blacklist, parse_permission_mode, parse_pty_command,
-    parse_sandbox_escalation, tool_argument_text,
+    PermissionContext, PermissionVerdict, ToolMutationClass, classify_computer_use, classify_tool,
+    evaluate_tool_permission, match_permission_rule, match_structured_command_blacklist,
+    parse_permission_mode, parse_pty_command, parse_sandbox_escalation, scoped_approval_cache_key,
+    tool_argument_text,
 };
 use nexus_protocol::SemanticEventPayload;
 use nexus_providers::CanonicalToolSpec;
@@ -20,9 +20,10 @@ use nexus_tools::{
     resolve_confined_path,
 };
 use nexus_types::{
-    ApprovalDecision, ConfigRiskLevel, DiffBatchId, PermissionMode, QuestionId, SessionId,
-    SessionStatus, SessionSummary, StagedDiffBatchSummary, StagedFileDiff, ToolCallStatus,
-    ToolCallTrace, UserQuestionItem, UserQuestionOption, UserQuestionRequest,
+    ApprovalDecision, ConfigRiskLevel, DiffBatchId, PermissionDecision, PermissionMode,
+    QuestionId, SessionId, SessionStatus, SessionSummary, StagedDiffBatchSummary, StagedFileDiff,
+    ToolCallStatus, ToolCallTrace, ToolPermissionRule, UserQuestionItem, UserQuestionOption,
+    UserQuestionRequest,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -218,7 +219,14 @@ pub(crate) fn tier0_kernel_tool_specs() -> Vec<CanonicalToolSpec> {
                     "allowed_tools": { "type": "array", "items": { "type": "string" } },
                     "parent_run_id": { "type": "string" },
                     "timeout_ms": { "type": "integer" },
-                    "output_schema": { "type": "object" }
+                    "output_schema": { "type": "object" },
+                    "model": { "type": "string", "description": "Optional live-catalog model ID override for this SubAgent." },
+                    "effort": { "type": "string", "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max"], "description": "Optional reasoning effort override." },
+                    "tier": { "type": "string", "description": "Optional provider service tier (e.g. 'priority' or 'default')." },
+                    "verbosity": { "type": "string", "enum": ["low", "medium", "high"], "description": "Optional response verbosity level." },
+                    "thinking": { "type": "integer", "minimum": 0, "description": "Optional explicit thinking token budget." },
+                    "max_steps": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Optional maximum tool-loop steps for this SubAgent." },
+                    "mode": { "type": "string", "enum": ["wait", "async"], "default": "wait", "description": "'wait' blocks until completion; 'async' returns run_id immediately." }
                 },
                 "required": ["role", "objective"]
             }),
@@ -267,14 +275,16 @@ pub(crate) fn tier0_kernel_tool_specs() -> Vec<CanonicalToolSpec> {
         },
         CanonicalToolSpec {
             name: "fs_write".into(),
-            description: "Write UTF-8 `content` to an absolute `path`, creating parent directories as needed.".into(),
+            description: "Write UTF-8 `content` to a `path`, creating parent directories as needed. Returns `observed_version` (BLAKE3).".into(),
             input_schema: json!({
                 "type": "object",
                 "required": ["path", "content"],
                 "additionalProperties": false,
                 "properties": {
                     "path": { "type": "string" },
-                    "content": { "type": "string" }
+                    "content": { "type": "string" },
+                    "create_only": { "type": "boolean", "default": false },
+                    "force": { "type": "boolean", "default": false }
                 }
             }),
             cache_control: None,
@@ -528,14 +538,24 @@ impl NexusEcosystemHub {
         class: ToolMutationClass,
         args: &Value,
     ) -> GateOutcome {
-        let rules = self
+        let scoped_key = scoped_approval_cache_key(tool_name, args, Some(&ctx.workspace_root));
+        let expected_scoped_note = format!("scoped_grant:{scoped_key}");
+        let all_rules = self
             .storage
             .as_ref()
             .and_then(|s| s.list_permission_rules().ok())
             .unwrap_or_default();
+        // Scoped persisted grants only match calls with the exact same cwd + args scope key.
+        let rules: Vec<ToolPermissionRule> = all_rules
+            .into_iter()
+            .filter(|r| !r.note.starts_with("scoped_grant:") || r.note == expected_scoped_note)
+            .collect();
         let sid = ctx.summary.session_id.as_str().to_string();
         let pid = ctx.summary.project_id.as_str().to_string();
         let scope_ids = [sid.as_str(), pid.as_str()];
+        let arg_text = tool_argument_text(tool_name, args);
+        let explicit_ask_rule = match_permission_rule(&rules, &scope_ids, tool_name, &arg_text)
+            .is_some_and(|r| r.decision == PermissionDecision::Ask);
         let grants = self
             .kernel
             .approval_grants
@@ -552,6 +572,14 @@ impl NexusEcosystemHub {
             scope_ids: &scope_ids,
             session_grants: grants.as_ref(),
         });
+        if matches!(verdict, PermissionVerdict::Ask { .. })
+            && !explicit_ask_rule
+            && grants.as_ref().is_some_and(|g| g.is_granted(&scoped_key))
+        {
+            verdict = PermissionVerdict::Allow {
+                source: format!("session_grant:{scoped_key}"),
+            };
+        }
 
         // AutoEdit is confined to the active workspace. An absolute target outside it is a
         // higher-risk boundary crossing and must always pause at L1 unless the operator explicitly
@@ -630,7 +658,27 @@ impl NexusEcosystemHub {
                             .lock()
                             .entry(ctx.summary.session_id.clone())
                             .or_default()
-                            .grant(approval_cache_key(tool_name, args));
+                            .grant(scoped_key.clone());
+                        if !explicit_ask_rule
+                            && let Some(storage) = self.storage.as_ref()
+                        {
+                            let bare = tool_name.rsplit("__").next().unwrap_or(tool_name);
+                            let digest = blake3::hash(scoped_key.as_bytes()).to_hex().to_string();
+                            let rule = ToolPermissionRule {
+                                rule_id: nexus_types::PermissionRuleId(format!(
+                                    "grant_{}",
+                                    &digest[..16]
+                                )),
+                                scope: ctx.summary.session_id.as_str().to_string(),
+                                tool_pattern: bare.to_string(),
+                                argument_pattern: (!arg_text.trim().is_empty())
+                                    .then(|| arg_text.clone()),
+                                decision: PermissionDecision::Allow,
+                                note: format!("scoped_grant:{scoped_key}"),
+                                created_at_ms: crate::ecosystem::now_epoch_ms(),
+                            };
+                            let _ = storage.upsert_permission_rule(&rule).await;
+                        }
                         GateOutcome::Proceed
                     }
                     Ok(ApprovalDecision::Deny) => {
@@ -688,11 +736,17 @@ impl NexusEcosystemHub {
         )
         .await;
 
-        let (content, status) = self
-            .execute_tool_inner(ctx, call_id, tool_name, &args_val)
+        let (content, status, exec_started) = self
+            .execute_tool_inner(ctx, call_id, tool_name, &args_val, started)
             .await;
         self.finish_trace(
-            ctx, call_id, tool_name, &args_val, &content, status, started,
+            ctx,
+            call_id,
+            tool_name,
+            &args_val,
+            &content,
+            status,
+            exec_started,
         )
         .await;
         (content, status != ToolCallStatus::Succeeded)
@@ -1215,16 +1269,40 @@ impl NexusEcosystemHub {
         call_id: &str,
         tool_name: &str,
         args: &Value,
-    ) -> (String, ToolCallStatus) {
-        let ok_or_failed = |(content, is_error): (String, bool)| {
+        started: Instant,
+    ) -> (String, ToolCallStatus, Instant) {
+        let ok_or_failed = |(content, is_error): (String, bool), exec_started: Instant| {
             let st = if is_error {
                 ToolCallStatus::Failed
             } else {
                 ToolCallStatus::Succeeded
             };
-            (content, st)
+            (content, st, exec_started)
         };
         let mode = self.session_permission_mode(&ctx.summary.session_id, &ctx.cfg_view);
+
+        // Hard reorientation StopAndAskUser gate: once automatic pivot budget is exhausted in this
+        // turn, refuse further autonomous tool calls and require the model to ask the user.
+        if ctx.subagent_boundary.is_none()
+            && tool_name != TOOL_ASK_USER_QUESTION
+            && self
+                .kernel
+                .v3
+                .reorientation_stop_gate
+                .lock()
+                .contains(&ctx.summary.session_id)
+        {
+            return (
+                json!({
+                    "ok": false,
+                    "code": "ERR_REORIENTATION_STOP_GATE",
+                    "error": "Automatic pivot budget is exhausted for this turn; further autonomous tool calls are halted. Summarize blockers clearly and ask the user for direction (or call ask_user_question).",
+                })
+                .to_string(),
+                ToolCallStatus::Denied,
+                started,
+            );
+        }
 
         // Clean-Room SubAgent boundary: tool allow-list + disjoint write whitelist.
         if let Some(boundary) = &ctx.subagent_boundary {
@@ -1240,6 +1318,7 @@ impl NexusEcosystemHub {
                         &format!("tool `{tool_name}` is not in this SubAgent's allowed_tools"),
                     ),
                     ToolCallStatus::Denied,
+                    started,
                 );
             }
             let tool_class = classify_tool(tool_name);
@@ -1254,6 +1333,7 @@ impl NexusEcosystemHub {
                                 "SubAgent file/patch mutation must target explicit paths inside write_paths",
                             ),
                             ToolCallStatus::Denied,
+                            started,
                         );
                     }
                     for p in extracted {
@@ -1271,6 +1351,7 @@ impl NexusEcosystemHub {
                                     ),
                                 ),
                                 ToolCallStatus::Denied,
+                                started,
                             );
                         }
                     }
@@ -1283,6 +1364,7 @@ impl NexusEcosystemHub {
                                 "SubAgents may only execute shell commands via explicitly allowed `pty_exec`",
                             ),
                             ToolCallStatus::Denied,
+                            started,
                         );
                     }
                     if matches!(parse_sandbox_escalation(args), Ok(Some(_)) | Err(_)) {
@@ -1292,6 +1374,7 @@ impl NexusEcosystemHub {
                                 "SubAgents cannot request unsandboxed escalation for `pty_exec`",
                             ),
                             ToolCallStatus::Denied,
+                            started,
                         );
                     }
                     if let Some(cwd) = args
@@ -1307,6 +1390,7 @@ impl NexusEcosystemHub {
                                 &format!("SubAgent `pty_exec` cwd `{cwd}` escapes workspace root"),
                             ),
                             ToolCallStatus::Denied,
+                            started,
                         );
                     }
                 }
@@ -1317,6 +1401,7 @@ impl NexusEcosystemHub {
                             "SubAgents may only mutate files inside write_paths or run explicitly allowed `pty_exec`",
                         ),
                         ToolCallStatus::Denied,
+                        started,
                     );
                 }
                 _ => {}
@@ -1337,6 +1422,7 @@ impl NexusEcosystemHub {
                         ),
                     ),
                     ToolCallStatus::Denied,
+                    started,
                 );
             }
         }
@@ -1350,9 +1436,10 @@ impl NexusEcosystemHub {
                             "Clean-Room SubAgents cannot interrupt the human operator",
                         ),
                         ToolCallStatus::Denied,
+                        started,
                     );
                 }
-                return ok_or_failed(self.execute_ask_user_question(ctx, args).await);
+                return ok_or_failed(self.execute_ask_user_question(ctx, args).await, started);
             }
             TOOL_DISPATCH_SUBAGENT => {
                 let parent_run_id = ctx
@@ -1378,11 +1465,13 @@ impl NexusEcosystemHub {
                         })
                         .to_string(),
                         ToolCallStatus::Denied,
+                        started,
                     );
                 }
                 return ok_or_failed(
                     self.execute_dispatch_subagent_tool(ctx, call_id, args)
                         .await,
+                    started,
                 );
             }
             _ => {}
@@ -1422,6 +1511,7 @@ impl NexusEcosystemHub {
                         })
                         .to_string(),
                         ToolCallStatus::Denied,
+                        started,
                     );
                 }
                 ConfigRiskLevel::L1Sensitive => classify_computer_use(true),
@@ -1453,6 +1543,7 @@ impl NexusEcosystemHub {
                     })
                     .to_string(),
                     ToolCallStatus::Denied,
+                    started,
                 );
             }
         }
@@ -1460,14 +1551,27 @@ impl NexusEcosystemHub {
         if let GateOutcome::Denied(reason) =
             self.gate_tool_call(ctx, mode, tool_name, class, args).await
         {
-            return (denied_payload(mode, &reason), ToolCallStatus::Denied);
+            // Exclude any L1 human approval wait time from reported duration_ms (V031-LIVE-9).
+            return (
+                denied_payload(mode, &reason),
+                ToolCallStatus::Denied,
+                Instant::now(),
+            );
         }
+
+        // V031-LIVE-9: Reset execution timer right after L1 approval resolves so waiting on
+        // a human operator never inflates tool execution `duration_ms`.
+        let exec_started = Instant::now();
 
         let idem_key = format!("{}:step{}:{call_id}", ctx.summary.session_id, ctx.superstep);
 
         // PreToolUse executable hooks may deny the call before any side effect.
         if let Err(reason) = self.run_pre_tool_hooks(ctx, tool_name, args).await {
-            return (denied_payload(mode, &reason), ToolCallStatus::Denied);
+            return (
+                denied_payload(mode, &reason),
+                ToolCallStatus::Denied,
+                exec_started,
+            );
         }
 
         let (content, is_error) = self
@@ -1489,7 +1593,7 @@ impl NexusEcosystemHub {
             self.run_post_tool_hooks(ctx, mode, tool_name, args).await;
         }
 
-        ok_or_failed((content, is_error))
+        ok_or_failed((content, is_error), exec_started)
     }
 
     /// Dry-runs an `fs_edit_cas` batch against a private scratch copy of the touched files to
@@ -1696,10 +1800,23 @@ impl NexusEcosystemHub {
                 after_sha256: after.as_deref().map(sha256_hex),
             });
         }
+        let batch_label = if files.len() == 1 {
+            let f = &files[0];
+            let display = f.path.trim_start_matches("./");
+            if f.before_sha256.is_none() && f.after_sha256.is_some() {
+                format!("Created {display}")
+            } else if f.before_sha256.is_some() && f.after_sha256.is_none() {
+                format!("Deleted {display}")
+            } else {
+                format!("Edited {display}")
+            }
+        } else {
+            format!("Edited {} files", files.len())
+        };
         let batch = StagedDiffBatchSummary {
             batch_id: DiffBatchId::new(),
             session_id: summary.session_id.clone(),
-            label: format!("fs_edit_cas · {} file(s) · step {superstep}", files.len()),
+            label: batch_label,
             files,
             rollback_available: true,
             created_at_ms: crate::ecosystem::now_epoch_ms(),
@@ -1886,10 +2003,15 @@ impl NexusEcosystemHub {
             );
         }
 
-        let timeout_secs = ctx
-            .cfg_view
-            .pointer("/agent/question_timeout_secs")
+        let timeout_secs = args
+            .get("timeout_secs")
             .and_then(Value::as_u64)
+            .map(|s| s.clamp(1, DEFAULT_QUESTION_TIMEOUT_SECS))
+            .or_else(|| {
+                ctx.cfg_view
+                    .pointer("/agent/question_timeout_secs")
+                    .and_then(Value::as_u64)
+            })
             .unwrap_or(DEFAULT_QUESTION_TIMEOUT_SECS);
         match tokio::time::timeout(Duration::from_secs(timeout_secs), rx).await {
             Ok(Ok(answers)) => {
@@ -1930,6 +2052,7 @@ impl NexusEcosystemHub {
             Err(_) => {
                 guard.settled = true;
                 self.kernel.pending_questions.lock().remove(&question_id);
+                let reason = format!("timed out after {timeout_secs}s waiting for user answer");
                 self.mark_persisted_question_status(
                     &ctx.summary.session_id,
                     &question_id,
@@ -1938,6 +2061,16 @@ impl NexusEcosystemHub {
                     Some("system:question_timeout"),
                 )
                 .await;
+                let _ = ctx
+                    .actor
+                    .commit_event(
+                        SemanticEventPayload::UserQuestionExpired {
+                            question_id: question_id.as_str().to_string(),
+                            reason,
+                        },
+                        Some(SessionStatus::Running),
+                    )
+                    .await;
                 (
                     json!({ "ok": false, "question_id": question_id, "error": "timed out waiting for the user's answer; proceed with the safest reasonable assumption and state it" })
                         .to_string(),
@@ -1956,8 +2089,12 @@ fn has_unallowed_external_write(
     tool_name: &str,
     args: &Value,
 ) -> bool {
-    let paths: Vec<&str> = if tool_name == "fs_write" {
-        args.get("path").and_then(Value::as_str).into_iter().collect()
+    let paths: Vec<&str> = if matches!(tool_name, "fs_write" | "write" | "edit") {
+        args.get("path")
+            .or_else(|| args.get("file_path"))
+            .and_then(Value::as_str)
+            .into_iter()
+            .collect()
     } else if tool_name == "fs_edit_cas" {
         args.get("mutations")
             .and_then(Value::as_array)
@@ -1968,10 +2105,19 @@ fn has_unallowed_external_write(
     } else {
         Vec::new()
     };
+    let direct_project = memory.and_then(|m| m.get_project(&summary.project_id).ok().flatten());
+    let project_allowed_paths: Vec<String> = direct_project
+        .as_ref()
+        .map(|p| p.allowed_paths.clone())
+        .or_else(|| {
+            let ws_str = workspace_root.to_string_lossy();
+            memory
+                .and_then(|m| m.get_project_by_root(&ws_str).ok().flatten())
+                .map(|p| p.allowed_paths)
+        })
+        .unwrap_or_default();
     let has_bound_workspace = summary.worktree_path.is_some()
-        || memory
-            .and_then(|m| m.get_project(&summary.project_id).ok().flatten())
-            .is_some()
+        || direct_project.is_some()
         || Path::new(summary.project_id.as_str()).is_dir();
     let canon_ws = nexus_tools::fs_read::canonicalize_with_deepest_ancestor(workspace_root);
     let spill_root = nexus_tools::fs_read::canonicalize_with_deepest_ancestor(
@@ -2002,6 +2148,7 @@ fn has_unallowed_external_write(
             .into_iter()
             .flat_map(|items| items.iter())
             .filter_map(Value::as_str)
+            .chain(project_allowed_paths.iter().map(String::as_str))
             .map(|p| {
                 let p = Path::new(p);
                 let joined;

@@ -5,6 +5,7 @@ use crate::schema::sanitize_fts5_query;
 use nexus_protocol::{SemanticEvent, SemanticEventPayload};
 use nexus_types::SessionId;
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Genesis `prev_hash` anchor for `ledger_seq == 1` (or first event) of every session.
@@ -169,7 +170,81 @@ pub fn default_event_index_text(payload: &SemanticEventPayload) -> String {
             active_leases.join(","),
             last_action.as_deref().unwrap_or_default()
         ),
+        SemanticEventPayload::UserQuestionExpired {
+            question_id,
+            reason,
+        } => format!("question_expired {question_id} {reason}"),
+        SemanticEventPayload::SessionRenamed { title } => title.clone(),
+        SemanticEventPayload::PhaseCheckpoint {
+            phase,
+            summary,
+            completed_steps,
+            next_focus,
+        } => format!(
+            "{phase} {summary} {} {}",
+            completed_steps.join(" "),
+            next_focus.as_deref().unwrap_or_default()
+        ),
+        SemanticEventPayload::CourseCorrection {
+            reason,
+            action,
+            guidance,
+        } => format!("{reason} {action} {guidance}"),
+        SemanticEventPayload::StreamLagged { skipped } => format!("stream_lagged {skipped}"),
     }
+}
+
+/// Returns `true` if `s` contains any CJK ideograph, Kana, or Hangul character where SQLite FTS5
+/// `unicode61` cannot segment compound words without spaces.
+pub(crate) fn contains_cjk(s: &str) -> bool {
+    s.chars().any(|ch| {
+        matches!(
+            ch,
+            '\u{3400}'..='\u{4DBF}'
+                | '\u{4E00}'..='\u{9FFF}'
+                | '\u{F900}'..='\u{FAFF}'
+                | '\u{20000}'..='\u{2A6DF}'
+                | '\u{2A700}'..='\u{2B73F}'
+                | '\u{2B740}'..='\u{2B81F}'
+                | '\u{3040}'..='\u{309F}'
+                | '\u{30A0}'..='\u{30FF}'
+                | '\u{1100}'..='\u{11FF}'
+                | '\u{3130}'..='\u{318F}'
+                | '\u{AC00}'..='\u{D7AF}'
+        )
+    })
+}
+
+/// Escapes SQLite `LIKE` wildcards (`\`, `%`, `_`) using `\` as the `ESCAPE '\'` character.
+pub(crate) fn escape_sqlite_like_pattern(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Splits a query into non-empty whitespace-delimited terms that contain at least one alphanumeric
+/// character (including CJK ideographs).
+pub(crate) fn extract_like_terms(raw: &str) -> Vec<String> {
+    raw.split_whitespace()
+        .map(str::trim)
+        .filter(|term| !term.is_empty() && term.chars().any(char::is_alphanumeric))
+        .map(str::to_string)
+        .collect()
+}
+
+pub(crate) fn text_matches_all_terms(haystack: &str, terms: &[String]) -> bool {
+    let lower = haystack.to_lowercase();
+    terms
+        .iter()
+        .all(|term| lower.contains(&term.to_lowercase()))
 }
 
 pub(crate) fn append_event_in_tx(
@@ -384,8 +459,112 @@ pub(crate) fn search_session_fts_conn(
     )?;
 
     let mut hits = Vec::new();
+    let mut seen_seqs: HashSet<u64> = HashSet::new();
     for hit in rows {
-        hits.push(hit?);
+        let (seq, content, score) = hit?;
+        if seen_seqs.insert(seq) {
+            hits.push((seq, content, score));
+        }
     }
+
+    let trimmed = query.trim();
+    if (contains_cjk(trimmed) || hits.is_empty()) && hits.len() < limit && !trimmed.is_empty() {
+        let pattern = format!("%{}%", escape_sqlite_like_pattern(trimmed));
+        let fetch_limit = (limit.saturating_sub(hits.len())).saturating_mul(4).max(16) as i64;
+
+        // 1) Substring match on `session_fts.content`
+        let mut fts_like = conn.prepare_cached(
+            "SELECT ledger_seq, content
+             FROM session_fts
+             WHERE session_id = ?1 AND content LIKE ?2 ESCAPE '\\'
+             ORDER BY ledger_seq DESC
+             LIMIT ?3",
+        )?;
+        let fts_rows =
+            fts_like.query_map(params![session_id.as_str(), &pattern, fetch_limit], |row| {
+                Ok((row.get::<_, i64>(0)? as u64, row.get::<_, String>(1)?))
+            })?;
+        for row in fts_rows {
+            let (seq, content) = row?;
+            if seen_seqs.insert(seq) {
+                hits.push((seq, content, 1.0));
+                if hits.len() >= limit {
+                    return Ok(hits);
+                }
+            }
+        }
+
+        // 2) Substring match on `semantic_ledger` (catches events whose text lives in index_text or payload_json)
+        let mut ledger_like = conn.prepare_cached(
+            "SELECT ledger_seq,
+                    CASE WHEN TRIM(index_text) != '' THEN index_text ELSE payload_json END
+             FROM semantic_ledger
+             WHERE session_id = ?1
+               AND (index_text LIKE ?2 ESCAPE '\\' OR payload_json LIKE ?2 ESCAPE '\\')
+             ORDER BY ledger_seq DESC
+             LIMIT ?3",
+        )?;
+        let ledger_rows =
+            ledger_like.query_map(params![session_id.as_str(), &pattern, fetch_limit], |row| {
+                Ok((row.get::<_, i64>(0)? as u64, row.get::<_, String>(1)?))
+            })?;
+        for row in ledger_rows {
+            let (seq, content) = row?;
+            if seen_seqs.insert(seq) {
+                hits.push((seq, content, 0.9));
+                if hits.len() >= limit {
+                    return Ok(hits);
+                }
+            }
+        }
+
+        // 3) Substring match on `sessions.title`
+        let mut title_like = conn.prepare_cached(
+            "SELECT last_ledger_seq, title
+             FROM sessions
+             WHERE session_id = ?1 AND title LIKE ?2 ESCAPE '\\'",
+        )?;
+        if let Some((seq, title)) = title_like
+            .query_row(params![session_id.as_str(), &pattern], |row| {
+                Ok((row.get::<_, i64>(0)? as u64, row.get::<_, String>(1)?))
+            })
+            .optional()?
+            && seen_seqs.insert(seq)
+        {
+            hits.push((seq, title, 1.5));
+            if hits.len() >= limit {
+                return Ok(hits);
+            }
+        }
+
+        // 4) Multi-term whitespace query fallback (e.g. "满减 折扣" when non-adjacent)
+        let terms = extract_like_terms(trimmed);
+        if terms.len() > 1 && hits.len() < limit {
+            let first_pat = format!("%{}%", escape_sqlite_like_pattern(&terms[0]));
+            let mut multi_like = conn.prepare_cached(
+                "SELECT ledger_seq,
+                        CASE WHEN TRIM(index_text) != '' THEN index_text ELSE payload_json END
+                 FROM semantic_ledger
+                 WHERE session_id = ?1
+                   AND (index_text LIKE ?2 ESCAPE '\\' OR payload_json LIKE ?2 ESCAPE '\\')
+                 ORDER BY ledger_seq DESC
+                 LIMIT ?3",
+            )?;
+            let multi_rows =
+                multi_like.query_map(params![session_id.as_str(), &first_pat, fetch_limit], |row| {
+                    Ok((row.get::<_, i64>(0)? as u64, row.get::<_, String>(1)?))
+                })?;
+            for row in multi_rows {
+                let (seq, content) = row?;
+                if text_matches_all_terms(&content, &terms) && seen_seqs.insert(seq) {
+                    hits.push((seq, content, 0.8));
+                    if hits.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     Ok(hits)
 }

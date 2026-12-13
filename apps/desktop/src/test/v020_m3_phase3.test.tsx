@@ -176,7 +176,9 @@ describe("Nexus v0.2.0-M3 Phase 2.5 Polish & Phase 3 Consoles Integration Suite"
     await waitFor(() => {
       expect(listExSpy).toHaveBeenCalled();
     });
-    fireEvent.click(await screen.findByRole("button", { name: "打开定时任务" }));
+    fireEvent.click(await screen.findByRole("button", { name: "更多工作台面板" }));
+    const moreGroup = screen.getByRole("group", { name: "更多工作台面板" });
+    fireEvent.click(within(moreGroup).getByRole("button", { name: "调度台" }));
     const dialog = await screen.findByRole("dialog", { name: "定时任务调度台" });
     fireEvent.click(dialog.querySelector('[data-automation-id="nx-sched-btn-new-task"]')!);
     fireEvent.change(within(dialog).getByLabelText("任务名称"), {
@@ -401,7 +403,12 @@ describe("Nexus v0.2.0-M3 Phase 2.5 Polish & Phase 3 Consoles Integration Suite"
     );
     const checkoutSpy = vi.spyOn(nexusBridge, "prCheckoutWorktree");
     render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "打开 PR 控制台" }));
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    const settingsDialog = await screen.findByRole("dialog", { name: "设置与安全中心" });
+    fireEvent.click(within(settingsDialog).getByRole("tab", { name: "扩展、MCP 与诊断" }));
+    fireEvent.click(
+      settingsDialog.querySelector('[data-automation-id="nx-settings-launch-prs"]')!
+    );
     expect(await screen.findByText("feat: isolated review e2e")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "拉取到隔离 Worktree Review" }));
     await waitFor(() => {
@@ -473,7 +480,12 @@ describe("Nexus v0.2.0-M3 Phase 2.5 Polish & Phase 3 Consoles Integration Suite"
     );
     const solveSpy = vi.spyOn(nexusBridge, "issueOpenWorktreeSession");
     render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "打开 Issue 控制台" }));
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    const settingsDialog = await screen.findByRole("dialog", { name: "设置与安全中心" });
+    fireEvent.click(within(settingsDialog).getByRole("tab", { name: "扩展、MCP 与诊断" }));
+    fireEvent.click(
+      settingsDialog.querySelector('[data-automation-id="nx-settings-launch-issues"]')!
+    );
     expect(await screen.findByText("Support isolated worktree issue solving")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "在独立 Worktree 新建会话解决" }));
     await waitFor(() => {
@@ -589,7 +601,12 @@ describe("Nexus v0.2.0-M3 Phase 2.5 Polish & Phase 3 Consoles Integration Suite"
     });
 
     render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "打开项目消耗排行与 FinOps 面板" }));
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    const settingsDialog = await screen.findByRole("dialog", { name: "设置与安全中心" });
+    fireEvent.click(within(settingsDialog).getByRole("tab", { name: "扩展、MCP 与诊断" }));
+    fireEvent.click(
+      settingsDialog.querySelector('[data-automation-id="nx-settings-launch-usage"]')!
+    );
     await waitFor(() => {
       expect(usageSpy).toHaveBeenCalledWith(30);
       expect(screen.getAllByText(/90\.0%/).length).toBeGreaterThanOrEqual(2);

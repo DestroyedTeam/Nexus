@@ -296,6 +296,10 @@ export interface StagedDiffBatchSummary {
   files: ProtocolStagedFileDiff[];
   rollback_available: boolean;
   created_at_ms: number;
+  ledger_seq?: number;
+  turn_index?: number;
+  turn_id?: string;
+  status?: "pending" | "applied" | "rolled_back" | string;
 }
 
 export interface ArtifactRecord {
@@ -953,6 +957,32 @@ export type SemanticEventPayload =
       active_leases: string[];
       hud_active: boolean;
       last_action: string | null;
+    }
+  | {
+      event: "user_question_expired";
+      question_id: string;
+      reason: string;
+    }
+  | {
+      event: "session_renamed";
+      title: string;
+    }
+  | {
+      event: "phase_checkpoint";
+      phase: string;
+      summary: string;
+      completed_steps: string[];
+      next_focus?: string | null;
+    }
+  | {
+      event: "course_correction";
+      reason: string;
+      action: string;
+      guidance: string;
+    }
+  | {
+      event: "stream_lagged";
+      skipped: number;
     };
 
 export interface LedgerEventTimestamp {
@@ -1187,6 +1217,21 @@ export type ClientRequest =
       path: string;
       max_bytes?: number;
       around_line?: number;
+    }
+  | {
+      method: "set_session_branch";
+      command_id: string;
+      session_id: string;
+      branch: string;
+    }
+  | {
+      method: "list_pending_questions";
+      session_id?: string | null;
+    }
+  | {
+      method: "mark_session_headless";
+      session_id: string;
+      headless: boolean;
     };
 
 export type ServerResponse =
@@ -1470,6 +1515,7 @@ export type ServerResponse =
       updated_at_ms: number;
       event_timestamps: LedgerEventTimestamp[];
     }
+  | { kind: "pending_question_list"; items: unknown[] }
   | { kind: "error"; code: string; message: string };
 
 export interface BiometricCapabilityInfo {

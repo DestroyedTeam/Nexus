@@ -155,12 +155,20 @@ impl SessionManager {
     fn rehydrate_existing_sessions(&self) -> Result<(), SessionError> {
         let summaries = self.storage.list_sessions()?;
         let mut guard = self.actors.write();
-        for sum in summaries {
+        for mut sum in summaries {
             let stored = self.storage.get_session(&sum.session_id)?;
             let (pinned, rolling) = match stored {
                 Some(s) => (s.pinned_constraints, s.rolling_summary),
                 None => (Vec::new(), String::new()),
             };
+            // Reset any persisted session left stuck in `Running` from a prior daemon crash/kill
+            // back to `Idle` while preserving its original `updated_at_ms` so cold launch never
+            // displays ghost "running" spinners or reorders historical sessions.
+            if sum.status == SessionStatus::Running {
+                sum.status = SessionStatus::Idle;
+                self.storage
+                    .upsert_session_blocking(&sum, &pinned, &rolling)?;
+            }
             let handle = spawn_session_actor(
                 self.storage.clone(),
                 sum.clone(),
@@ -980,6 +988,9 @@ impl SessionManager {
             | ClientRequest::KillSubAgent { .. }
             | ClientRequest::SearchSessions { .. }
             | ClientRequest::RenameSession { .. }
+            | ClientRequest::SetSessionBranch { .. }
+            | ClientRequest::ListPendingQuestions { .. }
+            | ClientRequest::MarkSessionHeadless { .. }
             | ClientRequest::ExportSession { .. }
             | ClientRequest::ReadWorkspaceFilePreview { .. }
             | ClientRequest::ResolveToolIcon { .. }
@@ -1085,4 +1096,64 @@ async fn append_events_in_order(
         }
     })
     .await
+}
+
+#[cfg(test)]
+mod startup_recovery_tests {
+    use super::*;
+    use nexus_policy::{AgentProcessRegistry, PolicyEngine};
+    use nexus_storage::{SqliteStorage, StorageConfig};
+    use nexus_vault::{InMemoryKeyProvider, NexusVault};
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn startup_rehydration_resets_stuck_running_to_idle_preserving_updated_at() {
+        let tmp = TempDir::new().unwrap();
+        let storage = SqliteStorage::open(StorageConfig {
+            root_dir: tmp.path().join("db"),
+            group_commit_interval_ms: 5,
+            max_batch_size: 32,
+            enforce_apfs: false,
+        })
+        .unwrap();
+        let saved_ts = 1_700_987_654_321_i64;
+        let stuck = SessionSummary {
+            session_id: SessionId("ses_stuck".into()),
+            project_id: ProjectId("prj_stuck".into()),
+            title: "Stuck Running".into(),
+            worktree_path: None,
+            branch: None,
+            status: SessionStatus::Running,
+            state_rev: 4,
+            last_ledger_seq: 4,
+            last_stream_seq: 0,
+            updated_at_ms: saved_ts,
+        };
+        storage.upsert_session(&stuck, &[], "").await.unwrap();
+
+        let vault = Arc::new(
+            NexusVault::open(
+                tmp.path().join("vault.nxcfg"),
+                Arc::new(InMemoryKeyProvider::new()),
+            )
+            .unwrap(),
+        );
+        let policy = Arc::new(
+            PolicyEngine::new(vault, Arc::new(AgentProcessRegistry::new()), None).unwrap(),
+        );
+        let mgr = SessionManager::new(storage.clone(), policy, None).unwrap();
+
+        let persisted = storage.get_session(&stuck.session_id).unwrap().unwrap();
+        assert_eq!(persisted.summary.status, SessionStatus::Idle);
+        assert_eq!(persisted.summary.updated_at_ms, saved_ts);
+
+        let live = mgr
+            .get_actor(&stuck.session_id)
+            .unwrap()
+            .summary()
+            .await
+            .unwrap();
+        assert_eq!(live.status, SessionStatus::Idle);
+        assert_eq!(live.updated_at_ms, saved_ts);
+    }
 }

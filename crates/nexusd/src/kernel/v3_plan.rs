@@ -844,9 +844,27 @@ impl NexusEcosystemHub {
                         format!("plan {plan_id} is {:?}, not awaiting approval", plan.status),
                     ));
                 }
-                let mode = target_mode
+                let cfg_view = self
+                    .vault
+                    .redacted_config_view()
+                    .unwrap_or(serde_json::Value::Null);
+                let current_mode = self.session_permission_mode(session_id, &cfg_view);
+                let requested_mode = target_mode
                     .filter(|m| *m != PermissionMode::Plan)
                     .unwrap_or(plan.target_execution_mode);
+                let (mode, escalation_notice) = if requested_mode == PermissionMode::FullAccess
+                    && current_mode != PermissionMode::FullAccess
+                {
+                    (
+                        PermissionMode::AutoEdit,
+                        Some(
+                            "FullAccess escalation via ApprovePlan was guarded and downgraded to AutoEdit; switch explicitly to FullAccess with confirmation if needed."
+                                .to_string(),
+                        ),
+                    )
+                } else {
+                    (requested_mode, None)
+                };
                 plan.status = PlanStatus::Approved;
                 plan.target_execution_mode = mode;
                 plan.updated_at_ms = now_epoch_ms();
@@ -860,7 +878,7 @@ impl NexusEcosystemHub {
                         SemanticEventPayload::PlanDecisionRecorded {
                             plan_id: plan_id.clone(),
                             status: PlanStatus::Approved,
-                            feedback: None,
+                            feedback: escalation_notice.clone(),
                         },
                         None,
                     )
@@ -883,7 +901,11 @@ impl NexusEcosystemHub {
                     .commit_event(
                         SemanticEventPayload::PermissionModeChanged {
                             mode,
-                            changed_by: format!("{client_label} (plan approved)"),
+                            changed_by: if escalation_notice.is_some() {
+                                format!("{client_label} (plan approved; FullAccess guarded -> AutoEdit)")
+                            } else {
+                                format!("{client_label} (plan approved)")
+                            },
                         },
                         None,
                     )

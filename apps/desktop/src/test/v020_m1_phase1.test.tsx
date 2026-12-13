@@ -186,7 +186,12 @@ describe("Nexus v0.2.0-M1 Phase 1 Integration & Regression Suite", () => {
     fireEvent.click(fileChip);
 
     await waitFor(() => {
-      expect(previewSpy).toHaveBeenCalledWith(expect.any(String), "apps/desktop/src/App.tsx");
+      expect(previewSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        "apps/desktop/src/App.tsx",
+        undefined,
+        4
+      );
       expect(screen.getByRole("complementary", { name: "右侧工作台检查器" })).toBeInTheDocument();
       expect(screen.getByRole("tab", { name: "内置预览" })).toHaveAttribute("aria-selected", "true");
       expect(container.querySelector(".nx-file-preview")).not.toBeNull();

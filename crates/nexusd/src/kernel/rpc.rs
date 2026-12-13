@@ -888,6 +888,7 @@ impl NexusEcosystemHub {
                     ));
                 };
                 if let Some(pending) = pending {
+                    self.kernel.v3.reorientation_stop_gate.lock().remove(session_id);
                     let committed = actor
                         .commit_event(
                             SemanticEventPayload::UserQuestionAnswered {
@@ -921,6 +922,7 @@ impl NexusEcosystemHub {
                         .unwrap_or("unknown");
                     match status {
                         "pending" => {
+                            self.kernel.v3.reorientation_stop_gate.lock().remove(session_id);
                             // Daemon restarted while question was pending: durably record answer and
                             // enqueue a continuation turn so the human answer is never lost!
                             self.mark_persisted_question_status(
@@ -983,6 +985,53 @@ impl NexusEcosystemHub {
                         format!("no pending question {question_id} (already answered or expired)"),
                     )
                 }
+            }
+            ClientRequest::ListPendingQuestions { session_id } => {
+                let mut items: Vec<serde_json::Value> = Vec::new();
+                let mut seen_ids: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                if let Some(sid) = session_id {
+                    for doc in self.list_persisted_pending_questions(sid) {
+                        if let Some(qid) = doc
+                            .get("question_id")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_string)
+                        {
+                            seen_ids.insert(qid);
+                        }
+                        items.push(doc);
+                    }
+                } else if let Some(s) = storage {
+                    for sess in s.list_sessions().unwrap_or_default() {
+                        for doc in self.list_persisted_pending_questions(&sess.session_id) {
+                            if let Some(qid) = doc
+                                .get("question_id")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_string)
+                            {
+                                seen_ids.insert(qid);
+                            }
+                            items.push(doc);
+                        }
+                    }
+                }
+                // Include any live in-memory pending questions not yet in SQLite.
+                {
+                    let live = self.kernel.pending_questions.lock();
+                    for (qid, entry) in live.iter() {
+                        if session_id.as_ref().is_some_and(|sid| sid != &entry.session_id) {
+                            continue;
+                        }
+                        if seen_ids.insert(qid.as_str().to_string()) {
+                            items.push(json!({
+                                "question_id": qid,
+                                "session_id": entry.session_id,
+                                "status": "pending",
+                            }));
+                        }
+                    }
+                }
+                ServerResponse::PendingQuestionList { items }
             }
             ClientRequest::ListArtifacts { session_id } => match storage {
                 None => storage_unavailable(),
@@ -1676,7 +1725,6 @@ impl NexusEcosystemHub {
     }
 
     /// Lists all still-pending durable questions for a session (rehydrated across daemon restarts).
-    #[allow(dead_code)]
     pub(crate) fn list_persisted_pending_questions(
         &self,
         session_id: &SessionId,

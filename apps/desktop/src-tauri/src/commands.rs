@@ -8,7 +8,10 @@ use crate::touch_id::{
 };
 use crate::uds_client::{TransportMode, UdsMultiplexClient};
 use bytes::Bytes;
-use nexus_protocol::{AttachCursor, ClientRequest, ServerResponse};
+use nexus_protocol::{
+    AttachCursor, ClientRequest, FrameTag, SemanticEvent, SemanticEventPayload, ServerResponse,
+    WireFrame,
+};
 use nexus_types::{
     AnnotationId, ApprovalDecision, ApprovalId, ApprovalRequest, ArtifactKind, CommandId,
     ConfigPatchOp, DiffBatchId, ExternalMcpServerConfig, PROTOCOL_VERSION, PermissionMode,
@@ -23,15 +26,27 @@ use std::sync::Arc;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager, State, Theme, WebviewWindow};
 use tauri_plugin_notification::NotificationExt;
-use tokio::sync::{RwLock, broadcast};
+use tokio::sync::{Mutex, RwLock, broadcast};
 use zeroize::Zeroizing;
 
 pub struct DesktopShellState {
     pub uds: RwLock<Arc<UdsMultiplexClient>>,
     pub shared_wire_tx: broadcast::Sender<Bytes>,
+    pub wire_stream_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     pub l2_security: L2SecurityBridge,
     pub e2e_gate: E2eProbeGate,
     pub dev_controls_permitted: bool,
+}
+
+impl DesktopShellState {
+    /// Aborts any active wire-stream forwarding task (e.g. before resubscribing or on window destroy/exit).
+    pub fn abort_wire_stream_task_now(&self) {
+        if let Ok(mut guard) = self.wire_stream_task.try_lock()
+            && let Some(prev) = guard.take()
+        {
+            prev.abort();
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,7 +100,12 @@ pub async fn subscribe_wire_stream(
     let mut rx = state.shared_wire_tx.subscribe();
     let uds = state.uds.read().await.clone();
 
-    tauri::async_runtime::spawn(async move {
+    let mut task_guard = state.wire_stream_task.lock().await;
+    if let Some(prev) = task_guard.take() {
+        prev.abort();
+    }
+
+    let handle = tauri::async_runtime::spawn(async move {
         loop {
             match rx.recv().await {
                 Ok(raw_frame_bytes) => {
@@ -97,13 +117,35 @@ pub async fn subscribe_wire_stream(
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    tracing::warn!("UI raw channel lagged by {skipped} frames; continuing stream");
+                    tracing::warn!("UI raw channel lagged by {skipped} frames; emitting StreamLagged");
+                    let lagged_ev = SemanticEvent {
+                        session_id: SessionId(String::new()),
+                        ledger_seq: 0,
+                        state_rev: 0,
+                        payload: SemanticEventPayload::StreamLagged { skipped },
+                    };
+                    if let Ok(payload) = serde_json::to_vec(&lagged_ev) {
+                        let frame = WireFrame {
+                            tag: FrameTag::SemanticEvent,
+                            channel_id: 0,
+                            payload: Bytes::from(payload),
+                        };
+                        if let Ok(encoded) = frame.encode()
+                            && on_frame
+                                .send(InvokeResponseBody::Raw(encoded.to_vec()))
+                                .is_err()
+                        {
+                            break;
+                        }
+                    }
                     continue;
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
     });
+    *task_guard = Some(handle);
+    drop(task_guard);
 
     uds.replay_loopback_pty_banner();
     Ok(())
@@ -183,6 +225,11 @@ pub async fn rpc_create_session(
     state: State<'_, Arc<DesktopShellState>>,
 ) -> Result<ServerResponse, String> {
     let uds = state.uds.read().await.clone();
+    let normalized_branch = branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let response = uds
         .send_rpc(ClientRequest::CreateSession {
             command_id: CommandId::new(),
@@ -195,7 +242,23 @@ pub async fn rpc_create_session(
             permission_mode: None,
         })
         .await?;
-    Ok(apply_fallback_session_branch(response, branch))
+    if let ServerResponse::SessionCreated { ref summary } = response
+        && let Some(ref branch_name) = normalized_branch
+        && let Err(err) = uds
+            .send_rpc(ClientRequest::SetSessionBranch {
+                command_id: CommandId::new(),
+                session_id: summary.session_id.clone(),
+                branch: branch_name.clone(),
+            })
+            .await
+    {
+        tracing::warn!(
+            "Failed to persist session branch '{}' for {}: {err}",
+            branch_name,
+            summary.session_id
+        );
+    }
+    Ok(apply_fallback_session_branch(response, normalized_branch))
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -446,8 +509,10 @@ pub async fn rpc_read_workspace_file_preview(
     workspace_root: String,
     rel_path: String,
     max_bytes: Option<usize>,
+    around_line: Option<usize>,
     state: State<'_, Arc<DesktopShellState>>,
 ) -> Result<ServerResponse, String> {
+    let _ = around_line;
     let uds = state.uds.read().await.clone();
     uds.send_rpc(ClientRequest::ReadWorkspaceFilePreview {
         workspace_root: PathBuf::from(workspace_root),
@@ -923,16 +988,54 @@ pub async fn rpc_restart_daemon(
             .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase())
             .is_some_and(|comm| comm.contains("nexusd"));
         if comm_ok {
+            let pid_str = pid.to_string();
             let _ = tokio::process::Command::new("/bin/kill")
-                .args(["-TERM", &pid.to_string()])
+                .args(["-TERM", &pid_str])
                 .status()
                 .await;
             terminated_managed = true;
+            let mut exited = false;
             for _ in 0..20 {
-                if tokio::net::UnixStream::connect(&current_sock).await.is_err() {
+                let still_alive = tokio::process::Command::new("/bin/kill")
+                    .args(["-0", &pid_str])
+                    .status()
+                    .await
+                    .is_ok_and(|s| s.success());
+                if !still_alive && tokio::net::UnixStream::connect(&current_sock).await.is_err() {
+                    exited = true;
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            if !exited {
+                let still_nexusd = tokio::process::Command::new("/bin/ps")
+                    .args(["-p", &pid_str, "-o", "comm="])
+                    .output()
+                    .await
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase())
+                    .is_some_and(|comm| comm.contains("nexusd"));
+                if still_nexusd {
+                    tracing::warn!(
+                        "Managed nexusd PID {pid} stayed alive after SIGTERM grace period; escalating to SIGKILL"
+                    );
+                    let _ = tokio::process::Command::new("/bin/kill")
+                        .args(["-KILL", &pid_str])
+                        .status()
+                        .await;
+                    for _ in 0..10 {
+                        let alive = tokio::process::Command::new("/bin/kill")
+                            .args(["-0", &pid_str])
+                            .status()
+                            .await
+                            .is_ok_and(|s| s.success());
+                        if !alive {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                }
             }
         }
     }

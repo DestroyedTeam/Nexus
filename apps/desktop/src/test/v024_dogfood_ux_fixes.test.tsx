@@ -134,15 +134,12 @@ describe("Nexus v0.2.4 Dogfood UX Regression Suite", () => {
     expect(pctText).toBe("0%");
     expect(pctText).not.toBe("9%");
 
-    // Branch pill must NOT repeat the numeric badge that sits on Git capsule
+    // Wave A A1 declutter: changed-file count lives inside the single Branch pill; duplicate Git capsule is removed
     const branchBtn = container.querySelector(
       '[data-automation-id="nx-topbar-btn-branch-pill"]'
     ) as HTMLElement;
-    expect(branchBtn.querySelector(".nx-count-badge")).toBeNull();
-    const gitBtn = container.querySelector(
-      '[data-automation-id="nx-topbar-btn-git"]'
-    ) as HTMLElement;
-    expect(gitBtn.querySelector(".nx-count-badge")?.textContent).toBe("3");
+    expect(branchBtn.textContent).toContain("3");
+    expect(container.querySelector('[data-automation-id="nx-topbar-btn-git"]')).toBeNull();
 
     // Overflow `⋯` menu exposes Prompt X-Ray when wired
     fireEvent.click(

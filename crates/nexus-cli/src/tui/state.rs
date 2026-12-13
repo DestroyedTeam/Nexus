@@ -258,6 +258,17 @@ pub enum TranscriptEntry {
         reasoning_effort: Option<String>,
         auto_compacted: bool,
     },
+    PhaseCheckpointCard {
+        phase: String,
+        summary: String,
+        completed_steps: Vec<String>,
+        next_focus: Option<String>,
+    },
+    CourseCorrectionCard {
+        reason: String,
+        action: String,
+        guidance: String,
+    },
 }
 
 impl TranscriptEntry {
@@ -290,7 +301,9 @@ impl TranscriptEntry {
             | Self::BackgroundTasksCard { .. }
             | Self::McpStatusCard { .. }
             | Self::ComputerUseStatusCard { .. }
-            | Self::ModelSwitchedCard { .. } => true,
+            | Self::ModelSwitchedCard { .. }
+            | Self::PhaseCheckpointCard { .. }
+            | Self::CourseCorrectionCard { .. } => true,
             Self::GoalProgressCard(goal) => !goal.active || goal.achieved,
             Self::Reasoning { streaming, .. } | Self::Assistant { streaming, .. } => !*streaming,
             Self::ToolCall(trace) => !matches!(
@@ -1891,6 +1904,19 @@ impl TuiState {
     }
 
     fn apply_semantic_event_inner(&mut self, ev: SemanticEvent, is_replay: bool) {
+        if let SemanticEventPayload::StreamLagged { skipped } = ev.payload {
+            if !is_replay
+                && (ev.session_id.0.is_empty()
+                    || self.active_session_id.as_ref() == Some(&ev.session_id))
+            {
+                let msg = match self.locale {
+                    TuiLocale::ZhCn => format!("⟳ 检测到事件流滞后（跳过 {skipped} 条），正在同步"),
+                    TuiLocale::EnUs => format!("⟳ Stream lagged ({skipped} skipped); resyncing"),
+                };
+                self.set_toast(msg, ToastTone::Neutral);
+            }
+            return;
+        }
         let sid = ev.session_id.clone();
         if self.active_session_id.as_ref() == Some(&sid) && !is_replay {
             self.event_timestamps.entry(ev.ledger_seq).or_insert_with(now_ms);
@@ -2336,6 +2362,12 @@ impl TuiState {
             } => {
                 self.ctrl_c_interrupt_pending = false;
                 view.had_active_turn = false;
+                view.pending_questions.clear();
+                if self.active_question.as_ref().is_some_and(|q| {
+                    q.request.session_id == sid || is_active_session
+                }) {
+                    self.active_question = None;
+                }
                 if let Some(s) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
                     s.status = SessionStatus::Idle;
                 }
@@ -2374,6 +2406,12 @@ impl TuiState {
             } => {
                 self.ctrl_c_interrupt_pending = false;
                 view.had_active_turn = false;
+                view.pending_questions.clear();
+                if self.active_question.as_ref().is_some_and(|q| {
+                    q.request.session_id == sid || is_active_session
+                }) {
+                    self.active_question = None;
+                }
                 if let Some(s) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
                     s.status = SessionStatus::Idle;
                 }
@@ -2655,6 +2693,91 @@ impl TuiState {
                         hud_active,
                         last_action,
                     });
+                }
+            }
+            SemanticEventPayload::UserQuestionExpired {
+                question_id,
+                reason,
+            } => {
+                let qid = QuestionId(question_id.clone());
+                view.pending_questions.remove(&qid);
+                for entry in view.messages.iter_mut().rev() {
+                    if let TranscriptEntry::UserQuestionTrace {
+                        question_id: entry_qid,
+                        answered_summary,
+                        ..
+                    } = entry
+                        && entry_qid == &qid
+                        && answered_summary.is_none()
+                    {
+                        *answered_summary = Some(format!("expired ({reason})"));
+                        break;
+                    }
+                }
+                if self
+                    .active_question
+                    .as_ref()
+                    .is_some_and(|q| q.request.question_id == qid)
+                {
+                    self.active_question = None;
+                }
+                if self.active_question.is_none()
+                    && is_active_session
+                    && let Some(next_q) = view.pending_questions.values().next().cloned()
+                {
+                    self.active_question = Some(ActiveQuestionCard::new(next_q));
+                }
+                if is_active_session && !is_replay {
+                    let msg = match locale {
+                        TuiLocale::ZhCn => format!("⌛ 提问已过期 ({reason})"),
+                        TuiLocale::EnUs => format!("⌛ Question expired ({reason})"),
+                    };
+                    self.set_toast(msg, ToastTone::Neutral);
+                }
+            }
+            SemanticEventPayload::SessionRenamed { title } => {
+                if let Some(summary) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
+                    summary.title = title.clone();
+                }
+                if is_active_session && !is_replay {
+                    let msg = match locale {
+                        TuiLocale::ZhCn => format!("✎ 会话已重命名：{title}"),
+                        TuiLocale::EnUs => format!("✎ Session renamed: {title}"),
+                    };
+                    self.set_toast(msg, ToastTone::Neutral);
+                }
+            }
+            SemanticEventPayload::PhaseCheckpoint {
+                phase,
+                summary,
+                completed_steps,
+                next_focus,
+            } => {
+                view.messages.push(TranscriptEntry::PhaseCheckpointCard {
+                    phase,
+                    summary,
+                    completed_steps,
+                    next_focus,
+                });
+            }
+            SemanticEventPayload::CourseCorrection {
+                reason,
+                action,
+                guidance,
+            } => {
+                view.messages.push(TranscriptEntry::CourseCorrectionCard {
+                    reason,
+                    action,
+                    guidance,
+                });
+            }
+            SemanticEventPayload::StreamLagged { skipped } => {
+                if is_active_session && !is_replay {
+                    let msg = match locale {
+                        TuiLocale::ZhCn => format!("⟳ 检测到事件流滞后（跳过 {skipped} 条），正在同步"),
+                        TuiLocale::EnUs => format!("⟳ Stream lagged ({skipped} skipped); resyncing"),
+                    };
+                    self.set_toast(msg, ToastTone::Neutral);
                 }
             }
         }
@@ -3331,5 +3454,167 @@ mod tests {
         }, true);
         assert!(state.views[&sid].pending_approvals.is_empty());
         assert!(state.active_approval.is_none());
+    }
+
+    #[test]
+    fn turn_cancelled_failed_and_expired_clear_active_question_and_pending_questions() {
+        let make_question = |sid: &SessionId, qid: &str| nexus_types::UserQuestionRequest {
+            question_id: nexus_types::QuestionId(qid.into()),
+            session_id: sid.clone(),
+            title: "Clarify scope".into(),
+            questions: vec![nexus_types::UserQuestionItem {
+                id: "q1".into(),
+                header: "Scope".into(),
+                question: "Pick one".into(),
+                multi_select: false,
+                options: vec![nexus_types::UserQuestionOption {
+                    label: "A".into(),
+                    description: "Option A".into(),
+                }],
+            }],
+            created_at_ms: 1,
+        };
+
+        for (idx, payload) in [
+            SemanticEventPayload::TurnCancelled {
+                reason: "user_stop".into(),
+                partial_summary: None,
+            },
+            SemanticEventPayload::TurnFailed {
+                code: "ERR_FAIL".into(),
+                message: "boom".into(),
+                partial_summary: None,
+            },
+            SemanticEventPayload::UserQuestionExpired {
+                question_id: "q_case_2".into(),
+                reason: "timeout".into(),
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut state = super::TuiState::new();
+            let sid = SessionId(format!("ses_q_{idx}"));
+            let qid = format!("q_case_{idx}");
+            state.active_session_id = Some(sid.clone());
+            state.apply_semantic_event(SemanticEvent {
+                session_id: sid.clone(),
+                ledger_seq: 1,
+                state_rev: 1,
+                payload: SemanticEventPayload::UserQuestionPending {
+                    request: make_question(&sid, &qid),
+                },
+            });
+            assert!(state.active_question.is_some());
+            assert!(!state.views[&sid].pending_questions.is_empty());
+
+            state.apply_semantic_event(SemanticEvent {
+                session_id: sid.clone(),
+                ledger_seq: 2,
+                state_rev: 2,
+                payload,
+            });
+            assert!(state.active_question.is_none(), "case {idx} must clear active_question");
+            assert!(
+                state.views[&sid].pending_questions.is_empty(),
+                "case {idx} must clear pending_questions"
+            );
+        }
+    }
+
+    #[test]
+    fn v031_events_update_title_cards_and_ignore_global_lag_ghost_session() {
+        let mut state = super::TuiState::new();
+        let sid = SessionId("ses_v031".into());
+        state.active_session_id = Some(sid.clone());
+        state.apply_semantic_event(SemanticEvent {
+            session_id: sid.clone(),
+            ledger_seq: 1,
+            state_rev: 1,
+            payload: SemanticEventPayload::SessionCreated {
+                title: "Initial".into(),
+            },
+        });
+        state.apply_semantic_event(SemanticEvent {
+            session_id: sid.clone(),
+            ledger_seq: 2,
+            state_rev: 2,
+            payload: SemanticEventPayload::SessionRenamed {
+                title: "Renamed Title".into(),
+            },
+        });
+        assert_eq!(state.active_summary().unwrap().title, "Renamed Title");
+
+        state.apply_semantic_event(SemanticEvent {
+            session_id: sid.clone(),
+            ledger_seq: 3,
+            state_rev: 3,
+            payload: SemanticEventPayload::PhaseCheckpoint {
+                phase: "Implementation".into(),
+                summary: "Core wired".into(),
+                completed_steps: vec!["Step 1".into()],
+                next_focus: Some("Tests".into()),
+            },
+        });
+        state.apply_semantic_event(SemanticEvent {
+            session_id: sid.clone(),
+            ledger_seq: 4,
+            state_rev: 4,
+            payload: SemanticEventPayload::CourseCorrection {
+                reason: "Loop detected".into(),
+                action: "reorient".into(),
+                guidance: "Switch strategy".into(),
+            },
+        });
+        assert!(state.views[&sid].messages.iter().any(|m| matches!(
+            m,
+            super::TranscriptEntry::PhaseCheckpointCard { phase, .. } if phase == "Implementation"
+        )));
+        assert!(state.views[&sid].messages.iter().any(|m| matches!(
+            m,
+            super::TranscriptEntry::CourseCorrectionCard { action, .. } if action == "reorient"
+        )));
+
+        let session_count_before = state.sessions.len();
+        state.apply_semantic_event(SemanticEvent {
+            session_id: SessionId(String::new()),
+            ledger_seq: 0,
+            state_rev: 0,
+            payload: SemanticEventPayload::StreamLagged { skipped: 5 },
+        });
+        assert_eq!(
+            state.sessions.len(),
+            session_count_before,
+            "global StreamLagged must not create a ghost empty session"
+        );
+    }
+
+    #[test]
+    fn ctrl_d_and_ctrl_a_dev_simulation_shortcuts_are_removed() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut state = super::TuiState::new();
+        let sid = SessionId("ses_keys".into());
+        state.active_session_id = Some(sid.clone());
+        state.active_approval = Some(approval(&sid));
+
+        let act_d = crate::tui::input::handle_key_event(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+        );
+        assert!(
+            matches!(act_d, crate::tui::TuiAction::None),
+            "Ctrl+D during approval must not simulate desktop approval: {act_d:?}"
+        );
+
+        state.active_approval = None;
+        state.input.clear();
+        let act_a = crate::tui::input::handle_key_event(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+        );
+        assert!(
+            matches!(act_a, crate::tui::TuiAction::None),
+            "Ctrl+A on empty input must not simulate loopback L1: {act_a:?}"
+        );
     }
 }

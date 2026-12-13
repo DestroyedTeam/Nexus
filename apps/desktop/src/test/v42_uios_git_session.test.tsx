@@ -101,11 +101,11 @@ describe("Wave 2: Git & Worktree Panel, Session Context Actions & PTY Echo Fix",
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "打开 Git 与 Worktree 面板" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "查看当前分支与 Worktree" })).toBeInTheDocument();
     });
 
-    // Open Git panel from TopHeaderBar Git capsule
-    fireEvent.click(screen.getByRole("button", { name: "打开 Git 与 Worktree 面板" }));
+    // Open Git panel from unified TopHeaderBar left Branch pill (duplicate right capsule removed in Wave-A)
+    fireEvent.click(screen.getByRole("button", { name: "查看当前分支与 Worktree" }));
 
     const tabs = await screen.findAllByRole("tab");
     const gitTab = screen.getByRole("tab", { name: "Git 与 Worktree" });

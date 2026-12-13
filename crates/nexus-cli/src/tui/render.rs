@@ -920,6 +920,88 @@ pub fn render_transcript_entry_lines(
                 lines.push(Line::from(Span::styled(wrapped, notice_style)));
             }
         }
+        TranscriptEntry::PhaseCheckpointCard {
+            phase,
+            summary,
+            completed_steps,
+            next_focus,
+        } => {
+            let hdr_style = if pal.no_color {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(pal.intent_info)
+                    .add_modifier(Modifier::BOLD)
+            };
+            let hdr = match loc {
+                super::i18n::TuiLocale::ZhCn => format!("◈ 阶段检查点 [{phase}]"),
+                super::i18n::TuiLocale::EnUs => format!("◈ Phase checkpoint [{phase}]"),
+            };
+            lines.push(Line::from(Span::styled(
+                truncate_to_cols(&hdr, max_w, "…"),
+                hdr_style,
+            )));
+            if !summary.trim().is_empty() {
+                for wrapped in wrap_lines_cjk(summary, max_w.saturating_sub(2).max(1)) {
+                    lines.push(Line::from(vec![
+                        Span::raw("  "),
+                        Span::styled(wrapped, pal.secondary_text()),
+                    ]));
+                }
+            }
+            for step in completed_steps.iter().take(4) {
+                let row = format!("✓ {step}");
+                lines.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(
+                        truncate_to_cols(&row, max_w.saturating_sub(2).max(1), "…"),
+                        pal.muted_text(),
+                    ),
+                ]));
+            }
+            if let Some(next) = next_focus.as_deref().filter(|s| !s.trim().is_empty()) {
+                let next_row = match loc {
+                    super::i18n::TuiLocale::ZhCn => format!("→ 下一阶段：{next}"),
+                    super::i18n::TuiLocale::EnUs => format!("→ Next focus: {next}"),
+                };
+                lines.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(
+                        truncate_to_cols(&next_row, max_w.saturating_sub(2).max(1), "…"),
+                        pal.muted_text(),
+                    ),
+                ]));
+            }
+        }
+        TranscriptEntry::CourseCorrectionCard {
+            reason,
+            action,
+            guidance,
+        } => {
+            let hdr_style = if pal.no_color {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(pal.intent_warning)
+                    .add_modifier(Modifier::BOLD)
+            };
+            let hdr = match loc {
+                super::i18n::TuiLocale::ZhCn => format!("↻ 策略纠偏 ({action})：{reason}"),
+                super::i18n::TuiLocale::EnUs => format!("↻ Course correction ({action}): {reason}"),
+            };
+            lines.push(Line::from(Span::styled(
+                truncate_to_cols(&hdr, max_w, "…"),
+                hdr_style,
+            )));
+            if !guidance.trim().is_empty() {
+                for wrapped in wrap_lines_cjk(guidance, max_w.saturating_sub(2).max(1)) {
+                    lines.push(Line::from(vec![
+                        Span::raw("  "),
+                        Span::styled(wrapped, pal.secondary_text()),
+                    ]));
+                }
+            }
+        }
         v3_entry => {
             lines.extend(super::render_v3::render_v3_entry_lines(
                 state, view, v3_entry, max_w, pal,

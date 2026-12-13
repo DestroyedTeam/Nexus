@@ -1745,12 +1745,12 @@ impl NexusEcosystemHub {
         }
 
         let mcp_router = Arc::new(InProcessMcpRouter::with_backends(backends));
-        let mut assembler = LazyToolAssembler::new();
+        let mut assembler = LazyToolAssembler::new_v4_slim();
         // These three default BuiltinBackends are deterministic in-memory reference
         // implementations, not production session/marketplace/UI adapters. Do not publish their
         // schemas to an LLM and thereby invite a fake successful side effect. They remain
         // reachable by explicit control-plane callers, where the backend response is visible.
-        let exposed_tools = mcp_router
+        let mut exposed_tools = mcp_router
             .all_tools()
             .into_iter()
             .filter(|tool| {
@@ -1763,12 +1763,17 @@ impl NexusEcosystemHub {
                 )
             })
             .collect::<Vec<_>>();
+        // Defer secondary daemon orchestration tools to Tier-2 (`tool_search`) to keep cold
+        // turn-1 tool windows lean while keeping every tool discoverable and directly callable.
+        exposed_tools.extend(deferred_core_daemon_tool_descriptors());
         assembler.register_tools(exposed_tools);
         assembler.rebuild_tier1_directory_from_catalog();
         let plugin_overrides = Arc::new(RwLock::new(load_plugin_overrides(&vault)));
-        let external_mcp = Arc::new(crate::external_mcp::ExternalMcpRegistry::new(
-            data_dir.clone(), user_home,
-        ));
+        let external_mcp = Arc::new(
+            crate::external_mcp::ExternalMcpRegistry::new(data_dir.clone(), user_home)
+                .with_vault(vault.clone()),
+        );
+        external_mcp.set_offline_local_only(offline_lock);
 
         Self {
             vault,
@@ -2185,6 +2190,13 @@ impl NexusEcosystemHub {
                 Some(ServerResponse::McpServerList { servers })
             }
             ClientRequest::UpsertExternalMcpServer { config, .. } => {
+                let offline_lock = self
+                    .vault
+                    .redacted_config_view()
+                    .ok()
+                    .and_then(|v| v.pointer("/security/offline_local_only").and_then(Value::as_bool))
+                    .unwrap_or(false);
+                self.external_mcp.set_offline_local_only(offline_lock);
                 match self.external_mcp.upsert(config.clone()).await {
                     Ok(tools) => {
                         let tools = self.add_external_resource_reader(&config.server_id, tools).await;
@@ -2224,30 +2236,40 @@ impl NexusEcosystemHub {
             ClientRequest::RestartExternalMcpServer {
                 command_id: _,
                 server_id,
-            } => match self.external_mcp.restart(server_id).await {
-                Ok(tools) => {
-                    let Some(config) = self.external_mcp.config(server_id) else {
-                        return Some(ServerResponse::Error {
-                            code: "ERR_EXTERNAL_MCP".to_string(),
-                            message: format!(
-                                "external MCP server '{server_id}' config lost after restart"
-                            ),
-                        });
-                    };
-                    let tools = self.add_external_resource_reader(server_id, tools).await;
-                    let tool_count = tools.len();
-                    self.register_external_tools(&tools);
-                    Some(ServerResponse::ExternalMcpServerSaved {
-                        config,
-                        tool_count,
-                        status: "running".to_string(),
-                    })
+            } => {
+                let offline_lock = self
+                    .vault
+                    .redacted_config_view()
+                    .ok()
+                    .and_then(|v| v.pointer("/security/offline_local_only").and_then(Value::as_bool))
+                    .unwrap_or(false);
+                self.external_mcp.set_offline_local_only(offline_lock);
+                match self.external_mcp.restart(server_id).await {
+                    Ok(tools) => {
+                        let Some(config) = self.external_mcp.config(server_id) else {
+                            return Some(ServerResponse::Error {
+                                code: "ERR_EXTERNAL_MCP".to_string(),
+                                message: format!(
+                                    "external MCP server '{server_id}' config lost after restart"
+                                ),
+                            });
+                        };
+                        let tools = self.add_external_resource_reader(server_id, tools).await;
+                        let tool_count = tools.len();
+                        self.remove_external_tools(server_id);
+                        self.register_external_tools(&tools);
+                        Some(ServerResponse::ExternalMcpServerSaved {
+                            config,
+                            tool_count,
+                            status: "running".to_string(),
+                        })
+                    }
+                    Err(e) => Some(ServerResponse::Error {
+                        code: "ERR_EXTERNAL_MCP".to_string(),
+                        message: e,
+                    }),
                 }
-                Err(e) => Some(ServerResponse::Error {
-                    code: "ERR_EXTERNAL_MCP".to_string(),
-                    message: e,
-                }),
-            },
+            }
             ClientRequest::McpListResources { server_id } => {
                 let ids: Vec<String> = match server_id {
                     Some(id) => vec![id.clone()],
@@ -3394,7 +3416,40 @@ impl NexusEcosystemHub {
         if is_subagent && sandbox_mode == nexus_policy::SandboxMode::Unsandboxed {
             sandbox_mode = nexus_policy::SandboxMode::WorkspaceWrite;
         }
-        let extra_raw: Vec<String> = Vec::new();
+        let mut extra_raw: Vec<String> = Vec::new();
+        let project_rec = self
+            .storage
+            .as_ref()
+            .and_then(|s| s.get_project(&summary.project_id).ok().flatten())
+            .or_else(|| {
+                self.memory
+                    .as_ref()
+                    .and_then(|m| m.get_project(&summary.project_id).ok().flatten())
+            })
+            .or_else(|| {
+                let ws_str = workspace_root.to_string_lossy();
+                self.storage
+                    .as_ref()
+                    .and_then(|s| s.get_project_by_root(&ws_str).ok().flatten())
+                    .or_else(|| {
+                        self.memory
+                            .as_ref()
+                            .and_then(|m| m.get_project_by_root(&ws_str).ok().flatten())
+                    })
+            });
+        if let Some(project) = project_rec {
+            for raw in project.allowed_paths {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if trimmed.starts_with('/') || trimmed.starts_with('~') {
+                    extra_raw.push(trimmed.to_string());
+                } else {
+                    extra_raw.push(workspace_root.join(trimmed).to_string_lossy().to_string());
+                }
+            }
+        }
         let mut additional = nexus_policy::PathPolicy::extract_allowed_paths(cfg_view, &extra_raw);
         if let Some(session_dirs) = self
             .kernel
@@ -3825,6 +3880,7 @@ impl NexusEcosystemHub {
                 self.stage_fs_write_snapshot(
                     actor,
                     summary,
+                    workspace_root,
                     requested_path,
                     Some(before_bytes),
                     Some(post_bytes),
@@ -3927,7 +3983,7 @@ impl NexusEcosystemHub {
                             .observation_ledger
                             .remove(&summary.session_id, &target);
                     }
-                    self.stage_fs_write_snapshot(actor, summary, &rel, pre, after)
+                    self.stage_fs_write_snapshot(actor, summary, workspace_root, &rel, pre, after)
                         .await;
                 }
                 let (diags, lsp_source) = self
@@ -4024,8 +4080,15 @@ impl NexusEcosystemHub {
                                         b.len(),
                                     );
                                 }
-                                self.stage_fs_write_snapshot(actor, summary, &rel, pre, after)
-                                    .await;
+                                self.stage_fs_write_snapshot(
+                                    actor,
+                                    summary,
+                                    workspace_root,
+                                    &rel,
+                                    pre,
+                                    after,
+                                )
+                                .await;
                             }
                             (
                                 json!({ "ok": true, "tx_id": receipt.tx_id, "files": receipt.files })
@@ -4658,6 +4721,11 @@ impl NexusEcosystemHub {
                     );
                 }
                 let before = std::fs::read(&canonical_target).ok();
+                let require_prior_read = (tool_name == "write")
+                    || args_val
+                        .get("require_prior_read")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                 if let Some(ref b) = before
                     && !force
                 {
@@ -4666,7 +4734,7 @@ impl NexusEcosystemHub {
                         &summary.session_id,
                         &canonical_target,
                         &actual_hash,
-                        false,
+                        require_prior_read,
                     ) {
                         return (stale.to_envelope_json(), true);
                     }
@@ -4679,16 +4747,26 @@ impl NexusEcosystemHub {
                 match run_fs_write(&path, content) {
                     Ok(()) => {
                         let after = std::fs::read(&canonical_target).ok();
-                        if let Some(ref b) = after {
+                        let post_hash = after
+                            .as_deref()
+                            .map(|b| blake3::hash(b).to_hex().to_string());
+                        if let (Some(b), Some(hash)) = (&after, &post_hash) {
                             self.kernel.v3.observation_ledger.record(
                                 &summary.session_id,
                                 &canonical_target,
-                                blake3::hash(b).to_hex().to_string(),
+                                hash.clone(),
                                 b.len(),
                             );
                         }
-                        self.stage_fs_write_snapshot(actor, summary, requested_path, before, after)
-                            .await;
+                        self.stage_fs_write_snapshot(
+                            actor,
+                            summary,
+                            workspace_root,
+                            requested_path,
+                            before,
+                            after,
+                        )
+                        .await;
                         let (diags, lsp_source) = self
                             .collect_post_write_lsp(
                                 workspace_root,
@@ -4699,6 +4777,7 @@ impl NexusEcosystemHub {
                             json!({
                                 "ok": true,
                                 "path": requested_path,
+                                "observed_version": post_hash,
                                 "lsp_source": lsp_source,
                                 "lsp_diagnostics": diags,
                             })
@@ -5127,8 +5206,8 @@ impl NexusEcosystemHub {
             }
         };
 
-        {
-            let guidance: Option<String> = {
+        if !is_subagent {
+            let (guidance, ledger_event, ledger_snapshot, trip_stop_gate) = {
                 let mut engines = self.kernel.v3.reorientation.lock();
                 if let Some(engine) = engines.get_mut(&summary.session_id) {
                     let mutated = match tool_name {
@@ -5148,7 +5227,7 @@ impl NexusEcosystemHub {
                     } else {
                         None
                     };
-                    match engine.observe_action(nexus_graph::ActionObservation {
+                    let (note, ev, trip) = match engine.observe_action(nexus_graph::ActionObservation {
                         step: superstep.max(1),
                         tool_name: tool_name.to_string(),
                         args_signature: args_sig,
@@ -5156,28 +5235,66 @@ impl NexusEcosystemHub {
                         mutated_paths: mutated,
                         diagnostic: diag,
                     }) {
-                        nexus_graph::DriftAction::Continue => None,
+                        nexus_graph::DriftAction::Continue => (None, None, false),
                         nexus_graph::DriftAction::EmitCheckpoint(cp) => {
                             let rendered = cp.render_model_visible();
+                            let event = SemanticEventPayload::PhaseCheckpoint {
+                                phase: cp.phase.clone(),
+                                summary: format!(
+                                    "Done: {} | Learned: {} | Blockers: {}",
+                                    cp.done, cp.learned, cp.blockers
+                                ),
+                                completed_steps: engine.ledger.completed_claims.clone(),
+                                next_focus: Some(cp.next_action.clone()),
+                            };
                             engine.ledger.latest_checkpoint = Some(cp);
-                            Some(rendered)
+                            (Some(rendered), Some(event), false)
                         }
                         nexus_graph::DriftAction::SafePivot(cc) => {
+                            let event = SemanticEventPayload::CourseCorrection {
+                                reason: cc.user_visible_reason.clone(),
+                                action: format!(
+                                    "safe_pivot:rev_{}->rev_{}",
+                                    cc.old_plan_revision, cc.new_plan_revision
+                                ),
+                                guidance: cc.model_prompt_injection.clone(),
+                            };
                             engine.ledger.latest_checkpoint = Some(cc.checkpoint);
-                            Some(cc.model_prompt_injection)
+                            (Some(cc.model_prompt_injection), Some(event), false)
                         }
                         nexus_graph::DriftAction::StopAndAskUser { reason, checkpoint } => {
                             let rendered = checkpoint.render_model_visible();
                             engine.ledger.latest_checkpoint = Some(checkpoint);
-                            Some(format!(
+                            let prompt_note = format!(
                                 "<reorientation_stop_and_ask>\nReason: {reason}\n{rendered}\nInstruction: Automatic pivot budget is exhausted. Stop retrying the failing loop, summarize blockers clearly, and ask the user for direction.\n</reorientation_stop_and_ask>"
-                            ))
+                            );
+                            let event = SemanticEventPayload::CourseCorrection {
+                                reason,
+                                action: "stop_and_ask_user".to_string(),
+                                guidance: prompt_note.clone(),
+                            };
+                            (Some(prompt_note), Some(event), true)
                         }
-                    }
+                    };
+                    (note, ev, Some(engine.ledger.clone()), trip)
                 } else {
-                    None
+                    (None, None, None, false)
                 }
             };
+            if trip_stop_gate {
+                self.kernel
+                    .v3
+                    .reorientation_stop_gate
+                    .lock()
+                    .insert(summary.session_id.clone());
+            }
+            if let Some(ref ledger) = ledger_snapshot {
+                self.persist_reorientation_ledger(&summary.session_id, ledger)
+                    .await;
+            }
+            if let Some(ev) = ledger_event {
+                let _ = actor.commit_event(ev, None).await;
+            }
             if let Some(note) = guidance {
                 let mut pending = self.kernel.v3.pending_reorientation_guidance.lock();
                 let queue = pending.entry(summary.session_id.clone()).or_default();
@@ -5191,12 +5308,14 @@ impl NexusEcosystemHub {
         (result_json, is_error)
     }
 
-    /// Stages a rollback snapshot for a `fs_write` mutation so `UndoLastTurn` can restore the file
-    /// via the persisted `StagedDiffBatchRecord` (same pattern as `execute_fs_edit_cas_staged`).
+    /// Stages a rollback snapshot for a file mutation (`edit` / `fs_write` / `write` /
+    /// `apply_patch`) with real line-level unified diff, accurate added/removed line counts,
+    /// and a human-readable summary label so Desktop Diff UI and `UndoLastTurn` work cleanly.
     async fn stage_fs_write_snapshot(
         &self,
         actor: &SessionActorHandle,
         summary: &SessionSummary,
+        workspace_root: &Path,
         path: &str,
         before: Option<Vec<u8>>,
         after: Option<Vec<u8>>,
@@ -5204,17 +5323,41 @@ impl NexusEcosystemHub {
         let Some(storage) = self.storage.as_ref() else {
             return;
         };
+        let display_path = {
+            let p = Path::new(path);
+            if let Ok(rel) = p.strip_prefix(workspace_root) {
+                rel.to_string_lossy().trim_start_matches("./").to_string()
+            } else if let Ok(canon_ws) = std::fs::canonicalize(workspace_root)
+                && let Ok(canon_p) = std::fs::canonicalize(p)
+                && let Ok(rel) = canon_p.strip_prefix(&canon_ws)
+            {
+                rel.to_string_lossy().trim_start_matches("./").to_string()
+            } else {
+                path.trim_start_matches("./").to_string()
+            }
+        };
+        let (unified_diff, added_lines, removed_lines) =
+            nexus_tools::primitives::compute_unified_diff_bytes(
+                &display_path,
+                before.as_deref(),
+                after.as_deref(),
+            );
+        let label = match (&before, &after) {
+            (None, Some(_)) => format!("Created {display_path}"),
+            (Some(_), None) => format!("Deleted {display_path}"),
+            _ => format!("Edited {display_path}"),
+        };
         let batch = StagedDiffBatchSummary {
             batch_id: DiffBatchId::new(),
             session_id: summary.session_id.clone(),
-            label: format!("fs_write · {path}"),
+            label,
             files: vec![StagedFileDiff {
                 path: path.to_string(),
                 before_sha256: before.as_deref().map(crate::kernel::sha256_hex),
                 after_sha256: after.as_deref().map(crate::kernel::sha256_hex),
-                unified_diff: String::new(),
-                added_lines: 0,
-                removed_lines: 0,
+                unified_diff,
+                added_lines,
+                removed_lines,
             }],
             rollback_available: true,
             created_at_ms: now_epoch_ms(),
@@ -5714,6 +5857,119 @@ pub(crate) fn build_agent_system_prompt(
     parts.join("\n\n")
 }
 
+/// Secondary daemon orchestration tools registered in Tier-2 (`tool_search`) instead of cold
+/// turn-1 Tier-0 schemas, preserving exact bare names (`qualified_name == tool_name`) on mount.
+fn deferred_core_daemon_tool_descriptors() -> Vec<McpToolDescriptor> {
+    let mk = |name: &str, description: &str, input_schema: Value, read_only: bool| {
+        McpToolDescriptor {
+            server_id: "nexus-core".to_string(),
+            tool_name: name.to_string(),
+            qualified_name: name.to_string(),
+            description: description.to_string(),
+            input_schema,
+            read_only,
+        }
+    };
+    vec![
+        mk(
+            "agent_control",
+            "Control async SubAgents and inspect live model capabilities: action='capabilities'|'list'|'wait'|'send'|'cancel'.",
+            json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["capabilities", "list", "wait", "send", "cancel"] },
+                    "run_id": { "type": "string" },
+                    "message": { "type": "string" },
+                    "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 180000 }
+                }
+            }),
+            false,
+        ),
+        mk(
+            "session_list",
+            "List recent Nexus sessions across projects.",
+            json!({
+                "type": "object",
+                "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 100 } }
+            }),
+            true,
+        ),
+        mk(
+            "session_search",
+            "Full-text FTS5 search across prior session transcripts.",
+            json!({
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                }
+            }),
+            true,
+        ),
+        mk(
+            "session_read",
+            "Read recent semantic events from a session ledger.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "session_id": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                }
+            }),
+            true,
+        ),
+        mk(
+            "project_list",
+            "List registered Nexus workspace projects.",
+            json!({ "type": "object", "properties": {} }),
+            true,
+        ),
+        mk(
+            "working_directory",
+            "Read or update the session's server-tracked working directory (`cd`).",
+            json!({
+                "type": "object",
+                "properties": { "cd": { "type": "string" } }
+            }),
+            false,
+        ),
+        mk(
+            "schedule_list",
+            "List configured scheduled tasks and their last run status.",
+            json!({ "type": "object", "properties": {} }),
+            true,
+        ),
+        mk(
+            "schedule_create",
+            "Create a scheduled cron (optional `CRON_TZ=UTC±HH:MM`) or interval task.",
+            json!({
+                "type": "object",
+                "required": ["title", "prompt"],
+                "properties": {
+                    "title": { "type": "string" },
+                    "prompt": { "type": "string" },
+                    "cron": { "type": "string" },
+                    "every_ms": { "type": "integer", "minimum": 1000 },
+                    "session_id": { "type": "string" }
+                }
+            }),
+            false,
+        ),
+        mk(
+            "schedule_delete",
+            "Delete a scheduled task by `task_id`.",
+            json!({
+                "type": "object",
+                "required": ["task_id"],
+                "properties": { "task_id": { "type": "string" } }
+            }),
+            false,
+        ),
+    ]
+}
+
 impl NexusEcosystemHub {
     /// Seam for V3-A (`turn.rs`) <-> V3-B (`ecosystem.rs`): returns active tool specs for a session
     /// (per-session lazy tools + external MCP tools + Tier-0 kernel tools, filtered by active skill `allowed_tools`).
@@ -5759,7 +6015,9 @@ impl NexusEcosystemHub {
                 tools.push(spec);
             }
         }
-        // Core Toolchain v2 flat primitives & real daemon orchestration tools (deduplicated).
+        // Core Toolchain v2 flat editing primitives (deduplicated). Secondary daemon tools
+        // (`agent_control`, `session_*`, `project_list`, `working_directory`, `schedule_*`) are
+        // deferred into Tier-2 (`tool_search`) to minimize cold turn-1 schema bloat.
         let v2_specs = [
             nexus_providers::CanonicalToolSpec {
                 name: "edit".into(),
@@ -5789,102 +6047,6 @@ impl NexusEcosystemHub {
                         "sandbox_permissions": { "type": "string", "enum": ["workspace_write", "require_escalated"] },
                         "justification": { "type": "string" }
                     }
-                }),
-                cache_control: None,
-            },
-            nexus_providers::CanonicalToolSpec {
-                name: "agent_control".into(),
-                description: "Control async SubAgents and inspect live model capabilities: action='capabilities'|'list'|'wait'|'send'|'cancel'.".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["action"],
-                    "properties": {
-                        "action": { "type": "string", "enum": ["capabilities", "list", "wait", "send", "cancel"] },
-                        "run_id": { "type": "string" },
-                        "message": { "type": "string" },
-                        "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 180000 }
-                    }
-                }),
-                cache_control: None,
-            },
-            nexus_providers::CanonicalToolSpec {
-                name: "session_list".into(),
-                description: "List recent Nexus sessions across projects.".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 100 } }
-                }),
-                cache_control: None,
-            },
-            nexus_providers::CanonicalToolSpec {
-                name: "session_search".into(),
-                description: "Full-text FTS5 search across prior session transcripts.".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["query"],
-                    "properties": {
-                        "query": { "type": "string" },
-                        "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
-                    }
-                }),
-                cache_control: None,
-            },
-            nexus_providers::CanonicalToolSpec {
-                name: "session_read".into(),
-                description: "Read recent semantic events from a session ledger.".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "session_id": { "type": "string" },
-                        "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
-                    }
-                }),
-                cache_control: None,
-            },
-            nexus_providers::CanonicalToolSpec {
-                name: "project_list".into(),
-                description: "List registered Nexus workspace projects.".into(),
-                input_schema: json!({ "type": "object", "properties": {} }),
-                cache_control: None,
-            },
-            nexus_providers::CanonicalToolSpec {
-                name: "working_directory".into(),
-                description: "Read or update the session's server-tracked working directory (`cd`).".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "properties": { "cd": { "type": "string" } }
-                }),
-                cache_control: None,
-            },
-            nexus_providers::CanonicalToolSpec {
-                name: "schedule_list".into(),
-                description: "List configured scheduled tasks and their last run status.".into(),
-                input_schema: json!({ "type": "object", "properties": {} }),
-                cache_control: None,
-            },
-            nexus_providers::CanonicalToolSpec {
-                name: "schedule_create".into(),
-                description: "Create a scheduled cron (optional `CRON_TZ=UTC±HH:MM`) or interval task.".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["title", "prompt"],
-                    "properties": {
-                        "title": { "type": "string" },
-                        "prompt": { "type": "string" },
-                        "cron": { "type": "string" },
-                        "every_ms": { "type": "integer", "minimum": 1000 },
-                        "session_id": { "type": "string" }
-                    }
-                }),
-                cache_control: None,
-            },
-            nexus_providers::CanonicalToolSpec {
-                name: "schedule_delete".into(),
-                description: "Delete a scheduled task by `task_id`.".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["task_id"],
-                    "properties": { "task_id": { "type": "string" } }
                 }),
                 cache_control: None,
             },

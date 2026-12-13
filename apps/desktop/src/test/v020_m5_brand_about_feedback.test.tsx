@@ -361,12 +361,8 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
       expect(queryByAx("nx-feedback-modal-dialog")).toBeNull();
     });
 
-    // Open About modal via SidebarNav compact footer button
-    fireEvent.click(byAx("nx-sidebar-btn-about"));
-    await waitFor(() => {
-      expect(byAx("nx-about-modal-dialog")).toBeTruthy();
-    });
-    fireEvent.click(byAx("nx-about-btn-close"));
+    // Wave A A1 declutter: SidebarNav footer keeps only the single Settings row (no About icon clutter)
+    expect(queryByAx("nx-sidebar-btn-about")).toBeNull();
 
     // Verify SettingsModal shows 65 MCP tools and About/Feedback shortcuts
     fireEvent.click(byAx("nx-sidebar-btn-settings"));

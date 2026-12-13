@@ -1750,20 +1750,37 @@ impl NexusEcosystemHub {
         Some(resp)
     }
     /// Auto-generates a concise, human-readable title after the first substantive user prompt
-    /// whenever the session still holds a generic default title (`新会话 #...`, `New Session`, etc.).
-    /// Never overwrites a manually renamed session title.
+    /// whenever the session still holds a generic default placeholder title (`新会话 #...`,
+    /// `<project> · 新会话`, `New Session`, `New Thread`, `Untitled`, etc.).
+    /// Persists via `actor.rename` and commits `SemanticEventPayload::SessionRenamed` so Desktop
+    /// Sidebar & Header update live. Never overwrites a manually renamed session title.
     pub(crate) async fn maybe_auto_name_session(
         &self,
         actor: &nexus_session::SessionActorHandle,
         summary: &SessionSummary,
         first_prompt: &str,
-    ) -> Option<String> {
-        if !is_default_session_title(&summary.title) {
+    ) -> Option<(String, u64)> {
+        let live_title = actor
+            .summary()
+            .await
+            .map(|s| s.title)
+            .unwrap_or_else(|_| summary.title.clone());
+        if !is_default_session_title(&live_title) {
             return None;
         }
         let derived = derive_auto_session_title(first_prompt)?;
-        if actor.rename(derived.clone()).await.is_ok() {
-            Some(derived)
+        if let Ok(updated) = actor.rename(derived.clone()).await {
+            let new_rev = actor
+                .commit_event(
+                    SemanticEventPayload::SessionRenamed {
+                        title: derived.clone(),
+                    },
+                    None,
+                )
+                .await
+                .map(|ev| ev.state_rev)
+                .unwrap_or(updated.state_rev);
+            Some((derived, new_rev))
         } else {
             None
         }
@@ -1776,30 +1793,57 @@ pub(crate) fn is_default_session_title(title: &str) -> bool {
     if t.is_empty() {
         return true;
     }
+    let tail = t.rsplit_once(" · ").map(|(_, rhs)| rhs.trim()).unwrap_or(t);
+    is_placeholder_segment(t) || is_placeholder_segment(tail)
+}
+
+fn is_placeholder_segment(seg: &str) -> bool {
+    let t = seg.trim();
+    if t.is_empty() {
+        return true;
+    }
     let lower = t.to_ascii_lowercase();
-    t.starts_with("新会话")
+    t == "新会话"
+        || t.starts_with("新会话 ")
+        || t.starts_with("新会话#")
+        || t == "新对话"
+        || t.starts_with("新对话 ")
+        || t.starts_with("新对话#")
         || lower == "new session"
         || lower.starts_with("new session #")
+        || lower.starts_with("new session ")
+        || lower == "new thread"
+        || lower.starts_with("new thread #")
+        || lower.starts_with("new thread ")
         || lower == "untitled"
+        || lower.starts_with("untitled #")
+        || lower == "untitled session"
+        || lower == "untitled thread"
         || lower.starts_with("session #")
 }
 
-/// Derives a crisp, clean <= 64-char session title from the first substantive user prompt.
+/// Derives a crisp, clean <= 48-char session title from the first substantive user prompt.
 pub(crate) fn derive_auto_session_title(prompt: &str) -> Option<String> {
     let cleaned = prompt
         .lines()
         .map(str::trim)
         .find(|l| !l.is_empty() && !l.starts_with("```") && !l.starts_with('<'))?
-        .trim_start_matches(['#', '-', '*', '>', ' '])
+        .trim_start_matches(['#', '-', '*', '>', '`', ' ', '"', '\''])
+        .trim_end_matches(['`', '"', '\''])
         .trim();
     if cleaned.is_empty() {
         return None;
     }
     let collapsed: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out: String = collapsed.chars().take(60).collect();
-    if collapsed.chars().count() > 60 {
-        out.push('…');
-    }
+    let char_count = collapsed.chars().count();
+    let out = if char_count > 48 {
+        let mut prefix: String = collapsed.chars().take(47).collect();
+        prefix = prefix.trim_end().to_string();
+        prefix.push('…');
+        prefix
+    } else {
+        collapsed
+    };
     Some(out)
 }
 

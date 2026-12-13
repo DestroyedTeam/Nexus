@@ -25,6 +25,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) const QUEUE_DOC_KEY: &str = "current";
+pub(crate) const REORIENTATION_LEDGER_KEY: &str = "reorientation_ledger";
 
 /// One live agent turn registered for cooperative cancellation.
 pub(crate) struct ActiveTurn {
@@ -125,6 +126,10 @@ pub(crate) struct V3Runtime {
     /// Pending model-visible `<progress_checkpoint>` / `<course_correction>` guidance produced
     /// by `ReorientationEngine::observe_action`, drained before the next superstep.
     pub pending_reorientation_guidance: Mutex<HashMap<SessionId, Vec<String>>>,
+    /// Per-session hard stop gate set when `ReorientationEngine::observe_action` returns
+    /// `DriftAction::StopAndAskUser`: halts further autonomous tool admission in the current turn
+    /// until the human operator responds or starts a new turn.
+    pub reorientation_stop_gate: Mutex<HashSet<SessionId>>,
 }
 
 impl V3Runtime {
@@ -1093,9 +1098,16 @@ impl NexusEcosystemHub {
                     )
                     .await
                 {
-                    Ok(resp @ ServerResponse::CommandApplied { .. }) => {
-                        if let Ok(summary) = actor.summary().await {
-                            let _ = self.maybe_auto_name_session(&actor, &summary, prompt).await;
+                    Ok(ServerResponse::CommandApplied {
+                        command_id: applied_cmd,
+                        new_state_rev,
+                    }) => {
+                        let mut rev = new_state_rev;
+                        if let Ok(summary) = actor.summary().await
+                            && let Some((_, renamed_rev)) =
+                                self.maybe_auto_name_session(&actor, &summary, prompt).await
+                        {
+                            rev = renamed_rev;
                         }
                         self.push_turn_options(
                             session_id,
@@ -1111,7 +1123,10 @@ impl NexusEcosystemHub {
                             session_id.clone(),
                             prompt.clone(),
                         );
-                        resp
+                        ServerResponse::CommandApplied {
+                            command_id: applied_cmd,
+                            new_state_rev: rev,
+                        }
                     }
                     Ok(other) => other,
                     Err(e) => e.to_server_error_response(),
@@ -1165,6 +1180,47 @@ impl NexusEcosystemHub {
         Some(resp)
     }
 
+    /// Loads a persisted `ObjectiveLedger` snapshot from SQLite `RuntimeState`
+    /// (`key = "reorientation_ledger"`), if present, so daemon restarts preserve progress.
+    pub(crate) fn load_persisted_reorientation_ledger(
+        &self,
+        session_id: &SessionId,
+    ) -> Option<nexus_graph::ObjectiveLedger> {
+        let storage = self.storage.as_ref()?;
+        let val = storage
+            .get_session_doc(
+                SessionDocKind::RuntimeState,
+                session_id,
+                REORIENTATION_LEDGER_KEY,
+            )
+            .ok()
+            .flatten()?;
+        serde_json::from_value(val).ok()
+    }
+
+    /// Durably persists the session's `ObjectiveLedger` snapshot to SQLite `RuntimeState`
+    /// (`key = "reorientation_ledger"`).
+    pub(crate) async fn persist_reorientation_ledger(
+        &self,
+        session_id: &SessionId,
+        ledger: &nexus_graph::ObjectiveLedger,
+    ) {
+        let Some(storage) = self.storage.as_ref() else {
+            return;
+        };
+        if let Ok(val) = serde_json::to_value(ledger) {
+            let _ = storage
+                .upsert_session_doc(
+                    SessionDocKind::RuntimeState,
+                    session_id,
+                    REORIENTATION_LEDGER_KEY,
+                    &val,
+                    now_epoch_ms(),
+                )
+                .await;
+        }
+    }
+
     /// Server-side guard for plain `SubmitPrompt`: while a turn is active the prompt is
     /// serialized into the FIFO queue instead of racing a second concurrent `execute_turn`.
     pub(crate) async fn auto_queue_submit_if_busy(
@@ -1174,15 +1230,13 @@ impl NexusEcosystemHub {
         command_id: &CommandId,
         prompt: &str,
     ) -> Option<ServerResponse> {
-        if let Ok(actor) = sessions.get_actor(session_id)
-            && let Ok(summary) = actor.summary().await
-        {
-            let _ = self.maybe_auto_name_session(&actor, &summary, prompt).await;
-        }
         if !self.has_active_turn(session_id) {
             return None;
         }
         let actor = sessions.get_actor(session_id).ok()?;
+        if let Ok(summary) = actor.summary().await {
+            let _ = self.maybe_auto_name_session(&actor, &summary, prompt).await;
+        }
         let (_, rev) = self
             .enqueue_prompt(
                 sessions,

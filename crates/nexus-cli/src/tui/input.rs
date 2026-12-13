@@ -88,10 +88,7 @@ pub fn handle_key_event(state: &mut TuiState, key: KeyEvent) -> TuiAction {
                 state.toggle_session_modal();
                 return TuiAction::None;
             }
-            KeyCode::Char('d') => {
-                if state.active_approval.is_some() {
-                    return TuiAction::SimulateDesktopApprove;
-                }
+            KeyCode::Char('d') if state.active_approval.is_none() => {
                 state.show_session_modal = false;
                 let open = state.toggle_diff_drawer();
                 state.set_toast(state.locale.toast_diff_toggled(open), ToastTone::Neutral);
@@ -126,12 +123,9 @@ pub fn handle_key_event(state: &mut TuiState, key: KeyEvent) -> TuiAction {
                     state.locale.new_session_default_title().to_string(),
                 );
             }
-            KeyCode::Char('a') => {
-                if state.focus == PaneFocus::Input && !state.input.is_empty() {
-                    state.move_cursor_home();
-                    return TuiAction::None;
-                }
-                return TuiAction::SimulateLoopbackL1;
+            KeyCode::Char('a') if state.focus == PaneFocus::Input => {
+                state.move_cursor_home();
+                return TuiAction::None;
             }
             KeyCode::Char('e') if state.focus == PaneFocus::Input => {
                 state.move_cursor_end();

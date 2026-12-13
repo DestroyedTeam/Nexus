@@ -3,28 +3,17 @@ import { createPortal } from "react-dom";
 import {
   Archive,
   ArchiveRestore,
-  BarChart3,
-  Blocks,
   Bot,
-  CalendarClock,
   Check,
   ChevronDown,
   ChevronRight,
-  CircleDot,
   Copy,
-  Database,
   FolderGit2,
   FolderInput,
   FolderMinus,
   FolderPlus,
   GitBranch,
   GitFork,
-  GitPullRequest,
-  Info,
-  Languages,
-  MessageSquareWarning,
-  Monitor,
-  Moon,
   MoreHorizontal,
   PanelLeftClose,
   Pencil,
@@ -33,7 +22,6 @@ import {
   Search,
   Settings,
   SquarePen,
-  Sun,
   Terminal,
   Trash2,
   X,
@@ -58,8 +46,11 @@ export interface SidebarNavProps {
   locale: Locale;
   themePreference: ThemePreference;
   transportMode: "live_uds" | "loopback_wire" | "offline";
+  connectionMode?: "live_uds" | "loopback_wire" | "offline";
   connectionStatus?: "connected" | "reconnecting" | "disconnected";
+  daemonReconnecting?: boolean;
   unreadSessionIds?: Record<string, number>;
+  backgroundPendingApprovals?: Record<string, number>;
   projects: ProjectRecord[];
   sections: SectionRecord[];
   sessions: SessionSummary[];
@@ -105,7 +96,6 @@ export interface SidebarNavProps {
   onOpenAbout?: () => void;
 }
 
-const THEME_MODES: ReadonlyArray<ThemePreference> = ["auto", "dark", "light"];
 const CONTEXT_MENU_WIDTH = 256;
 const CONTEXT_MENU_ESTIMATED_HEIGHT = 400;
 
@@ -138,10 +128,12 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   widthPx,
   dict,
   locale,
-  themePreference,
   transportMode,
+  connectionMode,
   connectionStatus = "connected",
+  daemonReconnecting = false,
   unreadSessionIds,
+  backgroundPendingApprovals,
   projects,
   sections,
   sessions,
@@ -157,26 +149,15 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   onMoveSessionToSection,
   onCreateSection,
   onToggleSectionCollapse,
-  onOpenMarketplace,
-  onOpenRag,
   onOpenSettings,
-  onToggleLocale,
-  onSelectTheme,
   onRenameSession,
   onForkSessionToTarget,
   onMoveSessionToProject,
   onCopyCliRelay,
   onCopySessionId,
-  onOpenScheduledTasksView,
   onOpenProjectWizard,
-  activeMainView = "chat",
-  onOpenPrConsole,
-  onOpenIssueConsole,
-  onOpenUsageLeaderboard,
   onArchiveSession,
   onDeleteSession,
-  onOpenFeedback,
-  onOpenAbout,
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
   const [ftsHits, setFtsHits] = useState<SessionSearchHit[]>([]);
@@ -493,6 +474,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     const meta = sessionMetaById[session.session_id];
     const pinned = Boolean(meta?.pinned);
     const activeSubagents = meta?.active_subagents ?? [];
+    const pendingApprovalCount = backgroundPendingApprovals?.[session.session_id] ?? 0;
     const childForks = isArchivedRow ? [] : (childrenByParent[session.session_id] ?? []);
     const menuOpen = openMenuSessionId === session.session_id;
     const hasValidTime =
@@ -567,6 +549,25 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               <span className={`nx-status-dot ${statusClass}`} aria-hidden="true" />
             )}
             <span className="nx-thread-title">{session.title}</span>
+            {pendingApprovalCount > 0 && !isArchivedRow && (
+              <span
+                className="nx-sidebar-approval-badge"
+                title={
+                  locale === "en-US"
+                    ? `${pendingApprovalCount} pending approval${pendingApprovalCount > 1 ? "s" : ""}`
+                    : `${pendingApprovalCount} 项待审批操作`
+                }
+                {...axProps(
+                  `nx-sidebar-approval-badge-${slug}`,
+                  locale === "en-US"
+                    ? `${pendingApprovalCount} pending approval${pendingApprovalCount > 1 ? "s" : ""}`
+                    : `${pendingApprovalCount} 项待审批操作`
+                )}
+              >
+                <span className="nx-sidebar-approval-dot" aria-hidden="true" />
+                <span>{pendingApprovalCount > 9 ? "9+" : pendingApprovalCount}</span>
+              </span>
+            )}
             {(unreadSessionIds?.[session.session_id] ?? 0) > 0 && !selected && (
               <span
                 className="nx-unread-badge"
@@ -698,16 +699,6 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           <button
             type="button"
             className="nx-ghost-icon-btn"
-            title={dict.sidebar.searchToggleAria}
-            onClick={() => searchInputRef.current?.focus()}
-            {...axProps("nx-sidebar-btn-focus-search", dict.sidebar.searchToggleAria)}
-          >
-            <Search size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-          </button>
-
-          <button
-            type="button"
-            className="nx-ghost-icon-btn"
             title={dict.sidebar.newThread}
             onClick={() => onCreateSession(effectiveProjects[0]?.project_id)}
             {...axProps("nx-sidebar-btn-new-thread", dict.sidebar.newThreadAria)}
@@ -755,6 +746,13 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           placeholder={dict.sidebar.searchPlaceholder}
           className="nx-sidebar-search-input"
           onChange={(e) => setSearchQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && searchQuery.length > 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              setSearchQuery("");
+            }
+          }}
           {...axProps("nx-sidebar-input-search", dict.sidebar.searchInputAria)}
         />
         {searchQuery ? (
@@ -1367,98 +1365,14 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         document.body
       )}
 
-      {/* Single Ultra-Clean Sidebar Bottom Rail (ZERO stacked cards!) */}
+      {/* Minimalist Single-Row Sidebar Footer (40px, Settings + degraded-only status dot) */}
       <footer className="nx-sidebar-rail">
         {copiedSessionIdToast && (
           <div className="nx-inline-notice" role="status" style={{ marginBottom: "6px", fontSize: "11px" }}>
             {dict.toasts.sessionIdCopied(copiedSessionIdToast)}
           </div>
         )}
-        {/* Consolidated Single-Row Workspace Tools Dock (replaces bloated 6-row nav stack) */}
-        <div
-          className="nx-sidebar-tools-dock"
-          role="toolbar"
-          aria-label={locale === "en-US" ? "Workspace tools" : "工作台工具"}
-        >
-          <button
-            type="button"
-            className="nx-rail-tool-icon-btn"
-            title={dict.sidebar.marketplace}
-            onClick={onOpenMarketplace}
-            {...axProps("nx-sidebar-btn-marketplace", dict.sidebar.marketplaceAria)}
-          >
-            <Blocks size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-          </button>
-
-          <button
-            type="button"
-            className="nx-rail-tool-icon-btn"
-            title={dict.sidebar.rag}
-            onClick={onOpenRag}
-            {...axProps("nx-sidebar-btn-rag", dict.sidebar.ragAria)}
-          >
-            <Database size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-          </button>
-
-          {onOpenPrConsole && (
-            <button
-              type="button"
-              className={`nx-rail-tool-icon-btn ${activeMainView === "prs" ? "is-active" : ""}`}
-              aria-current={activeMainView === "prs" ? "page" : undefined}
-              title={dict.sidebar.prConsoleNav}
-              onClick={onOpenPrConsole}
-              {...axProps("nx-sidebar-btn-pr-console", dict.sidebar.prConsoleNavAria)}
-            >
-              <GitPullRequest size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-            </button>
-          )}
-
-          {onOpenIssueConsole && (
-            <button
-              type="button"
-              className={`nx-rail-tool-icon-btn ${activeMainView === "issues" ? "is-active" : ""}`}
-              aria-current={activeMainView === "issues" ? "page" : undefined}
-              title={dict.sidebar.issueConsoleNav}
-              onClick={onOpenIssueConsole}
-              {...axProps("nx-sidebar-btn-issue-console", dict.sidebar.issueConsoleNavAria)}
-            >
-              <CircleDot size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-            </button>
-          )}
-
-          {onOpenUsageLeaderboard && (
-            <button
-              type="button"
-              className={`nx-rail-tool-icon-btn ${activeMainView === "usage" ? "is-active" : ""}`}
-              aria-current={activeMainView === "usage" ? "page" : undefined}
-              title={dict.sidebar.usageLeaderboardNav}
-              onClick={onOpenUsageLeaderboard}
-              {...axProps(
-                "nx-sidebar-btn-usage-leaderboard",
-                dict.sidebar.usageLeaderboardNavAria
-              )}
-            >
-              <BarChart3 size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-            </button>
-          )}
-
-          {onOpenScheduledTasksView && (
-            <button
-              type="button"
-              className="nx-rail-tool-icon-btn"
-              title={locale === "en-US" ? "Scheduled Tasks" : "定时任务"}
-              onClick={onOpenScheduledTasksView}
-              {...axProps(
-                "nx-sidebar-btn-scheduled-tasks",
-                locale === "en-US" ? "Open Scheduled Tasks" : "打开定时任务"
-              )}
-            >
-              <CalendarClock size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-            </button>
-          )}
-        </div>
-
-        <div className="nx-sidebar-rail-nav">
+        <div className="nx-sidebar-footer-row">
           <button
             type="button"
             className="nx-rail-btn"
@@ -1466,147 +1380,33 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             {...axProps("nx-sidebar-btn-settings", dict.sidebar.settingsAria)}
           >
             <Settings size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-            <span>{dict.sidebar.settings}</span>
+            <span className="nx-rail-btn-label">{dict.sidebar.settings}</span>
             <kbd className="nx-kbd">⌘,</kbd>
           </button>
-        </div>
 
-        <div className="nx-sidebar-rail-status">
-          <span
-            className="nx-conn-indicator"
-            title={
-              transportMode === "offline" || connectionStatus === "disconnected"
-                ? locale === "en-US"
-                  ? "Service Disconnected"
-                  : "后台服务已断开"
-                : connectionStatus === "reconnecting"
-                  ? locale === "en-US"
-                    ? "Reconnecting to service…"
-                    : "正在重连后台服务…"
-                  : transportMode === "live_uds"
-                    ? dict.sidebar.connectedLive
-                    : dict.sidebar.connectedLoopback
-            }
-          >
-            <span
-              className={`nx-conn-dot ${
-                transportMode === "offline" || connectionStatus === "disconnected"
-                  ? "is-offline"
-                  : connectionStatus === "reconnecting"
-                    ? "is-reconnecting"
-                    : transportMode === "live_uds"
-                      ? "is-live"
-                      : "is-loopback"
-              }`}
-              aria-hidden="true"
-            />
-            <span className="nx-conn-label">
-              {transportMode === "offline" || connectionStatus === "disconnected"
-                ? locale === "en-US"
-                  ? "Offline"
-                  : "服务离线"
-                : connectionStatus === "reconnecting"
-                  ? locale === "en-US"
-                    ? "Reconnecting…"
-                    : "重连中…"
-                  : transportMode === "live_uds"
-                    ? dict.sidebar.connectedLive
-                    : dict.sidebar.connectedLoopback}
-            </span>
-          </span>
-
-          <div className="nx-rail-quick-toggles">
-            {onOpenFeedback && (
-              <button
-                type="button"
-                className="nx-rail-mini-btn"
-                onClick={onOpenFeedback}
-                title={locale === "en-US" ? "Feedback / Report Issue" : "问题反馈"}
-                {...axProps(
-                  "nx-sidebar-btn-feedback",
-                  locale === "en-US" ? "Feedback / Report Issue" : "问题反馈"
-                )}
+          {(() => {
+            const effectiveMode = connectionMode ?? transportMode;
+            const isOffline = effectiveMode === "offline" || connectionStatus === "disconnected";
+            const isReconnecting = daemonReconnecting || connectionStatus === "reconnecting";
+            if (!isOffline && !isReconnecting) return null;
+            const statusTooltip = isOffline
+              ? locale === "en-US"
+                ? "Daemon offline"
+                : "后台服务离线"
+              : locale === "en-US"
+                ? "Reconnecting to daemon…"
+                : "正在重连后台服务…";
+            return (
+              <span
+                role="status"
+                className={`nx-sidebar-daemon-alert ${isOffline ? "is-offline" : "is-reconnecting"}`}
+                title={statusTooltip}
+                {...axProps("nx-sidebar-daemon-status-dot", statusTooltip)}
               >
-                <MessageSquareWarning
-                  size={12}
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                  focusable="false"
-                />
-              </button>
-            )}
-
-            {onOpenAbout && (
-              <button
-                type="button"
-                className="nx-rail-mini-btn"
-                onClick={onOpenAbout}
-                title={locale === "en-US" ? "About Nexus" : "关于 Nexus"}
-                {...axProps(
-                  "nx-sidebar-btn-about",
-                  locale === "en-US" ? "About Nexus" : "关于 Nexus"
-                )}
-              >
-                <Info size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-              </button>
-            )}
-
-            <button
-              type="button"
-              className="nx-rail-mini-btn"
-              onClick={onToggleLocale}
-              title={dict.language.toggleAria}
-              {...axProps("nx-sidebar-btn-locale", dict.language.toggleAria)}
-            >
-              <Languages size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-              <span>{locale === "zh-CN" ? "中" : "EN"}</span>
-            </button>
-
-            <div
-              role="tablist"
-              className="nx-theme-segment"
-              {...axProps("nx-sidebar-tablist-theme", dict.appearance.switchAria)}
-            >
-              {THEME_MODES.map((mode) => {
-                const selected = themePreference === mode;
-                const ariaLabel =
-                  mode === "auto"
-                    ? dict.appearance.autoAria
-                    : mode === "dark"
-                      ? dict.appearance.darkAria
-                      : dict.appearance.lightAria;
-                const titleLabel =
-                  mode === "auto"
-                    ? dict.appearance.auto
-                    : mode === "dark"
-                      ? dict.appearance.dark
-                      : dict.appearance.light;
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    tabIndex={selected ? 0 : -1}
-                    title={titleLabel}
-                    className={`nx-theme-seg-btn ${selected ? "is-selected" : ""}`}
-                    onClick={() => onSelectTheme(mode)}
-                    {...axProps(`nx-sidebar-tab-theme-${mode}`, ariaLabel)}
-                  >
-                    {mode === "auto" && (
-                      <Monitor size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-                    )}
-                    {mode === "dark" && (
-                      <Moon size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-                    )}
-                    {mode === "light" && (
-                      <Sun size={12} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+                <span className="nx-sidebar-daemon-dot" aria-hidden="true" />
+              </span>
+            );
+          })()}
         </div>
       </footer>
     </aside>

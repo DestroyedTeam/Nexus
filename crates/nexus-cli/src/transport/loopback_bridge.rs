@@ -368,10 +368,15 @@ async fn serve_uds_connection(
                         }
                     }
                     ClientRequest::ResizeSessionPty { .. }
-                    | ClientRequest::CloseSessionPty { .. } => ServerResponse::CommandApplied {
+                    | ClientRequest::CloseSessionPty { .. }
+                    | ClientRequest::MarkSessionHeadless { .. }
+                    | ClientRequest::SetSessionBranch { .. } => ServerResponse::CommandApplied {
                         command_id: CommandId::new(),
                         new_state_rev: 0,
                     },
+                    ClientRequest::ListPendingQuestions { .. } => {
+                        ServerResponse::PendingQuestionList { items: Vec::new() }
+                    }
                     other => match daemon.handle(&client_label, other).await {
                         Ok(r) => r,
                         Err(e) => protocol_error_to_response(e),
@@ -473,7 +478,7 @@ pub async fn seed_loopback_showcase(
         session_id: Some(session_id.clone()),
         stream_seq: 2,
         lane: super::framing::TokenLane::Assistant,
-        delta: "已连接共享守护内核（Loopback 演练态）：按 Ctrl+D 展开变更 Diff，按 Ctrl+P 打开交互终端，按 Ctrl+L 切换中/EN，按 Ctrl+A 演练 L1 审批。"
+        delta: "已连接共享守护内核（Loopback 演练态）：按 Ctrl+D 展开变更 Diff，按 Ctrl+P 打开交互终端，按 Ctrl+L 切换中/EN。"
             .to_string(),
     }));
     client.emit_synthetic(ClientStreamItem::PtyOutput(PtyStreamEvent {

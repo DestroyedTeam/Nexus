@@ -665,6 +665,19 @@ pub enum ClientRequest {
         session_id: SessionId,
         title: String,
     },
+    SetSessionBranch {
+        command_id: CommandId,
+        session_id: SessionId,
+        branch: String,
+    },
+    ListPendingQuestions {
+        #[serde(default)]
+        session_id: Option<SessionId>,
+    },
+    MarkSessionHeadless {
+        session_id: SessionId,
+        headless: bool,
+    },
     ExportSession {
         session_id: SessionId,
         format: String,
@@ -1357,6 +1370,9 @@ pub enum ServerResponse {
     FeedbackIssueSubmitted {
         result: FeedbackIssueResult,
     },
+    PendingQuestionList {
+        items: Vec<serde_json::Value>,
+    },
     Error {
         code: String,
         message: String,
@@ -1549,6 +1565,27 @@ pub enum SemanticEventPayload {
         active_leases: Vec<String>,
         hud_active: bool,
         last_action: Option<String>,
+    },
+    UserQuestionExpired {
+        question_id: String,
+        reason: String,
+    },
+    SessionRenamed {
+        title: String,
+    },
+    PhaseCheckpoint {
+        phase: String,
+        summary: String,
+        completed_steps: Vec<String>,
+        next_focus: Option<String>,
+    },
+    CourseCorrection {
+        reason: String,
+        action: String,
+        guidance: String,
+    },
+    StreamLagged {
+        skipped: u64,
     },
 }
 
@@ -2959,6 +2996,9 @@ impl LoopbackDaemon {
             | ClientRequest::MessageSubAgent { .. }
             | ClientRequest::KillSubAgent { .. }
             | ClientRequest::RenameSession { .. }
+            | ClientRequest::SetSessionBranch { .. }
+            | ClientRequest::ListPendingQuestions { .. }
+            | ClientRequest::MarkSessionHeadless { .. }
             | ClientRequest::GitCheckoutBranch { .. }
             | ClientRequest::GitCreateWorktree { .. }
             | ClientRequest::GitRemoveWorktree { .. }

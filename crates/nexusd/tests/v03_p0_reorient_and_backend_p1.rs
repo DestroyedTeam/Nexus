@@ -421,20 +421,24 @@ async fn p1_external_mcp_strips_plaintext_secrets_from_disk_persistence() {
         "UpsertExternalMcpServer http failed: {resp_http:?}"
     );
 
-    // Inspect persisted JSON on disk: ZERO plaintext secrets, non-secret metadata preserved.
+    // Inspect persisted JSON on disk: ZERO plaintext secrets; secret entries are sealed in Vault
+    // and persisted only as opaque `$vault:` references, while non-secret metadata is preserved.
     let disk_path = h.data.path().join("external_mcp_servers.json");
     let raw_disk = std::fs::read_to_string(&disk_path).expect("external_mcp_servers.json exists");
-    for forbidden in [
-        "sk-live-secret-stdio-9999",
-        "API_TOKEN",
-        "super-secret-http-8888",
-        "Authorization",
-    ] {
+    for forbidden in ["sk-live-secret-stdio-9999", "super-secret-http-8888"] {
         assert!(
             !raw_disk.contains(forbidden),
-            "external_mcp_servers.json must NOT persist secret '{forbidden}':\n{raw_disk}"
+            "external_mcp_servers.json must NOT persist plaintext secret '{forbidden}':\n{raw_disk}"
         );
     }
+    assert!(
+        raw_disk.contains("\"$vault:ext_mcp_env_"),
+        "stdio secret env must persist as a Vault reference:\n{raw_disk}"
+    );
+    assert!(
+        raw_disk.contains("\"$vault:ext_mcp_header_"),
+        "http secret header must persist as a Vault reference:\n{raw_disk}"
+    );
     assert!(raw_disk.contains("PYTHONUNBUFFERED"), "non-secret env should remain:\n{raw_disk}");
     assert!(raw_disk.contains("X-Client-Version"), "non-secret header should remain:\n{raw_disk}");
 

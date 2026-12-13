@@ -726,17 +726,78 @@ impl NexusEcosystemHub {
         ctx: &Arc<AsyncMutex<TurnCtx>>,
     ) -> String {
         let session_id = summary.session_id.clone();
+        // V031-LIVE-3: Auto-name placeholder sessions (e.g. `新会话 #N`, `<project> · 新会话`,
+        // `New Session`, `New Thread`, `Untitled`) on the first substantive prompt.
+        let _ = self.maybe_auto_name_session(actor, summary, prompt).await;
+        // A new human turn clears any prior turn's reorientation stop gate.
+        self.kernel.v3.reorientation_stop_gate.lock().remove(&session_id);
+
+        // Initialize or rehydrate the per-session ReorientationEngine from SQLite before
+        // assembling proactive context so touched paths feed path-aware memory recall too.
+        let (reorient_touched, ledger_snapshot) = {
+            let criteria = self
+                .session_goal(&session_id)
+                .filter(|g| g.active)
+                .map(|g| vec![g.objective])
+                .unwrap_or_default();
+            let persisted = {
+                let engines = self.kernel.v3.reorientation.lock();
+                if engines.contains_key(&session_id) {
+                    None
+                } else {
+                    self.load_persisted_reorientation_ledger(&session_id)
+                }
+            };
+            let mut engines = self.kernel.v3.reorientation.lock();
+            let eng = match engines.get_mut(&session_id) {
+                Some(eng) => {
+                    if eng.ledger.original_request.trim().is_empty() {
+                        eng.ledger.original_request = prompt.to_string();
+                    }
+                    if eng.ledger.pivots_performed >= eng.max_auto_pivots {
+                        // A new human turn arrived after pivot budget exhaustion; reset pivot/failure counters.
+                        eng.ledger.pivots_performed = 0;
+                        eng.ledger.consecutive_failures = 0;
+                    }
+                    eng
+                }
+                None => {
+                    let mut engine = nexus_graph::ReorientationEngine::new(prompt, criteria);
+                    if let Some(mut ledger) = persisted {
+                        if ledger.original_request.trim().is_empty() {
+                            ledger.original_request = prompt.to_string();
+                        }
+                        if ledger.pivots_performed >= engine.max_auto_pivots {
+                            ledger.pivots_performed = 0;
+                            ledger.consecutive_failures = 0;
+                        }
+                        engine.ledger = ledger;
+                    }
+                    engines.entry(session_id.clone()).or_insert(engine)
+                }
+            };
+            (
+                eng.ledger.touched_paths.iter().cloned().collect::<Vec<_>>(),
+                eng.ledger.clone(),
+            )
+        };
+        self.persist_reorientation_ledger(&session_id, &ledger_snapshot)
+            .await;
+
         let pinned_constraints = self.pinned_constraints(&session_id);
         let compacted_through = self
             .compaction_state(&session_id)
             .compacted_through_ledger_seq;
+        let mut history = self.session_history(&session_id, true);
+        let active_paths =
+            extract_active_paths(prompt, &history, workspace_root, &reorient_touched);
 
         let proactive = memory
             .assemble_proactive_context(
                 Some(&summary.project_id),
                 Some(workspace_root),
                 prompt,
-                &[],
+                &active_paths,
                 now_epoch_ms(),
             )
             .await
@@ -779,38 +840,8 @@ impl NexusEcosystemHub {
             .map(|b| b.rendered_prompt())
             .unwrap_or_default();
 
-        // Initialize or re-anchor the per-session ReorientationEngine on turn start so
-        // `observe_action` tracks tool steps and emits `<progress_checkpoint>` / pivots.
-        {
-            let criteria = self
-                .session_goal(&session_id)
-                .filter(|g| g.active)
-                .map(|g| vec![g.objective])
-                .unwrap_or_default();
-            let mut engines = self.kernel.v3.reorientation.lock();
-            match engines.get_mut(&session_id) {
-                Some(eng) => {
-                    if eng.ledger.original_request.trim().is_empty() {
-                        eng.ledger.original_request = prompt.to_string();
-                    }
-                    if eng.ledger.pivots_performed >= eng.max_auto_pivots {
-                        // A new human turn arrived after pivot budget exhaustion; reset pivot/failure counters.
-                        eng.ledger.pivots_performed = 0;
-                        eng.ledger.consecutive_failures = 0;
-                    }
-                }
-                None => {
-                    engines.insert(
-                        session_id.clone(),
-                        nexus_graph::ReorientationEngine::new(prompt, criteria),
-                    );
-                }
-            }
-        }
-
         let mut sections =
             self.build_turn_sections(summary, workspace_root, &base, &memory_block, options);
-        let mut history = self.session_history(&session_id, true);
 
         // Stage 2 pre-flight: auto-compact near the context limit (keeps the last 2 raw turns).
         {
@@ -1171,6 +1202,17 @@ impl NexusEcosystemHub {
 
         let mut tools: Vec<CanonicalToolSpec> = self.active_tools_for_session(session_id);
         merge_v3_kernel_tools(&mut tools);
+        // When `DriftAction::StopAndAskUser` tripped `reorientation_stop_gate`, strip all
+        // autonomous tools from the next model request so it must either ask the user or stop.
+        if self
+            .kernel
+            .v3
+            .reorientation_stop_gate
+            .lock()
+            .contains(session_id)
+        {
+            tools.retain(|t| t.name == TOOL_ASK_USER_QUESTION);
+        }
         let model_override = self.model_override(session_id);
         let (_, active_family, window) = self.session_model(session_id);
 
@@ -1564,8 +1606,26 @@ impl NexusEcosystemHub {
             } else {
                 Vec::new()
             };
-            let todo_nudge = !unfinished_todos.is_empty() && g.auto_continuations < MAX_AUTO_CONTINUATIONS;
-            let narration_nudge = !ends_with_question
+            let stop_gated = self
+                .kernel
+                .v3
+                .reorientation_stop_gate
+                .lock()
+                .contains(session_id);
+            let reorient_allows_todo_nudge = !stop_gated
+                && self
+                    .kernel
+                    .v3
+                    .reorientation
+                    .lock()
+                    .get(session_id)
+                    .map(nexus_graph::ReorientationEngine::allow_todo_nudge)
+                    .unwrap_or(true);
+            let todo_nudge = !unfinished_todos.is_empty()
+                && reorient_allows_todo_nudge
+                && g.auto_continuations < MAX_AUTO_CONTINUATIONS;
+            let narration_nudge = !stop_gated
+                && !ends_with_question
                 && !awaiting_plan_approval
                 && is_narration_only_premature_stop(&text)
                 && g.auto_continuations < MAX_AUTO_CONTINUATIONS;
@@ -2254,6 +2314,121 @@ fn verify_edit_targets(root: &Path, targets: &[EditVerifyTarget]) -> Verificatio
         skipped_all_checks: targets.is_empty(),
         raw_diagnostics: problems.join("\n"),
     }
+}
+
+/// Extracts workspace-relative active file/directory paths from the current user prompt,
+/// recent conversation history (text + tool call path arguments), and reorientation touched
+/// paths so `MemoryEngine::assemble_proactive_context` recalls path/glob-anchored memories.
+pub(crate) fn extract_active_paths(
+    prompt: &str,
+    history: &[CanonicalMessageIR],
+    workspace_root: &Path,
+    reorient_touched: &[String],
+) -> Vec<String> {
+    const MAX_ACTIVE_PATHS: usize = 24;
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let ws_str = workspace_root.to_string_lossy().to_string();
+    let ws_canon = std::fs::canonicalize(workspace_root)
+        .ok()
+        .map(|p| p.to_string_lossy().to_string());
+
+    let mut push_candidate = |raw: &str| {
+        if out.len() >= MAX_ACTIVE_PATHS {
+            return;
+        }
+        let cleaned = raw
+            .trim()
+            .trim_matches(|c: char| {
+                matches!(
+                    c,
+                    '`' | '\'' | '"' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '<' | '>'
+                )
+            });
+        if cleaned.is_empty()
+            || cleaned.starts_with("http://")
+            || cleaned.starts_with("https://")
+            || cleaned.starts_with("mailto:")
+            || cleaned.contains("://")
+        {
+            return;
+        }
+        // Strip trailing `:line` / `:line:col` / `#L12` anchors.
+        let no_anchor = cleaned
+            .split('#')
+            .next()
+            .unwrap_or(cleaned)
+            .split(':')
+            .next()
+            .unwrap_or(cleaned)
+            .trim_end_matches('.');
+        if no_anchor.is_empty() {
+            return;
+        }
+        let normalized = if let Some(rel) = no_anchor
+            .strip_prefix(&ws_str)
+            .or_else(|| ws_canon.as_deref().and_then(|c| no_anchor.strip_prefix(c)))
+        {
+            rel.trim_start_matches('/')
+        } else {
+            no_anchor.trim_start_matches("./")
+        };
+        if normalized.is_empty() || normalized == "." || normalized == "/" {
+            return;
+        }
+        let looks_like_path = normalized.contains('/')
+            || [
+                ".rs", ".ts", ".tsx", ".js", ".jsx", ".py", ".go", ".md", ".toml", ".json",
+                ".yaml", ".yml", ".sql", ".sh", ".css", ".html", ".swift", ".c", ".h", ".cpp",
+                ".java", ".kt", ".rb", ".txt",
+            ]
+            .iter()
+            .any(|ext| normalized.ends_with(ext));
+        if !looks_like_path {
+            return;
+        }
+        if seen.insert(normalized.to_string()) {
+            out.push(normalized.to_string());
+        }
+    };
+
+    for token in prompt.split_whitespace() {
+        push_candidate(token);
+    }
+    for p in reorient_touched {
+        push_candidate(p);
+    }
+    let recent_start = history.len().saturating_sub(6);
+    for msg in &history[recent_start..] {
+        for part in &msg.parts {
+            match part {
+                CanonicalContentPart::Text { text, .. } => {
+                    for token in text.split_whitespace().take(128) {
+                        push_candidate(token);
+                    }
+                }
+                CanonicalContentPart::ToolCall { arguments_json, .. } => {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(arguments_json) {
+                        for key in ["path", "file_path", "root", "cwd"] {
+                            if let Some(s) = v.get(key).and_then(serde_json::Value::as_str) {
+                                push_candidate(s);
+                            }
+                        }
+                        if let Some(muts) = v.get("mutations").and_then(serde_json::Value::as_array)
+                        {
+                            for m in muts {
+                                if let Some(s) = m.get("path").and_then(serde_json::Value::as_str) {
+                                    push_candidate(s);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

@@ -9,10 +9,14 @@
 
 use super::{SqliteStorage, WriteOp, WriteReply};
 use crate::StorageError;
+use crate::ledger::{
+    contains_cjk, escape_sqlite_like_pattern, extract_like_terms, text_matches_all_terms,
+};
 use crate::schema::sanitize_fts5_query;
 use nexus_types::{ProjectId, SessionId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// Durable per-session V3 document kinds (one dedicated SQLite table each).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -291,9 +295,148 @@ fn search_all_sessions_fts_conn(
         Ok((SessionId(sid), seq, content, (-raw_bm25).max(0.0)))
     })?;
     let mut hits = Vec::new();
+    let mut seen: HashSet<(SessionId, u64)> = HashSet::new();
     for hit in rows {
-        hits.push(hit?);
+        let (sid, seq, content, score) = hit?;
+        if seen.insert((sid.clone(), seq)) {
+            hits.push((sid, seq, content, score));
+        }
     }
+
+    let trimmed = query.trim();
+    if (contains_cjk(trimmed) || hits.is_empty()) && hits.len() < limit && !trimmed.is_empty() {
+        let pattern = format!("%{}%", escape_sqlite_like_pattern(trimmed));
+        let fetch_limit = (limit.saturating_sub(hits.len())).saturating_mul(4).max(16) as i64;
+
+        // 1) Title match on `sessions.title` (also catches renamed sessions whose title isn't in FTS)
+        let mut title_stmt = conn.prepare_cached(
+            "SELECT session_id, last_ledger_seq, title
+             FROM sessions
+             WHERE title LIKE ?1 ESCAPE '\\'
+             ORDER BY updated_at_ms DESC, session_id ASC
+             LIMIT ?2",
+        )?;
+        let title_rows = title_stmt.query_map(params![&pattern, fetch_limit], |row| {
+            let sid = SessionId(row.get::<_, String>(0)?);
+            let seq = row.get::<_, i64>(1)? as u64;
+            let title: String = row.get(2)?;
+            Ok((sid, seq, title))
+        })?;
+        for row in title_rows {
+            let (sid, seq, title) = row?;
+            if seen.insert((sid.clone(), seq)) {
+                hits.push((sid, seq, title, 1.5));
+                if hits.len() >= limit {
+                    return Ok(hits);
+                }
+            }
+        }
+
+        // 2) Substring match on `session_fts.content`
+        let mut fts_like_stmt = conn.prepare_cached(
+            "SELECT session_id, ledger_seq, content
+             FROM session_fts
+             WHERE content LIKE ?1 ESCAPE '\\'
+             ORDER BY ledger_seq DESC
+             LIMIT ?2",
+        )?;
+        let fts_like_rows = fts_like_stmt.query_map(params![&pattern, fetch_limit], |row| {
+            let sid = SessionId(row.get::<_, String>(0)?);
+            let seq = row.get::<_, i64>(1)? as u64;
+            let content: String = row.get(2)?;
+            Ok((sid, seq, content))
+        })?;
+        for row in fts_like_rows {
+            let (sid, seq, content) = row?;
+            if seen.insert((sid.clone(), seq)) {
+                hits.push((sid, seq, content, 1.0));
+                if hits.len() >= limit {
+                    return Ok(hits);
+                }
+            }
+        }
+
+        // 3) Substring match on `semantic_ledger` (index_text / payload_json)
+        let mut ledger_like_stmt = conn.prepare_cached(
+            "SELECT session_id, ledger_seq,
+                    CASE WHEN TRIM(index_text) != '' THEN index_text ELSE payload_json END
+             FROM semantic_ledger
+             WHERE index_text LIKE ?1 ESCAPE '\\' OR payload_json LIKE ?1 ESCAPE '\\'
+             ORDER BY ledger_seq DESC
+             LIMIT ?2",
+        )?;
+        let ledger_like_rows =
+            ledger_like_stmt.query_map(params![&pattern, fetch_limit], |row| {
+                let sid = SessionId(row.get::<_, String>(0)?);
+                let seq = row.get::<_, i64>(1)? as u64;
+                let content: String = row.get(2)?;
+                Ok((sid, seq, content))
+            })?;
+        for row in ledger_like_rows {
+            let (sid, seq, content) = row?;
+            if seen.insert((sid.clone(), seq)) {
+                hits.push((sid, seq, content, 0.9));
+                if hits.len() >= limit {
+                    return Ok(hits);
+                }
+            }
+        }
+
+        // 4) Multi-term whitespace query fallback (e.g. "满减 折扣" when terms are non-adjacent)
+        let terms = extract_like_terms(trimmed);
+        if terms.len() > 1 && hits.len() < limit {
+            let first_pat = format!("%{}%", escape_sqlite_like_pattern(&terms[0]));
+            let mut title_multi = conn.prepare_cached(
+                "SELECT session_id, last_ledger_seq, title
+                 FROM sessions
+                 WHERE title LIKE ?1 ESCAPE '\\'
+                 ORDER BY updated_at_ms DESC, session_id ASC
+                 LIMIT ?2",
+            )?;
+            let tm_rows = title_multi.query_map(params![&first_pat, fetch_limit], |row| {
+                Ok((
+                    SessionId(row.get::<_, String>(0)?),
+                    row.get::<_, i64>(1)? as u64,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in tm_rows {
+                let (sid, seq, title) = row?;
+                if text_matches_all_terms(&title, &terms) && seen.insert((sid.clone(), seq)) {
+                    hits.push((sid, seq, title, 1.2));
+                    if hits.len() >= limit {
+                        return Ok(hits);
+                    }
+                }
+            }
+
+            let mut ledger_multi = conn.prepare_cached(
+                "SELECT session_id, ledger_seq,
+                        CASE WHEN TRIM(index_text) != '' THEN index_text ELSE payload_json END
+                 FROM semantic_ledger
+                 WHERE index_text LIKE ?1 ESCAPE '\\' OR payload_json LIKE ?1 ESCAPE '\\'
+                 ORDER BY ledger_seq DESC
+                 LIMIT ?2",
+            )?;
+            let lm_rows = ledger_multi.query_map(params![&first_pat, fetch_limit], |row| {
+                Ok((
+                    SessionId(row.get::<_, String>(0)?),
+                    row.get::<_, i64>(1)? as u64,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in lm_rows {
+                let (sid, seq, content) = row?;
+                if text_matches_all_terms(&content, &terms) && seen.insert((sid.clone(), seq)) {
+                    hits.push((sid, seq, content, 0.8));
+                    if hits.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     Ok(hits)
 }
 
@@ -333,5 +476,84 @@ pub(super) fn execute_v3_op(conn: &Connection, op: V3WriteOp) -> Result<WriteRep
             )?;
             Ok(WriteReply::Changed(changed > 0))
         }
+    }
+}
+
+#[cfg(test)]
+mod cjk_search_tests {
+    use crate::{SqliteStorage, StorageConfig};
+    use nexus_protocol::{SemanticEvent, SemanticEventPayload};
+    use nexus_types::{ProjectId, SessionId, SessionStatus, SessionSummary};
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn cjk_fts_and_like_fallback_hit_titles_and_bodies() {
+        let tmp = TempDir::new().unwrap();
+        let storage = SqliteStorage::open(StorageConfig {
+            root_dir: tmp.path().join("db"),
+            group_commit_interval_ms: 5,
+            max_batch_size: 32,
+            enforce_apfs: false,
+        })
+        .unwrap();
+
+        let s_body = SessionSummary {
+            session_id: SessionId("ses_body".into()),
+            project_id: ProjectId("prj_cjk".into()),
+            title: "促销逻辑排查".into(),
+            worktree_path: None,
+            branch: None,
+            status: SessionStatus::Idle,
+            state_rev: 1,
+            last_ledger_seq: 1,
+            last_stream_seq: 0,
+            updated_at_ms: 1000,
+        };
+        let s_title = SessionSummary {
+            session_id: SessionId("ses_title".into()),
+            project_id: ProjectId("prj_cjk".into()),
+            title: "双十一满减计算器".into(),
+            worktree_path: None,
+            branch: None,
+            status: SessionStatus::Idle,
+            state_rev: 1,
+            last_ledger_seq: 1,
+            last_stream_seq: 0,
+            updated_at_ms: 2000,
+        };
+        storage.upsert_session(&s_body, &[], "").await.unwrap();
+        storage.upsert_session(&s_title, &[], "").await.unwrap();
+        storage
+            .append_semantic_event(
+                &SemanticEvent {
+                    session_id: s_body.session_id.clone(),
+                    ledger_seq: 1,
+                    state_rev: 1,
+                    payload: SemanticEventPayload::UserPromptCommitted {
+                        prompt: "帮我检查满减叠加折扣的边界条件".into(),
+                    },
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        let hits_mj = storage.search_all_sessions_fts("满减", 10).unwrap();
+        assert!(hits_mj.iter().any(|h| h.0 == s_title.session_id));
+        assert!(hits_mj.iter().any(|h| h.0 == s_body.session_id));
+
+        let hits_zk = storage.search_all_sessions_fts("折扣", 10).unwrap();
+        assert!(hits_zk.iter().any(|h| h.0 == s_body.session_id));
+
+        let per_sess = storage
+            .search_session_fts(&s_body.session_id, "折扣", 10)
+            .unwrap();
+        assert!(!per_sess.is_empty());
+
+        let multi = storage.search_all_sessions_fts("满减 折扣", 10).unwrap();
+        assert!(multi.iter().any(|h| h.0 == s_body.session_id));
+
+        assert!(storage.search_all_sessions_fts("***", 10).unwrap().is_empty());
+        assert!(storage.search_all_sessions_fts("%%%", 10).unwrap().is_empty());
     }
 }

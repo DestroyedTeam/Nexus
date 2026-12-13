@@ -314,6 +314,20 @@ pub async fn execute_run_with_options(
             (summary.session_id, summary.state_rev, 0)
         };
 
+    if !opts.wait_approval {
+        // Inform `nexusd` this session is running headlessly so `ask_user_question` fast-fails
+        // instead of waiting for interactive input. Bounded timeout keeps minimal mock servers
+        // (which ignore unknown RPCs) snappy.
+        let _ = tokio::time::timeout(
+            Duration::from_millis(250),
+            client.request(ClientRequest::MarkSessionHeadless {
+                session_id: session_id.clone(),
+                headless: true,
+            }),
+        )
+        .await;
+    }
+
     if let Some(effort) = opts.reasoning_effort {
         match client
             .request(ClientRequest::SetSessionModelOptions {
@@ -443,6 +457,111 @@ pub async fn execute_run_with_options(
         match tokio::time::timeout(idle_budget, rx.recv()).await {
             Ok(Ok(item)) => match item {
                 ClientStreamItem::Semantic(ev)
+                    if matches!(ev.payload, SemanticEventPayload::StreamLagged { .. })
+                        && (ev.session_id == session_id || ev.session_id.0.is_empty()) =>
+                {
+                    if let SemanticEventPayload::StreamLagged { skipped } = ev.payload {
+                        emit_event(
+                            &mut out_seq,
+                            &session_id,
+                            opts.json_mode,
+                            "stream_lagged",
+                            Some(state_rev),
+                            None,
+                            None,
+                            serde_json::json!({ "skipped": skipped }),
+                        );
+                        if let Ok(ServerResponse::Attached {
+                            summary: fresh,
+                            missed_events,
+                        }) = client
+                            .request(ClientRequest::AttachSession {
+                                session_id: session_id.clone(),
+                                cursor: AttachCursor {
+                                    last_ledger_seq: baseline_ledger_seq,
+                                    last_stream_seq: 0,
+                                },
+                            })
+                            .await
+                        {
+                            state_rev = fresh.state_rev;
+                            for missed in missed_events {
+                                if missed.ledger_seq <= baseline_ledger_seq {
+                                    continue;
+                                }
+                                baseline_ledger_seq = baseline_ledger_seq.max(missed.ledger_seq);
+                                match missed.payload {
+                                    SemanticEventPayload::TurnCompleted { summary, .. } => {
+                                        emit_event(
+                                            &mut out_seq,
+                                            &session_id,
+                                            opts.json_mode,
+                                            "turn_completed",
+                                            Some(missed.state_rev),
+                                            Some(missed.ledger_seq),
+                                            None,
+                                            serde_json::json!({ "summary": summary }),
+                                        );
+                                        emit_event(
+                                            &mut out_seq,
+                                            &session_id,
+                                            opts.json_mode,
+                                            "stream_settled",
+                                            Some(missed.state_rev),
+                                            None,
+                                            None,
+                                            serde_json::json!({ "status": "ok" }),
+                                        );
+                                        return Ok(());
+                                    }
+                                    SemanticEventPayload::TurnFailed {
+                                        code,
+                                        message,
+                                        partial_summary,
+                                    } => {
+                                        let (settled_data, err) = turn_failed_settlement(
+                                            &code,
+                                            &message,
+                                            partial_summary.as_deref(),
+                                        );
+                                        emit_event(
+                                            &mut out_seq,
+                                            &session_id,
+                                            opts.json_mode,
+                                            "stream_settled",
+                                            Some(missed.state_rev),
+                                            None,
+                                            None,
+                                            settled_data,
+                                        );
+                                        return Err(err);
+                                    }
+                                    SemanticEventPayload::TurnCancelled { reason, .. } => {
+                                        emit_event(
+                                            &mut out_seq,
+                                            &session_id,
+                                            opts.json_mode,
+                                            "stream_settled",
+                                            Some(missed.state_rev),
+                                            None,
+                                            None,
+                                            serde_json::json!({
+                                                "status": "cancelled",
+                                                "reason": reason
+                                            }),
+                                        );
+                                        return Err(TransportError::ServerError {
+                                            code: "ERR_TURN_CANCELLED".into(),
+                                            message: format!("turn cancelled: {reason}"),
+                                        });
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+                ClientStreamItem::Semantic(ev)
                     if ev.session_id == session_id && ev.ledger_seq > baseline_ledger_seq =>
                 {
                     state_rev = ev.state_rev;
@@ -493,6 +612,30 @@ pub async fn execute_run_with_options(
                                 serde_json::to_value(request).unwrap_or_default(),
                             );
                             if !opts.wait_approval {
+                                // Clean up headless approval immediately before exiting so no
+                                // orphan `interrupted_awaiting_approval` session ambushes Desktop.
+                                let deny_res = tokio::time::timeout(
+                                    Duration::from_millis(250),
+                                    client.request(ClientRequest::ResolveApproval {
+                                        command_id: CommandId::new(),
+                                        session_id: session_id.clone(),
+                                        approval_id: request.approval_id.clone(),
+                                        expected_state_rev: request.expected_state_rev,
+                                        decision: nexus_types::ApprovalDecision::Deny,
+                                    }),
+                                )
+                                .await;
+                                if deny_res.is_ok() {
+                                    let _ = tokio::time::timeout(
+                                        Duration::from_millis(250),
+                                        client.request(ClientRequest::CancelTurn {
+                                            command_id: CommandId::new(),
+                                            session_id: session_id.clone(),
+                                            reason: Some("headless_approval_denied".to_string()),
+                                        }),
+                                    )
+                                    .await;
+                                }
                                 break;
                             }
                         }
@@ -669,6 +812,90 @@ pub async fn execute_run_with_options(
                                 code: "ERR_TURN_CANCELLED".to_string(),
                                 message: format!("turn cancelled: {reason}"),
                             });
+                        }
+                        SemanticEventPayload::PhaseCheckpoint {
+                            phase,
+                            summary,
+                            completed_steps,
+                            next_focus,
+                        } => {
+                            emit_event(
+                                &mut out_seq,
+                                &session_id,
+                                opts.json_mode,
+                                "phase_checkpoint",
+                                Some(ev.state_rev),
+                                Some(ev.ledger_seq),
+                                None,
+                                serde_json::json!({
+                                    "phase": phase,
+                                    "summary": summary,
+                                    "completed_steps": completed_steps,
+                                    "next_focus": next_focus,
+                                }),
+                            );
+                        }
+                        SemanticEventPayload::CourseCorrection {
+                            reason,
+                            action,
+                            guidance,
+                        } => {
+                            emit_event(
+                                &mut out_seq,
+                                &session_id,
+                                opts.json_mode,
+                                "course_correction",
+                                Some(ev.state_rev),
+                                Some(ev.ledger_seq),
+                                None,
+                                serde_json::json!({
+                                    "reason": reason,
+                                    "action": action,
+                                    "guidance": guidance,
+                                }),
+                            );
+                        }
+                        SemanticEventPayload::SessionRenamed { title } => {
+                            emit_event(
+                                &mut out_seq,
+                                &session_id,
+                                opts.json_mode,
+                                "session_renamed",
+                                Some(ev.state_rev),
+                                Some(ev.ledger_seq),
+                                None,
+                                serde_json::json!({ "title": title }),
+                            );
+                        }
+                        SemanticEventPayload::UserQuestionExpired {
+                            question_id,
+                            reason,
+                        } => {
+                            emit_event(
+                                &mut out_seq,
+                                &session_id,
+                                opts.json_mode,
+                                "user_question_expired",
+                                Some(ev.state_rev),
+                                Some(ev.ledger_seq),
+                                None,
+                                serde_json::json!({
+                                    "question_id": question_id,
+                                    "reason": reason,
+                                }),
+                            );
+                        }
+                        SemanticEventPayload::StreamLagged { skipped } => {
+                            emit_event(
+                                &mut out_seq,
+                                &session_id,
+                                opts.json_mode,
+                                "stream_lagged",
+                                Some(ev.state_rev),
+                                Some(ev.ledger_seq),
+                                None,
+                                serde_json::json!({ "skipped": skipped }),
+                            );
                         }
                         other => {
                             emit_event(
@@ -1088,6 +1315,47 @@ fn emit_event(
                 {
                     println!("[nexus] partial response: {partial}");
                 }
+            }
+            "phase_checkpoint" => {
+                let phase = data
+                    .get("phase")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("checkpoint");
+                let summary = data.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+                let next = data
+                    .get("next_focus")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| format!(" -> next: {s}"))
+                    .unwrap_or_default();
+                eprintln!("[nexus] phase [{phase}]: {summary}{next}");
+            }
+            "course_correction" => {
+                let action = data
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("reorient");
+                let reason = data.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+                let guidance = data.get("guidance").and_then(|v| v.as_str()).unwrap_or("");
+                eprintln!("[nexus] course correction ({action}): {reason} — {guidance}");
+            }
+            "session_renamed" => {
+                let title = data.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                if !title.is_empty() {
+                    eprintln!("[nexus] session renamed: {title}");
+                }
+            }
+            "user_question_expired" => {
+                let qid = data
+                    .get("question_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("question");
+                let reason = data.get("reason").and_then(|v| v.as_str()).unwrap_or("expired");
+                eprintln!("[nexus] user question expired ({qid}): {reason}");
+            }
+            "stream_lagged" => {
+                let skipped = data.get("skipped").and_then(|v| v.as_u64()).unwrap_or(0);
+                eprintln!("[nexus] stream lagged (skipped={skipped}); resyncing");
             }
             _ => {}
         }

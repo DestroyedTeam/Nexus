@@ -625,7 +625,7 @@ describe("Nexus v0.3.0 W4: Desktop 60FPS, WorkGroup L0-L2, Zero-Steal Scroll, Te
       expect(container.textContent).toContain("shot.png");
     });
 
-    // 7b. Oversized (> 20 MiB) clipboard file is rejected cleanly
+    // 7b. Oversized (> 10 MiB pre-base64 UDS guard) clipboard file is rejected cleanly
     const hugeFile = new File(["x"], "huge.png", { type: "image/png" });
     Object.defineProperty(hugeFile, "size", { value: 25 * 1024 * 1024 });
     fireEvent.paste(textarea, {
@@ -640,7 +640,7 @@ describe("Nexus v0.3.0 W4: Desktop 60FPS, WorkGroup L0-L2, Zero-Steal Scroll, Te
       expect(pillsText).not.toContain("huge.png");
       const errBanner = container.querySelector(".nx-attachment-error");
       expect(errBanner).not.toBeNull();
-      expect(errBanner?.textContent).toContain("20 MB");
+      expect(errBanner?.textContent).toContain("10 MB");
     });
 
     // 7c. Running + non-empty draft keeps Stop button persistently accessible alongside Send

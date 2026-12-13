@@ -105,6 +105,10 @@ enum ActorMsg {
         title: String,
         reply: oneshot::Sender<Result<SessionSummary, SessionError>>,
     },
+    SetBranch {
+        branch: Option<String>,
+        reply: oneshot::Sender<Result<SessionSummary, SessionError>>,
+    },
     SetProjectId {
         project_id: ProjectId,
         worktree_path: Option<Option<String>>,
@@ -400,6 +404,20 @@ impl SessionActorHandle {
                 title: title.into(),
                 reply: tx,
             })
+            .await
+            .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))?;
+        rx.await
+            .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))?
+    }
+
+    /// Updates the session's bound git branch and durably persists the updated summary.
+    pub async fn set_branch(
+        &self,
+        branch: Option<String>,
+    ) -> Result<SessionSummary, SessionError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(ActorMsg::SetBranch { branch, reply: tx })
             .await
             .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))?;
         rx.await
@@ -953,6 +971,16 @@ pub(crate) fn spawn_session_actor(
                 }
                 ActorMsg::Rename { title, reply } => {
                     summary.title = title;
+                    summary.updated_at_ms = now_epoch_ms();
+                    let res = storage
+                        .upsert_session(&summary, &pinned_constraints, &rolling_summary)
+                        .await
+                        .map(|()| summary.clone())
+                        .map_err(SessionError::from);
+                    let _ = reply.send(res);
+                }
+                ActorMsg::SetBranch { branch, reply } => {
+                    summary.branch = branch;
                     summary.updated_at_ms = now_epoch_ms();
                     let res = storage
                         .upsert_session(&summary, &pinned_constraints, &rolling_summary)
