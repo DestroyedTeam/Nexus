@@ -455,6 +455,7 @@ pub fn run() {
             commands::spawn_session_pty,
             commands::close_session_pty,
             commands::write_session_pty_stdin,
+            commands::rpc_resize_session_pty,
             commands::list_model_capabilities,
             commands::list_available_models,
             commands::set_session_model_options,

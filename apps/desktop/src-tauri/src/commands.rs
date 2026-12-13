@@ -271,6 +271,24 @@ pub async fn write_session_pty_stdin(
 }
 
 #[tauri::command]
+pub async fn rpc_resize_session_pty(
+    state: State<'_, Arc<DesktopShellState>>,
+    session_id: String,
+    pty_id: u64,
+    rows: u16,
+    cols: u16,
+) -> Result<ServerResponse, String> {
+    let uds = state.uds.read().await.clone();
+    uds.send_rpc(ClientRequest::ResizeSessionPty {
+        session_id: SessionId(session_id),
+        pty_id,
+        rows,
+        cols,
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn list_model_capabilities(
     state: State<'_, Arc<DesktopShellState>>,
 ) -> Result<ServerResponse, String> {
