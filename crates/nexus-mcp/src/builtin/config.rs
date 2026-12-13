@@ -218,6 +218,22 @@ struct StagedL1Patch {
     ops: Vec<StagedConfigPatchOp>,
 }
 
+const MAX_ROLLBACK_STACK_LEN: usize = 64;
+const MAX_PENDING_L1_LEN: usize = 64;
+const PENDING_L1_TTL_MS: i64 = 30 * 60 * 1000;
+
+/// Optional persistent backing hook allowing `nexusd` to bridge `NexusConfigServer` directly onto
+/// `NexusVault` + `PolicyEngine` without split-brain ephemeral RAM divergence.
+pub trait ConfigVaultBacking: Send + Sync {
+    fn read_canonical_view(&self) -> Result<Value, McpError>;
+    fn apply_canonical_ops(
+        &self,
+        expected_revision: u64,
+        ops: &[ConfigPatchOp],
+    ) -> Result<u64, McpError>;
+}
+
+#[derive(Clone)]
 struct ConfigServerState {
     revision: u64,
     values: BTreeMap<String, Value>,
@@ -232,6 +248,7 @@ pub struct NexusConfigServer {
     schema: Vec<SchemaFieldSpec>,
     state: RwLock<ConfigServerState>,
     vault_sink: Arc<dyn SecretVaultSink>,
+    vault_backing: Option<Arc<dyn ConfigVaultBacking>>,
     metrics: Arc<Mutex<BenchmarkMetrics>>,
 }
 
@@ -276,8 +293,14 @@ impl NexusConfigServer {
                 tamper_alerts: Vec::new(),
             }),
             vault_sink,
+            vault_backing: None,
             metrics,
         }
+    }
+
+    pub fn with_vault_backing(mut self, backing: Arc<dyn ConfigVaultBacking>) -> Self {
+        self.vault_backing = Some(backing);
+        self
     }
 
     pub fn current_revision(&self) -> u64 {
@@ -355,12 +378,21 @@ impl NexusConfigServer {
                 || l == "client_secret"
                 || l == "secret_key"
                 || l == "password"
+                || l == "token"
+                || l == "bearer_token"
+                || l == "private_key"
+                || l == "auth_token"
+                || l == "signing_key"
         });
 
         let mut risk_level = if lower == "security"
             || lower.starts_with("security.")
             || lower == "vault"
             || lower.starts_with("vault.")
+            || lower == "credentials"
+            || lower.starts_with("credentials.")
+            || lower == "policy.rules"
+            || lower.starts_with("policy.rules.")
             || lower == "policy.risk_classification_table"
             || lower.starts_with("policy.risk_")
         {
@@ -442,12 +474,13 @@ impl NexusConfigServer {
                     .unwrap_or_else(SecretPresenceSidecar::unconfigured);
                 serde_json::to_value(sidecar)?
             } else {
-                guard
+                let raw = guard
                     .values
                     .get(&dot)
                     .cloned()
                     .or_else(|| spec.default_value.clone())
-                    .unwrap_or(Value::Null)
+                    .unwrap_or(Value::Null);
+                redact_nested_json_secrets(&raw)
             };
 
             let mut meta = spec.meta.clone();
@@ -512,7 +545,7 @@ impl NexusConfigServer {
                 || dot.starts_with(&format!("{prefix_dot}."))
             {
                 let segs: Vec<&str> = dot.split('.').collect();
-                insert_nested_value(&mut tree, &segs, val.clone());
+                insert_nested_value(&mut tree, &segs, redact_nested_json_secrets(val));
             }
         }
 
@@ -595,10 +628,19 @@ impl NexusConfigServer {
                     parsed.reason.as_deref(),
                 ));
             }
+            validate_config_mcp_op(op)?;
             if spec.meta.risk_level > highest_risk {
                 highest_risk = spec.meta.risk_level;
             }
         }
+        // Only VerifiedHumanSurface may directly commit pure write-only secret ops; AgentSubprocess
+        // is ALWAYS routed through L1 human approval before mutating Vault credentials (C-02).
+        let all_secret_ops = parsed
+            .ops
+            .iter()
+            .all(|op| self.resolve_field_spec(op_path(op)).meta.is_secret);
+        let human_direct_secret =
+            ctx.caller_origin == CallerOrigin::VerifiedHumanSurface && all_secret_ops;
 
         if ctx.caller_origin == CallerOrigin::Untrusted {
             return Err(McpError::OriginDenied {
@@ -619,8 +661,17 @@ impl NexusConfigServer {
             });
         }
 
-        // Step 3: Route L1Sensitive vs L0Safe.
-        if highest_risk == ConfigRiskLevel::L1Sensitive {
+        // Step 3: Route L1Sensitive vs L0Safe (prune expired L1 approvals & enforce cap).
+        let now_ms = now_epoch_ms();
+        guard
+            .pending_l1
+            .retain(|_, staged| staged.request.expires_at_ms.is_none_or(|exp| exp > now_ms));
+        if highest_risk == ConfigRiskLevel::L1Sensitive && !human_direct_secret {
+            if guard.pending_l1.len() >= MAX_PENDING_L1_LEN
+                && let Some(oldest_key) = guard.pending_l1.keys().next().cloned()
+            {
+                guard.pending_l1.remove(&oldest_key);
+            }
             let approval_id = ApprovalId::new();
             let touched_paths: Vec<String> = staged_ops
                 .iter()
@@ -641,8 +692,8 @@ impl NexusConfigServer {
                 title: format!("Approve L1 Config Patch ({})", touched_paths.join(", ")),
                 summary: sanitized_summary,
                 diff_preview: Some(redacted_preview),
-                created_at_ms: now_epoch_ms(),
-                expires_at_ms: None,
+                created_at_ms: now_ms,
+                expires_at_ms: Some(now_ms + PENDING_L1_TTL_MS),
             };
             guard.pending_l1.insert(
                 approval_id.clone(),
@@ -680,16 +731,22 @@ impl NexusConfigServer {
             return Ok(val);
         }
 
-        // Step 4: L0Safe immediate commit + snapshot push for instant rollback.
+        // Step 4: Transactional clone-then-commit + bounded rollback stack.
         let snapshot = ConfigSnapshot {
             revision: guard.revision,
             values: guard.values.clone(),
             secret_sidecars: guard.secret_sidecars.clone(),
         };
-        let applied_paths = self.apply_staged_ops_locked(&mut guard, &staged_ops)?;
-        let prev_rev = guard.revision;
-        guard.rollback_stack.push(snapshot);
-        guard.revision += 1;
+        let mut candidate = guard.clone();
+        let applied_paths = self.apply_staged_ops_locked(&mut candidate, &staged_ops)?;
+        let prev_rev = candidate.revision;
+        candidate.rollback_stack.push(snapshot);
+        if candidate.rollback_stack.len() > MAX_ROLLBACK_STACK_LEN {
+            let overflow = candidate.rollback_stack.len() - MAX_ROLLBACK_STACK_LEN;
+            candidate.rollback_stack.drain(..overflow);
+        }
+        candidate.revision += 1;
+        *guard = candidate;
 
         let restart_keys: Vec<String> = applied_paths
             .iter()
@@ -747,18 +804,32 @@ impl NexusConfigServer {
             })?;
 
         let mut guard = self.state.write();
-        if let Some(expected) = parsed.expected_revision
-            && expected != guard.revision
-        {
+        let now_ms = now_epoch_ms();
+        guard
+            .pending_l1
+            .retain(|_, staged| staged.request.expires_at_ms.is_none_or(|exp| exp > now_ms));
+
+        let staged_expected_rev = guard
+            .pending_l1
+            .get(&parsed.approval_id)
+            .ok_or_else(|| McpError::ApprovalNotFound(parsed.approval_id.clone()))?
+            .request
+            .expected_state_rev;
+
+        // Enforce CAS against BOTH explicit `expected_revision` and the staged approval's
+        // `expected_state_rev` BEFORE removing the approval, preventing stale approval replay.
+        let effective_expected = parsed.expected_revision.unwrap_or(staged_expected_rev);
+        if effective_expected != guard.revision {
             return Err(McpError::RevisionConflict {
-                expected,
+                expected: effective_expected,
                 actual: guard.revision,
             });
         }
 
         let staged = guard
             .pending_l1
-            .remove(&parsed.approval_id)
+            .get(&parsed.approval_id)
+            .cloned()
             .ok_or_else(|| McpError::ApprovalNotFound(parsed.approval_id.clone()))?;
 
         match parsed.decision {
@@ -768,9 +839,16 @@ impl NexusConfigServer {
                     values: guard.values.clone(),
                     secret_sidecars: guard.secret_sidecars.clone(),
                 };
-                let applied_paths = self.apply_staged_ops_locked(&mut guard, &staged.ops)?;
-                guard.rollback_stack.push(snapshot);
-                guard.revision += 1;
+                let mut candidate = guard.clone();
+                let applied_paths = self.apply_staged_ops_locked(&mut candidate, &staged.ops)?;
+                candidate.pending_l1.remove(&parsed.approval_id);
+                candidate.rollback_stack.push(snapshot);
+                if candidate.rollback_stack.len() > MAX_ROLLBACK_STACK_LEN {
+                    let overflow = candidate.rollback_stack.len() - MAX_ROLLBACK_STACK_LEN;
+                    candidate.rollback_stack.drain(..overflow);
+                }
+                candidate.revision += 1;
+                *guard = candidate;
                 let restart_keys: Vec<String> = applied_paths
                     .iter()
                     .filter(|dot| {
@@ -797,12 +875,15 @@ impl NexusConfigServer {
                     "request_title": staged.request.title,
                 }))
             }
-            ApprovalDecision::Deny => Ok(json!({
-                "status": "denied",
-                "approval_id": parsed.approval_id,
-                "decision": parsed.decision,
-                "revision": guard.revision,
-            })),
+            ApprovalDecision::Deny => {
+                guard.pending_l1.remove(&parsed.approval_id);
+                Ok(json!({
+                    "status": "denied",
+                    "approval_id": parsed.approval_id,
+                    "decision": parsed.decision,
+                    "revision": guard.revision,
+                }))
+            }
         }
     }
 
@@ -1299,7 +1380,8 @@ fn build_redacted_diff_preview(ops: &[StagedConfigPatchOp]) -> String {
                 lines.push(format!("+ {} = <SECRET_REDACTED>", path.join(".")));
             }
             StagedConfigPatchOp::Plain(ConfigPatchOp::Set { path, value }) => {
-                lines.push(format!("+ {} = {value}", path.join(".")));
+                let redacted = redact_nested_json_secrets(value);
+                lines.push(format!("+ {} = {redacted}", path.join(".")));
             }
             StagedConfigPatchOp::Plain(ConfigPatchOp::Unset { path }) => {
                 lines.push(format!("- {}", path.join(".")));
@@ -1322,6 +1404,73 @@ fn sanitize_summary_against_staged_secrets(
         }
     }
     summary
+}
+
+fn validate_config_mcp_op(op: &ConfigPatchOp) -> Result<(), McpError> {
+    if let ConfigPatchOp::Set { path, value } = op {
+        let dot = path.join(".");
+        match dot.as_str() {
+            "ui.font_size" if value.as_u64().is_none_or(|n| !(8..=36).contains(&n)) => {
+                return Err(McpError::InvalidArguments {
+                    tool_name: "config_propose_patch".to_string(),
+                    message: "ui.font_size must be an integer between 8 and 36".to_string(),
+                });
+            }
+            "logging.level"
+                if !matches!(
+                    value.as_str(),
+                    Some("trace" | "debug" | "info" | "warn" | "error")
+                ) =>
+            {
+                return Err(McpError::InvalidArguments {
+                    tool_name: "config_propose_patch".to_string(),
+                    message: "logging.level must be one of trace|debug|info|warn|error".to_string(),
+                });
+            }
+            "permissions.default_mode"
+                if !matches!(
+                    value.as_str(),
+                    Some("plan" | "ask" | "auto_edit" | "full_access")
+                ) =>
+            {
+                return Err(McpError::InvalidArguments {
+                    tool_name: "config_propose_patch".to_string(),
+                    message: "permissions.default_mode must be plan|ask|auto_edit|full_access".to_string(),
+                });
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn is_nested_secret_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.contains("api_key")
+        || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("password")
+        || lower.contains("authorization")
+        || lower.contains("private_key")
+        || lower.contains("cookie")
+}
+
+fn redact_nested_json_secrets(val: &Value) -> Value {
+    match val {
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (k, v) in map {
+                if is_nested_secret_key(k) && v.is_string() {
+                    out.insert(k.clone(), Value::String("<SECRET_REDACTED>".to_string()));
+                } else {
+                    out.insert(k.clone(), redact_nested_json_secrets(v));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(redact_nested_json_secrets).collect()),
+        other => other.clone(),
+    }
 }
 
 fn category_for_dot_path(dot: &str) -> &'static str {
@@ -1617,13 +1766,13 @@ fn build_canonical_schema() -> Vec<SchemaFieldSpec> {
             true,
             Some(json!(120_000)),
         ),
-        // Secret write-only sidecar templates
+        // Secret write-only sidecar templates (L1Sensitive — never auto-applied for AgentSubprocess)
         entry(
             "providers.*.api_key",
             "Provider API Key",
-            "Write-only provider API secret routed straight into Nexus Vault; only presence sidecar is readable.",
-            "模型供应商 API 密钥（单向写入加密保险库，读取时仅返回脱敏存在性凭证 Sidecar）。",
-            ConfigRiskLevel::L0Safe,
+            "Write-only provider API secret routed straight into Nexus Vault; requires human approval for agents.",
+            "模型供应商 API 密钥（单向写入加密保险库，Agent 修改必须经人工审批）。",
+            ConfigRiskLevel::L1Sensitive,
             true,
             true,
             None,
@@ -1631,12 +1780,22 @@ fn build_canonical_schema() -> Vec<SchemaFieldSpec> {
         entry(
             "connectors.*.refresh_token",
             "Connector OAuth Refresh Token",
-            "Write-only OAuth 2.1 refresh token stored in Nexus Vault; never echoed in plaintext.",
-            "外部连接器 OAuth 2.1 刷新令牌（仅写入保险库，绝不明文回显）。",
-            ConfigRiskLevel::L0Safe,
+            "Write-only OAuth 2.1 refresh token stored in Nexus Vault; requires human approval for agents.",
+            "外部连接器 OAuth 2.1 刷新令牌（仅写入保险库，Agent 修改必须经人工审批）。",
+            ConfigRiskLevel::L1Sensitive,
             true,
             true,
             None,
+        ),
+        entry(
+            "permissions.default_mode",
+            "Default Session Permission Mode",
+            "Default permission gate for new sessions (plan | ask | auto_edit | full_access); L1 human-gated.",
+            "新会话默认权限审批模式（修改需经人工 L1 审批，防止 Agent 静默提权）。",
+            ConfigRiskLevel::L1Sensitive,
+            false,
+            true,
+            Some(json!("ask")),
         ),
         // L1Sensitive
         entry(

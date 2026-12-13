@@ -65,6 +65,31 @@ impl TouchIdProof {
         }
         Ok(())
     }
+
+    /// Verifies MAC, challenge binding, timestamp freshness window (`max_age_ms`), and one-time
+    /// challenge replay protection against `consumed_challenges`.
+    pub fn verify_fresh(
+        &self,
+        expected_challenge: Option<&str>,
+        vmk_l2_seal: &[u8; 32],
+        now_ms: i64,
+        max_age_ms: i64,
+        consumed_challenges: &mut std::collections::BTreeSet<String>,
+    ) -> Result<(), VaultError> {
+        self.verify(expected_challenge, vmk_l2_seal)?;
+        let age = now_ms.saturating_sub(self.authenticated_at_ms);
+        if age < -30_000 || age > max_age_ms {
+            return Err(VaultError::TouchIdVerificationFailed(
+                "Touch ID proof expired or outside freshness window".to_string(),
+            ));
+        }
+        if !consumed_challenges.insert(self.challenge.clone()) {
+            return Err(VaultError::TouchIdVerificationFailed(
+                "Touch ID proof challenge already consumed (replay rejected)".to_string(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn compute_touch_id_mac(challenge: &str, authenticated_at_ms: i64, vmk_l2_seal: &[u8; 32]) -> String {
@@ -127,11 +152,21 @@ pub trait VaultKeyProvider: Send + Sync {
 
 /// HKDF-SHA256 derived subkeys from `VMK_Standard` and `VMK_L2_Seal`.
 pub struct KeyHierarchy {
-    vmk_standard: Zeroizing<[u8; 32]>,
+    vmk_standard: Box<Zeroizing<[u8; 32]>>,
+}
+
+impl Drop for KeyHierarchy {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.vmk_standard[..].zeroize();
+        // SAFETY: the locked allocation remains stable until after Drop.
+        unsafe { libc::munlock(self.vmk_standard.as_ptr().cast(), self.vmk_standard.len()); }
+    }
 }
 
 impl KeyHierarchy {
     pub fn new(vmk_standard: Zeroizing<[u8; 32]>) -> Self {
+        let vmk_standard = Box::new(vmk_standard);
         best_effort_mlock(&vmk_standard[..]);
         Self { vmk_standard }
     }
@@ -333,6 +368,36 @@ impl VaultKeyProvider for FileAnchorKeyProvider {
 
     fn read_generation_anchor(&self) -> Result<u64, VaultError> {
         let _guard = self.lock.lock();
+        self.read_anchor_locked()
+    }
+    fn write_generation_anchor(&self, generation: u64) -> Result<(), VaultError> {
+        let _guard = self.lock.lock();
+        let current = self.read_anchor_locked()?;
+        if generation < current {
+            return Err(VaultError::VaultTamperLockdown {
+                reason: format!("generation anchor regression: {generation} < {current}"),
+            });
+        }
+
+        let path = self.anchor_dir.join("generation.bin");
+        let tmp = self.anchor_dir.join(format!("generation.{}.tmp", ulid::Ulid::new()));
+        {
+            let mut f = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            f.write_all(&generation.to_be_bytes())?;
+            full_fsync_file(&f)?;
+        }
+        fs::rename(&tmp, &path)?;
+        fs::File::open(&self.anchor_dir)?.sync_all()?;
+        Ok(())
+    }
+}
+impl FileAnchorKeyProvider {
+    fn read_anchor_locked(&self) -> Result<u64, VaultError> {
+
         let path = self.anchor_dir.join("generation.bin");
         if !path.exists() {
             return Ok(0);
@@ -348,29 +413,7 @@ impl VaultKeyProvider for FileAnchorKeyProvider {
         Ok(u64::from_be_bytes(arr))
     }
 
-    fn write_generation_anchor(&self, generation: u64) -> Result<(), VaultError> {
-        let current = self.read_generation_anchor()?;
-        if generation < current {
-            return Err(VaultError::VaultTamperLockdown {
-                reason: format!("generation anchor regression: {generation} < {current}"),
-            });
-        }
-        let _guard = self.lock.lock();
-        let path = self.anchor_dir.join("generation.bin");
-        let tmp = self.anchor_dir.join("generation.bin.tmp");
-        {
-            let mut f = OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .mode(0o600)
-                .open(&tmp)?;
-            f.write_all(&generation.to_be_bytes())?;
-            full_fsync_file(&f)?;
-        }
-        fs::rename(&tmp, &path)?;
-        Ok(())
-    }
+
 }
 
 /// Returns `true` when `err` represents macOS `errSecMissingEntitlement` (`-34018`),

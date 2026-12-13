@@ -189,7 +189,8 @@ pub(crate) fn append_event_in_tx(
         .optional()?
         .unwrap_or_else(|| GENESIS_PREV_HASH.to_string());
 
-    let payload_json = serde_json::to_string(&event.payload)?;
+    let raw_payload_json = serde_json::to_string(&event.payload)?;
+    let payload_json = crate::redact::redact_json_string(&raw_payload_json);
     let event_hash = compute_ledger_event_hash(
         event.session_id.as_str(),
         event.ledger_seq,
@@ -198,10 +199,11 @@ pub(crate) fn append_event_in_tx(
         &payload_json,
     );
 
-    let text_to_index = match index_text {
+    let raw_text_to_index = match index_text {
         Some(custom) => custom.to_owned(),
         None => default_event_index_text(&event.payload),
     };
+    let text_to_index = crate::redact::redact_secrets(&raw_text_to_index);
     let now = now_ms();
 
     conn.execute(

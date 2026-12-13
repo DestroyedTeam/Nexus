@@ -868,6 +868,8 @@ pub async fn rpc_seal_secret(
     secret_value: Zeroizing<String>,
     state: State<'_, Arc<DesktopShellState>>,
 ) -> Result<ServerResponse, String> {
+    let receipt = state.l2_security.authenticate("验证身份以保存 Nexus 密钥", false).await?;
+    state.l2_security.verify_ticket(&receipt.seal_ticket_nonce).await?;
     let uds = state.uds.read().await.clone();
     if uds.mode() == TransportMode::LiveUds {
         let resp = uds
@@ -2646,10 +2648,14 @@ pub async fn toggle_l2_security_policy(
     enabled: bool,
     state: State<'_, Arc<DesktopShellState>>,
 ) -> Result<L2SecurityPolicyState, String> {
-    state
-        .l2_security
-        .update_l2_policy_toggle(&ticket_nonce, &field, enabled)
-        .await
+    // Reject the legacy fake in-memory L2 toggle instead of silently mutating ephemeral RAM
+    // without persisting to `nexusd`'s Touch ID-sealed Vault.
+    state.l2_security.verify_ticket(&ticket_nonce).await?;
+    let _ = (field, enabled);
+    Err(
+        "ERR_L2_TOUCH_ID_RPC_UNWIRED: fake in-memory L2 toggle is disabled; L2 policy mutations require a persistent nexusd Touch ID vault RPC"
+            .to_string(),
+    )
 }
 
 #[tauri::command]

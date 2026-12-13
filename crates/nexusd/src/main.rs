@@ -146,6 +146,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let daemon = NexusDaemon::boot(cfg, provider, None).await?;
+    let shutdown_tx = daemon.shutdown_handle();
+    tokio::spawn(async move {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            match signal(SignalKind::terminate()) {
+                Ok(mut sigterm) => {
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => {
+                            tracing::info!("received SIGINT; initiating graceful nexusd shutdown");
+                        }
+                        _ = sigterm.recv() => {
+                            tracing::info!("received SIGTERM; initiating graceful nexusd shutdown");
+                        }
+                    }
+                }
+                Err(_) => {
+                    let _ = tokio::signal::ctrl_c().await;
+                    tracing::info!("received SIGINT; initiating graceful nexusd shutdown");
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+            tracing::info!("received Ctrl-C; initiating graceful nexusd shutdown");
+        }
+        let _ = shutdown_tx.send(true);
+    });
     daemon.run().await?;
     Ok(())
 }

@@ -4,17 +4,59 @@ use crate::StorageError;
 use nexus_types::APP_NAMESPACE;
 use rusqlite::{Connection, params};
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn configure_writer_connection(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
+        "PRAGMA auto_vacuum = INCREMENTAL;
+         PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;
          PRAGMA wal_autocheckpoint = 1000;
          PRAGMA temp_store = MEMORY;",
     )?;
+    Ok(())
+}
+
+/// Checks `PRAGMA user_version` against `SCHEMA_VERSION`, refuses downgrades, and takes a
+/// pre-migration safety backup `<db_path>.v<old>.bak` before upgrading an existing on-disk DB.
+pub fn prepare_database_migration(
+    conn: &Connection,
+    db_path: &std::path::Path,
+) -> Result<(), StorageError> {
+    let current_ver: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if current_ver > SCHEMA_VERSION {
+        return Err(StorageError::SchemaDowngrade {
+            found: current_ver,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    if current_ver < SCHEMA_VERSION && db_path.exists() {
+        let has_existing_tables: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sessions'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_existing_tables > 0 {
+            let backup_name = format!(
+                "{}.v{current_ver}.bak",
+                db_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("nexus.db")
+            );
+            let backup_path = db_path.with_file_name(backup_name);
+            if !backup_path.exists() {
+                let _ = std::fs::copy(db_path, &backup_path);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&backup_path, std::fs::Permissions::from_mode(0o600));
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -28,8 +70,36 @@ pub(crate) fn configure_reader_connection(conn: &Connection) -> Result<(), Stora
     Ok(())
 }
 
-/// Create all `nexus.db` tables, FTS5 virtual indices, and secondary B-tree indices idempotently.
+/// Create all `nexus.db` tables, FTS5 virtual indices, and secondary B-tree indices idempotently
+/// inside an atomic `BEGIN IMMEDIATE ... COMMIT` migration transaction.
 pub fn initialize_schema(conn: &Connection) -> Result<(), StorageError> {
+    let current_ver: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if current_ver > SCHEMA_VERSION {
+        return Err(StorageError::SchemaDowngrade {
+            found: current_ver,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    let started_tx = conn.is_autocommit();
+    if started_tx {
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+    }
+    let result = initialize_schema_inner(conn);
+    if started_tx {
+        match result {
+            Ok(()) => conn.execute_batch("COMMIT")?,
+            Err(err) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(err);
+            }
+        }
+    } else {
+        result?;
+    }
+    Ok(())
+}
+
+fn initialize_schema_inner(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS nexus_meta (
              key TEXT PRIMARY KEY,
@@ -289,6 +359,7 @@ pub fn initialize_schema(conn: &Connection) -> Result<(), StorageError> {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![APP_NAMESPACE],
     )?;
+    conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
 
     Ok(())
 }

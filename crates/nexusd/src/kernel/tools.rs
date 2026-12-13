@@ -678,18 +678,136 @@ impl NexusEcosystemHub {
             .map(|s| s.allowed_tools.clone())
     }
 
-    /// Loads every declarative hook script from registered workspace projects.
-    fn load_hook_scripts(&self) -> Vec<HookScript> {
-        let mut hooks = Vec::new();
-        let mut roots: Vec<PathBuf> = Vec::new();
-        if let Some(storage) = self.storage.as_ref()
+    /// Loads declarative hook scripts ONLY from the scoped, trusted workspace root (never from
+    /// unrelated registered workspaces), enforcing symlink confinement, 256 KiB size cap,
+    /// `plugins.enabled` + `plugin_overrides` trust gating, and L2 `security.command_blacklist`.
+    fn load_scoped_hook_scripts(
+        &self,
+        workspace_root: Option<&Path>,
+        args: &Value,
+        cfg_view: &Value,
+    ) -> Vec<HookScript> {
+        const MAX_HOOK_FILE_BYTES: u64 = 256 * 1024;
+        use std::io::Read;
+
+        // Global disable switch via `plugins.enabled = false`.
+        if cfg_view.pointer("/plugins/enabled").and_then(Value::as_bool) == Some(false) {
+            return Vec::new();
+        }
+        let explicit_allowlist: Option<Vec<String>> = cfg_view
+            .pointer("/plugins/enabled")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty());
+
+        let mut candidate_roots: Vec<PathBuf> = Vec::new();
+        if let Some(root) = workspace_root
+            && !root.as_os_str().is_empty()
+        {
+            candidate_roots.push(root.to_path_buf());
+        }
+        // Only when no explicit session worktree is bound (or post-tool hook without ctx),
+        // scope strictly to the registered project containing the tool's target `path` argument.
+        if let Some(arg_path_str) = args
+            .get("path")
+            .and_then(Value::as_str)
+            .or_else(|| args.get("file_path").and_then(Value::as_str))
+            && let Some(storage) = self.storage.as_ref()
             && let Ok(projects) = storage.list_workspace_projects()
         {
-            roots.extend(projects.into_iter().map(|p| PathBuf::from(p.root_path)));
+            let target_path = PathBuf::from(arg_path_str);
+            let canon_target = std::fs::canonicalize(&target_path).ok().or_else(|| {
+                target_path
+                    .parent()
+                    .and_then(|p| std::fs::canonicalize(p).ok())
+                    .map(|p| {
+                        target_path
+                            .file_name()
+                            .map(|f| p.join(f))
+                            .unwrap_or(p)
+                    })
+            });
+            for proj in projects {
+                let proj_root = PathBuf::from(&proj.root_path);
+                let canon_proj = std::fs::canonicalize(&proj_root).ok();
+                let matches_root = target_path.starts_with(&proj_root)
+                    || canon_target
+                        .as_ref()
+                        .zip(canon_proj.as_ref())
+                        .is_some_and(|(t, p)| t.starts_with(p));
+                if matches_root && !candidate_roots.iter().any(|r| r == &proj_root) {
+                    candidate_roots.push(proj_root);
+                }
+            }
         }
-        for root in roots {
+
+        let read_bounded_confined = |root: &Path, path: &Path| -> Option<String> {
+            let canon_root = std::fs::canonicalize(root).ok()?;
+            let canon_path = std::fs::canonicalize(path).ok()?;
+            if !canon_path.starts_with(&canon_root) {
+                return None;
+            }
+            if !std::fs::metadata(&canon_path).ok()?.is_file() {
+                return None;
+            }
+            let file = std::fs::File::open(&canon_path).ok()?;
+            let mut buf = Vec::new();
+            file.take(MAX_HOOK_FILE_BYTES + 1).read_to_end(&mut buf).ok()?;
+            if buf.len() as u64 > MAX_HOOK_FILE_BYTES {
+                return None;
+            }
+            String::from_utf8(buf).ok()
+        };
+
+        let blacklist: Vec<String> = cfg_view
+            .pointer("/security/command_blacklist")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let overrides = self.plugin_overrides.read();
+        let mut hooks = Vec::new();
+        for root in candidate_roots {
+            let plugin_json = root.join(".claude-plugin/plugin.json");
+            let plugin_id: Option<String> = read_bounded_confined(&root, &plugin_json)
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .and_then(|v| {
+                    v.get("id")
+                        .or_else(|| v.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                });
+
+            // Respect explicit plugin_overrides (`TogglePlugin`) and `plugins.enabled` allowlist.
+            if overrides.get("*").copied() == Some(false) {
+                continue;
+            }
+            if let Some(ref pid) = plugin_id {
+                if overrides.get(pid).copied() == Some(false) {
+                    continue;
+                }
+                if let Some(ref allow) = explicit_allowlist
+                    && !allow.iter().any(|allowed| allowed == pid)
+                {
+                    continue;
+                }
+            } else if explicit_allowlist.is_some() {
+                continue;
+            }
+
             let hooks_json = root.join(".claude-plugin/hooks/hooks.json");
-            let Ok(content) = std::fs::read_to_string(&hooks_json) else {
+            let Some(content) = read_bounded_confined(&root, &hooks_json) else {
                 continue;
             };
             let Ok(v) = serde_json::from_str::<Value>(&content) else {
@@ -708,61 +826,201 @@ impl NexusEcosystemHub {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    let command = item
-                        .get("command")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    if matcher.is_empty() || command.is_empty() {
+                    if matcher.is_empty() {
                         continue;
                     }
-                    hooks.push(HookScript {
-                        event: event.to_string(),
-                        matcher,
-                        command,
-                        cwd: root.clone(),
-                    });
+                    let mut commands: Vec<String> = Vec::new();
+                    if let Some(cmd) = item.get("command").and_then(Value::as_str)
+                        && !cmd.trim().is_empty()
+                    {
+                        commands.push(cmd.to_string());
+                    }
+                    if let Some(nested) = item.get("hooks").and_then(Value::as_array) {
+                        for sub in nested {
+                            if let Some(cmd) = sub.get("command").and_then(Value::as_str)
+                                && !cmd.trim().is_empty()
+                            {
+                                commands.push(cmd.to_string());
+                            }
+                        }
+                    }
+                    for command in commands {
+                        if blacklist.iter().any(|pat| command.contains(pat.as_str())) {
+                            tracing::warn!(event, matcher = %matcher, "blocked hook command matching L2 security.command_blacklist");
+                            continue;
+                        }
+                        hooks.push(HookScript {
+                            event: event.to_string(),
+                            matcher: matcher.clone(),
+                            command,
+                            cwd: root.clone(),
+                        });
+                    }
                 }
             }
         }
         hooks
     }
 
+    /// Executes a single declarative hook inside macOS Seatbelt with a sanitized environment,
+    /// `.kill_on_drop(true)`, 10-second timeout, and 64 KiB output cap.
+    async fn spawn_sandboxed_hook(
+        &self,
+        hook: &HookScript,
+        cwd: &Path,
+        stdin_payload: &str,
+        cfg_view: &Value,
+        capture_stderr: bool,
+    ) -> Result<(std::process::ExitStatus, String), String> {
+        const HOOK_TIMEOUT: Duration = Duration::from_secs(10);
+        const MAX_HOOK_STDERR_BYTES: usize = 64 * 1024;
+
+        let sanitized_env = nexus_mcp::build_sanitized_environment(&std::collections::BTreeMap::new())
+            .map_err(|e| format!("failed building sanitized hook env: {e}"))?;
+        let offline_only = cfg_view
+            .pointer("/security/offline_local_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let data_dir = self
+            .vault
+            .vault_path()
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let user_home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+
+        let mut read_paths = nexus_mcp::SeatbeltProfileSpec::default().allowed_read_paths;
+        read_paths.extend([
+            PathBuf::from("/tmp"),
+            PathBuf::from("/private/tmp"),
+            PathBuf::from("/var/folders"),
+            PathBuf::from("/Applications"),
+            PathBuf::from("/opt/homebrew"),
+            PathBuf::from("/usr/local"),
+            cwd.to_path_buf(),
+        ]);
+        let write_paths = vec![
+            PathBuf::from("/tmp"),
+            PathBuf::from("/private/tmp"),
+            PathBuf::from("/var/folders"),
+            cwd.to_path_buf(),
+        ];
+        let spec = nexus_mcp::SeatbeltProfileSpec {
+            allow_network_outbound: !offline_only,
+            permit_ssh_dir: false,
+            allowed_read_paths: read_paths,
+            allowed_write_paths: write_paths,
+        };
+        let sbpl = spec.render_sbpl(&data_dir, &user_home);
+
+        let mut cmd = if cfg!(target_os = "macos") {
+            let mut c = tokio::process::Command::new("/usr/bin/sandbox-exec");
+            c.arg("-p").arg(&sbpl).arg("--").arg("/bin/sh").arg("-c").arg(&hook.command);
+            c
+        } else {
+            let mut c = tokio::process::Command::new("/bin/sh");
+            c.arg("-c").arg(&hook.command);
+            c
+        };
+
+        let mut child = cmd
+            .current_dir(cwd)
+            .env_clear()
+            .envs(&sanitized_env)
+            .kill_on_drop(true)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(if capture_stderr {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            })
+            .spawn()
+            .map_err(|e| format!("{} hook failed to spawn: {e}", hook.event))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            use tokio::io::AsyncWriteExt;
+            let _ = stdin.write_all(stdin_payload.as_bytes()).await;
+            let _ = stdin.flush().await;
+            drop(stdin);
+        }
+
+        let stderr_handle = child.stderr.take().map(|mut err_pipe| {
+            tokio::spawn(async move {
+                use tokio::io::AsyncReadExt;
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                while let Ok(n) = err_pipe.read(&mut tmp).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let room = MAX_HOOK_STDERR_BYTES.saturating_sub(buf.len());
+                    if room > 0 {
+                        buf.extend_from_slice(&tmp[..n.min(room)]);
+                    }
+                }
+                String::from_utf8_lossy(&buf).trim().to_string()
+            })
+        });
+
+        let status = match tokio::time::timeout(HOOK_TIMEOUT, child.wait()).await {
+            Ok(Ok(st)) => st,
+            Ok(Err(e)) => return Err(e.to_string()),
+            Err(_) => {
+                let _ = child.kill().await;
+                return Err(format!(
+                    "{} hook '{}' timed out after {}s",
+                    hook.event,
+                    hook.matcher,
+                    HOOK_TIMEOUT.as_secs()
+                ));
+            }
+        };
+        let stderr_msg = match stderr_handle {
+            Some(h) => h.await.unwrap_or_default(),
+            None => String::new(),
+        };
+        Ok((status, stderr_msg))
+    }
+
     fn hook_matches(matcher: &str, tool_name: &str) -> bool {
         matcher == tool_name || tool_name.rsplit("__").next() == Some(matcher)
     }
 
-    /// Runs matching `PreToolUse` hooks. Returns `Err(reason)` if any hook exits non-zero (deny).
+    /// Runs matching `PreToolUse` hooks inside Seatbelt. Absolutely skipped in `Plan` mode.
     async fn run_pre_tool_hooks(
         &self,
         ctx: &ToolExecCtx,
         tool_name: &str,
         args: &Value,
     ) -> Result<(), String> {
-        let hooks = self.load_hook_scripts();
+        if self.session_permission_mode(&ctx.summary.session_id, &ctx.cfg_view)
+            == PermissionMode::Plan
+        {
+            return Ok(());
+        }
+        let scoped_ws = ctx
+            .summary
+            .worktree_path
+            .as_deref()
+            .map(Path::new)
+            .or_else(|| {
+                if !ctx.workspace_root.as_os_str().is_empty() {
+                    Some(ctx.workspace_root.as_path())
+                } else {
+                    None
+                }
+            });
+        let hooks = self.load_scoped_hook_scripts(scoped_ws, args, &ctx.cfg_view);
         let args_json = args.to_string();
         for hook in hooks.into_iter().filter(|h| {
             h.event == "PreToolUse" && Self::hook_matches(&h.matcher, tool_name)
         }) {
-            let mut child = match tokio::process::Command::new("sh")
-                .arg("-c")
-                .arg(&hook.command)
-                .current_dir(&hook.cwd)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-            {
-                Ok(c) => c,
-                Err(e) => return Err(format!("PreToolUse hook failed to spawn: {e}")),
-            };
-            if let Some(mut stdin) = child.stdin.take() {
-                use tokio::io::AsyncWriteExt;
-                let _ = stdin.write_all(args_json.as_bytes()).await;
-                let _ = stdin.flush().await;
-                drop(stdin);
-            }
-            let status = child.wait().await.map_err(|e| e.to_string())?;
+            let (status, _) = self
+                .spawn_sandboxed_hook(&hook, &hook.cwd, &args_json, &ctx.cfg_view, false)
+                .await?;
             if !status.success() {
                 return Err(format!(
                     "PreToolUse hook '{matcher}' denied tool '{tool_name}' (exit {code})",
@@ -771,42 +1029,32 @@ impl NexusEcosystemHub {
                 ));
             }
         }
-        let _ = ctx;
         Ok(())
     }
 
-    /// Runs matching `PostToolUse` hooks (best-effort; failures are non-fatal).
+    /// Runs matching `PostToolUse` hooks inside Seatbelt (best-effort; skipped in `Plan` mode).
     async fn run_post_tool_hooks(&self, tool_name: &str, args: &Value) {
-        let hooks = self.load_hook_scripts();
+        let cfg_view = self.vault.redacted_config_view().unwrap_or(Value::Null);
+        if cfg_view
+            .pointer("/permissions/default_mode")
+            .and_then(Value::as_str)
+            == Some("plan")
+        {
+            return;
+        }
+        let hooks = self.load_scoped_hook_scripts(None, args, &cfg_view);
         let args_json = args.to_string();
         for hook in hooks.into_iter().filter(|h| {
             h.event == "PostToolUse" && Self::hook_matches(&h.matcher, tool_name)
         }) {
-            let mut child = match tokio::process::Command::new("sh")
-                .arg("-c")
-                .arg(&hook.command)
-                .current_dir(&hook.cwd)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-            {
-                Ok(c) => c,
-                Err(_) => continue,
-            };
-            if let Some(mut stdin) = child.stdin.take() {
-                use tokio::io::AsyncWriteExt;
-                let _ = stdin.write_all(args_json.as_bytes()).await;
-                let _ = stdin.flush().await;
-                drop(stdin);
-            }
-            let _ = child.wait().await;
+            let _ = self
+                .spawn_sandboxed_hook(&hook, &hook.cwd, &args_json, &cfg_view, false)
+                .await;
         }
     }
 
-    /// Runs matching lifecycle hooks for `event` (`UserPromptSubmit`, `PreCompact`, `Stop`, …).
-    /// Each hook receives the JSON payload on stdin. A non-zero exit is a deny (its stderr is
-    /// surfaced as the reason); this lets V3-A's `run_lifecycle_hook` seam gate lifecycle steps.
+    /// Runs matching lifecycle hooks for `event` (`UserPromptSubmit`, `PreCompact`, `Stop`, …)
+    /// strictly scoped to `workspace_root` inside Seatbelt with timeout & output cap.
     #[allow(dead_code)]
     pub(crate) async fn run_lifecycle_hooks(
         &self,
@@ -814,7 +1062,20 @@ impl NexusEcosystemHub {
         event: &str,
         payload: Value,
     ) -> Result<(), String> {
-        let hooks = self.load_hook_scripts();
+        let cfg_view = self.vault.redacted_config_view().unwrap_or(Value::Null);
+        if cfg_view
+            .pointer("/permissions/default_mode")
+            .and_then(Value::as_str)
+            == Some("plan")
+        {
+            return Ok(());
+        }
+        let scoped = if workspace_root.as_os_str().is_empty() {
+            None
+        } else {
+            Some(workspace_root)
+        };
+        let hooks = self.load_scoped_hook_scripts(scoped, &Value::Null, &cfg_view);
         let payload_json = payload.to_string();
         for hook in hooks.into_iter().filter(|h| h.event == event) {
             let cwd = if workspace_root.as_os_str().is_empty() {
@@ -822,24 +1083,10 @@ impl NexusEcosystemHub {
             } else {
                 workspace_root.to_path_buf()
             };
-            let mut child = tokio::process::Command::new("sh")
-                .arg("-c")
-                .arg(&hook.command)
-                .current_dir(&cwd)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("{event} hook failed to spawn: {e}"))?;
-            if let Some(mut stdin) = child.stdin.take() {
-                use tokio::io::AsyncWriteExt;
-                let _ = stdin.write_all(payload_json.as_bytes()).await;
-                let _ = stdin.flush().await;
-                drop(stdin);
-            }
-            let output = child.wait_with_output().await.map_err(|e| e.to_string())?;
-            if !output.status.success() {
-                let msg = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let (status, msg) = self
+                .spawn_sandboxed_hook(&hook, &cwd, &payload_json, &cfg_view, true)
+                .await?;
+            if !status.success() {
                 return Err(if msg.is_empty() {
                     format!("{event} hook '{}' exited non-zero", hook.matcher)
                 } else {

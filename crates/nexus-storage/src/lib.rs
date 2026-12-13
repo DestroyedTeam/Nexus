@@ -4,6 +4,7 @@
 pub mod apfs;
 pub mod cas;
 pub mod ledger;
+pub mod redact;
 pub mod schema;
 pub mod storage;
 
@@ -19,7 +20,8 @@ pub const CRATE_NAME: &str = "nexus-storage";
 pub use apfs::{FsStatInfo, inspect_filesystem, validate_apfs_ssd, verify_local_apfs_ssd};
 pub use cas::{CasBlobStore, DEFAULT_INLINE_LIMIT, ExternalizedText};
 pub use ledger::{GENESIS_PREV_HASH, compute_ledger_event_hash, default_event_index_text};
-pub use schema::{SCHEMA_VERSION, initialize_schema, sanitize_fts5_query};
+pub use redact::{redact_json_string, redact_json_value, redact_secrets};
+pub use schema::{SCHEMA_VERSION, initialize_schema, prepare_database_migration, sanitize_fts5_query};
 pub use storage::{
     AuditRowInsert, CheckpointRecord, CrossSessionDocRow, EffectRecordStatus, MailboxEnvelope,
     ProjectRecord, SessionDocKind, SessionFtsHit, SqliteStorage, StagedDiffBatchRecord,
@@ -54,6 +56,8 @@ pub enum StorageError {
     Io(#[from] std::io::Error),
     #[error("json serialization error: {0}")]
     Serde(#[from] serde_json::Error),
+    #[error("database schema version {found} is newer than supported version {supported}; downgrade refused")]
+    SchemaDowngrade { found: u32, supported: u32 },
     #[error("storage writer channel closed")]
     ChannelClosed,
 }

@@ -36,7 +36,7 @@
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: asset: http://asset.localhost; media-src 'self' data: blob: https: asset: http://asset.localhost; font-src 'self' data:; connect-src 'self' ipc: tauri: http://ipc.localhost https://ipc.localhost; object-src 'none'",
       "assetProtocol": {
         "enable": true,
-        "scope": ["$HOME/**", "$APPDATA/**", "$RESOURCE/**"]
+        "scope": ["$APPDATA/media/**", "$RESOURCE/icons/**"]
       }
     }
   },
