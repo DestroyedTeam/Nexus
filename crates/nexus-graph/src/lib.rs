@@ -4,6 +4,7 @@
 
 pub mod effects;
 pub mod observer;
+pub mod reorient;
 pub mod runtime;
 pub mod state;
 pub mod subagent;
@@ -15,6 +16,10 @@ pub use effects::{
 pub use observer::{
     DiagnosticCircuitBreaker, GraphTransition, GraphTransitionSink, NoopTransitionSink,
     RecordingTransitionSink, phase, run_fast_loop_observed,
+};
+pub use reorient::{
+    ActionObservation, CourseCorrection, DEFAULT_CHECKPOINT_CADENCE_STEPS, DriftAction,
+    MAX_AUTO_PIVOTS, ObjectiveLedger, PhaseCheckpoint, ReorientationEngine, SemanticDriftVerdict,
 };
 pub use runtime::{
     ActStepOutput, BoxFuture, GraphRunOutcome, ReasonStepDecision, VerificationReport, VerifyRepairSummary,

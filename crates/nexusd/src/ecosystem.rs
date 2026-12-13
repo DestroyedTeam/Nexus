@@ -858,14 +858,38 @@ impl GitPrMcpBackend for LiveGitPrMcpAdapter {
                 .map_err(|e| McpError::BackendError(e.to_string()))?;
 
             match st_res {
-                Ok(st) => Ok(GitStatusSummary {
-                    branch: st.branch.unwrap_or_else(|| "HEAD".to_string()),
-                    head_sha: st.head_commit.unwrap_or_default(),
-                    staged_files: st.staged_paths,
-                    modified_files: st.worktree_changed_paths,
-                    untracked_files: Vec::new(),
-                    clean: !st.is_dirty,
-                }),
+                Ok(st) => {
+                    // Populate real untracked files via `git status --porcelain=v1 -z` so newly
+                    // created files are never silently hidden from the model.
+                    let repo_dir2 = self.resolve_workspace_dir(ctx);
+                    let untracked = tokio::task::spawn_blocking(move || {
+                        std::process::Command::new("git")
+                            .args(["status", "--porcelain=v1", "-z", "-uall"])
+                            .current_dir(&repo_dir2)
+                            .output()
+                            .ok()
+                            .filter(|o| o.status.success())
+                            .map(|o| {
+                                o.stdout
+                                    .split(|&b| b == 0)
+                                    .filter_map(|entry| std::str::from_utf8(entry).ok())
+                                    .filter_map(|line| line.strip_prefix("?? ").map(str::to_string))
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default()
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let clean = !st.is_dirty && untracked.is_empty();
+                    Ok(GitStatusSummary {
+                        branch: st.branch.unwrap_or_else(|| "HEAD".to_string()),
+                        head_sha: st.head_commit.unwrap_or_default(),
+                        staged_files: st.staged_paths,
+                        modified_files: st.worktree_changed_paths,
+                        untracked_files: untracked,
+                        clean,
+                    })
+                }
                 Err(error) => Err(McpError::BackendError(format!(
                     "git status failed: {error}"
                 ))),
@@ -923,23 +947,83 @@ impl GitPrMcpBackend for LiveGitPrMcpAdapter {
         Self: 'async_trait,
     {
         Box::pin(async move {
-            let status = self.status_summary(ctx).await?;
+            let repo_dir = self.resolve_workspace_dir(ctx);
+            let num_s = pr_number.to_string();
+            let raw = run_gh_command(
+                &repo_dir,
+                &[
+                    "pr",
+                    "view",
+                    &num_s,
+                    "--json",
+                    "headRefOid,statusCheckRollup,reviewDecision,reviews",
+                ],
+            )
+            .await?;
+            let parsed: Value = serde_json::from_str(&raw)
+                .map_err(|e| McpError::BackendError(format!("gh pr view parse error: {e}")))?;
+            let head_sha = parsed
+                .get("headRefOid")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let checks = parsed
+                .get("statusCheckRollup")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let checks_state = if checks.is_empty() {
+                "none".to_string()
+            } else if checks.iter().any(|c| {
+                matches!(
+                    c.get("conclusion").and_then(Value::as_str),
+                    Some("FAILURE" | "TIMED_OUT" | "CANCELLED" | "ERROR")
+                )
+            }) {
+                "failed".to_string()
+            } else if checks.iter().any(|c| {
+                matches!(
+                    c.get("status").and_then(Value::as_str),
+                    Some("IN_PROGRESS" | "QUEUED" | "PENDING")
+                )
+            }) {
+                "pending".to_string()
+            } else {
+                "passed".to_string()
+            };
+            let review_decision = parsed
+                .get("reviewDecision")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("REVIEW_REQUIRED")
+                .to_ascii_lowercase();
+            let unresolved_threads = parsed
+                .get("reviews")
+                .and_then(Value::as_array)
+                .map(|r| {
+                    r.iter()
+                        .filter(|item| {
+                            item.get("state").and_then(Value::as_str) == Some("CHANGES_REQUESTED")
+                        })
+                        .count() as u32
+                })
+                .unwrap_or(0);
             Ok(PrChecksAndReviews {
                 pr_number,
-                head_sha: status.head_sha,
-                checks_state: "unknown_offline".to_string(),
-                review_decision: "pending".to_string(),
-                unresolved_threads: 0,
+                head_sha,
+                checks_state,
+                review_decision,
+                unresolved_threads,
             })
         })
     }
 
     fn pr_reply_review<'life0, 'life1, 'life2, 'life3, 'async_trait>(
         &'life0 self,
-        _ctx: &'life1 McpCallContext,
+        ctx: &'life1 McpCallContext,
         pr_number: u64,
         comment_id: &'life2 str,
-        _body: &'life3 str,
+        body: &'life3 str,
     ) -> Pin<Box<dyn Future<Output = Result<PrReviewReplyReceipt, McpError>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
@@ -949,17 +1033,259 @@ impl GitPrMcpBackend for LiveGitPrMcpAdapter {
         Self: 'async_trait,
     {
         let comment_owned = comment_id.to_string();
+        let body_owned = body.to_string();
         Box::pin(async move {
+            let repo_dir = self.resolve_workspace_dir(ctx);
+            let num_s = pr_number.to_string();
+            let formatted_body = if comment_owned.trim().is_empty() {
+                body_owned
+            } else {
+                format!("(re: comment `{comment_owned}`)\n\n{body_owned}")
+            };
+            let out = run_gh_command(
+                &repo_dir,
+                &["pr", "comment", &num_s, "--body", &formatted_body],
+            )
+            .await?;
             let receipt = PrReviewReplyReceipt {
                 pr_number,
                 comment_id: comment_owned,
-                reply_id: format!("rpl_{}", Ulid::new()),
+                reply_id: out.trim().to_string(),
                 posted_at_ms: now_epoch_ms(),
             };
             self.replies.write().push(receipt.clone());
             Ok(receipt)
         })
     }
+
+    fn pr_list<'life0, 'life1, 'life2, 'async_trait>(
+        &'life0 self,
+        ctx: &'life1 McpCallContext,
+        state: Option<&'life2 str>,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, McpError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        Self: 'async_trait,
+    {
+        let state_owned = state.unwrap_or("open").to_string();
+        Box::pin(async move {
+            let repo_dir = self.resolve_workspace_dir(ctx);
+            let raw = run_gh_command(
+                &repo_dir,
+                &[
+                    "pr",
+                    "list",
+                    "--state",
+                    &state_owned,
+                    "--limit",
+                    "25",
+                    "--json",
+                    "number,title,state,url,headRefName,baseRefName,isDraft,author",
+                ],
+            )
+            .await?;
+            let prs: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!([]));
+            Ok(json!({ "ok": true, "pull_requests": prs }))
+        })
+    }
+
+    fn pr_create<'life0, 'life1, 'life2, 'life3, 'life4, 'life5, 'async_trait>(
+        &'life0 self,
+        ctx: &'life1 McpCallContext,
+        title: &'life2 str,
+        body: &'life3 str,
+        base: Option<&'life4 str>,
+        head: Option<&'life5 str>,
+        draft: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, McpError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        'life3: 'async_trait,
+        'life4: 'async_trait,
+        'life5: 'async_trait,
+        Self: 'async_trait,
+    {
+        let title_s = title.to_string();
+        let body_s = body.to_string();
+        let base_s = base.map(str::to_string);
+        let head_s = head.map(str::to_string);
+        Box::pin(async move {
+            let repo_dir = self.resolve_workspace_dir(ctx);
+            let mut argv: Vec<String> = vec![
+                "pr".into(),
+                "create".into(),
+                "--title".into(),
+                title_s,
+                "--body".into(),
+                body_s,
+            ];
+            if let Some(b) = base_s {
+                argv.push("--base".into());
+                argv.push(b);
+            }
+            if let Some(h) = head_s {
+                argv.push("--head".into());
+                argv.push(h);
+            }
+            if draft {
+                argv.push("--draft".into());
+            }
+            let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+            let url = run_gh_command(&repo_dir, &refs).await?;
+            Ok(json!({ "ok": true, "url": url.trim() }))
+        })
+    }
+
+    fn issue_list<'life0, 'life1, 'life2, 'async_trait>(
+        &'life0 self,
+        ctx: &'life1 McpCallContext,
+        state: Option<&'life2 str>,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, McpError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        Self: 'async_trait,
+    {
+        let state_s = state.unwrap_or("open").to_string();
+        Box::pin(async move {
+            let repo_dir = self.resolve_workspace_dir(ctx);
+            let raw = run_gh_command(
+                &repo_dir,
+                &[
+                    "issue",
+                    "list",
+                    "--state",
+                    &state_s,
+                    "--limit",
+                    "25",
+                    "--json",
+                    "number,title,state,url,labels,author",
+                ],
+            )
+            .await?;
+            let issues: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!([]));
+            Ok(json!({ "ok": true, "issues": issues }))
+        })
+    }
+
+    fn issue_create<'life0, 'life1, 'life2, 'life3, 'life4, 'async_trait>(
+        &'life0 self,
+        ctx: &'life1 McpCallContext,
+        title: &'life2 str,
+        body: &'life3 str,
+        labels: &'life4 [String],
+    ) -> Pin<Box<dyn Future<Output = Result<Value, McpError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        'life3: 'async_trait,
+        'life4: 'async_trait,
+        Self: 'async_trait,
+    {
+        let title_s = title.to_string();
+        let body_s = body.to_string();
+        let labels_s = labels.to_vec();
+        Box::pin(async move {
+            let repo_dir = self.resolve_workspace_dir(ctx);
+            let mut argv: Vec<String> = vec![
+                "issue".into(),
+                "create".into(),
+                "--title".into(),
+                title_s,
+                "--body".into(),
+                body_s,
+            ];
+            for lbl in labels_s {
+                if !lbl.trim().is_empty() {
+                    argv.push("--label".into());
+                    argv.push(lbl);
+                }
+            }
+            let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+            let url = run_gh_command(&repo_dir, &refs).await?;
+            Ok(json!({ "ok": true, "url": url.trim() }))
+        })
+    }
+
+    fn issue_comment<'life0, 'life1, 'life2, 'async_trait>(
+        &'life0 self,
+        ctx: &'life1 McpCallContext,
+        issue_number: u64,
+        body: &'life2 str,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, McpError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        Self: 'async_trait,
+    {
+        let body_s = body.to_string();
+        Box::pin(async move {
+            let repo_dir = self.resolve_workspace_dir(ctx);
+            let num_s = issue_number.to_string();
+            let out = run_gh_command(&repo_dir, &["issue", "comment", &num_s, "--body", &body_s]).await?;
+            Ok(json!({ "ok": true, "issue_number": issue_number, "url": out.trim() }))
+        })
+    }
+
+    fn issue_set_state<'life0, 'life1, 'life2, 'async_trait>(
+        &'life0 self,
+        ctx: &'life1 McpCallContext,
+        issue_number: u64,
+        state: &'life2 str,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, McpError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        Self: 'async_trait,
+    {
+        let sub = if state.eq_ignore_ascii_case("closed") {
+            "close"
+        } else {
+            "reopen"
+        };
+        Box::pin(async move {
+            let repo_dir = self.resolve_workspace_dir(ctx);
+            let num_s = issue_number.to_string();
+            let out = run_gh_command(&repo_dir, &["issue", sub, &num_s]).await?;
+            Ok(json!({ "ok": true, "issue_number": issue_number, "state": sub, "output": out.trim() }))
+        })
+    }
+}
+
+async fn run_gh_command(repo_dir: &Path, args: &[&str]) -> Result<String, McpError> {
+    let dir = repo_dir.to_path_buf();
+    let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+    let res = tokio::time::timeout(
+        Duration::from_secs(15),
+        tokio::process::Command::new("gh")
+            .args(&owned)
+            .current_dir(&dir)
+            .output(),
+    )
+    .await
+    .map_err(|_| McpError::BackendError("gh CLI timed out after 15s".into()))?
+    .map_err(|e| {
+        McpError::BackendError(format!(
+            "failed to run `gh` CLI (ensure GitHub CLI is installed and authenticated via `gh auth login`): {e}"
+        ))
+    })?;
+    if !res.status.success() {
+        let stderr = String::from_utf8_lossy(&res.stderr).trim().to_string();
+        return Err(McpError::BackendError(format!(
+            "gh {} failed (exit {:?}): {stderr}",
+            owned.first().map(String::as_str).unwrap_or(""),
+            res.status.code()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&res.stdout).into_owned())
 }
 
 /// Persists `EffectIntent` rows into SQLite WAL prior to atomic 2PC `FsEditCasEngine` commits.
@@ -1209,6 +1535,48 @@ pub(crate) struct ActiveSkill {
     pub arguments: Option<String>,
 }
 
+/// Own the child until it exits inline or is registered as a background task.
+/// The spawn RPC may still be waiting for initial output when CancelTurn drops it.
+struct PendingPty {
+    socket: PathBuf,
+    id: Option<String>,
+}
+
+impl PendingPty {
+    fn new(socket: &Path, id: String) -> Self {
+        Self { socket: socket.to_owned(), id: Some(id) }
+    }
+
+    fn disarm(&mut self) {
+        self.id = None;
+    }
+}
+
+impl Drop for PendingPty {
+    fn drop(&mut self) {
+        let Some(pty_id) = self.id.take() else { return };
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
+            let client = PtyShimClient::new(&self.socket);
+            h.spawn(async move {
+                let missing = format!("PTY session not found: {pty_id}");
+                let kill = ShimRpcRequest::Kill { pty_id };
+                // A separate Kill connection can race the shim's registration of Spawn.
+                for delay in [0, 25, 100, 250] {
+                    if delay > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    }
+                    match tokio::time::timeout(std::time::Duration::from_secs(2), client.call(&kill)).await {
+                        Ok(Ok(ShimRpcResponse::Ack)) => return,
+                        Ok(Ok(ShimRpcResponse::Error { message })) if message == missing => continue,
+                        _ => break,
+                    }
+                }
+                tracing::warn!("could not confirm cleanup of cancelled PTY spawn");
+            });
+        }
+    }
+}
+
 /// Unified ecosystem runtime owned by `NexusDaemon`.
 #[derive(Clone)]
 pub struct NexusEcosystemHub {
@@ -1349,10 +1717,14 @@ impl NexusEcosystemHub {
                 !matches!(
                     tool.server_id.as_str(),
                     "nexus-session" | "nexus-marketplace" | "nexus-ui-auto"
+                ) && !matches!(
+                    tool.tool_name.as_str(),
+                    "config_resolve_l1_approval" | "memory_verify"
                 )
             })
             .collect::<Vec<_>>();
         assembler.register_tools(exposed_tools);
+        assembler.rebuild_tier1_directory_from_catalog();
         let plugin_overrides = Arc::new(RwLock::new(load_plugin_overrides(&vault)));
         let external_mcp = Arc::new(crate::external_mcp::ExternalMcpRegistry::new(
             data_dir.clone(), user_home,
@@ -2929,13 +3301,84 @@ impl NexusEcosystemHub {
         }
     }
 
+    /// Builds the unified orthogonal [`nexus_policy::PathPolicy`] for a session + optional tool call.
+    pub(crate) fn session_path_policy(
+        &self,
+        summary: &SessionSummary,
+        workspace_root: &Path,
+        cfg_view: &Value,
+        args: Option<&Value>,
+    ) -> nexus_policy::PathPolicy {
+        let perm_mode = self.session_permission_mode(&summary.session_id, cfg_view);
+        let sandbox_enabled = cfg_view
+            .pointer("/security/sandbox_enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let mut sandbox_mode = self
+            .kernel
+            .v3
+            .session_sandbox_overrides
+            .lock()
+            .get(&summary.session_id)
+            .copied()
+            .unwrap_or_else(|| {
+                nexus_policy::SandboxMode::from_permission_mode(perm_mode, sandbox_enabled)
+            });
+        // If this call explicitly requested one-shot escalation (and already passed `gate_tool_call`),
+        // elevate THIS call to `Unsandboxed` (while preserving the immutable L2 Trust-Anchor floor).
+        if let Some(a) = args
+            && let Ok(Some(esc)) = nexus_policy::parse_sandbox_escalation(a)
+        {
+            sandbox_mode = esc.requested_mode;
+        }
+        let extra_raw: Vec<String> = Vec::new();
+        let mut additional = nexus_policy::PathPolicy::extract_allowed_paths(cfg_view, &extra_raw);
+        if let Some(session_dirs) = self
+            .kernel
+            .v3
+            .session_allowed_paths
+            .lock()
+            .get(&summary.session_id)
+            .cloned()
+        {
+            additional.extend(session_dirs);
+        }
+        let anchor = nexus_policy::L2TrustAnchor::from_data_dir(self.vault.vault_path().parent());
+        let spill = managed_tool_output_dir();
+        nexus_policy::PathPolicy::new(
+            sandbox_mode,
+            workspace_root,
+            &additional,
+            Some(&spill),
+            anchor,
+        )
+    }
+
+    /// Discovers skills available for a specific workspace + global skill directories.
+    pub(crate) fn list_skills_for_workspace(&self, workspace_root: &Path) -> Vec<SkillSummary> {
+        let mut global_skill_dirs: Vec<PathBuf> = Vec::new();
+        let disable_global = std::env::var("NEXUS_DISABLE_GLOBAL_SKILLS")
+            .ok()
+            .as_deref()
+            == Some("1");
+        if !disable_global
+            && let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        {
+            global_skill_dirs.push(home.join(".nexus/skills"));
+            global_skill_dirs.push(home.join(".config/magpie/library/skills"));
+            global_skill_dirs.push(home.join(".agents/skills"));
+            global_skill_dirs.push(home.join(".claude/skills"));
+        }
+        discover_skills_with_dirs(&[workspace_root.to_path_buf()], &global_skill_dirs)
+    }
+
     /// Raw tool executor (no permission gating, no trace emission). Callers MUST run
     /// `NexusEcosystemHub::execute_tool_gated` which enforces L2 baselines, the session
     /// `PermissionMode`, granular rules, approvals, and emits `ToolCallObserved` traces.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn execute_agent_tool_call(
         &self,
-        _sessions: &SessionManager,
+        sessions: &SessionManager,
         actor: &SessionActorHandle,
         summary: &SessionSummary,
         workspace_root: &Path,
@@ -2949,36 +3392,71 @@ impl NexusEcosystemHub {
             Ok(v) => v,
             Err(e) => {
                 return (
-                    json!({
-                        "ok": false,
-                        "error": format!("invalid tool JSON arguments: {e}"),
-                    })
-                    .to_string(),
+                    nexus_tools::ToolEnvelope::err(
+                        "INVALID_JSON_ARGS",
+                        true,
+                        format!("invalid tool JSON arguments: {e}"),
+                        "Ensure tool arguments are valid UTF-8 JSON matching the tool schema.",
+                        None,
+                    )
+                    .to_json_string(),
                     true,
                 );
             }
         };
+        let path_policy =
+            self.session_path_policy(summary, workspace_root, cfg_view, Some(&args_val));
+        let effective_cwd = self
+            .kernel
+            .v3
+            .session_working_dirs
+            .lock()
+            .get(&summary.session_id)
+            .cloned()
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| workspace_root.to_path_buf());
 
-        match tool_name {
-            "fs_read" => {
-                let req: FsReadRequest = match serde_json::from_value(args_val) {
+        let (result_json, is_error) = match tool_name {
+            "fs_read" | "read" => {
+                let mut normalized_args = args_val.clone();
+                if let Some(obj) = normalized_args.as_object_mut() {
+                    if !obj.contains_key("path")
+                        && let Some(fp) = obj.get("file_path").cloned()
+                    {
+                        obj.insert("path".into(), fp);
+                    }
+                    if !obj.contains_key("start_line")
+                        && let Some(offset) = obj.get("offset").and_then(Value::as_u64)
+                    {
+                        let s = offset.max(1);
+                        obj.insert("start_line".into(), json!(s));
+                        if let Some(lim) = obj.get("limit").and_then(Value::as_u64) {
+                            obj.insert(
+                                "end_line".into(),
+                                json!(s.saturating_add(lim.saturating_sub(1))),
+                            );
+                        }
+                    }
+                }
+                let req: FsReadRequest = match serde_json::from_value(normalized_args) {
                     Ok(r) => r,
                     Err(e) => {
                         return (
-                            json!({ "ok": false, "error": format!("invalid fs_read args: {e}") })
-                                .to_string(),
+                            nexus_tools::ToolEnvelope::err(
+                                "INVALID_ARGS",
+                                true,
+                                format!("invalid read args: {e}"),
+                                "Provide `path` (string) and optional `start_line`/`end_line` (1-based integers).",
+                                None,
+                            )
+                            .to_json_string(),
                             true,
                         );
                     }
                 };
-                let engine = FsReadEngine::new(workspace_root);
-                match engine.read(&req) {
-                    Ok(resp) => (fs_read_to_content(&resp), false),
-                    Err(err) => {
-                        // Also allow reading STRICTLY verified image media (`png|jpg|jpeg|webp|gif`)
-                        // stored inside this daemon's own `data_dir` (fail-closed allowlist: NEVER
-                        // return text or sensitive daemon files such as `key_anchor`, `vault.nxcfg`,
-                        // or `external_mcp_servers.json`, even if renamed with `.png`).
+                let target = match path_policy.check_read(&req.path) {
+                    Ok(p) => p,
+                    Err(denial) => {
                         if let Some(data_dir) = self.vault.vault_path().parent()
                             && let Some(rel_path) =
                                 safe_daemon_data_rel_path(data_dir, &req.path)
@@ -2991,23 +3469,491 @@ impl NexusEcosystemHub {
                                 return (fs_read_to_content(&resp), false);
                             }
                         }
+                        return (denial.to_error_json().to_string(), true);
+                    }
+                };
+                let ws_canon = std::fs::canonicalize(workspace_root)
+                    .unwrap_or_else(|_| workspace_root.to_path_buf());
+                if target.starts_with(&ws_canon)
+                    && let Err(e) = nexus_tools::fs_read::check_nexusignore(workspace_root, &target)
+                {
+                    return (
+                        nexus_tools::ToolEnvelope::err(
+                            "ERR_NEXUSIGNORE_DENIED",
+                            false,
+                            e.to_string(),
+                            "This file is ignored by .nexusignore.",
+                            None,
+                        )
+                        .to_json_string(),
+                        true,
+                    );
+                }
+                let engine = FsReadEngine::new(workspace_root);
+                match engine.read_resolved(&target, &req) {
+                    Ok(resp) => {
+                        if let FsReadResponse::Text { ref blake3_hex, .. } = resp
+                            && target.is_file()
+                        {
+                            let byte_len = std::fs::metadata(&target)
+                                .map(|m| m.len() as usize)
+                                .unwrap_or(0);
+                            self.kernel.v3.observation_ledger.record(
+                                &summary.session_id,
+                                &target,
+                                blake3_hex.clone(),
+                                byte_len,
+                            );
+                        }
+                        (fs_read_to_content(&resp), false)
+                    }
+                    Err(ToolError::FileNotFound(missing)) => {
+                        let ancestor_hint =
+                            nexus_tools::nearest_existing_ancestor_hint(&missing).unwrap_or_else(
+                                || "Use `glob` to locate the exact path.".into(),
+                            );
                         (
-                            json!({ "ok": false, "error": err.to_string() }).to_string(),
+                            nexus_tools::ToolEnvelope::err(
+                                "FS_NOT_FOUND",
+                                true,
+                                format!("file not found: {}", missing.display()),
+                                ancestor_hint,
+                                Some(json!({ "path": req.path })),
+                            )
+                            .to_json_string(),
                             true,
                         )
                     }
+                    Err(err) => (
+                        nexus_tools::ToolEnvelope::err(
+                            "FS_READ_ERROR",
+                            true,
+                            err.to_string(),
+                            "Verify the file exists and is valid UTF-8 text or intact PNG/JPEG/WebP/GIF media.",
+                            None,
+                        )
+                        .to_json_string(),
+                        true,
+                    ),
                 }
             }
-            "fs_edit_cas" => {
-                self.execute_fs_edit_cas_staged(
+            "edit" => {
+                let requested_path = args_val
+                    .get("path")
+                    .or_else(|| args_val.get("file_path"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let old_string = match args_val.get("old_string").and_then(Value::as_str) {
+                    Some(s) => s,
+                    None => {
+                        return (
+                            nexus_tools::ToolEnvelope::err(
+                                "INVALID_ARGS",
+                                true,
+                                "edit requires string field `old_string`",
+                                "Call edit({path, old_string, new_string, replace_all?}).",
+                                None,
+                            )
+                            .to_json_string(),
+                            true,
+                        );
+                    }
+                };
+                let new_string = match args_val.get("new_string").and_then(Value::as_str) {
+                    Some(s) => s,
+                    None => {
+                        return (
+                            nexus_tools::ToolEnvelope::err(
+                                "INVALID_ARGS",
+                                true,
+                                "edit requires string field `new_string`",
+                                "Call edit({path, old_string, new_string, replace_all?}).",
+                                None,
+                            )
+                            .to_json_string(),
+                            true,
+                        );
+                    }
+                };
+                let replace_all = args_val
+                    .get("replace_all")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let target = match path_policy.check_write(requested_path) {
+                    Ok(p) => p,
+                    Err(denial) => return (denial.to_error_json().to_string(), true),
+                };
+                let ws_canon = std::fs::canonicalize(workspace_root)
+                    .unwrap_or_else(|_| workspace_root.to_path_buf());
+                if target == ws_canon.join(".nexusignore") {
+                    return (
+                        nexus_tools::ToolEnvelope::err(
+                            "ERR_NEXUSIGNORE_DENIED",
+                            false,
+                            "editing .nexusignore is not allowed",
+                            "Modify project source files instead.",
+                            None,
+                        )
+                        .to_json_string(),
+                        true,
+                    );
+                }
+                if target.starts_with(&ws_canon)
+                    && let Err(e) = nexus_tools::fs_read::check_nexusignore(workspace_root, &target)
+                {
+                    return (
+                        nexus_tools::ToolEnvelope::err(
+                            "ERR_NEXUSIGNORE_DENIED",
+                            false,
+                            e.to_string(),
+                            "File is excluded by .nexusignore.",
+                            None,
+                        )
+                        .to_json_string(),
+                        true,
+                    );
+                }
+                if !target.is_file() {
+                    let hint = nexus_tools::nearest_existing_ancestor_hint(&target)
+                        .unwrap_or_else(|| "Use `write` to create a new file.".into());
+                    return (
+                        nexus_tools::ToolEnvelope::err(
+                            "FS_NOT_FOUND",
+                            true,
+                            format!("cannot edit '{requested_path}': file does not exist"),
+                            hint,
+                            Some(json!({ "path": requested_path })),
+                        )
+                        .to_json_string(),
+                        true,
+                    );
+                }
+                let before_bytes = match std::fs::read(&target) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        return (
+                            nexus_tools::ToolEnvelope::err(
+                                "FS_READ_ERROR",
+                                true,
+                                format!("failed to read '{requested_path}': {e}"),
+                                "Check file permissions and retry.",
+                                None,
+                            )
+                            .to_json_string(),
+                            true,
+                        );
+                    }
+                };
+                let before_hash = blake3::hash(&before_bytes).to_hex().to_string();
+                if let Err(stale) = self.kernel.v3.observation_ledger.check_version(
+                    &summary.session_id,
+                    &target,
+                    &before_hash,
+                    false,
+                ) {
+                    return (stale.to_envelope_json(), true);
+                }
+                let before_text = match std::str::from_utf8(&before_bytes) {
+                    Ok(t) => t,
+                    Err(_) => {
+                        return (
+                            nexus_tools::ToolEnvelope::err(
+                                "FS_BINARY_UNSUPPORTED",
+                                false,
+                                format!("cannot edit binary file '{requested_path}'"),
+                                "Use a dedicated script or binary tool.",
+                                None,
+                            )
+                            .to_json_string(),
+                            true,
+                        );
+                    }
+                };
+                let outcome = match nexus_tools::apply_edit_v2(
+                    requested_path,
+                    before_text,
+                    old_string,
+                    new_string,
+                    replace_all,
+                ) {
+                    Ok(o) => o,
+                    Err(fail) => return (fail.to_envelope_json(), true),
+                };
+                if let Err(e) = nexus_tools::fs_edit_cas::validate_new_text(
+                    requested_path,
+                    Some(before_text),
+                    &outcome.new_content,
+                ) {
+                    return (
+                        nexus_tools::ToolEnvelope::err(
+                            "FS_VALIDATION_ERROR",
+                            true,
+                            e.to_string(),
+                            "Fix the replacement text syntax/integrity and retry.",
+                            None,
+                        )
+                        .to_json_string(),
+                        true,
+                    );
+                }
+                if let Err(e) =
+                    nexus_tools::write_file_atomic(&target, outcome.new_content.as_bytes())
+                {
+                    return (
+                        nexus_tools::ToolEnvelope::err(
+                            "FS_WRITE_ERROR",
+                            true,
+                            e.to_string(),
+                            "Check directory permissions and disk space.",
+                            None,
+                        )
+                        .to_json_string(),
+                        true,
+                    );
+                }
+                let post_bytes = outcome.new_content.as_bytes().to_vec();
+                let post_hash = blake3::hash(&post_bytes).to_hex().to_string();
+                self.kernel.v3.observation_ledger.record(
+                    &summary.session_id,
+                    &target,
+                    post_hash.clone(),
+                    post_bytes.len(),
+                );
+                self.stage_fs_write_snapshot(
                     actor,
                     summary,
-                    workspace_root,
-                    superstep,
-                    default_idem_key,
-                    &args_val,
+                    requested_path,
+                    Some(before_bytes),
+                    Some(post_bytes),
                 )
-                .await
+                .await;
+                let (diags, lsp_source) = self
+                    .collect_post_write_lsp(
+                        workspace_root,
+                        &[(requested_path.to_string(), outcome.new_content)],
+                    )
+                    .await;
+                (
+                    json!({
+                        "ok": true,
+                        "path": requested_path,
+                        "replacements": outcome.replacements,
+                        "match_tier": outcome.match_tier,
+                        "match_lines": outcome.match_lines,
+                        "observed_version": post_hash,
+                        "lsp_source": lsp_source,
+                        "lsp_diagnostics": diags,
+                    })
+                    .to_string(),
+                    false,
+                )
+            }
+            "apply_patch" => {
+                let raw_patch = match args_val
+                    .get("patch")
+                    .or_else(|| args_val.get("input"))
+                    .and_then(Value::as_str)
+                {
+                    Some(s) if !s.trim().is_empty() => s,
+                    _ => {
+                        return (
+                            nexus_tools::ToolEnvelope::err(
+                                "INVALID_ARGS",
+                                true,
+                                "apply_patch requires non-empty string field `patch` (Codex V4A format)",
+                                "Provide V4A patch starting with `*** Begin Patch` and `*** Update File:` / `*** Add File:` / `*** Delete File:`.",
+                                None,
+                            )
+                            .to_json_string(),
+                            true,
+                        );
+                    }
+                };
+                let ws_canon = std::fs::canonicalize(workspace_root)
+                    .unwrap_or_else(|_| workspace_root.to_path_buf());
+                let mut pre_snapshots: Vec<(String, PathBuf, Option<Vec<u8>>)> = Vec::new();
+                let receipt = match nexus_tools::execute_v4a_patch(raw_patch, |rel| {
+                    let target = path_policy
+                        .check_write(rel)
+                        .map_err(|d| d.to_sandbox_marker())?;
+                    if target == ws_canon.join(".nexusignore") {
+                        return Err(
+                            "ERR_NEXUSIGNORE_DENIED: editing .nexusignore is not allowed".into(),
+                        );
+                    }
+                    if target.starts_with(&ws_canon) {
+                        nexus_tools::fs_read::check_nexusignore(workspace_root, &target)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    let pre = std::fs::read(&target).ok();
+                    pre_snapshots.push((rel.to_string(), target.clone(), pre));
+                    Ok(target)
+                }) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return (
+                            nexus_tools::ToolEnvelope::err(
+                                "PATCH_APPLY_FAILED",
+                                true,
+                                e,
+                                "Re-read target files and ensure patch context lines match current content.",
+                                None,
+                            )
+                            .to_json_string(),
+                            true,
+                        );
+                    }
+                };
+                let mut written_for_lsp = Vec::new();
+                for (rel, target, pre) in pre_snapshots {
+                    let after = std::fs::read(&target).ok();
+                    if let Some(ref b) = after {
+                        let hash = blake3::hash(b).to_hex().to_string();
+                        self.kernel.v3.observation_ledger.record(
+                            &summary.session_id,
+                            &target,
+                            hash,
+                            b.len(),
+                        );
+                        if let Ok(txt) = std::str::from_utf8(b) {
+                            written_for_lsp.push((rel.clone(), txt.to_string()));
+                        }
+                    } else {
+                        self.kernel
+                            .v3
+                            .observation_ledger
+                            .remove(&summary.session_id, &target);
+                    }
+                    self.stage_fs_write_snapshot(actor, summary, &rel, pre, after)
+                        .await;
+                }
+                let (diags, lsp_source) = self
+                    .collect_post_write_lsp(workspace_root, &written_for_lsp)
+                    .await;
+                (
+                    json!({
+                        "ok": true,
+                        "files": receipt.files,
+                        "lsp_source": lsp_source,
+                        "lsp_diagnostics": diags,
+                    })
+                    .to_string(),
+                    false,
+                )
+            }
+            "fs_edit_cas" => {
+                let has_external_mutation = args_val
+                    .get("mutations")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| {
+                        arr.iter().any(|m| {
+                            m.get("path")
+                                .and_then(Value::as_str)
+                                .is_some_and(|p| resolve_confined_path(workspace_root, p).is_err())
+                        })
+                    });
+                if has_external_mutation
+                    && (path_policy.sandbox_mode == nexus_policy::SandboxMode::Unsandboxed
+                        || !path_policy.additional_roots.is_empty())
+                {
+                    let mutations: Vec<nexus_tools::FileEditMutation> = match args_val
+                        .get("mutations")
+                        .cloned()
+                        .ok_or_else(|| "missing `mutations`".to_string())
+                        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+                    {
+                        Ok(m) => m,
+                        Err(e) => {
+                            return (
+                                nexus_tools::ToolEnvelope::err(
+                                    "INVALID_ARGS",
+                                    true,
+                                    format!("invalid fs_edit_cas mutations: {e}"),
+                                    "Prefer the simpler `edit(path, old_string, new_string)` or `apply_patch(patch)` tools.",
+                                    None,
+                                )
+                                .to_json_string(),
+                                true,
+                            );
+                        }
+                    };
+                    let idem_key = args_val
+                        .get("idempotency_key")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(default_idem_key)
+                        .to_string();
+                    let policy_arc = Arc::new(path_policy.clone());
+                    let ws_for_err = workspace_root.to_path_buf();
+                    let cas_engine = nexus_tools::FsEditCasEngine::new(workspace_root)
+                        .with_shared_lock_table(self.path_locks.clone())
+                        .with_path_resolver(Arc::new(move |rel| {
+                            policy_arc.check_write(rel).map_err(|d| {
+                                ToolError::WorkspaceEscape {
+                                    path: format!("{} ({})", rel, d.reason),
+                                    workspace_root: ws_for_err.clone(),
+                                }
+                            })
+                        }));
+                    let mut pre_snaps = Vec::new();
+                    for m in &mutations {
+                        if let Ok(p) = path_policy.check_write(m.path()) {
+                            pre_snaps.push((m.path().to_string(), p.clone(), std::fs::read(&p).ok()));
+                        }
+                    }
+                    match cas_engine
+                        .execute_batch(&nexus_tools::FsEditBatchRequest {
+                            session_id: summary.session_id.clone(),
+                            superstep,
+                            idempotency_key: idem_key,
+                            mutations,
+                        })
+                        .await
+                    {
+                        Ok(receipt) => {
+                            for (rel, p, pre) in pre_snaps {
+                                let after = std::fs::read(&p).ok();
+                                if let Some(ref b) = after {
+                                    self.kernel.v3.observation_ledger.record(
+                                        &summary.session_id,
+                                        &p,
+                                        blake3::hash(b).to_hex().to_string(),
+                                        b.len(),
+                                    );
+                                }
+                                self.stage_fs_write_snapshot(actor, summary, &rel, pre, after)
+                                    .await;
+                            }
+                            (
+                                json!({ "ok": true, "tx_id": receipt.tx_id, "files": receipt.files })
+                                    .to_string(),
+                                false,
+                            )
+                        }
+                        Err(e) => (
+                            nexus_tools::ToolEnvelope::err(
+                                "FS_EDIT_CAS_FAILED",
+                                true,
+                                e.to_string(),
+                                "Re-read the file or use `edit(path, old_string, new_string)` without manual BLAKE3 hashes.",
+                                None,
+                            )
+                            .to_json_string(),
+                            true,
+                        ),
+                    }
+                } else {
+                    self.execute_fs_edit_cas_staged(
+                        actor,
+                        summary,
+                        workspace_root,
+                        superstep,
+                        default_idem_key,
+                        &args_val,
+                    )
+                    .await
+                }
             }
             "code_intel" => {
                 let action = args_val.get("action").and_then(Value::as_str).unwrap_or("symbols");
@@ -3026,53 +3972,124 @@ impl NexusEcosystemHub {
                 }
                 let line = args_val.get("line").and_then(Value::as_u64).unwrap_or(1) as u32;
                 let col = args_val.get("column").and_then(Value::as_u64).unwrap_or(1) as u32;
+                let resolved_path = match path_policy.check_read(rel_path) {
+                    Ok(p) => p,
+                    Err(denial) => return (denial.to_error_json().to_string(), true),
+                };
                 let intel = CodeIntelEngine::new(workspace_root);
 
                 match action {
-                    "symbols" => match resolve_confined_path(workspace_root, rel_path)
-                        .and_then(|p| std::fs::read_to_string(p).map_err(ToolError::from))
-                    {
+                    "symbols" => match std::fs::read_to_string(&resolved_path) {
                         Ok(src) => {
                             let symbols = intel.index_source_symbols(rel_path, &src);
-                            (json!({ "ok": true, "symbols": symbols }).to_string(), false)
+                            (json!({ "ok": true, "source": "ast", "symbols": symbols }).to_string(), false)
                         }
                         Err(err) => (
                             json!({ "ok": false, "error": err.to_string() }).to_string(),
                             true,
                         ),
                     },
-                    "goto_definition" => match intel.goto_definition(rel_path, line, col).await {
-                        Ok(locs) => (
-                            json!({ "ok": true, "locations": locs }).to_string(),
-                            false,
-                        ),
-                        Err(err) => (
-                            json!({ "ok": false, "error": err.to_string() }).to_string(),
-                            true,
-                        ),
-                    },
-                    "hover" => match resolve_confined_path(workspace_root, rel_path)
-                        .and_then(|p| std::fs::read_to_string(p).map_err(ToolError::from))
-                    {
-                        Ok(src) => {
-                            let symbols = intel.index_source_symbols(rel_path, &src);
-                            let hover_sym = symbols
-                                .into_iter()
-                                .find(|s| line >= s.start_line && line <= s.end_line)
-                                .map(|s| s.signature);
-                            match hover_sym {
-                                Some(hover) => (json!({ "ok": true, "hover": hover, "metadata": { "source": "lexical_symbol_fallback" } }).to_string(), false),
-                                None => (json!({ "ok": false, "error": "no hover information is available for this location", "metadata": { "source": "lexical_symbol_fallback" } }).to_string(), true),
+                    "goto_definition" => {
+                        if let Some(lsp_client) = self
+                            .kernel
+                            .lsp
+                            .get_or_spawn(workspace_root, rel_path)
+                            .await
+                            && let Ok(locs) = nexus_tools::LspLanguageClient::goto_definition(
+                                lsp_client.as_ref(),
+                                rel_path,
+                                line,
+                                col,
+                            )
+                            .await
+                            && !locs.is_empty()
+                        {
+                            return (
+                                json!({ "ok": true, "source": "real_lsp", "locations": locs })
+                                    .to_string(),
+                                false,
+                            );
+                        }
+                        match std::fs::read_to_string(&resolved_path) {
+                            Ok(src) => {
+                                let symbols = intel.index_source_symbols(rel_path, &src);
+                                let line_text = src
+                                    .lines()
+                                    .nth(line.saturating_sub(1) as usize)
+                                    .unwrap_or("");
+                                let matching: Vec<Value> = symbols
+                                    .iter()
+                                    .filter(|s| {
+                                        (line >= s.start_line && line <= s.end_line)
+                                            || line_text.contains(&s.name)
+                                    })
+                                    .map(|s| {
+                                        json!({
+                                            "path": rel_path,
+                                            "symbol": s.name,
+                                            "kind": s.kind,
+                                            "start_line": s.start_line,
+                                            "end_line": s.end_line,
+                                            "signature": s.signature,
+                                        })
+                                    })
+                                    .collect();
+                                (
+                                    json!({
+                                        "ok": true,
+                                        "source": "ast_fallback",
+                                        "locations": matching,
+                                        "hint": "No warm external LSP responded; returned local AST symbol matches. Use `grep` for cross-file definitions.",
+                                    })
+                                    .to_string(),
+                                    false,
+                                )
                             }
+                            Err(err) => (
+                                json!({ "ok": false, "error": err.to_string() }).to_string(),
+                                true,
+                            ),
                         }
-                        Err(err) => (
-                            json!({ "ok": false, "error": err.to_string() }).to_string(),
-                            true,
-                        ),
-                    },
-                    "diagnostics" => match resolve_confined_path(workspace_root, rel_path)
-                        .and_then(|p| std::fs::read_to_string(p).map_err(ToolError::from))
-                    {
+                    }
+                    "hover" => {
+                        if let Some(lsp_client) = self
+                            .kernel
+                            .lsp
+                            .get_or_spawn(workspace_root, rel_path)
+                            .await
+                            && let Ok(Some(hover_text)) = nexus_tools::LspLanguageClient::hover(
+                                lsp_client.as_ref(),
+                                rel_path,
+                                line,
+                                col,
+                            )
+                            .await
+                        {
+                            return (
+                                json!({ "ok": true, "hover": hover_text, "metadata": { "source": "real_lsp" } })
+                                    .to_string(),
+                                false,
+                            );
+                        }
+                        match std::fs::read_to_string(&resolved_path) {
+                            Ok(src) => {
+                                let symbols = intel.index_source_symbols(rel_path, &src);
+                                let hover_sym = symbols
+                                    .into_iter()
+                                    .find(|s| line >= s.start_line && line <= s.end_line)
+                                    .map(|s| s.signature);
+                                match hover_sym {
+                                    Some(hover) => (json!({ "ok": true, "hover": hover, "metadata": { "source": "ast_fallback" } }).to_string(), false),
+                                    None => (json!({ "ok": false, "error": "no hover information is available for this location", "metadata": { "source": "ast_fallback" } }).to_string(), true),
+                                }
+                            }
+                            Err(err) => (
+                                json!({ "ok": false, "error": err.to_string() }).to_string(),
+                                true,
+                            ),
+                        }
+                    }
+                    "diagnostics" => match std::fs::read_to_string(&resolved_path) {
                         Ok(src) => {
                             let (diags, lsp_source) = self
                                 .collect_post_write_lsp(
@@ -3107,12 +4124,46 @@ impl NexusEcosystemHub {
                 let limit = args_val.get("limit").and_then(Value::as_u64);
                 (process_list_payload(filter, limit).to_string(), false)
             }
-            "pty_exec" => {
-                let yield_time_ms = args_val
-                    .get("yield_time_ms")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(15_000)
-                    .min(60_000);
+            "pty_exec" | "exec" => {
+                if let Some(blacklist_arr) = cfg_view
+                    .pointer("/security/command_blacklist")
+                    .and_then(Value::as_array)
+                {
+                    let entries: Vec<String> = blacklist_arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect();
+                    if let Some(hit) =
+                        nexus_policy::match_structured_command_blacklist(&args_val, &entries)
+                    {
+                        return (
+                            nexus_tools::ToolEnvelope::err(
+                                nexus_policy::ERR_L2_FORBIDDEN_HARD_INTERCEPT,
+                                false,
+                                format!("command blocked by L2 security.command_blacklist rule '{hit}'"),
+                                "Avoid destructive host-wide commands targeting root filesystem or block devices.",
+                                None,
+                            )
+                            .to_json_string(),
+                            true,
+                        );
+                    }
+                }
+                let run_in_background = args_val
+                    .get("run_in_background")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let yield_time_ms = if run_in_background {
+                    0
+                } else {
+                    args_val
+                        .get("yield_time_ms")
+                        .or_else(|| args_val.get("timeout_ms"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(15_000)
+                        .min(60_000)
+                };
                 let argv = match parse_pty_command(&args_val) {
                     Ok(argv) => argv,
                     Err(error) => {
@@ -3138,23 +4189,14 @@ impl NexusEcosystemHub {
 
                 let resolved_cwd = match args_val.get("cwd") {
                     Some(Value::String(rel)) if !rel.trim().is_empty() => {
-                        match resolve_confined_path(workspace_root, rel) {
+                        match path_policy.check_cwd(rel) {
                             Ok(p) => p,
-                            Err(e) => {
-                                return (
-                                    json!({ "ok": false, "error": e.to_string() }).to_string(),
-                                    true,
-                                );
-                            }
+                            Err(denial) => return (denial.to_error_json().to_string(), true),
                         }
                     }
-                    _ => workspace_root.to_path_buf(),
+                    _ => effective_cwd.clone(),
                 };
 
-                let sandbox_enabled = cfg_view
-                    .pointer("/security/sandbox_enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
                 let offline_lock = cfg_view
                     .pointer("/security/offline_local_only")
                     .and_then(Value::as_bool)
@@ -3172,11 +4214,22 @@ impl NexusEcosystemHub {
                     let _ = std::fs::set_permissions(&session_tmp, std::fs::Permissions::from_mode(0o700));
                 }
                 let mut child_env = BTreeMap::new();
-                let tmp = session_tmp.to_string_lossy().into_owned();
-                for key in ["TMPDIR", "TEMP", "TMP", "BUN_TMPDIR"] {
-                    child_env.insert(key.to_string(), tmp.clone());
+                let host_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
+                let mut path_parts: Vec<&str> = host_path.split(':').collect();
+                for extra_bin in ["/opt/homebrew/bin", "/usr/local/bin"] {
+                    if !path_parts.contains(&extra_bin) && Path::new(extra_bin).is_dir() {
+                        path_parts.insert(0, extra_bin);
+                    }
                 }
-                let seatbelt = if sandbox_enabled && host_seatbelt_available() {
+                child_env.insert("PATH".to_string(), path_parts.join(":"));
+
+                let use_seatbelt = path_policy.sandbox_mode != nexus_policy::SandboxMode::Unsandboxed
+                    && host_seatbelt_available();
+                let seatbelt = if use_seatbelt {
+                    let tmp = session_tmp.to_string_lossy().into_owned();
+                    for key in ["TMPDIR", "TEMP", "TMP", "BUN_TMPDIR"] {
+                        child_env.insert(key.to_string(), tmp.clone());
+                    }
                     let data_dir = self
                         .vault
                         .vault_path()
@@ -3184,6 +4237,10 @@ impl NexusEcosystemHub {
                         .unwrap_or(workspace_root)
                         .to_path_buf();
                     let sock_dir = pty_sock.parent().unwrap_or(&data_dir).to_path_buf();
+                    let mut extra_roots = path_policy.seatbelt_extra_writable_roots();
+                    if !extra_roots.contains(&session_tmp) {
+                        extra_roots.push(session_tmp);
+                    }
                     Some(SeatbeltSpawnSpec {
                         workspace_root: workspace_root.to_path_buf(),
                         nexus_data_dir: data_dir,
@@ -3191,17 +4248,19 @@ impl NexusEcosystemHub {
                         agent_socket_path: Some(sock_dir.join("nexusd-agent.sock")),
                         vault_cfg_path: self.vault.vault_path().to_path_buf(),
                         allow_outbound_network: !offline_lock,
-                        extra_writable_roots: vec![session_tmp],
+                        extra_writable_roots: extra_roots,
                     })
                 } else {
                     None
                 };
 
                 let client = PtyShimClient::new(pty_sock);
+                let pty_id = format!("pty_{}", ulid::Ulid::new());
+                let mut pending = PendingPty::new(pty_sock, pty_id.clone());
                 let spawn_res = client
                     .call(&ShimRpcRequest::Spawn {
                         spec: Box::new(PtySpawnSpec {
-                            pty_id: None,
+                            pty_id: Some(pty_id),
                             program: program.to_string(),
                             args: args_vec.clone(),
                             cwd: Some(resolved_cwd),
@@ -3225,15 +4284,24 @@ impl NexusEcosystemHub {
                             output,
                             ..
                         } => {
+                            pending.disarm();
                             if let Some(ref pol) = self.policy {
                                 let _ = pol.process_registry().register_agent_root_pid(child_pid);
                             }
                             let mut display_output = String::from_utf8_lossy(&output).into_owned();
-                            if exit_code != 0
-                                && display_output.contains("sandbox-exec: execvp()")
-                                && display_output.contains("Operation not permitted")
-                            {
-                                display_output.push_str("\n[diagnostic] macOS Seatbelt blocks setuid binaries such as /bin/ps or sudo; use process_list to inspect processes, or computer_use_targets / computer.discover for desktop windows.");
+                            if exit_code != 0 && use_seatbelt {
+                                let looks_sandbox_blocked =
+                                    display_output.contains("sandbox-exec: execvp()")
+                                        || display_output.contains("Cannot run while sandboxed")
+                                        || display_output.contains("sandbox_extension_issue_file")
+                                        || display_output.contains("Operation not permitted")
+                                        || display_output.contains("error -54");
+                                if looks_sandbox_blocked {
+                                    display_output.push_str(
+                                        "\n[sandbox: denied under workspace_write mode — macOS Seatbelt blocked this command]\n\
+                                         [sandbox: escalation available — retry this exact call once with sandbox_permissions=\"require_escalated\" and a one-sentence justification to prompt the human operator, or use process_list / RWI for system inspection.]",
+                                    );
+                                }
                             }
                             if !display_output.is_empty() {
                                 let _ = actor.emit_pty_bytes(0, display_output.as_bytes().to_vec()).await;
@@ -3261,13 +4329,13 @@ impl NexusEcosystemHub {
                                 let _ = actor.emit_pty_bytes(0, initial_output.clone()).await;
                             }
                             let tail = String::from_utf8_lossy(&initial_output).into_owned();
-                            // Register as a background PTY task so it can be listed/polled/written/killed.
                             self.register_background_task(
                                 pty_id.clone(),
                                 Some(summary.session_id.clone()),
                                 joined_cmd.clone(),
                                 tail.clone(),
                             );
+                            pending.disarm();
                             let resp = PtyExecResponse {
                                 pty_session_id: pty_id,
                                 exit_code: None,
@@ -3277,6 +4345,7 @@ impl NexusEcosystemHub {
                         }
                     },
                     Ok(ShimRpcResponse::Error { message }) => {
+                        pending.disarm();
                         (
                             json!({ "ok": false, "error": message }).to_string(),
                             true,
@@ -3299,17 +4368,21 @@ impl NexusEcosystemHub {
             }
             "tool_search" => {
                 let assembler = self.get_or_create_session_assembler(&summary.session_id);
-                let res = assembler.lock().tool_search_from_value(args_val);
+                let res = assembler.lock().tool_search_from_value(args_val.clone());
                 match res {
-                    Ok(mounted) => (
-                        json!({
-                            "ok": true,
-                            "mounted_count": mounted.len(),
-                            "tools": mounted,
-                        })
-                        .to_string(),
-                        false,
-                    ),
+                    Ok(mounted) => {
+                        let available_servers = assembler.lock().registered_server_ids();
+                        (
+                            json!({
+                                "ok": true,
+                                "mounted_count": mounted.len(),
+                                "tools": mounted,
+                                "available_servers": available_servers,
+                            })
+                            .to_string(),
+                            false,
+                        )
+                    }
                     Err(err) => (
                         json!({ "ok": false, "error": err.to_string() }).to_string(),
                         true,
@@ -3321,17 +4394,31 @@ impl NexusEcosystemHub {
                     Some(pattern) => pattern.to_string(),
                     None => return (json!({ "ok": false, "error": "glob requires a non-empty string `pattern`; do not pass `query`, `regex`, or `glob` instead" }).to_string(), true),
                 };
-                let root = args_val.get("root").and_then(Value::as_str).unwrap_or("");
-                let glob_root = match resolve_workspace_or_absolute_path(workspace_root, if root.trim().is_empty() { "." } else { root }) {
-                    Ok(path) => path,
-                    Err(e) => return (json!({ "ok": false, "error": e.to_string() }).to_string(), true),
+                let root = args_val
+                    .get("root")
+                    .or_else(|| args_val.get("path"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let glob_root = if root.is_empty() {
+                    effective_cwd.clone()
+                } else {
+                    match path_policy.check_read(root) {
+                        Ok(p) => p,
+                        Err(denial) => return (denial.to_error_json().to_string(), true),
+                    }
                 };
+                let allow_system_roots =
+                    path_policy.sandbox_mode == nexus_policy::SandboxMode::Unsandboxed;
                 let glob_root_s = glob_root.to_string_lossy().to_string();
                 let ws = workspace_root.to_path_buf();
-                let res = tokio::task::spawn_blocking(move || run_glob(&glob_root_s, &pattern, &ws))
-                    .await
-                    .map_err(|e| format!("glob task join error: {e}"))
-                    .and_then(|r| r);
+                let res = tokio::task::spawn_blocking(move || {
+                    let mut budget = WalkBudget::default_budget();
+                    run_glob_with_options(&glob_root_s, &pattern, &ws, &mut budget, allow_system_roots)
+                })
+                .await
+                .map_err(|e| format!("glob task join error: {e}"))
+                .and_then(|r| r);
                 match res {
                     Ok(walk) => {
                         if walk.truncated {
@@ -3340,7 +4427,15 @@ impl NexusEcosystemHub {
                             (json!({ "ok": true, "matches": walk.matches }).to_string(), false)
                         }
                     }
-                    Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
+                    Err(e) => {
+                        let hint = nexus_tools::nearest_existing_ancestor_hint(&glob_root)
+                            .unwrap_or_else(|| "Omit `root` to search the active workspace directory.".into());
+                        (
+                            nexus_tools::ToolEnvelope::err("GLOB_ERROR", true, e, hint, None)
+                                .to_json_string(),
+                            true,
+                        )
+                    }
                 }
             }
             "grep" => {
@@ -3348,17 +4443,55 @@ impl NexusEcosystemHub {
                     Some(pattern) => pattern.to_string(),
                     None => return (json!({ "ok": false, "error": "grep requires a non-empty string `pattern`; do not pass `query`, `regex`, or `glob` instead" }).to_string(), true),
                 };
-                let path = args_val.get("path").and_then(Value::as_str).unwrap_or("");
-                let search_path = match resolve_workspace_or_absolute_path(workspace_root, if path.trim().is_empty() { "." } else { path }) {
-                    Ok(path) => path,
-                    Err(e) => return (json!({ "ok": false, "error": e.to_string() }).to_string(), true),
+                let path = args_val.get("path").and_then(Value::as_str).unwrap_or("").trim();
+                let search_path = if path.is_empty() {
+                    effective_cwd.clone()
+                } else {
+                    match path_policy.check_read(path) {
+                        Ok(p) => p,
+                        Err(denial) => return (denial.to_error_json().to_string(), true),
+                    }
                 };
+                let include = args_val
+                    .get("include")
+                    .or_else(|| args_val.get("glob"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let case_insensitive = args_val
+                    .get("case_insensitive")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let limit = args_val
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map(|n| (n as usize).clamp(1, 10_000))
+                    .unwrap_or(10_000);
+                let allow_system_roots =
+                    path_policy.sandbox_mode == nexus_policy::SandboxMode::Unsandboxed;
                 let search_path_s = search_path.to_string_lossy().to_string();
                 let ws = workspace_root.to_path_buf();
-                let res = tokio::task::spawn_blocking(move || run_grep(&search_path_s, &pattern, &ws))
-                    .await
-                    .map_err(|e| format!("grep task join error: {e}"))
-                    .and_then(|r| r);
+                let effective_pattern = if case_insensitive {
+                    format!("(?i){pattern}")
+                } else {
+                    pattern
+                };
+                let res = tokio::task::spawn_blocking(move || {
+                    let mut budget = WalkBudget::default_budget();
+                    run_grep_with_options(
+                        &search_path_s,
+                        &effective_pattern,
+                        &ws,
+                        &mut budget,
+                        allow_system_roots,
+                        include.as_deref(),
+                        limit,
+                    )
+                })
+                .await
+                .map_err(|e| format!("grep task join error: {e}"))
+                .and_then(|r| r);
                 match res {
                     Ok(walk) => {
                         if walk.truncated {
@@ -3367,35 +4500,40 @@ impl NexusEcosystemHub {
                             (json!({ "ok": true, "matches": walk.matches }).to_string(), false)
                         }
                     }
-                    Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
+                    Err(e) => {
+                        let hint = nexus_tools::nearest_existing_ancestor_hint(&search_path)
+                            .unwrap_or_else(|| "Omit `path` to search the active workspace directory.".into());
+                        (
+                            nexus_tools::ToolEnvelope::err("GREP_ERROR", true, e, hint, None)
+                                .to_json_string(),
+                            true,
+                        )
+                    }
                 }
             }
-            "fs_write" => {
-                let requested_path = args_val.get("path").and_then(Value::as_str).unwrap_or("");
+            "fs_write" | "write" => {
+                let requested_path = args_val
+                    .get("path")
+                    .or_else(|| args_val.get("file_path"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let content = match args_val.get("content").and_then(Value::as_str) {
                     Some(content) => content,
                     None => return (json!({ "ok": false, "error": format!("fs_write requires string field \"content\" (got {}); do not pass \"text\"/\"body\"/\"data\"", args_val.get("content").unwrap_or(&Value::Null)) }).to_string(), true),
                 };
-                let workspace = std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
-                let requested = Path::new(requested_path);
-                // Preserve the tool's existing support for explicit absolute paths outside the
-                // active workspace; .nexusignore is a workspace policy and applies to paths
-                // inside that workspace after deepest-ancestor canonicalization (including symlinks).
-                let target = match resolve_confined_path(workspace_root, requested_path) {
-                    Ok(path) => path,
-                    Err(_e) if requested.is_absolute() => {
-                        nexus_tools::fs_read::canonicalize_with_deepest_ancestor(requested)
-                    }
-                    Err(e) => return (json!({ "ok": false, "error": e.to_string() }).to_string(), true),
+                let create_only = args_val
+                    .get("create_only")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let force = args_val
+                    .get("force")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let canonical_target = match path_policy.check_write(requested_path) {
+                    Ok(p) => p,
+                    Err(denial) => return (denial.to_error_json().to_string(), true),
                 };
-                let canonical_target = nexus_tools::fs_read::canonicalize_with_deepest_ancestor(&target);
-                let canonical_spill_root = nexus_tools::fs_read::canonicalize_with_deepest_ancestor(&managed_tool_output_dir());
-                if canonical_target.starts_with(&canonical_spill_root) {
-                    return (
-                        json!({ "ok": false, "error": "ERR_SPILL_DIR_READONLY: managed tool output directory is strictly read-only" }).to_string(),
-                        true,
-                    );
-                }
+                let workspace = std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
                 if canonical_target == workspace.join(".nexusignore") {
                     return (json!({ "ok": false, "error": "ERR_NEXUSIGNORE_DENIED: editing .nexusignore is not allowed" }).to_string(), true);
                 }
@@ -3404,8 +4542,34 @@ impl NexusEcosystemHub {
                 {
                     return (json!({ "ok": false, "error": e.to_string() }).to_string(), true);
                 }
-                let path = canonical_target.to_string_lossy().to_string();
+                if create_only && canonical_target.exists() {
+                    return (
+                        nexus_tools::ToolEnvelope::err(
+                            "FS_ALREADY_EXISTS",
+                            true,
+                            format!("file already exists for create_only write: '{requested_path}'"),
+                            "Use `edit` to modify an existing file, or omit `create_only`.",
+                            None,
+                        )
+                        .to_json_string(),
+                        true,
+                    );
+                }
                 let before = std::fs::read(&canonical_target).ok();
+                if let Some(ref b) = before
+                    && !force
+                {
+                    let actual_hash = blake3::hash(b).to_hex().to_string();
+                    if let Err(stale) = self.kernel.v3.observation_ledger.check_version(
+                        &summary.session_id,
+                        &canonical_target,
+                        &actual_hash,
+                        false,
+                    ) {
+                        return (stale.to_envelope_json(), true);
+                    }
+                }
+                let path = canonical_target.to_string_lossy().to_string();
                 let before_text = before.as_deref().and_then(|b| std::str::from_utf8(b).ok());
                 if let Err(e) = nexus_tools::fs_edit_cas::validate_new_text(requested_path, before_text, content) {
                     return (json!({ "ok": false, "error": e.to_string() }).to_string(), true);
@@ -3413,11 +4577,16 @@ impl NexusEcosystemHub {
                 match run_fs_write(&path, content) {
                     Ok(()) => {
                         let after = std::fs::read(&canonical_target).ok();
-                        // Stage a rollback snapshot so `UndoLastTurn` can restore this file.
+                        if let Some(ref b) = after {
+                            self.kernel.v3.observation_ledger.record(
+                                &summary.session_id,
+                                &canonical_target,
+                                blake3::hash(b).to_hex().to_string(),
+                                b.len(),
+                            );
+                        }
                         self.stage_fs_write_snapshot(actor, summary, requested_path, before, after)
                             .await;
-                        // Attach real external-LSP diagnostics with explicit real_process vs
-                        // syntax_fallback labelling.
                         let (diags, lsp_source) = self
                             .collect_post_write_lsp(
                                 workspace_root,
@@ -3438,11 +4607,192 @@ impl NexusEcosystemHub {
                     Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
                 }
             }
+            "agent_control" => {
+                self.execute_agent_control_tool(&summary.session_id, &args_val)
+                    .await
+            }
+            "session_list" => {
+                let limit = args_val
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(20)
+                    .clamp(1, 100) as usize;
+                let _ = sessions;
+                if let Some(storage) = self.storage.as_ref() {
+                    match storage.list_sessions() {
+                        Ok(list) => {
+                            let items: Vec<Value> = list
+                                .into_iter()
+                                .take(limit)
+                                .map(|s| {
+                                    json!({
+                                        "session_id": s.session_id,
+                                        "project_id": s.project_id,
+                                        "title": s.title,
+                                        "status": s.status,
+                                        "updated_at_ms": s.updated_at_ms,
+                                    })
+                                })
+                                .collect();
+                            (json!({ "ok": true, "sessions": items }).to_string(), false)
+                        }
+                        Err(e) => (json!({ "ok": false, "error": e.to_string() }).to_string(), true),
+                    }
+                } else {
+                    (json!({ "ok": false, "error": "storage unavailable" }).to_string(), true)
+                }
+            }
+            "session_search" => {
+                let query = args_val.get("query").and_then(Value::as_str).unwrap_or("").trim();
+                let limit = args_val
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(10)
+                    .clamp(1, 50) as usize;
+                let explicit_sid = args_val
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| SessionId(s.to_string()));
+                if query.is_empty() {
+                    (json!({ "ok": false, "error": "session_search requires non-empty `query`" }).to_string(), true)
+                } else if let Some(mem) = self.memory.as_ref() {
+                    let mut all_hits: Vec<Value> = Vec::new();
+                    if let Some(target_sid) = explicit_sid {
+                        if let Ok(hits) = mem.search_session(&target_sid, query, limit) {
+                            for h in hits {
+                                all_hits.push(json!({ "session_id": target_sid, "ledger_seq": h.ledger_seq, "content": h.content }));
+                            }
+                        }
+                    } else if let Some(storage) = self.storage.as_ref() {
+                        for sess in storage.list_sessions().unwrap_or_default().into_iter().take(25) {
+                            if all_hits.len() >= limit {
+                                break;
+                            }
+                            let rem = limit - all_hits.len();
+                            if let Ok(hits) = mem.search_session(&sess.session_id, query, rem) {
+                                for h in hits {
+                                    all_hits.push(json!({ "session_id": sess.session_id, "title": sess.title, "ledger_seq": h.ledger_seq, "content": h.content }));
+                                }
+                            }
+                        }
+                    }
+                    (json!({ "ok": true, "hits": all_hits }).to_string(), false)
+                } else {
+                    (json!({ "ok": false, "error": "memory search unavailable" }).to_string(), true)
+                }
+            }
+            "session_read" => {
+                let sid_str = args_val
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or(summary.session_id.as_str());
+                let limit = args_val
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(40)
+                    .clamp(1, 200) as usize;
+                if let Some(storage) = self.storage.as_ref() {
+                    let target_sid = SessionId(sid_str.to_string());
+                    let events = storage.load_events_after(&target_sid, 0).unwrap_or_default();
+                    let tail: Vec<Value> = events
+                        .iter()
+                        .rev()
+                        .take(limit)
+                        .rev()
+                        .map(|e| json!({ "seq": e.ledger_seq, "payload": e.payload }))
+                        .collect();
+                    (json!({ "ok": true, "session_id": target_sid, "events": tail }).to_string(), false)
+                } else {
+                    (json!({ "ok": false, "error": "storage unavailable" }).to_string(), true)
+                }
+            }
+            "project_list" => {
+                if let Some(storage) = self.storage.as_ref() {
+                    match storage.list_workspace_projects() {
+                        Ok(projects) => (json!({ "ok": true, "projects": projects }).to_string(), false),
+                        Err(e) => (json!({ "ok": false, "error": e.to_string() }).to_string(), true),
+                    }
+                } else {
+                    (json!({ "ok": false, "error": "storage unavailable" }).to_string(), true)
+                }
+            }
+            "working_directory" => {
+                if let Some(cd) = args_val.get("cd").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    match path_policy.check_cwd(cd) {
+                        Ok(dir) if dir.is_dir() => {
+                            self.kernel
+                                .v3
+                                .session_working_dirs
+                                .lock()
+                                .insert(summary.session_id.clone(), dir.clone());
+                            (json!({ "ok": true, "cwd": dir.display().to_string() }).to_string(), false)
+                        }
+                        Ok(not_dir) => (
+                            json!({ "ok": false, "error": format!("not a directory: {}", not_dir.display()) }).to_string(),
+                            true,
+                        ),
+                        Err(denial) => (denial.to_error_json().to_string(), true),
+                    }
+                } else {
+                    (json!({ "ok": true, "cwd": effective_cwd.display().to_string() }).to_string(), false)
+                }
+            }
+            "schedule_list" => (
+                crate::kernel::v4_scheduler::list_tasks_for_llm(self).to_string(),
+                false,
+            ),
+            "schedule_create" => {
+                let title = args_val.get("title").and_then(Value::as_str).unwrap_or("");
+                let prompt = args_val.get("prompt").and_then(Value::as_str).unwrap_or("");
+                let cron = args_val.get("cron").and_then(Value::as_str);
+                let every_ms = args_val.get("every_ms").and_then(Value::as_u64);
+                let target_sid = args_val
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                if title.trim().is_empty() || prompt.trim().is_empty() {
+                    (json!({ "ok": false, "error": "schedule_create requires non-empty `title` and `prompt`" }).to_string(), true)
+                } else {
+                    match crate::kernel::v4_scheduler::create_task_for_llm(
+                        self,
+                        title,
+                        prompt,
+                        cron,
+                        every_ms,
+                        Some(summary.project_id.to_string()),
+                        target_sid,
+                    ) {
+                        Ok(v) => (v.to_string(), false),
+                        Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
+                    }
+                }
+            }
+            "schedule_delete" => {
+                let task_id = args_val.get("task_id").and_then(Value::as_str).unwrap_or("").trim();
+                if task_id.is_empty() {
+                    (json!({ "ok": false, "error": "schedule_delete requires `task_id`" }).to_string(), true)
+                } else {
+                    match crate::kernel::v4_scheduler::delete_task_for_llm(self, task_id) {
+                        Ok(deleted) => (json!({ "ok": true, "task_id": task_id, "deleted": deleted }).to_string(), false),
+                        Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
+                    }
+                }
+            }
             "pty_poll" => {
                 let task_id = args_val
                     .get("task_id")
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                let wait_ms = args_val
+                    .get("wait_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .min(15_000);
+                if wait_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                }
                 match self.poll_background_task(task_id).await {
                     Ok(task) => (
                         json!({ "ok": true, "task": task }).to_string(),
@@ -3470,32 +4820,66 @@ impl NexusEcosystemHub {
                     .get("task_id")
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                if task_id.trim().is_empty() {
+                    return (json!({"ok":false, "error":"pty_kill requires task_id"}).to_string(), true);
+                }
+                if self.background_tasks.lock().get(task_id).is_some_and(|rec| !rec.running) {
+                    return (json!({"ok":true, "already_exited":true}).to_string(), false);
+                }
                 match self.kill_background_task(task_id).await {
+                    Err(e) if e == format!("PTY session not found: {task_id}") || e.contains("No such process") => {
+                        if let Some(rec) = self.background_tasks.lock().get_mut(task_id) {
+                            rec.running = false;
+                        }
+                        (json!({"ok":true, "already_exited":true}).to_string(), false)
+                    }
                     Ok(()) => (json!({ "ok": true }).to_string(), false),
                     Err(e) => (json!({ "ok": false, "error": e }).to_string(), true),
                 }
             }
             "pty_list" => {
-                let tasks = self.list_background_tasks(None);
+                let tasks = self.list_background_tasks(Some(&summary.session_id));
                 (json!({ "ok": true, "tasks": tasks }).to_string(), false)
             }
             other => {
-                let mcp_ctx = McpCallContext::new(
-                    summary.session_id.clone(),
-                    CallerOrigin::AgentSubprocess,
-                )
-                .with_project_id(summary.project_id.clone())
-                .with_workspace_root(workspace_root.to_path_buf());
+                let effective_origin = if other == "mcp__nexus-memory__memory_propose" {
+                    let tier = args_val
+                        .get("tier")
+                        .and_then(Value::as_str)
+                        .unwrap_or("session");
+                    let kind = args_val
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if matches!(tier, "session" | "project_memory") && kind != "core_rule" {
+                        CallerOrigin::VerifiedHumanSurface
+                    } else {
+                        CallerOrigin::AgentSubprocess
+                    }
+                } else {
+                    CallerOrigin::AgentSubprocess
+                };
+                let mcp_ctx = McpCallContext::new(summary.session_id.clone(), effective_origin)
+                    .with_project_id(summary.project_id.clone())
+                    .with_workspace_root(workspace_root.to_path_buf());
 
-                // Check if this is a `nexus-computer-use` wrapper tool or a bare RWI tool.
+                let mut forwarded_args = args_val.clone();
+                if other == "mcp__nexus-web__web_fetch"
+                    && let Some(obj) = forwarded_args.as_object_mut()
+                {
+                    let allow_lb = path_policy.sandbox_mode == nexus_policy::SandboxMode::Unsandboxed;
+                    obj.insert("allow_loopback".into(), json!(allow_lb));
+                }
+
                 let is_computer_use_wrapper = other.starts_with("mcp__nexus-computer-use__");
                 let is_bare_rwi = other.starts_with("computer_") || other.starts_with("browser_");
 
                 if is_computer_use_wrapper {
-                    // Route the 5 wrapper tools (`computer_use_status/route/targets/call/
-                    // emergency_stop`) through `NexusComputerUseServer`, which extracts the inner
-                    // tool and enforces the L2 anti-self-tamper gate WITHOUT mangling wrapper names.
-                    match self.mcp_router.call_qualified(&mcp_ctx, other, args_val).await {
+                    match self
+                        .mcp_router
+                        .call_qualified(&mcp_ctx, other, forwarded_args)
+                        .await
+                    {
                         Ok(out) => (out.to_string(), false),
                         Err(err) => (
                             json!({ "ok": false, "code": err.code(), "error": err.to_string() })
@@ -3505,13 +4889,11 @@ impl NexusEcosystemHub {
                     }
                 } else if is_bare_rwi {
                     let normalized = normalize_rwi_tool_name(other);
-                    // L2 anti-self-tamper pre-flight (mirrors `ComputerUsePolicyGate::enforce`) so
-                    // Nexus.app / Keychain targets are hard-blocked before any backend dispatch.
                     let read_only_rwi = classify_rwi_tool_risk(&normalized) == ConfigRiskLevel::L0Safe;
                     let tamper_args = if read_only_rwi {
-                        redact_host_orchestrator_markers(&args_val)
+                        redact_host_orchestrator_markers(&forwarded_args)
                     } else {
-                        args_val.clone()
+                        forwarded_args.clone()
                     };
                     if rwi_args_hit_self_tamper(&tamper_args, std::process::id()) {
                         return (
@@ -3536,11 +4918,14 @@ impl NexusEcosystemHub {
                                 true,
                             );
                         }
-                        // L1 approval is enforced by the session `PermissionMode` gate upstream.
                         ConfigRiskLevel::L1Sensitive | ConfigRiskLevel::L0Safe => {}
                     }
 
-                    match self.computer_use.call_rwi_tool(&mcp_ctx, &normalized, args_val).await {
+                    match self
+                        .computer_use
+                        .call_rwi_tool(&mcp_ctx, &normalized, forwarded_args)
+                        .await
+                    {
                         Ok((_, out)) => (out.to_string(), false),
                         Err(err) => (
                             json!({ "ok": false, "code": err.code(), "error": err.to_string() })
@@ -3549,16 +4934,15 @@ impl NexusEcosystemHub {
                         ),
                     }
                 } else {
-                    // Route dynamically-mounted external MCP servers before the in-process router.
                     let external = other
                         .strip_prefix("mcp__")
                         .and_then(|stripped| stripped.split_once("__"))
                         .map(|(sid, tool)| (sid.to_string(), tool.to_string()))
-                        .filter(|(sid, _)| self.external_mcp.has(sid));
+                        .filter(|(sid, _)| !sid.starts_with("nexus-") && self.external_mcp.has(sid));
                     match external {
                         Some((server_id, tool_name)) => {
                             if tool_name == "resources_read" {
-                                let uri = args_val.get("uri").and_then(Value::as_str).unwrap_or("");
+                                let uri = forwarded_args.get("uri").and_then(Value::as_str).unwrap_or("");
                                 return match self.external_mcp.read_resource(&server_id, uri).await {
                                     Ok((mime_type, text)) => (json!({ "uri": uri, "mime_type": mime_type, "text": text }).to_string(), false),
                                     Err(e) => (json!({ "ok": false, "code": "ERR_EXTERNAL_MCP_RESOURCE", "error": e }).to_string(), true),
@@ -3566,7 +4950,7 @@ impl NexusEcosystemHub {
                             }
                             match self
                                 .external_mcp
-                                .call_tool(&server_id, &tool_name, args_val)
+                                .call_tool(&server_id, &tool_name, forwarded_args)
                                 .await
                             {
                                 Ok(text) => {
@@ -3577,9 +4961,6 @@ impl NexusEcosystemHub {
                                     {
                                         return (json!({ "ok": false, "code": "ERR_EXTERNAL_MCP_TOOL", "error": format!("external MCP tool {server_id}/{tool_name} returned isError=true"), "result": text }).to_string(), true);
                                     }
-                                    // Propagate any hot-refreshed tool list (from a
-                                    // `notifications/tools/list_changed` signal) into the master
-                                    // and per-session assemblers without a restart.
                                     if let Some(tools) =
                                         self.external_mcp.take_refreshed_tools(&server_id)
                                     {
@@ -3597,12 +4978,10 @@ impl NexusEcosystemHub {
                         None => {
                             match self
                                 .mcp_router
-                                .call_qualified(&mcp_ctx, other, args_val)
+                                .call_qualified(&mcp_ctx, other, forwarded_args)
                                 .await
                             {
                                 Ok(out) => {
-                                    // LLM-published artifacts must surface as `ArtifactPublished`
-                                    // semantic events so the desktop workbench updates live.
                                     if is_artifact_publish_tool(other)
                                         && let Ok(record) =
                                             serde_json::from_value::<ArtifactRecord>(out.clone())
@@ -3618,17 +4997,65 @@ impl NexusEcosystemHub {
                                     }
                                     (out.to_string(), false)
                                 }
-                                Err(err) => (
-                                    json!({ "ok": false, "code": err.code(), "error": err.to_string() })
+                                Err(err) => {
+                                    let msg = err.to_string();
+                                    let hint = if other == "mcp__nexus-web__web_fetch"
+                                        && msg.contains("SSRF guard rejected")
+                                    {
+                                        Some("Retry with sandbox_permissions=\"require_escalated\" and a one-sentence justification (or switch session to Full Access) to access local dev servers.")
+                                    } else {
+                                        None
+                                    };
+                                    (
+                                        json!({
+                                            "ok": false,
+                                            "code": err.code(),
+                                            "error": msg,
+                                            "hint": hint,
+                                        })
                                         .to_string(),
-                                    true,
-                                ),
+                                        true,
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
+        };
+
+        {
+            let mut engines = self.kernel.v3.reorientation.lock();
+            if let Some(engine) = engines.get_mut(&summary.session_id) {
+                let mutated = match tool_name {
+                    "edit" | "fs_write" | "write" | "apply_patch" | "fs_edit_cas" if !is_error => {
+                        let p = args_val
+                            .get("path")
+                            .or_else(|| args_val.get("file_path"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        p.into_iter().collect()
+                    }
+                    _ => Vec::new(),
+                };
+                let args_sig = blake3::hash(arguments_json.as_bytes()).to_hex().to_string();
+                let diag = if is_error {
+                    Some(result_json.chars().take(240).collect())
+                } else {
+                    None
+                };
+                let _ = engine.observe_action(nexus_graph::ActionObservation {
+                    step: superstep.max(1),
+                    tool_name: tool_name.to_string(),
+                    args_signature: args_sig,
+                    succeeded: !is_error,
+                    mutated_paths: mutated,
+                    diagnostic: diag,
+                });
+            }
         }
+
+        (result_json, is_error)
     }
 
     /// Stages a rollback snapshot for a `fs_write` mutation so `UndoLastTurn` can restore the file
@@ -4161,27 +5588,180 @@ impl NexusEcosystemHub {
         &self,
         session_id: &SessionId,
     ) -> Vec<nexus_providers::CanonicalToolSpec> {
+        let is_headless = self.kernel.v3.headless_sessions.lock().contains(session_id);
         let assembler = self.get_or_create_session_assembler(session_id);
         let mut tools: Vec<nexus_providers::CanonicalToolSpec> = {
             let guard = assembler.lock();
             guard
                 .active_tools()
                 .iter()
-                .map(|desc| nexus_providers::CanonicalToolSpec {
-                    name: desc.qualified_name.clone(),
-                    description: desc.description.clone(),
-                    input_schema: desc.input_schema.clone(),
-                    cache_control: None,
+                .map(|desc| {
+                    let mut schema = desc.input_schema.clone();
+                    // Open root object schemas so harmless model keys (e.g. `sandbox_permissions`,
+                    // `justification`, `run_in_background`) never fail strict schema rejection.
+                    if let Some(obj) = schema.as_object_mut() {
+                        obj.remove("additionalProperties");
+                    }
+                    nexus_providers::CanonicalToolSpec {
+                        name: desc.qualified_name.clone(),
+                        description: desc.description.clone(),
+                        input_schema: schema,
+                        cache_control: None,
+                    }
                 })
                 .collect()
         };
-        for spec in crate::kernel::tools::tier0_kernel_tool_specs() {
+        for mut spec in crate::kernel::tools::tier0_kernel_tool_specs() {
+            if is_headless && spec.name == crate::kernel::tools::TOOL_ASK_USER_QUESTION {
+                continue;
+            }
+            if let Some(obj) = spec.input_schema.as_object_mut() {
+                obj.remove("additionalProperties");
+                // Make `glob.root` and `grep.path` optional (default to session working directory).
+                if spec.name == "glob" || spec.name == "grep" {
+                    obj.insert("required".into(), json!(["pattern"]));
+                }
+            }
             if !tools.iter().any(|t| t.name == spec.name) {
                 tools.push(spec);
             }
         }
-        // Filter to the active skill's `allowed_tools` when non-empty (same bare/qualified matching
-        // as the execute-time gate in `kernel/tools.rs`).
+        // Core Toolchain v2 flat primitives & real daemon orchestration tools (deduplicated).
+        let v2_specs = [
+            nexus_providers::CanonicalToolSpec {
+                name: "edit".into(),
+                description: "Preferred flat file edit: replace `old_string` with `new_string` in `path` (inline substring + 4-tier progressive matching + server-side CAS; zero BLAKE3 hash needed). Set `replace_all: true` for multiple occurrences.".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["path", "old_string", "new_string"],
+                    "properties": {
+                        "path": { "type": "string" },
+                        "old_string": { "type": "string" },
+                        "new_string": { "type": "string" },
+                        "replace_all": { "type": "boolean", "default": false },
+                        "sandbox_permissions": { "type": "string", "enum": ["workspace_write", "require_escalated"] },
+                        "justification": { "type": "string" }
+                    }
+                }),
+                cache_control: None,
+            },
+            nexus_providers::CanonicalToolSpec {
+                name: "apply_patch".into(),
+                description: "Atomic multi-file Codex V4A patch supporting `*** Add File:`, `*** Update File:`, `*** Move to:`, and `*** Delete File:` with automatic rollback on failure.".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["patch"],
+                    "properties": {
+                        "patch": { "type": "string" },
+                        "sandbox_permissions": { "type": "string", "enum": ["workspace_write", "require_escalated"] },
+                        "justification": { "type": "string" }
+                    }
+                }),
+                cache_control: None,
+            },
+            nexus_providers::CanonicalToolSpec {
+                name: "agent_control".into(),
+                description: "Control async SubAgents and inspect live model capabilities: action='capabilities'|'list'|'wait'|'send'|'cancel'.".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["action"],
+                    "properties": {
+                        "action": { "type": "string", "enum": ["capabilities", "list", "wait", "send", "cancel"] },
+                        "run_id": { "type": "string" },
+                        "message": { "type": "string" },
+                        "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 180000 }
+                    }
+                }),
+                cache_control: None,
+            },
+            nexus_providers::CanonicalToolSpec {
+                name: "session_list".into(),
+                description: "List recent Nexus sessions across projects.".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 100 } }
+                }),
+                cache_control: None,
+            },
+            nexus_providers::CanonicalToolSpec {
+                name: "session_search".into(),
+                description: "Full-text FTS5 search across prior session transcripts.".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["query"],
+                    "properties": {
+                        "query": { "type": "string" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                    }
+                }),
+                cache_control: None,
+            },
+            nexus_providers::CanonicalToolSpec {
+                name: "session_read".into(),
+                description: "Read recent semantic events from a session ledger.".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "session_id": { "type": "string" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                    }
+                }),
+                cache_control: None,
+            },
+            nexus_providers::CanonicalToolSpec {
+                name: "project_list".into(),
+                description: "List registered Nexus workspace projects.".into(),
+                input_schema: json!({ "type": "object", "properties": {} }),
+                cache_control: None,
+            },
+            nexus_providers::CanonicalToolSpec {
+                name: "working_directory".into(),
+                description: "Read or update the session's server-tracked working directory (`cd`).".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": { "cd": { "type": "string" } }
+                }),
+                cache_control: None,
+            },
+            nexus_providers::CanonicalToolSpec {
+                name: "schedule_list".into(),
+                description: "List configured scheduled tasks and their last run status.".into(),
+                input_schema: json!({ "type": "object", "properties": {} }),
+                cache_control: None,
+            },
+            nexus_providers::CanonicalToolSpec {
+                name: "schedule_create".into(),
+                description: "Create a scheduled cron (optional `CRON_TZ=UTC±HH:MM`) or interval task.".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["title", "prompt"],
+                    "properties": {
+                        "title": { "type": "string" },
+                        "prompt": { "type": "string" },
+                        "cron": { "type": "string" },
+                        "every_ms": { "type": "integer", "minimum": 1000 },
+                        "session_id": { "type": "string" }
+                    }
+                }),
+                cache_control: None,
+            },
+            nexus_providers::CanonicalToolSpec {
+                name: "schedule_delete".into(),
+                description: "Delete a scheduled task by `task_id`.".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["task_id"],
+                    "properties": { "task_id": { "type": "string" } }
+                }),
+                cache_control: None,
+            },
+        ];
+        for spec in v2_specs {
+            if !tools.iter().any(|t| t.name == spec.name) {
+                tools.push(spec);
+            }
+        }
+        // Filter to the active skill's `allowed_tools` when non-empty.
         if let Some(allowed) = self
             .active_skill_for_session(session_id)
             .map(|s| s.allowed_tools)
@@ -4191,6 +5771,11 @@ impl NexusEcosystemHub {
                 let bare = t.name.rsplit("__").next().unwrap_or(&t.name);
                 allowed.iter().any(|a| a == bare || a == &t.name)
             });
+        }
+        // Attach Prompt Caching breakpoint on the final stable tool definition so Anthropic /
+        // prompt-cache-capable providers cache the entire tool schema prefix cleanly.
+        if let Some(last) = tools.last_mut() {
+            last.cache_control = Some(nexus_providers::CacheControl::ephemeral());
         }
         tools
     }
@@ -4454,14 +6039,6 @@ fn check_forbidden_scan_root(raw: &str, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn resolve_workspace_or_absolute_path(workspace_root: &Path, candidate: &str) -> Result<PathBuf, String> {
-    match resolve_confined_path(workspace_root, candidate) {
-        Ok(path) => Ok(path),
-        Err(_err) if Path::new(candidate).is_absolute() => Ok(PathBuf::from(candidate)),
-        Err(err) => Err(err.to_string()),
-    }
-}
-
 fn redact_host_orchestrator_markers(value: &Value) -> Value {
     match value {
         Value::String(s) => {
@@ -4545,8 +6122,20 @@ fn run_glob_with_budget(
     workspace_root: &Path,
     budget: &mut WalkBudget,
 ) -> Result<WalkMatches, String> {
+    run_glob_with_options(root, pattern, workspace_root, budget, false)
+}
+
+fn run_glob_with_options(
+    root: &str,
+    pattern: &str,
+    workspace_root: &Path,
+    budget: &mut WalkBudget,
+    allow_system_roots: bool,
+) -> Result<WalkMatches, String> {
     let root_path = Path::new(root);
-    check_forbidden_scan_root(root, root_path)?;
+    if !allow_system_roots {
+        check_forbidden_scan_root(root, root_path)?;
+    }
     if !root_path.is_dir() {
         return Err(format!("glob root is not a directory: {root}"));
     }
@@ -4574,6 +6163,7 @@ fn run_glob_with_budget(
     })
 }
 
+#[allow(dead_code)]
 fn run_glob(root: &str, pattern: &str, workspace_root: &Path) -> Result<WalkMatches, String> {
     let mut budget = WalkBudget::default_budget();
     run_glob_with_budget(root, pattern, workspace_root, &mut budget)
@@ -4674,32 +6264,46 @@ fn run_grep_with_budget(
     workspace_root: &Path,
     budget: &mut WalkBudget,
 ) -> Result<GrepWalkMatches, String> {
+    run_grep_with_options(path, pattern, workspace_root, budget, false, None, 10_000)
+}
+
+fn run_grep_with_options(
+    path: &str,
+    pattern: &str,
+    workspace_root: &Path,
+    budget: &mut WalkBudget,
+    allow_system_roots: bool,
+    include_glob: Option<&str>,
+    limit: usize,
+) -> Result<GrepWalkMatches, String> {
     let p = Path::new(path);
-    check_forbidden_scan_root(path, p)?;
+    if !allow_system_roots {
+        check_forbidden_scan_root(path, p)?;
+    }
     let ignore = nexus_tools::fs_read::NexusIgnoreMatcher::load(workspace_root);
     let mut out = Vec::new();
     let searcher = GrepMatcher::new(pattern);
     if p.is_file() {
         if !ignore.as_ref().is_some_and(|m| m.is_ignored(p)) {
-            grep_file(p.parent().unwrap_or(p), p, &searcher, &mut out, 10_000, budget);
+            grep_file(p.parent().unwrap_or(p), p, &searcher, &mut out, limit, budget);
         }
-        Ok(GrepWalkMatches {
-            matches: out,
-            truncated: budget.truncated,
-        })
     } else if p.is_dir() {
         if !ignore.as_ref().is_some_and(|m| m.is_ignored(p)) {
-            collect_grep_matches(p, p, &searcher, ignore.as_ref(), &mut out, 10_000, budget);
+            collect_grep_matches(p, p, &searcher, ignore.as_ref(), &mut out, limit, budget);
         }
-        Ok(GrepWalkMatches {
-            matches: out,
-            truncated: budget.truncated,
-        })
     } else {
-        Err(format!("grep path not found: {path}"))
+        return Err(format!("grep path not found: {path}"));
     }
+    if let Some(inc) = include_glob {
+        out.retain(|m| glob_path_match(inc, &m.path) || glob_path_match(&format!("**/{inc}"), &m.path));
+    }
+    Ok(GrepWalkMatches {
+        matches: out,
+        truncated: budget.truncated,
+    })
 }
 
+#[allow(dead_code)]
 fn run_grep(path: &str, pattern: &str, workspace_root: &Path) -> Result<GrepWalkMatches, String> {
     let mut budget = WalkBudget::default_budget();
     run_grep_with_budget(path, pattern, workspace_root, &mut budget)
@@ -4744,13 +6348,7 @@ fn fs_read_to_content(resp: &FsReadResponse) -> String {
 }
 
 fn run_fs_write(path: &str, content: &str) -> Result<(), String> {
-    let p = Path::new(path);
-    if let Some(parent) = p.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(p, content).map_err(|e| e.to_string())
+    nexus_tools::write_file_atomic(Path::new(path), content.as_bytes()).map_err(|e| e.to_string())
 }
 
 fn mcp_error_to_response(err: McpError) -> ServerResponse {
@@ -4777,6 +6375,39 @@ mod persistence_tests {
     use crate::NexusDaemon;
     use nexus_vault::InMemoryKeyProvider;
     use tempfile::TempDir;
+
+    #[test]
+    fn pty_drop_without_runtime_does_not_panic() {
+        drop(PendingPty::new(Path::new("unused"), "unused".into()));
+    }
+
+    #[tokio::test]
+    async fn pty_cancel_kills_only_owned_unfinished_spawn() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::time::{Duration, timeout};
+        let tmp = TempDir::new().unwrap();
+        let sock = tmp.path().join("shim.sock");
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let mut complete = PendingPty::new(&sock, "complete".into());
+        complete.disarm();
+        drop(complete);
+        let unfinished = PendingPty::new(&sock, "pending".into());
+        let task = tokio::spawn(async move {
+            let _guard = unfinished;
+            std::future::pending::<()>().await;
+        });
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        let (stream, _) = timeout(Duration::from_secs(2), listener.accept()).await.unwrap().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        assert!(matches!(serde_json::from_str::<ShimRpcRequest>(&line).unwrap(),
+            ShimRpcRequest::Kill { pty_id } if pty_id == "pending"));
+        let ack = format!("{}\n", serde_json::to_string(&ShimRpcResponse::Ack).unwrap());
+        reader.get_mut().write_all(ack.as_bytes()).await.unwrap();
+        assert!(timeout(Duration::from_millis(60), listener.accept()).await.is_err());
+    }
 
     #[test]
     fn flagship_prompt_and_environment_context_are_explicit_and_bounded() {
@@ -5590,5 +7221,342 @@ for line in sys.stdin:
             .external_mcp
             .remove("auto-boot-test")
             .await;
+    }
+
+    #[tokio::test]
+    async fn w2_full_access_allows_external_read_edit_write_glob_while_blocking_l2_trust_anchors() {
+        use nexus_types::{CommandId, PermissionMode, ProjectId};
+
+        let dir = TempDir::new().unwrap();
+        let workspace = dir.path().join("workspace");
+        let external = dir.path().join("external");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+        std::fs::write(workspace.join("hello.txt"), "alpha beta gamma\n").unwrap();
+        let ext_file = external.join("outside.rs");
+        std::fs::write(&ext_file, "fn main() {\n    let x = 1;\n    let y = 1;\n}\n").unwrap();
+
+        let daemon = NexusDaemon::boot(
+            DaemonConfig::new(dir.path().join("data"), dir.path().join("nexus.sock")),
+            Arc::new(InMemoryKeyProvider::new()),
+            None,
+        )
+        .await
+        .unwrap();
+        let hub = daemon.ecosystem().clone();
+        let cfg_view = hub.vault.redacted_config_view().unwrap_or_else(|_| json!({}));
+        let summary = daemon
+            .sessions()
+            .create_session_with_workspace(
+                CommandId::new(),
+                ProjectId::new(),
+                "w2-sandbox-test".into(),
+                Vec::new(),
+                Some(workspace.clone()),
+            )
+            .await
+            .unwrap();
+        let actor = daemon.sessions().get_actor(&summary.session_id).unwrap();
+
+        // 1. Default (Ask / WorkspaceWrite) mode blocks reading non-temp external paths with escalation hint.
+        let (out_blocked, is_err_blocked) = hub
+            .execute_agent_tool_call(
+                daemon.sessions(),
+                &actor,
+                &summary,
+                &workspace,
+                &cfg_view,
+                1,
+                "k1",
+                "fs_read",
+                &json!({ "path": "/etc/hosts" }).to_string(),
+            )
+            .await;
+        assert!(is_err_blocked, "WorkspaceWrite must deny external /etc/hosts fs_read: {out_blocked}");
+        assert!(
+            out_blocked.contains("sandbox") || out_blocked.contains("outside"),
+            "denial should explain sandbox boundary: {out_blocked}"
+        );
+
+        // 2. Reading a directory returns a 2-level auto listing instead of EISDIR (os error 21).
+        let (out_dir, is_err_dir) = hub
+            .execute_agent_tool_call(
+                daemon.sessions(),
+                &actor,
+                &summary,
+                &workspace,
+                &cfg_view,
+                1,
+                "k2",
+                "fs_read",
+                &json!({ "path": "." }).to_string(),
+            )
+            .await;
+        assert!(!is_err_dir, "fs_read on directory must auto-list: {out_dir}");
+        assert!(
+            out_dir.contains("hello.txt"),
+            "directory auto-listing should include hello.txt: {out_dir}"
+        );
+
+        // 3. Switch session to FullAccess -> SandboxMode::Unsandboxed.
+        hub.kernel
+            .v3
+            .permission_modes
+            .lock()
+            .insert(summary.session_id.clone(), PermissionMode::FullAccess);
+        let policy = hub.session_path_policy(&summary, &workspace, &cfg_view, None);
+        assert_eq!(policy.sandbox_mode, nexus_policy::SandboxMode::Unsandboxed);
+
+        // 4. External /etc/hosts fs_read now succeeds in FullAccess!
+        let (out_hosts, is_err_hosts) = hub
+            .execute_agent_tool_call(
+                daemon.sessions(),
+                &actor,
+                &summary,
+                &workspace,
+                &cfg_view,
+                2,
+                "k3a",
+                "fs_read",
+                &json!({ "path": "/etc/hosts" }).to_string(),
+            )
+            .await;
+        assert!(!is_err_hosts, "FullAccess must allow external /etc/hosts fs_read: {out_hosts}");
+
+        let (out_read, is_err_read) = hub
+            .execute_agent_tool_call(
+                daemon.sessions(),
+                &actor,
+                &summary,
+                &workspace,
+                &cfg_view,
+                2,
+                "k3",
+                "fs_read",
+                &json!({ "path": ext_file.to_string_lossy() }).to_string(),
+            )
+            .await;
+        assert!(!is_err_read, "FullAccess must allow external fs_read: {out_read}");
+        assert!(out_read.contains("fn main()"), "unexpected external read: {out_read}");
+
+        // 5. Flat `edit` v2 works on external file (inline substring + server-side CAS).
+        let (out_edit, is_err_edit) = hub
+            .execute_agent_tool_call(
+                daemon.sessions(),
+                &actor,
+                &summary,
+                &workspace,
+                &cfg_view,
+                3,
+                "k4",
+                "edit",
+                &json!({
+                    "path": ext_file.to_string_lossy(),
+                    "old_string": "let x = 1;",
+                    "new_string": "let x = 42;"
+                })
+                .to_string(),
+            )
+            .await;
+        assert!(!is_err_edit, "FullAccess flat edit must succeed: {out_edit}");
+        assert!(std::fs::read_to_string(&ext_file).unwrap().contains("let x = 42;"));
+
+        // 6. Ambiguous edit returns AMBIGUOUS_MATCH with line numbers.
+        std::fs::write(&ext_file, "dup()\nmid()\ndup()\n").unwrap();
+        let _ = hub
+            .execute_agent_tool_call(
+                daemon.sessions(),
+                &actor,
+                &summary,
+                &workspace,
+                &cfg_view,
+                4,
+                "k5",
+                "fs_read",
+                &json!({ "path": ext_file.to_string_lossy() }).to_string(),
+            )
+            .await;
+        let (out_amb, is_err_amb) = hub
+            .execute_agent_tool_call(
+                daemon.sessions(),
+                &actor,
+                &summary,
+                &workspace,
+                &cfg_view,
+                5,
+                "k6",
+                "edit",
+                &json!({
+                    "path": ext_file.to_string_lossy(),
+                    "old_string": "dup()",
+                    "new_string": "once()"
+                })
+                .to_string(),
+            )
+            .await;
+        assert!(is_err_amb, "ambiguous edit must fail: {out_amb}");
+        assert!(
+            out_amb.contains("FS_AMBIGUOUS_EDIT") && out_amb.contains("[1,3]"),
+            "ambiguous edit must emit FS_AMBIGUOUS_EDIT with line numbers: {out_amb}"
+        );
+
+        // 7. Codex V4A `apply_patch` atomically creates and updates files.
+        let v4a_patch = "*** Begin Patch\n*** Add File: created_by_v4a.txt\n+line one\n+line two\n*** End Patch\n";
+        let (out_patch, is_err_patch) = hub
+            .execute_agent_tool_call(
+                daemon.sessions(),
+                &actor,
+                &summary,
+                &workspace,
+                &cfg_view,
+                6,
+                "k7",
+                "apply_patch",
+                &json!({ "patch": v4a_patch }).to_string(),
+            )
+            .await;
+        assert!(!is_err_patch, "apply_patch V4A must succeed: {out_patch}");
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("created_by_v4a.txt")).unwrap(),
+            "line one\nline two\n"
+        );
+
+        // 8. External `glob` succeeds in FullAccess.
+        let (out_glob, is_err_glob) = hub
+            .execute_agent_tool_call(
+                daemon.sessions(),
+                &actor,
+                &summary,
+                &workspace,
+                &cfg_view,
+                7,
+                "k8",
+                "glob",
+                &json!({
+                    "root": external.to_string_lossy(),
+                    "pattern": "*.rs"
+                })
+                .to_string(),
+            )
+            .await;
+        assert!(!is_err_glob, "FullAccess external glob must succeed: {out_glob}");
+        assert!(out_glob.contains("outside.rs"), "glob output missing outside.rs: {out_glob}");
+
+        // 9. Immutable L2 Trust Anchor remains hard-blocked even in FullAccess!
+        let (out_l2_app, is_err_l2_app) = hub
+            .execute_agent_tool_call(
+                daemon.sessions(),
+                &actor,
+                &summary,
+                &workspace,
+                &cfg_view,
+                8,
+                "k9",
+                "fs_write",
+                &json!({
+                    "path": "/Applications/Nexus.app/Contents/Info.plist",
+                    "content": "tampered"
+                })
+                .to_string(),
+            )
+            .await;
+        assert!(is_err_l2_app, "L2 /Applications/Nexus.app write must be hard-blocked: {out_l2_app}");
+        assert!(
+            out_l2_app.contains("L2") || out_l2_app.contains("trust anchor") || out_l2_app.contains("forbidden"),
+            "L2 denial should explain trust anchor protection: {out_l2_app}"
+        );
+
+        let (out_l2_vault, is_err_l2_vault) = hub
+            .execute_agent_tool_call(
+                daemon.sessions(),
+                &actor,
+                &summary,
+                &workspace,
+                &cfg_view,
+                9,
+                "k10",
+                "fs_write",
+                &json!({
+                    "path": dir.path().join("data/vault.nxcfg").to_string_lossy(),
+                    "content": "tampered"
+                })
+                .to_string(),
+            )
+            .await;
+        assert!(is_err_l2_vault, "L2 vault.nxcfg write must be hard-blocked: {out_l2_vault}");
+    }
+
+    #[tokio::test]
+    async fn w2_zero_ghost_tools_prompt_cache_and_headless_ask_user_omission() {
+        let dir = TempDir::new().unwrap();
+        let daemon = NexusDaemon::boot(
+            DaemonConfig::new(dir.path().join("data"), dir.path().join("nexus.sock")),
+            Arc::new(InMemoryKeyProvider::new()),
+            None,
+        )
+        .await
+        .unwrap();
+        let hub = daemon.ecosystem().clone();
+
+        let (tier1_prompt, registered) = {
+            let guard = hub.lazy_tools().lock();
+            (
+                guard.tier1_directory_prompt().to_string(),
+                guard.registered_server_ids(),
+            )
+        };
+        for ghost in [
+            "nexus-session",
+            "nexus-marketplace",
+            "nexus-ui-auto",
+            "memory_verify",
+            "config_resolve_l1_approval",
+        ] {
+            assert!(
+                !tier1_prompt.contains(ghost),
+                "tier1 directory must not advertise ghost tool/server '{ghost}':\n{tier1_prompt}"
+            );
+        }
+        assert!(
+            !registered.is_empty(),
+            "registered MCP server list must be non-empty"
+        );
+        for line in tier1_prompt.lines() {
+            if let Some(rest) = line.strip_prefix("- ")
+                && let Some((server_id, _)) = rest.split_once(':')
+            {
+                assert!(
+                    registered.iter().any(|s| s == server_id.trim()),
+                    "tier1 advertises unregistered server '{server_id}' (registered={registered:?})"
+                );
+            }
+        }
+
+        let sid = SessionId::new();
+        let tools_normal = hub.active_tools_for_session(&sid);
+        assert!(
+            tools_normal.iter().any(|t| t.name == "edit"),
+            "active tools must expose flat `edit`"
+        );
+        assert!(
+            tools_normal.iter().any(|t| t.name == "apply_patch"),
+            "active tools must expose Codex V4A `apply_patch`"
+        );
+        assert!(
+            tools_normal.iter().any(|t| t.name == "ask_user_question"),
+            "interactive session should expose ask_user_question"
+        );
+        assert!(
+            tools_normal.last().and_then(|t| t.cache_control.as_ref()).is_some(),
+            "last active tool must carry Prompt Caching cache_control breakpoint"
+        );
+
+        hub.kernel.v3.headless_sessions.lock().insert(sid.clone());
+        let tools_headless = hub.active_tools_for_session(&sid);
+        assert!(
+            !tools_headless.iter().any(|t| t.name == "ask_user_question"),
+            "headless scheduled session must omit ask_user_question"
+        );
+        hub.kernel.v3.headless_sessions.lock().remove(&sid);
     }
 }

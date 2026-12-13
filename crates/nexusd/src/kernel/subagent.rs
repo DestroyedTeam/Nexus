@@ -26,8 +26,19 @@ use serde_json::{Value, json};
 use std::future::Future;
 use std::time::{Duration, Instant};
 
-const SUBAGENT_MAX_STEPS: usize = 4;
-const READ_TOOLS: [&str; 2] = ["fs_read", "code_intel"];
+const SUBAGENT_MAX_STEPS: usize = 24;
+const SUBAGENT_HARD_MAX_STEPS: usize = 40;
+const READ_TOOLS: [&str; 8] = [
+    "fs_read",
+    "read",
+    "code_intel",
+    "glob",
+    "grep",
+    "process_list",
+    "mcp__nexus-web__web_search",
+    "mcp__nexus-web__web_fetch",
+];
+const WRITE_TOOLS: [&str; 4] = ["fs_edit_cas", "edit", "apply_patch", "fs_write"];
 const SUBAGENT_STREAM_STALL_TIMEOUT: Duration = Duration::from_secs(90);
 
 async fn next_with_stall_timeout<F, T>(next: F, timeout: Duration) -> Result<T, ProviderError>
@@ -64,8 +75,9 @@ fn extract_json_payload(text: &str) -> Option<Value> {
 }
 
 impl NexusEcosystemHub {
-    /// Resolves the tool allow-list for a request (read-only unless `write_paths` is non-empty;
-    /// retains `dispatch_subagent` while `current_depth < max_depth`, stripping it at `max_depth`).
+    /// Resolves the tool allow-list for a request (read-only tools including `glob`/`grep`/`read`/
+    /// `code_intel`/`process_list`/`web_*` + controlled `pty_exec` when requested; adds write tools
+    /// when `write_paths` is non-empty; retains `dispatch_subagent` while `current_depth < max_depth`).
     pub(crate) fn subagent_tools(
         req: &SubAgentRequest,
         current_depth: u8,
@@ -82,17 +94,21 @@ impl NexusEcosystemHub {
             req.allowed_tools
                 .iter()
                 .filter(|t| {
-                    READ_TOOLS.contains(&t.as_str())
-                        || t.as_str() == "fs_edit_cas"
-                        || (can_recurse && t.as_str() == TOOL_DISPATCH_SUBAGENT)
+                    let s = t.as_str();
+                    READ_TOOLS.contains(&s)
+                        || WRITE_TOOLS.contains(&s)
+                        || s == "pty_exec"
+                        || (can_recurse && s == TOOL_DISPATCH_SUBAGENT)
                 })
                 .cloned()
                 .collect()
         };
         if req.write_paths.is_empty() {
-            base.retain(|t| t != "fs_edit_cas");
+            base.retain(|t| !WRITE_TOOLS.contains(&t.as_str()));
         } else if req.allowed_tools.is_empty() {
-            base.push("fs_edit_cas".into());
+            for wt in WRITE_TOOLS {
+                base.push(wt.to_string());
+            }
         }
         if !can_recurse {
             base.retain(|t| t != TOOL_DISPATCH_SUBAGENT);
@@ -256,6 +272,20 @@ impl NexusEcosystemHub {
         current_depth: u8,
         max_depth: u8,
     ) -> Result<SubAgentResult, GraphError> {
+        let started = Instant::now();
+        let run_opts = self
+            .kernel
+            .v3
+            .subagent_options
+            .lock()
+            .get(&req.run_id)
+            .cloned()
+            .unwrap_or_default();
+        let max_steps = run_opts
+            .max_steps
+            .unwrap_or(SUBAGENT_MAX_STEPS)
+            .clamp(1, SUBAGENT_HARD_MAX_STEPS);
+        let child_session_id = nexus_types::SessionId(format!("sub_{}", req.run_id));
         let actor = sessions
             .get_actor(&req.parent_session_id)
             .map_err(|e| GraphError::JoinFailure(e.to_string()))?;
@@ -274,27 +304,14 @@ impl NexusEcosystemHub {
         let _ = self.refresh_router_pools(&cfg_view);
 
         let allowed = Self::subagent_tools(&req, current_depth, max_depth);
-        let mut tool_specs: Vec<CanonicalToolSpec> = {
-            let guard = self.lazy_tools.lock();
-            guard
-                .active_tools()
-                .iter()
-                .filter(|d| {
-                    let bare = d
-                        .qualified_name
-                        .rsplit("__")
-                        .next()
-                        .unwrap_or(&d.qualified_name);
-                    allowed.iter().any(|a| a == bare || a == &d.qualified_name)
-                })
-                .map(|d| CanonicalToolSpec {
-                    name: d.qualified_name.clone(),
-                    description: d.description.clone(),
-                    input_schema: d.input_schema.clone(),
-                    cache_control: None,
-                })
-                .collect()
-        };
+        let mut tool_specs: Vec<CanonicalToolSpec> = self
+            .active_tools_for_session(&req.parent_session_id)
+            .into_iter()
+            .filter(|spec| {
+                let bare = spec.name.rsplit("__").next().unwrap_or(&spec.name);
+                allowed.iter().any(|a| a == bare || a == &spec.name)
+            })
+            .collect();
         if allowed.iter().any(|a| a == TOOL_DISPATCH_SUBAGENT)
             && !tool_specs.iter().any(|t| t.name == TOOL_DISPATCH_SUBAGENT)
             && let Some(spec) = tier0_kernel_tool_specs()
@@ -359,26 +376,31 @@ impl NexusEcosystemHub {
         let mut final_text = String::new();
         let mut succeeded = false;
 
-        for step in 0..SUBAGENT_MAX_STEPS {
+        for step in 0..max_steps {
             for follow_up in self.drain_subagent_inbox(&req.run_id) {
                 messages.push(CanonicalMessageIR::user_text(format!(
                     "[Follow-up instruction from the parent session]\n{follow_up}"
                 )));
             }
             let creq = CanonicalRequest {
-                session_id: Some(req.parent_session_id.clone()),
+                session_id: Some(child_session_id.clone()),
                 project_id: Some(summary.project_id.clone()),
                 role: req.role,
                 messages: messages.clone(),
                 tools: tool_specs.clone(),
                 max_output_tokens: Some(req.token_budget.max(256)),
                 temperature: None,
-                reasoning_effort: None,
-                service_tier: None,
-                verbosity: None,
-                thinking_budget_tokens: None,
-                offline_local_only: false,
-                primary_model_family: None,
+                reasoning_effort: run_opts.reasoning_effort.clone(),
+                service_tier: run_opts.service_tier.clone(),
+                verbosity: run_opts.verbosity.clone(),
+                thinking_budget_tokens: run_opts.thinking_budget_tokens,
+                offline_local_only: cfg_view
+                    .pointer("/security/offline_local_only")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                primary_model_family: run_opts.model.as_deref().map(|m| {
+                    nexus_providers::magpie_model_family(m).to_string()
+                }),
             };
             let mut routed = router
                 .route_stream(creq)
@@ -417,7 +439,7 @@ impl NexusEcosystemHub {
                     _ => None,
                 })
                 .collect();
-            if calls.is_empty() || step + 1 == SUBAGENT_MAX_STEPS {
+            if calls.is_empty() || step + 1 == max_steps {
                 final_text = assistant.plain_text();
                 succeeded = calls.is_empty();
                 break;
@@ -451,6 +473,8 @@ impl NexusEcosystemHub {
             json!({ "summary": final_text })
         };
 
+        self.kernel.v3.subagent_options.lock().remove(&req.run_id);
+
         Ok(SubAgentResult {
             run_id: req.run_id,
             succeeded,
@@ -458,7 +482,7 @@ impl NexusEcosystemHub {
             artifact_blobs: Vec::new(),
             input_tokens,
             output_tokens,
-            duration_ms: 0,
+            duration_ms: started.elapsed().as_millis() as u64,
         })
     }
 
@@ -538,6 +562,63 @@ impl NexusEcosystemHub {
                         .collect()
                 })
                 .unwrap_or_default();
+            let requested_model = args
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if let Some(ref model_id) = requested_model
+                && let Err((code, available)) =
+                    crate::kernel::model_catalog::preflight_model(self, model_id).await
+            {
+                return (
+                    json!({
+                        "ok": false,
+                        "code": code,
+                        "retryable": true,
+                        "error": format!("SubAgent model '{model_id}' is not present in the live catalog"),
+                        "hint": "Choose one of `details.available_models` or omit `model` to use the configured role pool.",
+                        "details": { "available_models": available },
+                    })
+                    .to_string(),
+                    true,
+                );
+            }
+            let run_opts = crate::kernel::v3_control::SubAgentRunOptions {
+                model: requested_model,
+                reasoning_effort: args
+                    .get("effort")
+                    .or_else(|| args.get("reasoning_effort"))
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                service_tier: args
+                    .get("tier")
+                    .or_else(|| args.get("service_tier"))
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                verbosity: args
+                    .get("verbosity")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                thinking_budget_tokens: args
+                    .get("thinking")
+                    .or_else(|| args.get("thinking_budget_tokens"))
+                    .and_then(Value::as_u64)
+                    .map(|n| n as u32),
+                max_steps: args
+                    .get("max_steps")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize),
+            };
+            let run_mode = args
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("wait")
+                .to_ascii_lowercase();
             let request = SubAgentRequest {
                 run_id: SubAgentRunId::new(),
                 parent_session_id: ctx.summary.session_id.clone(),
@@ -560,10 +641,16 @@ impl NexusEcosystemHub {
                 output_schema: args.get("output_schema").cloned().filter(|v| v.is_object()),
             };
             let run_id = request.run_id.clone();
+            self.kernel
+                .v3
+                .subagent_options
+                .lock()
+                .insert(run_id.clone(), run_opts);
             let _ = call_id;
             let reserved_depth = match self.reserve_subagent_tree_slot(&request, parent_run_id) {
                 Ok((depth, _token)) => depth,
                 Err(rejection) => {
+                    self.kernel.v3.subagent_options.lock().remove(&run_id);
                     let (code, message) = match *rejection {
                         ServerResponse::Error { code, message } => (code, message),
                         other => ("ERR_SUBAGENT_GOVERNANCE".into(), format!("{other:?}")),
@@ -583,6 +670,24 @@ impl NexusEcosystemHub {
             let caller_depth = reserved_depth
                 .saturating_sub(1)
                 .max(caller_depth_hint);
+            if run_mode == "async" {
+                let hub_bg = self.clone();
+                let sessions_bg = ctx.sessions.clone();
+                tokio::spawn(async move {
+                    let _ = hub_bg.run_subagent(&sessions_bg, request, caller_depth).await;
+                });
+                return (
+                    json!({
+                        "ok": true,
+                        "status": "running",
+                        "run_id": run_id,
+                        "depth": reserved_depth,
+                        "hint": "Use `agent_control` with action='list'|'wait'|'send'|'cancel' to monitor or steer this background SubAgent."
+                    })
+                    .to_string(),
+                    false,
+                );
+            }
             match self.run_subagent(&ctx.sessions, request, caller_depth).await {
                 Ok(r) => (
                     json!({
@@ -604,6 +709,229 @@ impl NexusEcosystemHub {
                 ),
             }
         })
+    }
+
+    /// Unified async SubAgent lifecycle control tool (`capabilities` | `list` | `wait` | `send` | `cancel`).
+    pub(crate) async fn execute_agent_control_tool(
+        &self,
+        parent_session_id: &nexus_types::SessionId,
+        args: &Value,
+    ) -> (String, bool) {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("list")
+            .trim()
+            .to_ascii_lowercase();
+        match action.as_str() {
+            "capabilities" => {
+                let catalog = crate::kernel::model_catalog::list(self, false).await;
+                let models: Vec<Value> = catalog
+                    .items
+                    .iter()
+                    .take(40)
+                    .map(|m| {
+                        json!({
+                            "model_id": m.model_id,
+                            "provider": m.provider,
+                            "context_window": m.context_window,
+                            "reasoning_efforts": m.reasoning_efforts,
+                            "supports_vision": m.supports_vision,
+                            "supports_prompt_caching": m.supports_prompt_caching,
+                        })
+                    })
+                    .collect();
+                (
+                    json!({
+                        "ok": true,
+                        "source": catalog.source,
+                        "default_max_steps": SUBAGENT_MAX_STEPS,
+                        "hard_max_steps": SUBAGENT_HARD_MAX_STEPS,
+                        "read_tools": READ_TOOLS,
+                        "write_tools": WRITE_TOOLS,
+                        "models": models,
+                    })
+                    .to_string(),
+                    false,
+                )
+            }
+            "list" => {
+                let runs: Vec<Value> = {
+                    let guard = self.kernel.v3.subagent_runs.lock();
+                    guard
+                        .values()
+                        .filter(|e| &e.summary.parent_session_id == parent_session_id)
+                        .map(|e| {
+                            json!({
+                                "run_id": e.summary.run_id,
+                                "role": e.summary.role,
+                                "status": e.summary.status,
+                                "depth": e.depth,
+                                "objective": e.summary.objective,
+                                "input_tokens": e.token_usage_in,
+                                "output_tokens": e.token_usage_out,
+                                "summary": e.summary.summary,
+                            })
+                        })
+                        .collect()
+                };
+                (json!({ "ok": true, "agents": runs }).to_string(), false)
+            }
+            "wait" => {
+                let run_id_str = args
+                    .get("agent")
+                    .or_else(|| args.get("run_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if run_id_str.is_empty() {
+                    return (
+                        json!({ "ok": false, "code": "INVALID_ARGS", "error": "agent_control wait requires `run_id` (or `agent`)" }).to_string(),
+                        true,
+                    );
+                }
+                let run_id = SubAgentRunId(run_id_str.to_string());
+                let timeout_ms = args
+                    .get("timeout_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(30_000)
+                    .clamp(100, 180_000);
+                let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+                loop {
+                    let snap = {
+                        let guard = self.kernel.v3.subagent_runs.lock();
+                        guard.get(&run_id).map(|e| {
+                            (
+                                e.summary.status.clone(),
+                                e.summary.summary.clone(),
+                                e.token_usage_in,
+                                e.token_usage_out,
+                                e.output_log.clone(),
+                            )
+                        })
+                    };
+                    match snap {
+                        None => {
+                            return (
+                                json!({ "ok": false, "code": "AGENT_NOT_FOUND", "error": format!("unknown subagent run_id '{run_id}'") }).to_string(),
+                                true,
+                            );
+                        }
+                        Some((status, summary, tin, tout, log)) if status != "running" => {
+                            return (
+                                json!({
+                                    "ok": status == "completed",
+                                    "run_id": run_id,
+                                    "status": status,
+                                    "summary": summary,
+                                    "output": log,
+                                    "input_tokens": tin,
+                                    "output_tokens": tout,
+                                })
+                                .to_string(),
+                                status != "completed",
+                            );
+                        }
+                        Some((status, summary, tin, tout, _)) => {
+                            if Instant::now() >= deadline {
+                                return (
+                                    json!({
+                                        "ok": true,
+                                        "run_id": run_id,
+                                        "status": status,
+                                        "still_running": true,
+                                        "summary": summary,
+                                        "input_tokens": tin,
+                                        "output_tokens": tout,
+                                    })
+                                    .to_string(),
+                                    false,
+                                );
+                            }
+                            tokio::time::sleep(Duration::from_millis(120)).await;
+                        }
+                    }
+                }
+            }
+            "send" => {
+                let run_id_str = args
+                    .get("agent")
+                    .or_else(|| args.get("run_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let message = args
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if run_id_str.is_empty() || message.is_empty() {
+                    return (
+                        json!({ "ok": false, "code": "INVALID_ARGS", "error": "agent_control send requires `run_id` and non-empty `message`" }).to_string(),
+                        true,
+                    );
+                }
+                let run_id = SubAgentRunId(run_id_str.to_string());
+                let mut guard = self.kernel.v3.subagent_runs.lock();
+                if let Some(entry) = guard.get_mut(&run_id) {
+                    if entry.summary.status != "running" {
+                        return (
+                            json!({ "ok": false, "code": "AGENT_FINISHED", "error": format!("subagent '{run_id}' already finished (status={})", entry.summary.status) }).to_string(),
+                            true,
+                        );
+                    }
+                    entry.inbox.push(message.to_string());
+                    (json!({ "ok": true, "run_id": run_id, "queued": true }).to_string(), false)
+                } else {
+                    (
+                        json!({ "ok": false, "code": "AGENT_NOT_FOUND", "error": format!("unknown subagent run_id '{run_id}'") }).to_string(),
+                        true,
+                    )
+                }
+            }
+            "cancel" => {
+                let run_id_str = args
+                    .get("agent")
+                    .or_else(|| args.get("run_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if run_id_str.is_empty() {
+                    return (
+                        json!({ "ok": false, "code": "INVALID_ARGS", "error": "agent_control cancel requires `run_id`" }).to_string(),
+                        true,
+                    );
+                }
+                let run_id = SubAgentRunId(run_id_str.to_string());
+                let guard = self.kernel.v3.subagent_runs.lock();
+                if let Some(entry) = guard.get(&run_id) {
+                    entry.token.cancel();
+                    (
+                        json!({
+                            "ok": true,
+                            "run_id": run_id,
+                            "already_finished": entry.summary.status != "running",
+                        })
+                        .to_string(),
+                        false,
+                    )
+                } else {
+                    (
+                        json!({ "ok": false, "code": "AGENT_NOT_FOUND", "error": format!("unknown subagent run_id '{run_id}'") }).to_string(),
+                        true,
+                    )
+                }
+            }
+            other => (
+                json!({
+                    "ok": false,
+                    "code": "INVALID_ARGS",
+                    "error": format!("unknown agent_control action '{other}'; expected capabilities|list|wait|send|cancel"),
+                })
+                .to_string(),
+                true,
+            ),
+        }
     }
 }
 
@@ -640,4 +968,83 @@ fn render_context_slice(slice: &ContextSlice, workspace_root: &std::path::Path) 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod w2_subagent_tests {
+    use super::*;
+    use nexus_types::{ContextSlice, ModelRole, SessionId, SubAgentRunId};
+
+    fn make_req(write_paths: Vec<String>) -> SubAgentRequest {
+        SubAgentRequest {
+            run_id: SubAgentRunId::new(),
+            parent_session_id: SessionId::new(),
+            role: ModelRole::SubagentExplore,
+            context_slice: ContextSlice {
+                objective: "inspect codebase".into(),
+                explicit_facts: Vec::new(),
+                file_refs: Vec::new(),
+                memory_snippets: Vec::new(),
+                max_input_tokens: nexus_graph::MAX_CONTEXT_SLICE_TOKENS,
+            },
+            allowed_tools: Vec::new(),
+            write_paths,
+            token_budget: 2048,
+            timeout_ms: 30_000,
+            output_schema: None,
+        }
+    }
+
+    #[test]
+    fn w2_read_only_subagent_receives_search_and_read_tools() {
+        let req = make_req(Vec::new());
+        let tools = NexusEcosystemHub::subagent_tools(&req, 1, 2);
+        for required in [
+            "fs_read",
+            "read",
+            "code_intel",
+            "glob",
+            "grep",
+            "process_list",
+            "mcp__nexus-web__web_search",
+            "mcp__nexus-web__web_fetch",
+        ] {
+            assert!(
+                tools.iter().any(|t| t == required),
+                "read-only subagent must have '{required}': {tools:?}"
+            );
+        }
+        assert!(
+            !tools.iter().any(|t| t == "edit" || t == "fs_write" || t == "apply_patch"),
+            "read-only subagent without write_paths must not receive write tools: {tools:?}"
+        );
+
+        let writer = make_req(vec!["src/".into()]);
+        let writer_tools = NexusEcosystemHub::subagent_tools(&writer, 1, 2);
+        for wt in ["fs_edit_cas", "edit", "apply_patch", "fs_write"] {
+            assert!(
+                writer_tools.iter().any(|t| t == wt),
+                "writer subagent with write_paths must have '{wt}': {writer_tools:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn w2_model_catalog_preflight_rejects_unconfigured_slug() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let daemon = crate::NexusDaemon::boot(
+            crate::DaemonConfig::new(dir.path().join("data"), dir.path().join("nexus.sock")),
+            std::sync::Arc::new(nexus_vault::InMemoryKeyProvider::new()),
+            None,
+        )
+        .await
+        .unwrap();
+        let (code, _avail) = crate::kernel::model_catalog::preflight_model(
+            daemon.ecosystem(),
+            "nonexistent/stale-model-id",
+        )
+        .await
+        .expect_err("unconfigured model slug must be rejected");
+        assert_eq!(code, "MODEL_UNAVAILABLE");
+    }
 }

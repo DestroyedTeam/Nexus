@@ -8,6 +8,7 @@ pub mod audit;
 pub mod engine;
 pub mod peer_auth;
 pub mod permissions;
+pub mod roots;
 pub mod seatbelt;
 
 pub use audit::{
@@ -24,7 +25,12 @@ pub use permissions::{
     PermissionContext, PermissionVerdict, SessionApprovalCache, ToolMutationClass,
     approval_cache_key, classify_computer_use, classify_tool, evaluate_tool_permission, glob_match,
     is_read_only_shell_command, match_permission_rule, parse_permission_mode, parse_pty_command,
-    tool_argument_text,
+    scoped_approval_cache_key, tool_argument_text,
+};
+pub use roots::{
+    ApprovalPolicy, L2TrustAnchor, PathPolicy, PathPolicyDenial, SandboxEscalationRequest,
+    SandboxMode, expand_tilde, match_structured_command_blacklist, parse_sandbox_escalation,
+    parse_sandbox_mode,
 };
 pub use seatbelt::{
     CompiledSeatbeltInvocation, SANDBOX_EXEC_PATH, SeatbeltCompiler, SeatbeltConfig,

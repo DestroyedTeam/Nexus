@@ -667,13 +667,16 @@ impl MemoryEngine {
             }
         }
 
-        // 5. Hybrid Glob + FTS5 BM25 + 256-dim Vector RRF ranking
-        let fts_input = if active_paths.is_empty() {
+        // 5. Hybrid Glob + FTS5 BM25 + 256-dim Vector RRF ranking.
+        //    When callers pass `&[]`, extract path-like tokens directly from `query` so
+        //    path-scoped memories (`path_globs`) always engage automatically on normal turns.
+        let effective_paths = extract_active_paths(query, active_paths);
+        let fts_input = if effective_paths.is_empty() {
             query.trim().to_owned()
         } else if query.trim().is_empty() {
-            active_paths.join(" ")
+            effective_paths.join(" ")
         } else {
-            format!("{} {}", query.trim(), active_paths.join(" "))
+            format!("{} {}", query.trim(), effective_paths.join(" "))
         };
 
         let mut bm25_hits: Vec<(MemoryId, f64)> = Vec::new();
@@ -705,7 +708,8 @@ impl MemoryEngine {
             }
         }
 
-        let ranked = rank_candidates_rrf(&remaining_candidates, &bm25_hits, query, active_paths);
+        let ranked =
+            rank_candidates_rrf(&remaining_candidates, &bm25_hits, query, &effective_paths);
 
         // 6. Pick up to TOP_K_DYNAMIC_CARDS (5) within MAX_DYNAMIC_RECALL_TOKENS (1,200)
         //    and guarantee total_tokens <= MAX_PROACTIVE_TOTAL_TOKENS (2,100).
@@ -813,4 +817,60 @@ impl MemoryEngine {
 
         Ok(plan.bundle)
     }
+}
+
+/// Extracts normalized workspace-relative file path signals from explicit `active_paths` plus
+/// path-like tokens present in `query` (e.g. `crates/nexusd/src/ecosystem.rs`, `src/lib.rs`).
+pub fn extract_active_paths(query: &str, active_paths: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_unique = |raw: &str| {
+        let trimmed = raw
+            .trim()
+            .trim_matches(|c: char| matches!(c, '`' | '\'' | '"' | '(' | ')' | '[' | ']' | ',' | ';' | ':' | '.'))
+            .trim_start_matches("./");
+        if trimmed.is_empty() {
+            return;
+        }
+        // Strip `:line` or `:line-end` suffix if present
+        let clean = trimmed
+            .split_once(':')
+            .and_then(|(path, rest)| {
+                rest.chars()
+                    .next()
+                    .filter(|c| c.is_ascii_digit())
+                    .map(|_| path)
+            })
+            .unwrap_or(trimmed);
+        if !clean.is_empty() && !out.iter().any(|p| p == clean) {
+            out.push(clean.to_string());
+        }
+    };
+
+    for p in active_paths {
+        push_unique(p);
+    }
+    for token in query.split_whitespace() {
+        let stripped = token.trim_matches(|c: char| {
+            matches!(c, '`' | '\'' | '"' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';')
+        });
+        if stripped.contains("://") || stripped.len() < 3 || stripped.len() > 240 {
+            continue;
+        }
+        let looks_like_path = stripped.contains('/')
+            && !stripped.starts_with('/')
+            && stripped
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':' | '@'));
+        let looks_like_filename = !stripped.contains('/')
+            && stripped.contains('.')
+            && matches!(
+                stripped.rsplit('.').next(),
+                Some("rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "toml" | "json" | "md" | "sql" | "sh" | "css" | "yaml" | "yml")
+            );
+        if looks_like_path || looks_like_filename {
+            push_unique(stripped);
+        }
+    }
+    out.truncate(16);
+    out
 }

@@ -157,12 +157,15 @@ struct PreparedOp {
     match_tiers: Vec<MatchTier>,
 }
 
+type CustomPathResolver = Arc<dyn Fn(&str) -> Result<PathBuf, ToolError> + Send + Sync>;
+
 pub struct FsEditCasEngine {
     workspace_root: PathBuf,
     lock_table: LexicographicalPathLockTable,
     code_intel: Option<Arc<CodeIntelEngine>>,
     intent_wal_sink: Option<Arc<dyn EffectIntentWalSink>>,
     observer: Option<Arc<dyn CommitPhaseObserver>>,
+    path_resolver: Option<CustomPathResolver>,
 }
 
 impl FsEditCasEngine {
@@ -173,7 +176,13 @@ impl FsEditCasEngine {
             code_intel: None,
             intent_wal_sink: None,
             observer: None,
+            path_resolver: None,
         }
+    }
+
+    pub fn with_path_resolver(mut self, resolver: CustomPathResolver) -> Self {
+        self.path_resolver = Some(resolver);
+        self
     }
 
     pub fn with_shared_lock_table(mut self, table: LexicographicalPathLockTable) -> Self {
@@ -229,11 +238,19 @@ impl FsEditCasEngine {
         let mut resolved_targets: Vec<(String, PathBuf)> = Vec::with_capacity(req.mutations.len());
         let mut sorted_unique_paths = BTreeSet::new();
         for m in &req.mutations {
-            let canon = resolve_confined_path(&self.workspace_root, m.path())?;
-            if canon == std::fs::canonicalize(&self.workspace_root).unwrap_or_else(|_| self.workspace_root.clone()).join(".nexusignore") {
+            let canon = if let Some(ref resolver) = self.path_resolver {
+                resolver(m.path())?
+            } else {
+                resolve_confined_path(&self.workspace_root, m.path())?
+            };
+            let ws_canon = std::fs::canonicalize(&self.workspace_root)
+                .unwrap_or_else(|_| self.workspace_root.clone());
+            if canon == ws_canon.join(".nexusignore") {
                 return Err(ToolError::NexusIgnoreDenied(canon));
             }
-            check_nexusignore(&self.workspace_root, &canon)?;
+            if canon.starts_with(&ws_canon) {
+                check_nexusignore(&self.workspace_root, &canon)?;
+            }
             if !sorted_unique_paths.insert(canon.clone()) {
                 return Err(ToolError::DuplicatePathInBatch(m.path().to_string()));
             }

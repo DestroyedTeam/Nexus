@@ -21,7 +21,13 @@ pub const DEFAULT_FETCH_MAX_BYTES: usize = 32 * 1024;
 /// Hard ceiling on `web_fetch` bytes to bound memory regardless of caller input.
 pub const HARD_FETCH_MAX_BYTES: usize = 2 * 1024 * 1024;
 
-const USER_AGENT: &str = "nexus-web/1.0 (+https://nexus.local; web-fetch MCP tool)";
+/// Default HTTP connect timeout for `web_fetch` / `web_search`.
+pub const DEFAULT_HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Default HTTP total request timeout for `web_fetch` / `web_search` (15s).
+pub const DEFAULT_HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 /// Pluggable web backend (real HTTP in `nexusd`, mockable in tests).
 #[async_trait]
@@ -34,6 +40,18 @@ pub trait WebMcpBackend: Send + Sync {
         provider: &str,
     ) -> Result<Vec<WebSearchResultItem>, McpError>;
     async fn fetch(&self, url: &str, max_bytes: usize) -> Result<String, McpError>;
+
+    /// Policy-aware fetch allowing loopback targets (`127.0.0.1`, `localhost`, `::1`) ONLY when
+    /// explicitly authorized by the caller's sandbox policy (`FullAccess` or approved escalation).
+    /// Cloud metadata (`169.254.169.254`) and RFC1918 remain strictly blocked.
+    async fn fetch_with_policy(
+        &self,
+        url: &str,
+        max_bytes: usize,
+        _allow_loopback: bool,
+    ) -> Result<String, McpError> {
+        self.fetch(url, max_bytes).await
+    }
 }
 
 /// Production HTTP-backed web backend.
@@ -45,8 +63,14 @@ pub struct HttpWebBackend {
 
 impl HttpWebBackend {
     pub fn new() -> Self {
+        let client = reqwest::Client::builder()
+            .connect_timeout(DEFAULT_HTTP_CONNECT_TIMEOUT)
+            .timeout(DEFAULT_HTTP_REQUEST_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
-            client: reqwest::Client::new(),
+            client,
             offline_local_only: AtomicBool::new(false),
             allow_loopback_for_tests: false,
         }
@@ -99,62 +123,190 @@ impl WebMcpBackend for HttpWebBackend {
                 action: format!("web_search({provider})"),
             });
         }
-        let provider = if provider.is_empty() { "duckduckgo" } else { provider };
-        match provider {
-            "brave" => self.search_brave(query, limit).await,
-            "tavily" => self.search_tavily(query, limit).await,
+        let requested = provider.trim().to_ascii_lowercase();
+        if requested.is_empty() || requested == "auto" {
+            let mut order: Vec<&str> = Vec::new();
+            if std::env::var("TAVILY_API_KEY").is_ok_and(|k| !k.trim().is_empty()) {
+                order.push("tavily");
+            }
+            if std::env::var("BRAVE_API_KEY").is_ok_and(|k| !k.trim().is_empty()) {
+                order.push("brave");
+            }
+            if std::env::var("SEARXNG_BASE_URL").is_ok_and(|k| !k.trim().is_empty()) {
+                order.push("searxng");
+            }
+            order.push("duckduckgo");
+            let mut errors = Vec::new();
+            for candidate in order {
+                let res = match candidate {
+                    "tavily" => self.search_tavily(query, limit).await,
+                    "brave" => self.search_brave(query, limit).await,
+                    "searxng" => self.search_searxng(query, limit).await,
+                    _ => self.search_duckduckgo(query, limit).await,
+                };
+                match res {
+                    Ok(items) => return Ok(items),
+                    Err(e) => errors.push(format!("{candidate}: {e}")),
+                }
+            }
+            return Err(McpError::BackendError(format!(
+                "web_search failed across all configured providers ({}). Hint: configure TAVILY_API_KEY / BRAVE_API_KEY / SEARXNG_BASE_URL or fetch a known URL directly.",
+                errors.join("; ")
+            )));
+        }
+        match requested.as_str() {
+            "brave" => match self.search_brave(query, limit).await {
+                Ok(v) => Ok(v),
+                Err(primary_err) => self.search_duckduckgo(query, limit).await.map_err(|fb_err| {
+                    McpError::BackendError(format!(
+                        "brave search failed ({primary_err}); duckduckgo fallback also failed ({fb_err})"
+                    ))
+                }),
+            },
+            "tavily" => match self.search_tavily(query, limit).await {
+                Ok(v) => Ok(v),
+                Err(primary_err) => self.search_duckduckgo(query, limit).await.map_err(|fb_err| {
+                    McpError::BackendError(format!(
+                        "tavily search failed ({primary_err}); duckduckgo fallback also failed ({fb_err})"
+                    ))
+                }),
+            },
             "searxng" => self.search_searxng(query, limit).await,
             "duckduckgo" => self.search_duckduckgo(query, limit).await,
             other => Err(McpError::InvalidArguments {
                 tool_name: "web_search".to_string(),
-                message: format!("unknown search provider '{other}' (brave|tavily|searxng|duckduckgo)"),
+                message: format!("unknown search provider '{other}' (auto|brave|tavily|searxng|duckduckgo)"),
             }),
         }
     }
 
     async fn fetch(&self, url: &str, max_bytes: usize) -> Result<String, McpError> {
+        self.fetch_with_policy(url, max_bytes, self.allow_loopback_for_tests)
+            .await
+    }
+
+    async fn fetch_with_policy(
+        &self,
+        url: &str,
+        max_bytes: usize,
+        allow_loopback: bool,
+    ) -> Result<String, McpError> {
         if self.offline_local_only() {
             return Err(McpError::OfflineLocked {
                 action: format!("web_fetch({url})"),
             });
         }
-        validate_fetch_url(url, self.allow_loopback_for_tests)?;
+        let effective_loopback = allow_loopback || self.allow_loopback_for_tests;
+        validate_fetch_url(url, effective_loopback)?;
         let cap = max_bytes.clamp(1, HARD_FETCH_MAX_BYTES);
-        let resp = self
-            .client
-            .get(url)
-            .header(reqwest::header::USER_AGENT, USER_AGENT)
-            .send()
-            .await
-            .map_err(|e| McpError::BackendError(format!("web_fetch request failed: {e}")))?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(McpError::BackendError(format!(
-                "web_fetch got HTTP {status} for '{url}'"
-            )));
+
+        let mut last_err = None;
+        for attempt in 0..=2u32 {
+            if attempt > 0 {
+                let delay_ms = 250u64 * (1u64 << (attempt - 1));
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            }
+            let send_res = self
+                .client
+                .get(url)
+                .header(reqwest::header::USER_AGENT, USER_AGENT)
+                .header(
+                    reqwest::header::ACCEPT,
+                    "text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.8",
+                )
+                .send()
+                .await;
+            let resp = match send_res {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = Some(McpError::BackendError(format!(
+                        "web_fetch request failed after attempt {}: {e}",
+                        attempt + 1
+                    )));
+                    continue;
+                }
+            };
+            let status = resp.status();
+            let code = status.as_u16();
+            if matches!(code, 408 | 429 | 500 | 502 | 503 | 504) && attempt < 2 {
+                if let Some(ra) = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    tokio::time::sleep(std::time::Duration::from_secs(ra.min(3))).await;
+                }
+                last_err = Some(McpError::BackendError(format!(
+                    "web_fetch got transient HTTP {status} for '{url}'"
+                )));
+                continue;
+            }
+            if !status.is_success() {
+                let hint = if code == 403 || code == 401 {
+                    " [WEB_ACCESS_DENIED: site blocks automated HTTP clients; use web_search or a browser tool instead]"
+                } else {
+                    ""
+                };
+                return Err(McpError::BackendError(format!(
+                    "web_fetch got HTTP {status} for '{url}'{hint}"
+                )));
+            }
+            // Re-validate final URL after redirects so a public URL cannot redirect to internal IP.
+            let final_url = resp.url().as_str().to_string();
+            if final_url != url {
+                validate_fetch_url(&final_url, effective_loopback)?;
+            }
+            let content_type = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let bytes = resp
+                .bytes()
+                .await
+                .map_err(|e| McpError::BackendError(format!("web_fetch body read failed: {e}")))?;
+            let bounded_raw = &bytes[..bytes.len().min(HARD_FETCH_MAX_BYTES)];
+            let body_probe =
+                String::from_utf8_lossy(&bounded_raw[..bounded_raw.len().min(64 * 1024)])
+                    .to_ascii_lowercase();
+            if [
+                "captcha",
+                "cf-chl-captcha",
+                "checking your browser",
+                "verify you are human",
+                "enable javascript and cookies",
+                "attention required! | cloudflare",
+            ]
+            .iter()
+            .any(|marker| body_probe.contains(marker))
+            {
+                return Err(McpError::BackendError(format!(
+                    "web_fetch received a bot challenge/CAPTCHA from '{url}' [WEB_ACCESS_DENIED: retry with web_search or ask the user]"
+                )));
+            }
+            let raw_text = String::from_utf8_lossy(bounded_raw);
+            // Strip `<script>`/`<style>`/`<nav>`/`<footer>` BEFORE capping extracted Markdown!
+            let extracted = if content_type.contains("application/json")
+                || content_type.contains("text/plain")
+            {
+                raw_text.into_owned()
+            } else {
+                html_to_markdown(&raw_text)
+            };
+            if extracted.len() <= cap {
+                return Ok(extracted);
+            }
+            let mut cut = cap;
+            while cut > 0 && !extracted.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            return Ok(extracted[..cut].to_string());
         }
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| McpError::BackendError(format!("web_fetch body read failed: {e}")))?;
-        let body_probe = String::from_utf8_lossy(&bytes[..bytes.len().min(64 * 1024)]).to_ascii_lowercase();
-        if [
-            "captcha",
-            "cf-chl-captcha",
-            "checking your browser",
-            "verify you are human",
-            "enable javascript and cookies",
-            "attention required! | cloudflare",
-        ]
-        .iter()
-        .any(|marker| body_probe.contains(marker))
-        {
-            return Err(McpError::BackendError(format!(
-                "web_fetch received a bot challenge/CAPTCHA from '{url}'"
-            )));
-        }
-        let truncated = &bytes[..bytes.len().min(cap)];
-        Ok(html_to_markdown(&String::from_utf8_lossy(truncated)))
+        Err(last_err.unwrap_or_else(|| {
+            McpError::BackendError(format!("web_fetch failed for '{url}'"))
+        }))
     }
 }
 
@@ -341,17 +493,18 @@ fn parse_duckduckgo_results(html: &str, limit: usize) -> Vec<WebSearchResultItem
         Regex::new(r#"(?is)<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>"#)
             .expect("valid ddg snippet regex")
     });
+    let snippets: Vec<String> = SNIPPET_RE
+        .captures_iter(html)
+        .map(|c| strip_tags(&c[1]).trim().to_string())
+        .collect();
     let mut out = Vec::new();
     for (i, cap) in LINK_RE.captures_iter(html).enumerate() {
         if i >= limit {
             break;
         }
         let url = html_unescape(&cap[1]);
-        let title = strip_tags(&cap[2]);
-        let snippet = SNIPPET_RE
-            .captures(html)
-            .map(|c| strip_tags(&c[1]))
-            .unwrap_or_default();
+        let title = strip_tags(&cap[2]).trim().to_string();
+        let snippet = snippets.get(i).cloned().unwrap_or_default();
         out.push(WebSearchResultItem {
             title,
             url,
@@ -485,7 +638,7 @@ fn is_forbidden_ip(ip: IpAddr) -> bool {
                 || v4.is_broadcast()
                 || v4.is_documentation()
                 || v4 == Ipv4Addr::new(169, 254, 169, 254) // cloud metadata
-                || v4.octets()[0] == 100 // 100.64.0.0/10 CGNAT
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64) // 100.64.0.0/10 CGNAT
         }
         IpAddr::V6(v6) => {
             v6.is_loopback()
@@ -618,14 +771,14 @@ impl InProcessMcpServer for NexusWebServer {
             McpToolDescriptor::new(
                 "nexus-web",
                 "web_search",
-                "Search the web via a configured provider (brave/tavily/searxng/duckduckgo).",
+                "Search the web via configured provider with automatic failover (auto/tavily/brave/searxng/duckduckgo).",
                 json!({
                     "type": "object",
                     "required": ["query"],
                     "properties": {
                         "query": { "type": "string" },
                         "limit": { "type": "integer", "minimum": 1, "maximum": 20, "default": 10 },
-                        "provider": { "type": "string", "enum": ["brave", "tavily", "searxng", "duckduckgo"] }
+                        "provider": { "type": "string", "enum": ["auto", "brave", "tavily", "searxng", "duckduckgo"] }
                     }
                 }),
                 true,
@@ -633,13 +786,14 @@ impl InProcessMcpServer for NexusWebServer {
             McpToolDescriptor::new(
                 "nexus-web",
                 "web_fetch",
-                "Fetch a URL and extract readable Markdown (script/style/nav/footer stripped, 32 KiB default cap).",
+                "Fetch a URL (15s timeout, retries, strips script/style before byte cap). Policy-gated allow_loopback permits localhost/127.0.0.1 in Full Access or approved escalation.",
                 json!({
                     "type": "object",
                     "required": ["url"],
                     "properties": {
                         "url": { "type": "string" },
-                        "max_bytes": { "type": "integer", "minimum": 1, "default": 32768 }
+                        "max_bytes": { "type": "integer", "minimum": 1, "default": 32768 },
+                        "allow_loopback": { "type": "boolean", "default": false }
                     }
                 }),
                 true,
@@ -680,6 +834,8 @@ impl InProcessMcpServer for NexusWebServer {
                     url: String,
                     #[serde(default = "default_max")]
                     max_bytes: usize,
+                    #[serde(default)]
+                    allow_loopback: bool,
                 }
                 fn default_max() -> usize {
                     DEFAULT_FETCH_MAX_BYTES
@@ -688,7 +844,10 @@ impl InProcessMcpServer for NexusWebServer {
                     tool_name: tool_name.to_string(),
                     message: e.to_string(),
                 })?;
-                let markdown = self.backend.fetch(&p.url, p.max_bytes).await?;
+                let markdown = self
+                    .backend
+                    .fetch_with_policy(&p.url, p.max_bytes, p.allow_loopback)
+                    .await?;
                 Ok(json!({ "url": p.url, "markdown": markdown }))
             }
             _ => Err(McpError::ToolNotFound {

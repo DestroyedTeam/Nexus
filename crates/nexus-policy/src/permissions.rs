@@ -64,9 +64,11 @@ pub fn classify_tool(tool_name: &str) -> ToolMutationClass {
         .unwrap_or(tool_name)
         .to_ascii_lowercase();
     match name.as_str() {
-        "fs_edit_cas" | "fs_write" | "write_file" | "edit_file" => ToolMutationClass::FileWrite,
+        "fs_edit_cas" | "fs_write" | "write_file" | "edit_file" | "edit" | "write" => {
+            ToolMutationClass::FileWrite
+        }
         "apply_patch" => ToolMutationClass::PatchApply,
-        "pty_exec" | "shell" | "bash" | "exec_command" => ToolMutationClass::ShellExec,
+        "pty_exec" | "shell" | "bash" | "exec_command" | "exec" => ToolMutationClass::ShellExec,
         _ if tool_name.starts_with("mcp__nexus-computer-use__") => ToolMutationClass::ComputerUse,
         _ => ToolMutationClass::ReadOnly,
     }
@@ -256,6 +258,31 @@ pub fn tool_argument_text(tool_name: &str, args: &Value) -> String {
             if let Some(p) = args.get("path").and_then(Value::as_str) {
                 paths.insert(p.to_string());
             }
+            if let Some(p) = args.get("file_path").and_then(Value::as_str) {
+                paths.insert(p.to_string());
+            }
+            if let Some(patch) = args
+                .get("patch")
+                .or_else(|| args.get("input"))
+                .and_then(Value::as_str)
+            {
+                for line in patch.lines() {
+                    let trimmed = line.trim();
+                    for prefix in [
+                        "*** Update File: ",
+                        "*** Add File: ",
+                        "*** Delete File: ",
+                        "*** Move to: ",
+                    ] {
+                        if let Some(rest) = trimmed.strip_prefix(prefix) {
+                            let target = rest.trim();
+                            if !target.is_empty() {
+                                paths.insert(target.to_string());
+                            }
+                        }
+                    }
+                }
+            }
             paths.into_iter().collect::<Vec<_>>().join(" ")
         }
         _ => serde_json::to_string(args).unwrap_or_default(),
@@ -329,6 +356,20 @@ pub fn approval_cache_key(tool_name: &str, args: &Value) -> String {
         }
         _ => bare.to_string(),
     }
+}
+
+/// Exact cwd + argv/path scoped approval key for reviewable durable permission grants.
+pub fn scoped_approval_cache_key(tool_name: &str, args: &Value, cwd: Option<&Path>) -> String {
+    let base = approval_cache_key(tool_name, args);
+    let cwd_part = args
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .or_else(|| cwd.map(|p| p.display().to_string()))
+        .unwrap_or_else(|| ".".to_string());
+    let arg_text = tool_argument_text(tool_name, args);
+    format!("{base}@cwd={cwd_part}|args={arg_text}")
 }
 
 /// Per-session in-memory cache of `ApproveForSession` grants.
@@ -417,6 +458,30 @@ pub fn evaluate_tool_permission(ctx: PermissionContext<'_>) -> PermissionVerdict
         && parse_pty_command(ctx.args)
             .is_ok_and(|cmd| is_read_only_shell_command(&cmd));
     let effective_mutating = ctx.class.is_mutating() && !shell_read_only;
+
+    // Per-call sandbox escalation (`sandbox_permissions: "require_escalated"` + `justification`)
+    // MUST require explicit human approval whenever the session is not already in `FullAccess`.
+    match crate::roots::parse_sandbox_escalation(ctx.args) {
+        Err(reason) => {
+            return PermissionVerdict::Deny { reason };
+        }
+        Ok(Some(esc)) => {
+            if ctx.mode == PermissionMode::Plan {
+                return PermissionVerdict::Deny {
+                    reason: "Plan mode is strictly read-only and does not permit sandbox escalation.".into(),
+                };
+            }
+            if ctx.mode != PermissionMode::FullAccess {
+                return PermissionVerdict::Ask {
+                    reason: format!(
+                        "`{}` requests one-shot unsandboxed escalation (justification: {})",
+                        ctx.tool_name, esc.justification
+                    ),
+                };
+            }
+        }
+        Ok(None) => {}
+    }
 
     if !effective_mutating {
         return PermissionVerdict::Allow {
@@ -517,7 +582,7 @@ pub fn evaluate_tool_permission(ctx: PermissionContext<'_>) -> PermissionVerdict
     }
 }
 
-fn split_shell_commands(command: &str) -> Vec<String> {
+pub(crate) fn split_shell_commands(command: &str) -> Vec<String> {
     let chars: Vec<char> = command.chars().collect();
     let (mut out, mut leaf, mut i) = (Vec::new(), String::new(), 0usize);
     let (mut quote, mut escaped) = (None, false);

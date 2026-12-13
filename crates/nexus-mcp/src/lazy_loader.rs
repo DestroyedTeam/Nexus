@@ -114,6 +114,53 @@ impl LazyToolAssembler {
         self.tier0_tokens
     }
 
+    /// Rebuilds the Tier-1 directory string dynamically from the actually registered Tier-2
+    /// catalog so ZERO ghost/filtered servers or tools are ever advertised to the model.
+    pub fn rebuild_tier1_directory_from_catalog(&mut self) {
+        use std::collections::BTreeMap;
+        let mut by_server: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for entry in &self.catalog {
+            by_server
+                .entry(entry.descriptor.server_id.as_str())
+                .or_default()
+                .push(entry.descriptor.tool_name.as_str());
+        }
+        let mut lines = vec![
+            "# Nexus Tier-1 Capability Directory (Live Registered Tools — Hydrate via `tool_search`)"
+                .to_string(),
+        ];
+        if by_server.is_empty() {
+            lines.push("No deferred Tier-2 tools registered.".to_string());
+        } else {
+            for (server_id, mut tool_names) in by_server {
+                tool_names.sort_unstable();
+                tool_names.dedup();
+                let preview: Vec<&str> = tool_names.iter().copied().take(16).collect();
+                let more = if tool_names.len() > 16 {
+                    format!(" (+{} more)", tool_names.len() - 16)
+                } else {
+                    String::new()
+                };
+                lines.push(format!("- {server_id}: `{}`{more}", preview.join("`, `")));
+            }
+        }
+        lines.push(
+            "Lazy Hydration Rule: Call `tool_search({\"query\": \"<domain or keywords>\", \"limit\": 6})` to mount exact JSON schemas before calling any Tier-2 tool."
+                .to_string(),
+        );
+        self.tier1_directory = lines.join("\n");
+        self.tier1_tokens = self.tier1_directory.len().div_ceil(4);
+    }
+
+    /// Returns all currently registered Tier-2 server IDs (sorted, deduplicated).
+    pub fn registered_server_ids(&self) -> Vec<String> {
+        let mut set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for entry in &self.catalog {
+            set.insert(entry.descriptor.server_id.clone());
+        }
+        set.into_iter().collect()
+    }
+
     pub fn tier1_directory_prompt(&self) -> &str {
         &self.tier1_directory
     }
@@ -319,6 +366,28 @@ impl LazyToolAssembler {
                     }
                     let norm = 1.0 + (entry.term_count as f64) * 0.02;
                     *scores.entry(doc_idx).or_insert(0.0) += bonus / norm;
+                }
+            }
+        }
+
+        // Prefix/substring fallback when exact inverted-index lookup yields zero hits.
+        if scores.is_empty() {
+            for (doc_idx, entry) in self.catalog.iter().enumerate() {
+                let hay = format!(
+                    "{} {} {}",
+                    entry.descriptor.server_id,
+                    entry.descriptor.tool_name,
+                    entry.descriptor.description
+                )
+                .to_ascii_lowercase();
+                let mut hit_score = 0.0;
+                for term in &query_terms {
+                    if term.len() >= 2 && hay.contains(term.as_str()) {
+                        hit_score += 2.0;
+                    }
+                }
+                if hit_score > 0.0 {
+                    scores.insert(doc_idx as u32, hit_score);
                 }
             }
         }

@@ -1,6 +1,9 @@
 //! T2 Ecosystem: Hashline + 2PC CAS file edits, LSP/AST symbol pool, `gix`+`git` Worktree & PR engine.
 
+pub mod apply_patch_v4a;
 pub mod code_intel;
+pub mod edit_v2;
+pub mod envelope;
 pub mod error;
 pub mod fs_edit_cas;
 pub mod fs_read;
@@ -12,11 +15,19 @@ pub mod seek_sequence;
 
 pub const CRATE_NAME: &str = "nexus-tools";
 
+pub use apply_patch_v4a::{
+    V4aAppliedFile, V4aFileOp, V4aPatchReceipt, V4aUpdateHunk, execute_v4a_patch, parse_v4a_patch,
+};
 pub use code_intel::{
     CodeIntelEngine, CodeSymbol, DiagnosticSeverity, LspDiagnostic, LspLanguageClient, LspLocation,
     POST_WRITE_DIAGNOSTIC_BUDGET, SymbolKind, SyntaxSymbolExtractor, encode_lsp_jsonrpc_frame,
     try_decode_lsp_jsonrpc_frame,
 };
+pub use edit_v2::{
+    EditV2Failure, EditV2Outcome, FileObservation, SessionObservationLedger, apply_edit_v2,
+    write_file_atomic,
+};
+pub use envelope::ToolEnvelope;
 pub use error::ToolError;
 pub use fs_edit_cas::{
     CommitPhaseObserver, EffectIntentWalSink, FileEditMutation, FsEditBatchReceipt,
@@ -24,7 +35,8 @@ pub use fs_edit_cas::{
 };
 pub use fs_read::{
     FsReadEngine, FsReadRequest, FsReadResponse, MediaIntegrityMeta, managed_tool_output_dir,
-    resolve_confined_path, resolve_readonly_path, verify_media_bytes,
+    nearest_existing_ancestor_hint, render_directory_tree_2level, resolve_confined_path,
+    resolve_readonly_path, verify_media_bytes,
 };
 pub use git_pr::{
     CheckRunState, FastRepoStatus, GitHubRestPrClient, GitWorktreePrEngine, GoalTestVerification,

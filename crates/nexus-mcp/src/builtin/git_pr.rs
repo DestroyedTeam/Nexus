@@ -83,6 +83,53 @@ pub trait GitPrMcpBackend: Send + Sync {
         comment_id: &str,
         body: &str,
     ) -> Result<PrReviewReplyReceipt, McpError>;
+
+    async fn pr_list(&self, _ctx: &McpCallContext, _state: Option<&str>) -> Result<Value, McpError> {
+        Err(McpError::BackendError("pr_list not wired on this backend".into()))
+    }
+    async fn pr_create(
+        &self,
+        _ctx: &McpCallContext,
+        _title: &str,
+        _body: &str,
+        _base: Option<&str>,
+        _head: Option<&str>,
+        _draft: bool,
+    ) -> Result<Value, McpError> {
+        Err(McpError::BackendError("pr_create not wired on this backend".into()))
+    }
+    async fn issue_list(
+        &self,
+        _ctx: &McpCallContext,
+        _state: Option<&str>,
+    ) -> Result<Value, McpError> {
+        Err(McpError::BackendError("issue_list not wired on this backend".into()))
+    }
+    async fn issue_create(
+        &self,
+        _ctx: &McpCallContext,
+        _title: &str,
+        _body: &str,
+        _labels: &[String],
+    ) -> Result<Value, McpError> {
+        Err(McpError::BackendError("issue_create not wired on this backend".into()))
+    }
+    async fn issue_comment(
+        &self,
+        _ctx: &McpCallContext,
+        _issue_number: u64,
+        _body: &str,
+    ) -> Result<Value, McpError> {
+        Err(McpError::BackendError("issue_comment not wired on this backend".into()))
+    }
+    async fn issue_set_state(
+        &self,
+        _ctx: &McpCallContext,
+        _issue_number: u64,
+        _state: &str,
+    ) -> Result<Value, McpError> {
+        Err(McpError::BackendError("issue_set_state not wired on this backend".into()))
+    }
 }
 
 pub struct InMemoryGitPrBackend {
@@ -296,6 +343,86 @@ impl InProcessMcpServer for NexusGitPrServer {
                 }),
                 false,
             ),
+            McpToolDescriptor::new(
+                "nexus-git-pr",
+                "pr_list",
+                "List pull requests for the current repository via GitHub CLI.",
+                json!({
+                    "type": "object",
+                    "properties": { "state": { "type": "string", "enum": ["open", "closed", "merged", "all"] } }
+                }),
+                true,
+            ),
+            McpToolDescriptor::new(
+                "nexus-git-pr",
+                "pr_create",
+                "Create a pull request via GitHub CLI.",
+                json!({
+                    "type": "object",
+                    "required": ["title", "body"],
+                    "properties": {
+                        "title": { "type": "string" },
+                        "body": { "type": "string" },
+                        "base": { "type": "string" },
+                        "head": { "type": "string" },
+                        "draft": { "type": "boolean" }
+                    }
+                }),
+                false,
+            ),
+            McpToolDescriptor::new(
+                "nexus-git-pr",
+                "issue_list",
+                "List GitHub issues for the current repository.",
+                json!({
+                    "type": "object",
+                    "properties": { "state": { "type": "string", "enum": ["open", "closed", "all"] } }
+                }),
+                true,
+            ),
+            McpToolDescriptor::new(
+                "nexus-git-pr",
+                "issue_create",
+                "Create a new GitHub issue in the current repository.",
+                json!({
+                    "type": "object",
+                    "required": ["title", "body"],
+                    "properties": {
+                        "title": { "type": "string" },
+                        "body": { "type": "string" },
+                        "labels": { "type": "array", "items": { "type": "string" } }
+                    }
+                }),
+                false,
+            ),
+            McpToolDescriptor::new(
+                "nexus-git-pr",
+                "issue_comment",
+                "Post a comment on a GitHub issue.",
+                json!({
+                    "type": "object",
+                    "required": ["issue_number", "body"],
+                    "properties": {
+                        "issue_number": { "type": "integer", "minimum": 1 },
+                        "body": { "type": "string" }
+                    }
+                }),
+                false,
+            ),
+            McpToolDescriptor::new(
+                "nexus-git-pr",
+                "issue_set_state",
+                "Open or close a GitHub issue.",
+                json!({
+                    "type": "object",
+                    "required": ["issue_number", "state"],
+                    "properties": {
+                        "issue_number": { "type": "integer", "minimum": 1 },
+                        "state": { "type": "string", "enum": ["open", "closed"] }
+                    }
+                }),
+                false,
+            ),
         ]
     }
 
@@ -370,6 +497,76 @@ impl InProcessMcpServer for NexusGitPrServer {
                         .pr_reply_review(ctx, p.pr_number, &p.comment_id, &p.body)
                         .await?,
                 )?)
+            }
+            "pr_list" => {
+                let state = args.get("state").and_then(Value::as_str);
+                self.backend.pr_list(ctx, state).await
+            }
+            "pr_create" => {
+                #[derive(Deserialize)]
+                struct Args {
+                    title: String,
+                    body: String,
+                    #[serde(default)]
+                    base: Option<String>,
+                    #[serde(default)]
+                    head: Option<String>,
+                    #[serde(default)]
+                    draft: bool,
+                }
+                let p: Args = serde_json::from_value(args).map_err(|e| McpError::InvalidArguments {
+                    tool_name: tool_name.to_string(),
+                    message: e.to_string(),
+                })?;
+                self.backend
+                    .pr_create(ctx, &p.title, &p.body, p.base.as_deref(), p.head.as_deref(), p.draft)
+                    .await
+            }
+            "issue_list" => {
+                let state = args.get("state").and_then(Value::as_str);
+                self.backend.issue_list(ctx, state).await
+            }
+            "issue_create" => {
+                #[derive(Deserialize)]
+                struct Args {
+                    title: String,
+                    body: String,
+                    #[serde(default)]
+                    labels: Vec<String>,
+                }
+                let p: Args = serde_json::from_value(args).map_err(|e| McpError::InvalidArguments {
+                    tool_name: tool_name.to_string(),
+                    message: e.to_string(),
+                })?;
+                self.backend
+                    .issue_create(ctx, &p.title, &p.body, &p.labels)
+                    .await
+            }
+            "issue_comment" => {
+                #[derive(Deserialize)]
+                struct Args {
+                    issue_number: u64,
+                    body: String,
+                }
+                let p: Args = serde_json::from_value(args).map_err(|e| McpError::InvalidArguments {
+                    tool_name: tool_name.to_string(),
+                    message: e.to_string(),
+                })?;
+                self.backend.issue_comment(ctx, p.issue_number, &p.body).await
+            }
+            "issue_set_state" => {
+                #[derive(Deserialize)]
+                struct Args {
+                    issue_number: u64,
+                    state: String,
+                }
+                let p: Args = serde_json::from_value(args).map_err(|e| McpError::InvalidArguments {
+                    tool_name: tool_name.to_string(),
+                    message: e.to_string(),
+                })?;
+                self.backend
+                    .issue_set_state(ctx, p.issue_number, &p.state)
+                    .await
             }
             _ => Err(McpError::ToolNotFound {
                 server_id: self.server_id().to_string(),

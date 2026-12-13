@@ -378,14 +378,39 @@ impl FsReadEngine {
         } else {
             check_nexusignore(&self.workspace_root, &target)?;
         }
+        self.read_resolved(&target, req)
+    }
+
+    /// Reads an already policy-verified canonical target path (supporting `PathPolicy`
+    /// `allowed_paths` and `FullAccess` unsandboxed reads) and gracefully lists 2-level
+    /// directory trees instead of failing with `Is a directory (os error 21)`.
+    pub fn read_resolved(
+        &self,
+        target: &Path,
+        req: &FsReadRequest,
+    ) -> Result<FsReadResponse, ToolError> {
         if !target.exists() {
-            return Err(ToolError::FileNotFound(target));
+            return Err(ToolError::FileNotFound(target.to_path_buf()));
         }
-        let bytes = std::fs::read(&target)?;
+        if target.is_dir() {
+            let listing = render_directory_tree_2level(target, 200);
+            let blake3_hex = blake3::hash(listing.as_bytes()).to_hex().to_string();
+            let total_lines = listing.lines().count();
+            return Ok(FsReadResponse::Text {
+                path: req.path.clone(),
+                blake3_hex,
+                total_lines,
+                shown_start_line: if total_lines == 0 { 0 } else { 1 },
+                shown_end_line: total_lines,
+                truncated_by_byte_cap: false,
+                rendered: listing,
+            });
+        }
+        let bytes = std::fs::read(target)?;
         let blake3_hex = blake3::hash(&bytes).to_hex().to_string();
 
-        if is_media_path_or_magic(&target, &bytes) {
-            let meta = verify_media_bytes(&target, &bytes)?;
+        if is_media_path_or_magic(target, &bytes) {
+            let meta = verify_media_bytes(target, &bytes)?;
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
             return Ok(FsReadResponse::VerifiedMedia {
                 path: req.path.clone(),
@@ -400,10 +425,10 @@ impl FsReadEngine {
 
         // Guard against arbitrary binary blobs.
         if bytes.iter().take(8192).any(|&b| b == 0) {
-            return Err(ToolError::BinaryFileUnsupported(target));
+            return Err(ToolError::BinaryFileUnsupported(target.to_path_buf()));
         }
         let text = std::str::from_utf8(&bytes)
-            .map_err(|_| ToolError::BinaryFileUnsupported(target.clone()))?;
+            .map_err(|_| ToolError::BinaryFileUnsupported(target.to_path_buf()))?;
 
         let total_lines = if text.is_empty() {
             0
@@ -469,6 +494,104 @@ impl FsReadEngine {
             rendered,
         })
     }
+}
+
+/// Lists up to 2 levels of a directory (skipping noisy VCS/build folders) so calling `read` on a
+/// directory returns a clean, actionable listing instead of `Is a directory (os error 21)`.
+pub fn render_directory_tree_2level(dir: &Path, max_entries: usize) -> String {
+    const SKIP: &[&str] = &[".git", "target", "node_modules", "__pycache__", ".DS_Store"];
+    let mut lines = vec![format!("[directory] {}", dir.display())];
+    let mut emitted = 0usize;
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return lines.join("\n");
+    };
+    let mut top: Vec<(String, PathBuf, bool)> = rd
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            if SKIP.contains(&name.as_str()) {
+                return None;
+            }
+            let p = e.path();
+            let is_dir = e.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+            Some((name, p, is_dir))
+        })
+        .collect();
+    top.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+
+    for (name, path, is_dir) in top {
+        if emitted >= max_entries {
+            lines.push(format!("... (truncated at {max_entries} entries)"));
+            break;
+        }
+        if is_dir {
+            lines.push(format!("{name}/"));
+            emitted += 1;
+            if let Ok(sub_rd) = std::fs::read_dir(&path) {
+                let mut children: Vec<(String, bool)> = sub_rd
+                    .filter_map(Result::ok)
+                    .filter_map(|ce| {
+                        let cname = ce.file_name().to_str()?.to_string();
+                        if SKIP.contains(&cname.as_str()) {
+                            return None;
+                        }
+                        let cdir = ce.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+                        Some((cname, cdir))
+                    })
+                    .collect();
+                children.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                for (cname, cdir) in children.into_iter().take(40) {
+                    if emitted >= max_entries {
+                        break;
+                    }
+                    if cdir {
+                        lines.push(format!("  {name}/{cname}/"));
+                    } else {
+                        lines.push(format!("  {name}/{cname}"));
+                    }
+                    emitted += 1;
+                }
+            }
+        } else {
+            lines.push(name);
+            emitted += 1;
+        }
+    }
+    lines.join("\n")
+}
+
+/// Finds the nearest existing ancestor directory for a missing path and lists up to 12 entries so
+/// `ENOENT` tool errors immediately point the model to the right sibling path.
+pub fn nearest_existing_ancestor_hint(path: &Path) -> Option<String> {
+    let mut cur = path.parent();
+    while let Some(dir) = cur {
+        if dir.is_dir() {
+            let mut entries: Vec<String> = std::fs::read_dir(dir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .filter_map(|e| {
+                    let name = e.file_name().to_str()?.to_string();
+                    let suffix = if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                        "/"
+                    } else {
+                        ""
+                    };
+                    Some(format!("{name}{suffix}"))
+                })
+                .collect();
+            entries.sort();
+            entries.truncate(12);
+            return Some(format!(
+                "Nearest existing directory: '{}' (entries: [{}])",
+                dir.display(),
+                entries.join(", ")
+            ));
+        }
+        cur = dir.parent();
+    }
+    None
 }
 
 /// Strictly validates that an image buffer is non-empty, structurally complete up to its format

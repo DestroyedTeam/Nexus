@@ -48,6 +48,7 @@ pub struct TieredMemoryEntry {
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct MemoryProposalInput {
+    #[serde(default = "default_session_tier")]
     pub tier: MemoryTier,
     pub kind: MemoryKind,
     pub title: String,
@@ -61,6 +62,10 @@ pub struct MemoryProposalInput {
     pub supersedes_id: Option<MemoryId>,
     #[serde(default = "default_confidence")]
     pub confidence: f32,
+}
+
+fn default_session_tier() -> MemoryTier {
+    MemoryTier::Session
 }
 
 fn default_confidence() -> f32 {

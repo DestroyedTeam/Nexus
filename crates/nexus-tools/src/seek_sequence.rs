@@ -165,6 +165,40 @@ pub fn apply_tolerant_hunks(
                 tiers_used.push(tier);
             }
             Err(SeekError::NotFound) => {
+                // Single-line inline substring fallback (fixes URL/token replacements inside a line
+                // without demanding full-line transcription).
+                if needle.len() == 1 && replacement.len() <= 1 {
+                    let sub_needle = &needle[0];
+                    let sub_repl = replacement.first().map(String::as_str).unwrap_or("");
+                    let mut inline_hits: Vec<usize> = Vec::new();
+                    for (line_idx, line) in working_lines.iter().enumerate() {
+                        let count = line.matches(sub_needle.as_str()).count();
+                        for _ in 0..count {
+                            inline_hits.push(line_idx);
+                        }
+                    }
+                    match pick_unique_or_nearest(&inline_hits, hunk.near_line) {
+                        Ok(Some(line_idx)) => {
+                            if working_lines[line_idx].matches(sub_needle.as_str()).count() == 1 {
+                                working_lines[line_idx] = working_lines[line_idx]
+                                    .replacen(sub_needle.as_str(), sub_repl, 1);
+                                tiers_used.push(MatchTier::Exact);
+                                continue;
+                            }
+                            return Err(ToolError::AmbiguousPatchMatch {
+                                path: path_label.to_string(),
+                                count: inline_hits.len(),
+                            });
+                        }
+                        Err(SeekError::Ambiguous(count)) => {
+                            return Err(ToolError::AmbiguousPatchMatch {
+                                path: path_label.to_string(),
+                                count,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
                 let preview: String = hunk.search.chars().take(120).collect();
                 return Err(ToolError::PatchMatchFailed {
                     path: path_label.to_string(),

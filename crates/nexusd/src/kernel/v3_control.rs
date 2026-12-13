@@ -36,7 +36,7 @@ pub(crate) struct ActiveTurn {
 }
 
 /// Live steering guidance waiting to be injected before the next LLM superstep.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SteerItem {
     pub guidance: String,
     pub weight: f32,
@@ -50,6 +50,17 @@ pub(crate) struct TurnOptions {
     pub prompt: String,
     pub attachments: Vec<PromptAttachment>,
     pub output_schema: Option<Value>,
+}
+
+/// Per-run SubAgent model/effort/budget overrides carried from dispatch to `CanonicalRequest`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SubAgentRunOptions {
+    pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub service_tier: Option<String>,
+    pub verbosity: Option<String>,
+    pub thinking_budget_tokens: Option<u32>,
+    pub max_steps: Option<usize>,
 }
 
 /// Tracked SubAgent run (`ListSubAgents` / `MessageSubAgent` / `KillSubAgent` / `ListSubAgentTree`).
@@ -72,6 +83,7 @@ pub(crate) struct V3Runtime {
     pub active_turns: Mutex<HashMap<SessionId, Arc<ActiveTurn>>>,
     turn_locks: Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>,
     kick_locks: Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>,
+    pub plan_decisions: tokio::sync::Mutex<()>,
     pub steer_inbox: Mutex<HashMap<SessionId, Vec<SteerItem>>>,
     /// Loaded lazily from SQLite (`session_prompt_queue`) on first access per session.
     pub queues: Mutex<HashMap<SessionId, Vec<QueuedPromptRecord>>>,
@@ -93,6 +105,20 @@ pub(crate) struct V3Runtime {
     pub subagent_governance: Mutex<Option<SubAgentGovernanceConfig>>,
     /// Monotonic per-session count of dispatched SubAgents (survives finished-run pruning).
     pub subagent_session_totals: Mutex<HashMap<SessionId, usize>>,
+    /// Per-run model/effort/thinking/step overrides for SubAgent execution.
+    pub subagent_options: Mutex<HashMap<SubAgentRunId, SubAgentRunOptions>>,
+    /// Server-side observed file version ledger (eliminates LLM BLAKE3 bookkeeping tax).
+    pub observation_ledger: nexus_tools::SessionObservationLedger,
+    /// Optional per-session orthogonal `SandboxMode` override.
+    pub session_sandbox_overrides: Mutex<HashMap<SessionId, nexus_policy::SandboxMode>>,
+    /// Per-session runtime `/add-dir` allowed path grants.
+    pub session_allowed_paths: Mutex<HashMap<SessionId, Vec<PathBuf>>>,
+    /// Per-session server-tracked working directory (defaults to workspace_root).
+    pub session_working_dirs: Mutex<HashMap<SessionId, PathBuf>>,
+    /// Sessions currently executing in headless/scheduled mode (no interactive `ask_user_question`).
+    pub headless_sessions: Mutex<HashSet<SessionId>>,
+    /// Per-session DSH + Gemini CLI reorientation & periodic checkpoint engine.
+    pub reorientation: Mutex<HashMap<SessionId, nexus_graph::ReorientationEngine>>,
 }
 
 impl V3Runtime {
@@ -182,22 +208,39 @@ impl NexusEcosystemHub {
 
     /// Drains every pending steering item for the session (FIFO).
     pub(crate) fn drain_steers(&self, session_id: &SessionId) -> Vec<SteerItem> {
-        self.kernel
-            .v3
-            .steer_inbox
-            .lock()
-            .remove(session_id)
-            .unwrap_or_default()
+        let mut inbox = self.kernel.v3.steer_inbox.lock();
+        let items = inbox.entry(session_id.clone()).or_insert_with(|| self.load_steers(session_id));
+        if items.is_empty() { return Vec::new(); }
+        if let Err(e) = self.save_steers(session_id, &[]) {
+            tracing::warn!(%e, "cannot acknowledge pending steering");
+            return Vec::new();
+        }
+        std::mem::take(items)
     }
 
-    fn push_steer(&self, session_id: &SessionId, item: SteerItem) {
-        self.kernel
-            .v3
-            .steer_inbox
-            .lock()
-            .entry(session_id.clone())
-            .or_default()
-            .push(item);
+    fn load_steers(&self, session_id: &SessionId) -> Vec<SteerItem> {
+        self.storage.as_ref().and_then(|storage| {
+            storage.get_session_doc(SessionDocKind::RuntimeState, session_id, "pending_steers").ok().flatten()
+        }).and_then(|doc| serde_json::from_value(doc).ok()).unwrap_or_default()
+    }
+
+    fn save_steers(&self, session_id: &SessionId, items: &[SteerItem]) -> Result<(), String> {
+        if let Some(storage) = &self.storage {
+            storage.upsert_session_doc_blocking(SessionDocKind::RuntimeState, session_id,
+                "pending_steers", &serde_json::json!(items), now_epoch_ms()).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn push_steer(&self, session_id: &SessionId, item: SteerItem) -> Result<(), String> {
+        let mut inbox = self.kernel.v3.steer_inbox.lock();
+        let items = inbox.entry(session_id.clone()).or_insert_with(|| self.load_steers(session_id));
+        items.push(item);
+        if let Err(e) = self.save_steers(session_id, items) {
+            items.pop();
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// Pops the rich options registered for the turn whose prompt equals `prompt`.
@@ -236,7 +279,7 @@ impl NexusEcosystemHub {
         if self.kernel.v3.queues.lock().contains_key(session_id) {
             return;
         }
-        let loaded: Vec<QueuedPromptRecord> = self
+        let doc = self
             .storage
             .as_ref()
             .and_then(|s| {
@@ -244,14 +287,13 @@ impl NexusEcosystemHub {
                     .ok()
                     .flatten()
             })
-            .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
-        self.kernel
-            .v3
-            .queues
-            .lock()
-            .entry(session_id.clone())
-            .or_insert(loaded);
+        let mut queues = self.kernel.v3.queues.lock();
+        queues.entry(session_id.clone()).or_insert_with(|| {
+            let (items, schemas) = decode_queue(doc);
+            self.kernel.v3.queued_schemas.lock().extend(schemas);
+            items
+        });
     }
 
     pub(crate) fn queue_snapshot(&self, session_id: &SessionId) -> Vec<QueuedPromptRecord> {
@@ -289,12 +331,13 @@ impl NexusEcosystemHub {
         snapshot: Vec<QueuedPromptRecord>,
     ) -> u64 {
         if let Some(storage) = self.storage.as_ref() {
+            let doc = encode_queue(&snapshot, &self.kernel.v3.queued_schemas.lock());
             let _ = storage
                 .upsert_session_doc(
                     SessionDocKind::PromptQueue,
                     session_id,
                     QUEUE_DOC_KEY,
-                    &serde_json::to_value(&snapshot).unwrap_or(Value::Null),
+                    &doc,
                     now_epoch_ms(),
                 )
                 .await;
@@ -348,7 +391,7 @@ impl NexusEcosystemHub {
                 self.kernel.v3.queue_watchers.lock().remove(session_id);
                 return KickOutcome::QueueEmpty;
             }
-            if busy {
+            if busy || self.memory.is_none() {
                 return KickOutcome::Busy;
             }
             let head = q.remove(0);
@@ -358,8 +401,7 @@ impl NexusEcosystemHub {
             (head, q.clone())
         };
         let (item, snapshot) = head;
-        self.persist_queue(actor, session_id, snapshot).await;
-        let schema = self.kernel.v3.queued_schemas.lock().remove(&item.queue_id);
+
         let Some(memory) = self.memory.clone() else {
             return KickOutcome::Busy;
         };
@@ -374,6 +416,8 @@ impl NexusEcosystemHub {
             .await
         {
             Ok(ServerResponse::CommandApplied { .. }) => {
+                let schema = self.kernel.v3.queued_schemas.lock().remove(&item.queue_id);
+                self.persist_queue(actor, session_id, snapshot).await;
                 self.push_turn_options(
                     session_id,
                     TurnOptions {
@@ -447,7 +491,7 @@ impl NexusEcosystemHub {
         });
     }
 
-    async fn enqueue_prompt(
+    pub(super) async fn enqueue_prompt(
         &self,
         sessions: &SessionManager,
         actor: &SessionActorHandle,
@@ -747,14 +791,14 @@ impl NexusEcosystemHub {
                 if guidance.trim().is_empty() {
                     return Some(err("ERR_INVALID_STEER", "guidance must not be empty"));
                 }
-                self.push_steer(
+                if let Err(e) = self.push_steer(
                     session_id,
                     SteerItem {
                         guidance: guidance.trim().to_string(),
                         weight: weight.unwrap_or(1.0).clamp(0.1, 5.0),
                         steered_by: client_label.to_string(),
                     },
-                );
+                ) { return Some(err("ERR_STORAGE", e)); }
                 let rev = actor.summary().await.map(|s| s.state_rev).unwrap_or(0);
                 ServerResponse::CommandApplied {
                     command_id: command_id.clone(),
@@ -884,14 +928,14 @@ impl NexusEcosystemHub {
                     return Some(queue_item_missing(queue_id));
                 };
                 self.kernel.v3.queued_schemas.lock().remove(queue_id);
-                self.push_steer(
+                if let Err(e) = self.push_steer(
                     session_id,
                     SteerItem {
                         guidance: item.prompt,
                         weight: 1.0,
                         steered_by: client_label.to_string(),
                     },
-                );
+                ) { return Some(err("ERR_STORAGE", e)); }
                 let rev = self.persist_queue(&actor, session_id, snap).await;
                 ServerResponse::CommandApplied {
                     command_id: command_id.clone(),
@@ -971,6 +1015,9 @@ impl NexusEcosystemHub {
                     .await
                 {
                     Ok(resp @ ServerResponse::CommandApplied { .. }) => {
+                        if let Ok(summary) = actor.summary().await {
+                            let _ = self.maybe_auto_name_session(&actor, &summary, prompt).await;
+                        }
                         self.push_turn_options(
                             session_id,
                             TurnOptions {
@@ -1040,6 +1087,11 @@ impl NexusEcosystemHub {
         command_id: &CommandId,
         prompt: &str,
     ) -> Option<ServerResponse> {
+        if let Ok(actor) = sessions.get_actor(session_id)
+            && let Ok(summary) = actor.summary().await
+        {
+            let _ = self.maybe_auto_name_session(&actor, &summary, prompt).await;
+        }
         if !self.has_active_turn(session_id) {
             return None;
         }
@@ -1181,6 +1233,30 @@ fn collect_subtree_ids(
     ordered
 }
 
+// Persist optional schemas beside each record, keeping the old array format and wire type.
+fn encode_queue(items: &[QueuedPromptRecord], schemas: &HashMap<QueuedPromptId, Value>) -> Value {
+    Value::Array(items.iter().map(|item| {
+        let mut row = serde_json::json!(item);
+        if let Some(schema) = schemas.get(&item.queue_id) { row["output_schema"] = schema.clone(); }
+        row
+    }).collect())
+}
+
+fn decode_queue(doc: Value) -> (Vec<QueuedPromptRecord>, HashMap<QueuedPromptId, Value>) {
+    let mut schemas = HashMap::new();
+    let mut items = Vec::new();
+    if let Value::Array(rows) = doc {
+        for mut row in rows {
+            let schema = row.as_object_mut().and_then(|map| map.remove("output_schema"));
+            if let Ok(item) = serde_json::from_value::<QueuedPromptRecord>(row) {
+                if let Some(s) = schema { schemas.insert(item.queue_id.clone(), s); }
+                items.push(item);
+            }
+        }
+    }
+    (items, schemas)
+}
+
 fn queue_item_missing(queue_id: &QueuedPromptId) -> ServerResponse {
     err(
         "ERR_QUEUE_ITEM_NOT_FOUND",
@@ -1217,6 +1293,15 @@ pub(crate) fn reorder_queue(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_schema_survives_reload_and_legacy_rows() {
+        let items = vec![rec("old"), rec("new")];
+        let schemas = HashMap::from([(items[1].queue_id.clone(), serde_json::json!({"type":"string"}))]);
+        let (loaded, restored) = decode_queue(encode_queue(&items, &schemas));
+        assert_eq!(loaded, items);
+        assert_eq!(restored, schemas);
+    }
 
     fn rec(p: &str) -> QueuedPromptRecord {
         QueuedPromptRecord {

@@ -881,35 +881,92 @@ impl NexusEcosystemHub {
                         None => None,
                     }
                 };
-                let Some(pending) = pending else {
-                    return Some(err(
-                        "ERR_QUESTION_NOT_FOUND",
-                        format!("no pending question {question_id} (already answered or expired)"),
-                    ));
-                };
                 let Ok(actor) = sessions.get_actor(session_id) else {
                     return Some(err(
                         "SESSION_NOT_FOUND",
                         format!("session not found: {session_id}"),
                     ));
                 };
-                let committed = actor
-                    .commit_event(
-                        SemanticEventPayload::UserQuestionAnswered {
-                            question_id: question_id.clone(),
-                            answers: answers.clone(),
-                            answered_by: client_label.to_string(),
-                        },
-                        Some(SessionStatus::Running),
+                if let Some(pending) = pending {
+                    let committed = actor
+                        .commit_event(
+                            SemanticEventPayload::UserQuestionAnswered {
+                                question_id: question_id.clone(),
+                                answers: answers.clone(),
+                                answered_by: client_label.to_string(),
+                            },
+                            Some(SessionStatus::Running),
+                        )
+                        .await;
+                    self.mark_persisted_question_status(
+                        session_id,
+                        question_id,
+                        "answered",
+                        Some(answers),
+                        Some(client_label),
                     )
                     .await;
-                let _ = pending.reply.send(answers.clone());
-                match committed {
-                    Ok(ev) => ServerResponse::CommandApplied {
-                        command_id: command_id.clone(),
-                        new_state_rev: ev.state_rev,
-                    },
-                    Err(e) => e.to_server_error_response(),
+                    let _ = pending.reply.send(answers.clone());
+                    match committed {
+                        Ok(ev) => ServerResponse::CommandApplied {
+                            command_id: command_id.clone(),
+                            new_state_rev: ev.state_rev,
+                        },
+                        Err(e) => e.to_server_error_response(),
+                    }
+                } else if let Some(persisted) = self.load_persisted_question(session_id, question_id) {
+                    let status = persisted
+                        .get("status")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("unknown");
+                    if status == "answered" {
+                        err(
+                            "ERR_QUESTION_NOT_FOUND",
+                            format!("question {question_id} already answered"),
+                        )
+                    } else if status == "expired" {
+                        err(
+                            "ERR_QUESTION_EXPIRED",
+                            format!("question {question_id} already expired"),
+                        )
+                    } else {
+                        // Daemon restarted while question was pending: durably record answer and
+                        // enqueue a continuation turn so the human answer is never lost!
+                        self.mark_persisted_question_status(
+                            session_id,
+                            question_id,
+                            "answered",
+                            Some(answers),
+                            Some(client_label),
+                        )
+                        .await;
+                        let _ = actor
+                            .commit_event(
+                                SemanticEventPayload::UserQuestionAnswered {
+                                    question_id: question_id.clone(),
+                                    answers: answers.clone(),
+                                    answered_by: client_label.to_string(),
+                                },
+                                Some(SessionStatus::Idle),
+                            )
+                            .await;
+                        let resume_prompt = format!(
+                            "Resuming after answered user question {question_id}:\n{}",
+                            serde_json::to_string_pretty(answers).unwrap_or_default()
+                        );
+                        let (_, rev) = self
+                            .enqueue_prompt(sessions, &actor, session_id, resume_prompt, Vec::new(), None)
+                            .await;
+                        ServerResponse::CommandApplied {
+                            command_id: command_id.clone(),
+                            new_state_rev: rev,
+                        }
+                    }
+                } else {
+                    err(
+                        "ERR_QUESTION_NOT_FOUND",
+                        format!("no pending question {question_id} (already answered or expired)"),
+                    )
                 }
             }
             ClientRequest::ListArtifacts { session_id } => match storage {
@@ -1522,6 +1579,111 @@ pub(crate) fn validate_git_remote_url(raw: &str) -> Result<(), Box<ServerRespons
     )))
 }
 
+impl NexusEcosystemHub {
+    /// Durably persists a pending `ask_user_question` record into SQLite (`session_runtime_state`)
+    /// so daemon restarts or disconnected UI clients can still reconcile & answer it.
+    /// Cross-track integration hook for `kernel/tools.rs` (`execute_ask_user_question_tool`).
+    #[allow(dead_code)]
+    pub(crate) async fn persist_pending_question(
+        &self,
+        session_id: &SessionId,
+        request: &nexus_types::UserQuestionRequest,
+    ) {
+        if let Some(storage) = self.storage.as_ref() {
+            let key = format!("pending_question:{}", request.question_id);
+            let doc = json!({
+                "question_id": request.question_id,
+                "session_id": session_id,
+                "status": "pending",
+                "request": request,
+                "created_at_ms": now_epoch_ms(),
+                "updated_at_ms": now_epoch_ms(),
+            });
+            let _ = storage
+                .upsert_session_doc(
+                    nexus_storage::SessionDocKind::RuntimeState,
+                    session_id,
+                    &key,
+                    &doc,
+                    now_epoch_ms(),
+                )
+                .await;
+        }
+    }
+
+    pub(crate) async fn mark_persisted_question_status(
+        &self,
+        session_id: &SessionId,
+        question_id: &nexus_types::QuestionId,
+        status: &str,
+        answers: Option<&[nexus_types::UserQuestionAnswer]>,
+        answered_by: Option<&str>,
+    ) {
+        let Some(storage) = self.storage.as_ref() else {
+            return;
+        };
+        let key = format!("pending_question:{question_id}");
+        let mut doc = storage
+            .get_session_doc(nexus_storage::SessionDocKind::RuntimeState, session_id, &key)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| json!({ "question_id": question_id, "session_id": session_id }));
+        if let Some(obj) = doc.as_object_mut() {
+            obj.insert("status".into(), json!(status));
+            obj.insert("updated_at_ms".into(), json!(now_epoch_ms()));
+            if let Some(ans) = answers {
+                obj.insert("answers".into(), json!(ans));
+            }
+            if let Some(who) = answered_by {
+                obj.insert("answered_by".into(), json!(who));
+            }
+        }
+        let _ = storage
+            .upsert_session_doc(
+                nexus_storage::SessionDocKind::RuntimeState,
+                session_id,
+                &key,
+                &doc,
+                now_epoch_ms(),
+            )
+            .await;
+    }
+
+    pub(crate) fn load_persisted_question(
+        &self,
+        session_id: &SessionId,
+        question_id: &nexus_types::QuestionId,
+    ) -> Option<serde_json::Value> {
+        let storage = self.storage.as_ref()?;
+        let key = format!("pending_question:{question_id}");
+        storage
+            .get_session_doc(nexus_storage::SessionDocKind::RuntimeState, session_id, &key)
+            .ok()
+            .flatten()
+    }
+
+    /// Lists all still-pending durable questions for a session (rehydrated across daemon restarts).
+    #[allow(dead_code)]
+    pub(crate) fn list_persisted_pending_questions(
+        &self,
+        session_id: &SessionId,
+    ) -> Vec<serde_json::Value> {
+        let Some(storage) = self.storage.as_ref() else {
+            return Vec::new();
+        };
+        storage
+            .list_session_docs(nexus_storage::SessionDocKind::RuntimeState, session_id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(k, v)| {
+                k.starts_with("pending_question:")
+                    && v.get("status").and_then(serde_json::Value::as_str) == Some("pending")
+            })
+            .map(|(_, v)| v)
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod project_init_tests {
     use super::*;
@@ -1549,5 +1711,99 @@ mod project_init_tests {
         assert!(validate_init_branch_name("a..b").is_err());
         assert!(validate_project_local_path(Path::new("/tmp/safe-project")).is_ok());
         assert!(validate_project_local_path(Path::new("/tmp/../escape")).is_err());
+    }
+
+    #[tokio::test]
+    async fn w2_durable_pending_question_survives_restart_reconciliation() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let daemon = crate::NexusDaemon::boot(
+            crate::DaemonConfig::new(dir.path().join("data"), dir.path().join("nexus.sock")),
+            std::sync::Arc::new(nexus_vault::InMemoryKeyProvider::new()),
+            None,
+        )
+        .await
+        .unwrap();
+        let hub = daemon.ecosystem().clone();
+        let summary = daemon
+            .sessions()
+            .create_session(
+                nexus_types::CommandId::new(),
+                nexus_types::ProjectId::new(),
+                "durable-q-test".into(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        let qid = nexus_types::QuestionId::new();
+        let req = nexus_types::UserQuestionRequest {
+            question_id: qid.clone(),
+            session_id: summary.session_id.clone(),
+            title: "Choose DB".into(),
+            questions: vec![nexus_types::UserQuestionItem {
+                id: "db".into(),
+                header: "Storage".into(),
+                question: "Which storage backend?".into(),
+                options: vec![nexus_types::UserQuestionOption {
+                    label: "SQLite".into(),
+                    description: "Local embedded".into(),
+                }],
+                multi_select: false,
+            }],
+            created_at_ms: 1_700_000_000_000,
+        };
+        hub.persist_pending_question(&summary.session_id, &req).await;
+        assert_eq!(
+            hub.list_persisted_pending_questions(&summary.session_id).len(),
+            1
+        );
+
+        // Simulate daemon restart: `pending_questions` in-memory map is EMPTY,
+        // yet AnswerUserQuestion reconciles cleanly against SQLite!
+        let answer_req = ClientRequest::AnswerUserQuestion {
+            command_id: nexus_types::CommandId::new(),
+            session_id: summary.session_id.clone(),
+            question_id: qid.clone(),
+            answers: vec![nexus_types::UserQuestionAnswer {
+                question_item_id: "db".into(),
+                selected_labels: vec!["SQLite".into()],
+                freeform_text: None,
+            }],
+        };
+        let resp1 = hub
+            .handle_v2_kernel_request(
+                daemon.sessions(),
+                CallerOrigin::VerifiedHumanSurface,
+                "human",
+                &answer_req,
+            )
+            .await
+            .expect("handled");
+        assert!(
+            matches!(resp1, ServerResponse::CommandApplied { .. }),
+            "restart-reconciled answer must succeed: {resp1:?}"
+        );
+        assert_eq!(
+            hub.list_persisted_pending_questions(&summary.session_id).len(),
+            0
+        );
+        let doc = hub
+            .load_persisted_question(&summary.session_id, &qid)
+            .expect("persisted doc");
+        assert_eq!(doc.get("status").and_then(|v| v.as_str()), Some("answered"));
+
+        // Second identical answer is rejected with ERR_QUESTION_NOT_FOUND (single-answer contract).
+        let resp2 = hub
+            .handle_v2_kernel_request(
+                daemon.sessions(),
+                CallerOrigin::VerifiedHumanSurface,
+                "human",
+                &answer_req,
+            )
+            .await
+            .expect("handled");
+        assert!(
+            matches!(resp2, ServerResponse::Error { ref code, .. } if code == "ERR_QUESTION_NOT_FOUND"),
+            "duplicate answer after durable reconciliation must return ERR_QUESTION_NOT_FOUND: {resp2:?}"
+        );
     }
 }
