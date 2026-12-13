@@ -4,7 +4,7 @@
 
 use bytes::Bytes;
 use nexus_protocol::{FrameTag, WireFrame};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 pub const DEFAULT_HOT_RING_BYTES: usize = 16 * 1024 * 1024; // 16 MiB per session
 
@@ -32,7 +32,11 @@ pub struct HotStreamCatchUp {
     pub evicted_gap: bool,
     pub earliest_retained_seq: Option<u64>,
     pub last_stream_seq: u64,
+    /// Deprecated channel-0 composite snapshot; always `None` now that per-PTY snapshots
+    /// are emitted on their own `pty_id` channels via `chunks` and `pty_vt_snapshots`.
     pub vt_ansi_snapshot: Option<Vec<u8>>,
+    /// Per-PTY (`channel_id > 0`) isolated `vt100` ANSI snapshots for late-attach recovery.
+    pub pty_vt_snapshots: BTreeMap<u32, Vec<u8>>,
 }
 
 pub struct HotStreamRingBuffer {
@@ -161,6 +165,10 @@ impl VtShadowScreen {
 
     pub fn resize(&mut self, rows: u16, cols: u16) {
         self.parser.screen_mut().set_size(rows.max(1), cols.max(1));
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        self.parser.screen().size()
     }
 
     pub fn plain_contents(&self) -> String {

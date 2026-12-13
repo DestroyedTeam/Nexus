@@ -1,16 +1,115 @@
 //! MCP 2025-03-26 stdio bridge for Nexus full-coverage external control-plane operations.
 use crate::commands::config::{canonical_config_catalog, resolve_field_meta};
-use crate::transport::{NexusClient, TransportError};
+use crate::transport::{ConnectConfig, NexusClient, TransportError};
 use nexus_protocol::{ClientRequest, ServerResponse};
 use nexus_types::{
     CommandId, ConfigApplyMode, ConfigPatchOp, ProjectId, SessionId, SubAgentGovernanceConfig,
     SubAgentRunId,
 };
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::Mutex;
+use tokio::task::{AbortHandle, JoinSet};
 
-const MAX_LINE: usize = 1024 * 1024;
+const MAX_LINE: usize = 8 * 1024 * 1024;
+
+/// Tools requiring verified human surface (`is_human_origin()`) that are blocked on `ExternalMcp`
+/// (`nexusd-agent.sock`). Excluded from `tools/list` in unprivileged mode so MCP hosts do not
+/// repeatedly invoke guaranteed-denied operations.
+const PRIVILEGED_ONLY_TOOLS: &[&str] = &[
+    "config_set",
+    "config_rollback",
+    "preset_apply",
+    "theme_set",
+    "appearance_set",
+    "wallpaper_set",
+    "tool_icon_upsert",
+    "subagent_governance_set",
+    "subagent_tree_kill",
+    "marketplace_install",
+    "git_defaults_set",
+    "git_worktree_create",
+    "git_worktree_merge",
+    "git_branch_prune",
+    "scheduled_task_upsert",
+    "scheduled_task_run_now",
+    "scheduled_task_delete",
+    "scheduled_task_upsert_ex",
+    "scheduled_task_run_now_ex",
+    "pr_create",
+    "pr_comment",
+    "pr_link_session",
+    "pr_checkout_worktree",
+    "issue_create",
+    "issue_comment",
+    "issue_set_state",
+    "issue_open_worktree_session",
+    "feedback_submit_issue",
+];
+
+fn is_tool_visible_for_origin(name: &str, privileged_ui_socket: bool) -> bool {
+    privileged_ui_socket || !PRIVILEGED_ONLY_TOOLS.contains(&name)
+}
+
+fn tool_annotations(name: &str) -> Value {
+    let read_only = name.ends_with("_get")
+        || name.ends_with("_list")
+        || name.ends_with("_list_ex")
+        || name.ends_with("_status")
+        || name.ends_with("_search")
+        || name.ends_with("_detail")
+        || matches!(
+            name,
+            "config_catalog"
+                | "config_explain"
+                | "config_history"
+                | "prompt_xray"
+                | "list_model_capabilities"
+                | "preview_html_card"
+                | "feedback_collect_diagnostics"
+        );
+    let destructive = matches!(
+        name,
+        "config_rollback"
+            | "subagent_tree_kill"
+            | "git_branch_prune"
+            | "scheduled_task_delete"
+    );
+    json!({
+        "readOnlyHint": read_only,
+        "destructiveHint": destructive,
+        "idempotentHint": read_only,
+    })
+}
+
+fn tool_description(name: &str) -> &'static str {
+    match name {
+        "config_get" => "Read a non-secret Nexus configuration value by dot-path key.",
+        "config_set" => "Update a Nexus configuration key using optimistic CAS revisioning.",
+        "config_catalog" => "List all explainable Nexus configuration fields, defaults, and risk tiers.",
+        "config_explain" => "Inspect schema metadata, risk tier, and hot-reload status for a config key.",
+        "config_history" => "List recent configuration patch revisions.",
+        "config_rollback" => "Roll back Nexus configuration to a prior revision.",
+        "preset_list" => "List available visual and performance presets.",
+        "preset_apply" => "Apply a named Nexus performance/visual preset.",
+        "daemon_restart_status" => "Check whether pending cold-config changes require a nexusd restart.",
+        "session_create" => "Create a new durable Nexus agent session.",
+        "session_list" => "List active and persisted Nexus sessions.",
+        "session_prompt" => "Submit a prompt to an existing Nexus session.",
+        "session_fork" => "Fork a Nexus session at the latest or specified ledger sequence.",
+        "prompt_xray" => "Inspect the assembled system prompt sections and token budget for a session.",
+        "mcp_list" => "List built-in and external MCP servers managed by nexusd.",
+        "skill_list" => "List discovered SKILL.md skills.",
+        "project_list" => "List registered Nexus projects.",
+        "git_status" => "Inspect repository branch and working tree status.",
+        "feedback_collect_diagnostics" => "Collect a redacted diagnostic bundle for troubleshooting.",
+        "feedback_submit_issue" => "Submit (or dry-run preview) a redacted GitHub feedback issue.",
+        _ => "Nexus control-plane operation",
+    }
+}
 
 pub const TOOLS: &[&str] = &[
     // Configuration, catalog, presets & restart status
@@ -110,33 +209,217 @@ const GIT_DEFAULT_KEYS: &[(&str, &str)] = &[
     ("auto_prune_merged", "git.auto_prune_merged"),
 ];
 
+struct McpServerState {
+    client: Mutex<Option<NexusClient>>,
+    reconnect_cfg: Option<ConnectConfig>,
+    privileged_ui_socket: bool,
+    stdout: Mutex<tokio::io::Stdout>,
+    inflight: Mutex<HashMap<String, AbortHandle>>,
+    mutation_lock: Mutex<()>,
+}
+
+impl McpServerState {
+    async fn resolve_client(&self) -> Option<NexusClient> {
+        {
+            let guard = self.client.lock().await;
+            if let Some(c) = guard.as_ref() {
+                return Some(c.clone());
+            }
+        }
+        let cfg = self.reconnect_cfg.clone()?;
+        if let Ok(fresh) = NexusClient::connect(cfg).await {
+            let mut guard = self.client.lock().await;
+            *guard = Some(fresh.clone());
+            return Some(fresh);
+        }
+        None
+    }
+
+    async fn drop_dead_client(&self) {
+        let mut guard = self.client.lock().await;
+        *guard = None;
+    }
+
+    async fn write_response(&self, response: &Value) -> Result<(), TransportError> {
+        let mut bytes =
+            serde_json::to_vec(response).map_err(nexus_protocol::ProtocolError::Serde)?;
+        bytes.push(b'\n');
+        let mut out = self.stdout.lock().await;
+        out.write_all(&bytes).await?;
+        out.flush().await?;
+        Ok(())
+    }
+}
+
 pub async fn execute_mcp_server_stdio(client: Option<&NexusClient>) -> Result<(), TransportError> {
+    let state = Arc::new(McpServerState {
+        client: Mutex::new(client.cloned()),
+        reconnect_cfg: None,
+        privileged_ui_socket: true,
+        stdout: Mutex::new(tokio::io::stdout()),
+        inflight: Mutex::new(HashMap::new()),
+        mutation_lock: Mutex::new(()),
+    });
+    run_mcp_server_loop(state).await
+}
+
+pub async fn execute_mcp_server_stdio_with_config(
+    cfg: ConnectConfig,
+    privileged_ui_socket: bool,
+) -> Result<(), TransportError> {
+    let initial = NexusClient::connect(cfg.clone()).await.ok();
+    let state = Arc::new(McpServerState {
+        client: Mutex::new(initial),
+        reconnect_cfg: Some(cfg),
+        privileged_ui_socket,
+        stdout: Mutex::new(tokio::io::stdout()),
+        inflight: Mutex::new(HashMap::new()),
+        mutation_lock: Mutex::new(()),
+    });
+    run_mcp_server_loop(state).await
+}
+
+async fn run_mcp_server_loop(state: Arc<McpServerState>) -> Result<(), TransportError> {
     let mut input = BufReader::new(tokio::io::stdin());
-    let mut output = tokio::io::stdout();
     let mut line = String::new();
+    let mut tasks: JoinSet<()> = JoinSet::new();
+
     loop {
         line.clear();
-        if (&mut input)
+        let n = (&mut input)
             .take((MAX_LINE + 1) as u64)
             .read_line(&mut line)
-            .await?
-            == 0
-        {
+            .await?;
+        if n == 0 {
             break;
         }
-        if line.len() > MAX_LINE {
-            break;
-        }
-        let Ok(req) = serde_json::from_str::<Value>(&line) else {
+        if line.len() > MAX_LINE && !line.ends_with('\n') {
+            let err_resp = json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": {
+                    "code": -32600,
+                    "message": format!("JSON-RPC line exceeds {MAX_LINE} byte limit")
+                }
+            });
+            state.write_response(&err_resp).await?;
+            // Drain the remainder of the oversized line cleanly so subsequent lines stay framed.
+            loop {
+                let mut discard = String::new();
+                let m = (&mut input).take(64 * 1024).read_line(&mut discard).await?;
+                if m == 0 || discard.ends_with('\n') {
+                    break;
+                }
+            }
             continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(err) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("Parse error: {err}") }
+                });
+                state.write_response(&err_resp).await?;
+                continue;
+            }
         };
-        let id = req.get("id").cloned().unwrap_or(Value::Null);
-        let method = req["method"].as_str().unwrap_or("");
-        if req.get("id").is_none() {
+
+        // JSON-RPC 2.0 batch array support
+        if let Value::Array(items) = parsed {
+            if items.is_empty() {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32600, "message": "Invalid Request: empty batch" }
+                });
+                state.write_response(&err_resp).await?;
+                continue;
+            }
+            let mut responses = Vec::new();
+            for item in items {
+                if let Some(resp) = handle_single_rpc(&state, item).await {
+                    responses.push(resp);
+                }
+            }
+            if !responses.is_empty() {
+                state.write_response(&Value::Array(responses)).await?;
+            }
             continue;
         }
-        let result = match method {
-            "initialize" => Some(json!({
+
+        // Handle notifications immediately without spawning
+        if parsed.get("id").is_none() {
+            let method = parsed.get("method").and_then(Value::as_str).unwrap_or("");
+            if method == "notifications/cancelled"
+                && let Some(req_id) = parsed.get("params").and_then(|p| p.get("requestId"))
+            {
+                let key = id_key(req_id);
+                if let Some(handle) = state.inflight.lock().await.remove(&key) {
+                    handle.abort();
+                }
+            }
+            continue;
+        }
+
+        let method = parsed
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let req_id_key = parsed.get("id").map(id_key).unwrap_or_default();
+        // Fast control calls run inline; potentially slow tool/resource calls run in cancellable
+        // tasks (mutations serialized by `mutation_lock` so pipelined config writes stay ordered).
+        let is_concurrent_read = matches!(method.as_str(), "tools/call" | "resources/read")
+            && parsed
+                .get("params")
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str)
+                .map(|n| tool_annotations(n)["readOnlyHint"].as_bool().unwrap_or(false))
+                .unwrap_or(false);
+
+        if is_concurrent_read {
+            let st = Arc::clone(&state);
+            let key_for_task = req_id_key.clone();
+            let abort = tasks.spawn(async move {
+                let resp = handle_single_rpc(&st, parsed).await;
+                st.inflight.lock().await.remove(&key_for_task);
+                if let Some(r) = resp {
+                    let _ = st.write_response(&r).await;
+                }
+            });
+            state.inflight.lock().await.insert(req_id_key, abort);
+        } else {
+            let _guard = state.mutation_lock.lock().await;
+            if let Some(resp) = handle_single_rpc(&state, parsed).await {
+                state.write_response(&resp).await?;
+            }
+        }
+    }
+
+    while tasks.join_next().await.is_some() {}
+    Ok(())
+}
+
+fn id_key(id: &Value) -> String {
+    id.as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| id.to_string())
+}
+
+async fn handle_single_rpc(state: &Arc<McpServerState>, req: Value) -> Option<Value> {
+    let id = req.get("id").cloned()?;
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    match method {
+        "initialize" => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
                 "protocolVersion": "2025-03-26",
                 "capabilities": {
                     "tools": {"listChanged": false},
@@ -146,18 +429,54 @@ pub async fn execute_mcp_server_stdio(client: Option<&NexusClient>) -> Result<()
                     "name": "nexus-mcp-server",
                     "version": env!("CARGO_PKG_VERSION")
                 }
-            })),
-            "notifications/initialized" => continue,
-            "ping" => Some(json!({})),
-            "tools/list" => Some(json!({
-                "tools": TOOLS.iter().map(|name| json!({
-                    "name": name,
-                    "description": format!("Nexus control-plane operation: {name}"),
-                    "inputSchema": tool_schema(name)
-                })).collect::<Vec<_>>()
-            })),
-            "tools/call" => Some(call_tool(client, &req["params"]).await),
-            "resources/list" => Some(json!({
+            }
+        })),
+        "notifications/initialized" | "notifications/cancelled" => None,
+        "ping" => Some(json!({"jsonrpc": "2.0", "id": id, "result": {}})),
+        "tools/list" => {
+            let tools = TOOLS
+                .iter()
+                .filter(|name| is_tool_visible_for_origin(name, state.privileged_ui_socket))
+                .map(|name| {
+                    json!({
+                        "name": name,
+                        "description": tool_description(name),
+                        "inputSchema": tool_schema(name),
+                        "annotations": tool_annotations(name),
+                    })
+                })
+                .collect::<Vec<_>>();
+            Some(json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}}))
+        }
+        "tools/call" => {
+            let params = &req["params"];
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            if !TOOLS.contains(&name) {
+                return Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32602,
+                        "message": format!("Unknown tool: {name}")
+                    }
+                }));
+            }
+            let client = state.resolve_client().await;
+            let result = call_tool(client.as_ref(), params).await;
+            if client.is_some()
+                && result["isError"] == true
+                && result["content"][0]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("Disconnected") || t.contains("EOF"))
+            {
+                state.drop_dead_client().await;
+            }
+            Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+        }
+        "resources/list" => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
                 "resources": [
                     {"uri": "nexus://control-plane/sessions", "name": "Nexus sessions", "mimeType": "application/json"},
                     {"uri": "nexus://control-plane/scheduled-tasks", "name": "Scheduled tasks", "mimeType": "application/json"},
@@ -169,22 +488,25 @@ pub async fn execute_mcp_server_stdio(client: Option<&NexusClient>) -> Result<()
                     {"uri": "nexus://sessions", "name": "Sessions", "mimeType": "application/json"},
                     {"uri": "nexus://projects", "name": "Projects", "mimeType": "application/json"}
                 ]
-            })),
-            "resources/read" => Some(read_resource(client, &req["params"]).await),
-            _ => None,
-        };
-        let response = if let Some(result) = result {
-            json!({"jsonrpc": "2.0", "id": id, "result": result})
-        } else {
-            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "method not found"}})
-        };
-        let mut bytes =
-            serde_json::to_vec(&response).map_err(nexus_protocol::ProtocolError::Serde)?;
-        bytes.push(b'\n');
-        output.write_all(&bytes).await?;
-        output.flush().await?;
+            }
+        })),
+        "resources/read" => {
+            let client = state.resolve_client().await;
+            match read_resource(client.as_ref(), &req["params"]).await {
+                Ok(res) => Some(json!({"jsonrpc": "2.0", "id": id, "result": res})),
+                Err((code, message)) => Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": code, "message": message }
+                })),
+            }
+        }
+        _ => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {"code": -32601, "message": format!("method not found: {method}")}
+        })),
     }
-    Ok(())
 }
 
 fn insert_nested_config_value(map: &mut Map<String, Value>, path: &[String], leaf: Value) {
@@ -266,48 +588,43 @@ async fn read_redacted_config_resource(client: &NexusClient, uri: &str) -> Value
     });
     let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
     json!({
-        "contents": [{"uri": uri, "mimeType": "application/json", "text": text}],
-        "isError": false
+        "contents": [{"uri": uri, "mimeType": "application/json", "text": text}]
     })
 }
 
-async fn read_resource(client: Option<&NexusClient>, params: &Value) -> Value {
+async fn read_resource(client: Option<&NexusClient>, params: &Value) -> Result<Value, (i64, String)> {
     let uri = params["uri"].as_str().unwrap_or("");
     if uri == "nexus://config/redacted" {
         let Some(client) = client else {
-            return json!({"contents": [], "isError": true});
+            return Err((-32603, "nexusd daemon is not connected".to_string()));
         };
-        return read_redacted_config_resource(client, uri).await;
+        return Ok(read_redacted_config_resource(client, uri).await);
     }
     let request = match uri {
-        "nexus://control-plane/sessions" | "nexus://sessions" => Some(ClientRequest::ListSessions),
-        "nexus://projects" => Some(ClientRequest::ListProjects),
-        "nexus://control-plane/scheduled-tasks" => Some(ClientRequest::ListScheduledTasks),
-        "nexus://config/catalog" => Some(ClientRequest::GetConfigCatalog),
-        "nexus://daemon/restart-status" => Some(ClientRequest::GetDaemonRestartStatus),
-        "nexus://capabilities/models" => Some(ClientRequest::ListModelCapabilities),
-        "nexus://models" => Some(ClientRequest::ListAvailableModels { force_refresh: false }),
-        _ => return json!({"contents": [], "isError": true}),
+        "nexus://control-plane/sessions" | "nexus://sessions" => ClientRequest::ListSessions,
+        "nexus://projects" => ClientRequest::ListProjects,
+        "nexus://control-plane/scheduled-tasks" => ClientRequest::ListScheduledTasks,
+        "nexus://config/catalog" => ClientRequest::GetConfigCatalog,
+        "nexus://daemon/restart-status" => ClientRequest::GetDaemonRestartStatus,
+        "nexus://capabilities/models" => ClientRequest::ListModelCapabilities,
+        "nexus://models" => ClientRequest::ListAvailableModels { force_refresh: false },
+        _ => return Err((-32002, format!("Resource not found: {uri}"))),
     };
     let Some(client) = client else {
-        return json!({"contents": [], "isError": true});
-    };
-    let Some(request) = request else {
-        return json!({"contents": [], "isError": true});
+        return Err((-32603, "nexusd daemon is not connected".to_string()));
     };
     match client.request(request).await {
+        Ok(ServerResponse::Error { code, message }) => {
+            Err((-32603, format!("nexusd error [{code}]: {message}")))
+        }
         Ok(response) => {
             let payload = serde_json::to_value(&response).unwrap_or(Value::Null);
             let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
-            json!({
-                "contents": [{"uri": uri, "mimeType": "application/json", "text": text}],
-                "isError": matches!(response, ServerResponse::Error { .. })
-            })
+            Ok(json!({
+                "contents": [{"uri": uri, "mimeType": "application/json", "text": text}]
+            }))
         }
-        Err(error) => json!({
-            "contents": [{"uri": uri, "mimeType": "text/plain", "text": error.to_string()}],
-            "isError": true
-        }),
+        Err(error) => Err((-32603, error.to_string())),
     }
 }
 
@@ -1401,7 +1718,24 @@ fn tool_schema(name: &str) -> Value {
             json!({"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]})
         }
         "config_set" => {
-            json!({"type": "object", "properties": {"key": {"type": "string"}, "value": {}, "expected_revision": {"type": "integer"}}, "required": ["key", "value"]})
+            json!({
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string"},
+                    "value": {
+                        "anyOf": [
+                            {"type": "string"},
+                            {"type": "number"},
+                            {"type": "boolean"},
+                            {"type": "array", "items": {"type": "string"}},
+                            {"type": "object", "additionalProperties": true}
+                        ],
+                        "description": "Configuration value to write"
+                    },
+                    "expected_revision": {"type": "integer"}
+                },
+                "required": ["key", "value"]
+            })
         }
         "config_history" => {
             json!({"type": "object", "properties": {"limit": {"type": "integer"}}})
@@ -1440,7 +1774,20 @@ fn tool_schema(name: &str) -> Value {
                 "type": "object",
                 "properties": {
                     "scene": {"type": "string", "enum": ["startup", "project_init", "workspace"]},
-                    "config": {"type": "object"},
+                    "config": {
+                        "type": "object",
+                        "properties": {
+                            "mode": {"type": "string", "enum": ["none", "solid", "gradient", "image", "video", "canvas"]},
+                            "preset": {"type": "string"},
+                            "color": {"type": "string"},
+                            "gradient": {"type": "string"},
+                            "mediaUrl": {"type": "string"},
+                            "opacity": {"type": "number"},
+                            "blurPx": {"type": "number"},
+                            "animate": {"type": "boolean"},
+                            "fpsCap": {"type": "integer"}
+                        }
+                    },
                     "mode": {"type": "string", "enum": ["none", "solid", "gradient", "image", "video", "canvas"]},
                     "preset": {"type": "string"},
                     "color": {"type": "string"},
@@ -1462,7 +1809,14 @@ fn tool_schema(name: &str) -> Value {
                     "max_depth": {"type": "integer"},
                     "max_concurrent_per_session": {"type": "integer"},
                     "max_total_per_session": {"type": "integer"},
-                    "config": {"type": "object"}
+                    "config": {
+                        "type": "object",
+                        "properties": {
+                            "max_depth": {"type": "integer"},
+                            "max_concurrent_per_session": {"type": "integer"},
+                            "max_total_per_session": {"type": "integer"}
+                        }
+                    }
                 }
             })
         }
@@ -1502,7 +1856,25 @@ fn tool_schema(name: &str) -> Value {
             json!({"type": "object", "properties": {"project_id": {"type": "string"}, "session_id": {"type": "string"}}})
         }
         "scheduled_task_upsert_ex" => {
-            json!({"type": "object", "properties": {"task": {"type": "object"}, "prompt": {"type": "string"}, "project_id": {"type": "string"}, "session_id": {"type": "string"}}, "required": ["task", "prompt"]})
+            json!({
+                "type": "object",
+                "properties": {
+                    "task": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "name": {"type": "string"},
+                            "cron": {"type": "string"},
+                            "enabled": {"type": "boolean"}
+                        },
+                        "required": ["name", "cron"]
+                    },
+                    "prompt": {"type": "string"},
+                    "project_id": {"type": "string"},
+                    "session_id": {"type": "string"}
+                },
+                "required": ["task", "prompt"]
+            })
         }
         "scheduled_task_run_now_ex" => {
             json!({"type": "object", "properties": {"task_id": {"type": "string"}}, "required": ["task_id"]})
@@ -1574,10 +1946,40 @@ fn tool_schema(name: &str) -> Value {
             json!({"type": "object", "properties": {"level": {"type": "string", "enum": ["compact", "balanced", "verbose"]}}, "required": ["level"]})
         }
         "set_session_model_options" => {
-            json!({"type": "object", "properties": {"session_id": {"type": "string"}, "options": {"type": "object"}}, "required": ["session_id", "options"]})
+            json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "options": {
+                        "type": "object",
+                        "properties": {
+                            "reasoning_effort": {"type": "string", "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]},
+                            "temperature": {"type": "number"},
+                            "service_tier": {"type": "string"},
+                            "verbosity": {"type": "string"},
+                            "thinking_budget_tokens": {"type": "integer"}
+                        }
+                    }
+                },
+                "required": ["session_id", "options"]
+            })
         }
         "tool_icon_upsert" => {
-            json!({"type": "object", "properties": {"tool_name": {"type": "string"}, "icon": {"type": "object"}}, "required": ["tool_name", "icon"]})
+            json!({
+                "type": "object",
+                "properties": {
+                    "tool_name": {"type": "string"},
+                    "icon": {
+                        "type": "object",
+                        "properties": {
+                            "icon_url": {"type": "string"},
+                            "semantic_icon": {"type": "string"},
+                            "accent_color": {"type": "string"}
+                        }
+                    }
+                },
+                "required": ["tool_name", "icon"]
+            })
         }
         "project_create" => {
             json!({"type": "object", "properties": {"name": {"type": "string"}, "root_path": {"type": "string"}}, "required": ["name", "root_path"]})
@@ -1602,13 +2004,58 @@ fn tool_schema(name: &str) -> Value {
             json!({"type": "object", "properties": {"session_id": {"type": "string"}}, "required": ["session_id"]})
         }
         "render_html_card" => {
-            json!({"type": "object", "properties": {"session_id": {"type": "string"}, "card": {"type": "object"}}, "required": ["session_id", "card"]})
+            json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "card": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string"},
+                            "html": {"type": "string"},
+                            "height": {"type": "integer"}
+                        },
+                        "required": ["title", "html"]
+                    }
+                },
+                "required": ["session_id", "card"]
+            })
         }
         "preview_html_card" => {
-            json!({"type": "object", "properties": {"card": {"type": "object"}}, "required": ["card"]})
+            json!({
+                "type": "object",
+                "properties": {
+                    "card": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string"},
+                            "html": {"type": "string"},
+                            "width": {"type": "integer"}
+                        },
+                        "required": ["html"]
+                    }
+                },
+                "required": ["card"]
+            })
         }
         "scheduled_task_upsert" => {
-            json!({"type": "object", "properties": {"task": {"type": "object"}}, "required": ["task"]})
+            json!({
+                "type": "object",
+                "properties": {
+                    "task": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "name": {"type": "string"},
+                            "cron": {"type": "string"},
+                            "prompt": {"type": "string"},
+                            "enabled": {"type": "boolean"}
+                        },
+                        "required": ["name", "cron", "prompt"]
+                    }
+                },
+                "required": ["task"]
+            })
         }
         "scheduled_task_run_now" | "scheduled_task_delete" => {
             json!({"type": "object", "properties": {"task_id": {"type": "string"}}, "required": ["task_id"]})
@@ -1680,5 +2127,26 @@ mod tests {
             validate_wallpaper_payload("workspace", &json!({"mode": "none", "animate": false}))
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn resources_read_returns_standard_json_rpc_errors_and_schemas_are_strict() {
+        let missing = read_resource(None, &json!({"uri": "nexus://does/not/exist"})).await;
+        assert!(matches!(missing, Err((-32002, _))));
+        let disconnected = read_resource(None, &json!({"uri": "nexus://config/redacted"})).await;
+        assert!(matches!(disconnected, Err((-32603, _))));
+
+        // Every tool schema has valid strict object shape (no bare `{}` for config_set.value)
+        let cfg_schema = tool_schema("config_set");
+        assert!(cfg_schema["properties"]["value"]["anyOf"].is_array());
+        assert!(tool_schema("render_html_card")["properties"]["card"]["properties"].is_object());
+        assert!(tool_schema("set_session_model_options")["properties"]["options"]["properties"].is_object());
+
+        // ExternalMcp hides privileged-only mutating tools while keeping read-only tools visible
+        assert!(!is_tool_visible_for_origin("git_worktree_merge", false));
+        assert!(!is_tool_visible_for_origin("config_rollback", false));
+        assert!(is_tool_visible_for_origin("config_get", false));
+        assert!(is_tool_visible_for_origin("session_create", false));
+        assert!(is_tool_visible_for_origin("git_worktree_merge", true));
     }
 }

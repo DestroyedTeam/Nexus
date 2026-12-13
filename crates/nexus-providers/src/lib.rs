@@ -34,7 +34,7 @@ pub use billing::{
 pub use ir::{
     CacheControl, CanonicalContentPart, CanonicalMessageIR, CanonicalRequest, CanonicalRole,
     CanonicalStreamChunk, CanonicalToolSpec, FinishReason, StreamAccumulator, TokenUsage,
-    sanitize_for_deepseek_wire,
+    sanitize_for_deepseek_wire, same_reasoning_family, strip_foreign_reasoning,
 };
 pub use magpie::{
     DEFAULT_MAGPIE_BASE_URL, MAGPIE_BASE_URL_ENV, MAGPIE_CRED_ID, MAGPIE_PROVIDER_PREFIX, MagpieGatewayConfig, RoutingPolicy,

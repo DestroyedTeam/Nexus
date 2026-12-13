@@ -90,6 +90,7 @@ pub const OSC_133_COMMAND_DONE: &[u8] = b"\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133
 static PANIC_HOOK_INIT: Once = Once::new();
 static TERMINAL_RAW_ACTIVE: AtomicBool = AtomicBool::new(false);
 static TERMINAL_ALT_SCREEN_ACTIVE: AtomicBool = AtomicBool::new(false);
+static KITTY_KBD_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone)]
 pub enum TuiAction {
@@ -207,6 +208,11 @@ pub enum TuiAction {
     QueryWeb(String),
     QueryArtifacts,
     QueryPermissionRules,
+    TogglePtyDrawer,
+    ResizeSessionPty {
+        rows: u16,
+        cols: u16,
+    },
     SendPtyInput(Vec<u8>),
     SimulateLoopbackL1,
     SimulateDesktopApprove,
@@ -419,11 +425,22 @@ pub fn try_handle_local_slash_command(state: &mut TuiState, trimmed: &str) -> Op
         "/pty" | "/term" | "/terminal" => {
             let open = state.toggle_pty_drawer();
             state.set_toast(state.locale.toast_pty_toggled(open), ToastTone::Neutral);
-            Some(TuiAction::None)
+            Some(TuiAction::TogglePtyDrawer)
         }
         "/mode" => {
             let next_mode = match arg {
-                None => Some(state.cycle_permission_mode()),
+                None => {
+                    let candidate = state::next_permission_mode(state.permission_mode);
+                    if candidate == PermissionMode::FullAccess {
+                        state.pending_full_access_confirm = true;
+                        state.set_toast(
+                            state.locale.full_access_confirmation(),
+                            ToastTone::Danger,
+                        );
+                        return Some(TuiAction::None);
+                    }
+                    Some(state.cycle_permission_mode())
+                }
                 Some(raw) => {
                     let mut parts = raw.split_whitespace();
                     let mode_raw = parts.next().unwrap_or_default();
@@ -867,6 +884,11 @@ pub fn try_handle_local_slash_command(state: &mut TuiState, trimmed: &str) -> Op
     }
 }
 
+fn derive_tui_project_and_workspace(state: &TuiState) -> (ProjectId, Option<std::path::PathBuf>) {
+    let (pid, display) = crate::commands::run::derive_project_id(Some(&state.workspace_root));
+    (pid, Some(std::path::PathBuf::from(display)))
+}
+
 async fn ensure_active_session(
     client: &NexusClient,
     state: &mut TuiState,
@@ -880,20 +902,33 @@ async fn ensure_active_session(
         36,
         "…",
     );
+    let (project_id, workspace_root) = derive_tui_project_and_workspace(state);
     let resp = client
         .request(ClientRequest::CreateSession {
             command_id: CommandId::new(),
-            project_id: ProjectId("prj_nexus_workspace".into()),
+            project_id,
             title: clean_title,
-            workspace_root: None,
+            workspace_root,
             permission_mode: None,
         })
         .await?;
+    let created_sid = match &resp {
+        ServerResponse::SessionCreated { summary } => summary.session_id.clone(),
+        ServerResponse::Error { code, message } => {
+            let err = TransportError::ServerError {
+                code: code.clone(),
+                message: message.clone(),
+            };
+            state.apply_server_response(resp);
+            return Err(err);
+        }
+        other => {
+            return Err(TransportError::UnexpectedResponse(format!(
+                "expected SessionCreated, got {other:?}"
+            )));
+        }
+    };
     state.apply_server_response(resp);
-    let created_sid = state
-        .active_session_id
-        .clone()
-        .expect("session created above");
     let att = client
         .request(ClientRequest::AttachSession {
             session_id: created_sid.clone(),
@@ -982,12 +1017,13 @@ pub async fn dispatch_tui_action(
     match action {
         TuiAction::None | TuiAction::Quit => {}
         TuiAction::CreateSession(title) => {
+            let (project_id, workspace_root) = derive_tui_project_and_workspace(state);
             let resp = client
                 .request(ClientRequest::CreateSession {
                     command_id: CommandId::new(),
-                    project_id: ProjectId("prj_nexus_workspace".into()),
+                    project_id,
                     title,
-                    workspace_root: None,
+                    workspace_root,
                     permission_mode: None,
                 })
                 .await?;
@@ -1629,8 +1665,45 @@ pub async fn dispatch_tui_action(
             let resp = client.request(ClientRequest::ListPermissionRules).await?;
             state.apply_server_response(resp);
         }
+        TuiAction::TogglePtyDrawer => {
+            if state.show_pty_drawer && state.active_pty_id().is_none() && !client.is_loopback() {
+                let sid = ensure_active_session(client, state, "Session").await?;
+                match client.spawn_session_pty(sid.clone()).await {
+                    Ok(pty_id) => {
+                        state.set_active_pty_id(&sid, Some(pty_id));
+                        let (rows, cols) = state.pty_dims;
+                        let _ = client.resize_session_pty(sid, pty_id, rows, cols).await;
+                    }
+                    Err(err) => {
+                        state.set_toast(format!("PTY spawn failed: {err}"), ToastTone::Danger);
+                    }
+                }
+            }
+        }
+        TuiAction::ResizeSessionPty { rows, cols } => {
+            if !client.is_loopback()
+                && let (Some(sid), Some(pty_id)) =
+                    (state.active_session_id.clone(), state.active_pty_id())
+            {
+                let _ = client.resize_session_pty(sid, pty_id, rows, cols).await;
+            }
+        }
         TuiAction::SendPtyInput(bytes) => {
-            client.send_pty_stdin(1, bytes).await?;
+            let sid = ensure_active_session(client, state, "Session").await?;
+            let pty_id = match state.active_pty_id() {
+                Some(id) => id,
+                None if !client.is_loopback() => {
+                    let spawned = client.spawn_session_pty(sid.clone()).await?;
+                    state.set_active_pty_id(&sid, Some(spawned));
+                    let (rows, cols) = state.pty_dims;
+                    let _ = client
+                        .resize_session_pty(sid.clone(), spawned, rows, cols)
+                        .await;
+                    spawned
+                }
+                None => 1,
+            };
+            client.write_session_pty(sid, pty_id, bytes).await?;
         }
         TuiAction::SimulateLoopbackL1 => {
             if let (Some(lb), Some(sid)) = (client.as_loopback(), state.active_session_id.clone()) {
@@ -1693,21 +1766,24 @@ pub async fn sync_initial_preferences(client: &NexusClient, state: &mut TuiState
 }
 
 /// Primary-screen inline wrapper around `CrosstermBackend<Stdout>`:
-/// Queries cursor position (`\x1b[6n`) with a fast 25ms `libc::poll` guard so real terminals
-/// anchor `Viewport::Inline` at the exact prompt row while headless `portable-pty` tests
-/// never hang waiting for an unanswered DSR escape sequence!
+/// Queries cursor position (`\x1b[6n`) ONCE during construction BEFORE `crossterm::EventStream`
+/// starts, and serves cached/tracked cursor position afterwards so it NEVER races `EventStream`
+/// on `STDIN_FILENO`!
 struct PrimaryInlineBackend {
     inner: CrosstermBackend<Stdout>,
+    cached_cursor: Position,
 }
 
 impl PrimaryInlineBackend {
     fn new(stdout: Stdout) -> Self {
+        let initial_cursor = Self::query_initial_cursor_once().unwrap_or(Position::new(0, 0));
         Self {
             inner: CrosstermBackend::new(stdout),
+            cached_cursor: initial_cursor,
         }
     }
 
-    fn fast_cursor_position(&mut self) -> io::Result<Position> {
+    fn query_initial_cursor_once() -> io::Result<Position> {
         let mut out = io::stdout();
         out.write_all(b"\x1b[6n")?;
         out.flush()?;
@@ -1791,11 +1867,13 @@ impl Backend for PrimaryInlineBackend {
     }
 
     fn get_cursor_position(&mut self) -> io::Result<Position> {
-        self.fast_cursor_position()
+        Ok(self.cached_cursor)
     }
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
-        self.inner.set_cursor_position(position)
+        let pos = position.into();
+        self.cached_cursor = pos;
+        self.inner.set_cursor_position(pos)
     }
 
     fn clear(&mut self) -> io::Result<()> {
@@ -1819,11 +1897,30 @@ impl Backend for PrimaryInlineBackend {
     }
 }
 
+fn supports_kitty_keyboard_protocol() -> bool {
+    if std::env::var_os("KITTY_WINDOW_ID").is_some() {
+        return true;
+    }
+    let term_program = std::env::var("TERM_PROGRAM")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let term = std::env::var("TERM")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(
+        term_program.as_str(),
+        "ghostty" | "wezterm" | "iterm.app" | "rio" | "alacritty" | "kitty"
+    ) || term.contains("kitty")
+        || term.contains("ghostty")
+}
+
 fn restore_terminal_surface() {
     if TERMINAL_RAW_ACTIVE.swap(false, Ordering::AcqRel) {
         let mut stdout = io::stdout();
         let _ = stdout.write_all(CSI_SYNC_END);
-        let _ = stdout.write_all(KITTY_KBD_POP);
+        if KITTY_KBD_ACTIVE.swap(false, Ordering::AcqRel) {
+            let _ = stdout.write_all(KITTY_KBD_POP);
+        }
         let _ = stdout.write_all(BRACKETED_PASTE_DISABLE);
         if TERMINAL_ALT_SCREEN_ACTIVE.swap(false, Ordering::AcqRel) {
             let _ = execute!(stdout, ShowCursor, LeaveAlternateScreen);
@@ -1868,9 +1965,16 @@ impl TerminalSessionGuard {
             TERMINAL_ALT_SCREEN_ACTIVE.store(false, Ordering::Release);
         }
 
-        let _ = stdout.write_all(KITTY_KBD_PUSH);
+        if supports_kitty_keyboard_protocol() {
+            let _ = stdout.write_all(KITTY_KBD_PUSH);
+            KITTY_KBD_ACTIVE.store(true, Ordering::Release);
+        } else {
+            KITTY_KBD_ACTIVE.store(false, Ordering::Release);
+        }
         let _ = stdout.write_all(BRACKETED_PASTE_ENABLE);
-        let _ = stdout.write_all(OSC_133_PROMPT_READY);
+        if !fullscreen {
+            let _ = stdout.write_all(OSC_133_PROMPT_READY);
+        }
         let _ = stdout.flush();
 
         let backend = PrimaryInlineBackend::new(stdout);
@@ -1912,10 +2016,11 @@ impl TerminalSessionGuard {
         let pal = state.active_palette();
 
         const KEEP_LIVE_TAIL: usize = 6;
-        let mut batches_to_insert: Vec<Vec<ratatui::text::Line<'static>>> = Vec::new();
+        let mut batches_to_insert: Vec<(usize, Vec<ratatui::text::Line<'static>>)> = Vec::new();
+        let active_sid = state.active_session_id.clone();
 
-        if let Some(sid) = state.active_session_id.clone()
-            && let Some(view) = state.views.get(&sid)
+        if let Some(sid) = active_sid.as_ref()
+            && let Some(view) = state.views.get(sid)
         {
             let tail_end = view.messages.len().saturating_sub(KEEP_LIVE_TAIL);
             // Keep the latest user turn renderable so Ctrl+O can re-render its tool
@@ -1933,29 +2038,36 @@ impl TerminalSessionGuard {
                 }
                 let mut rendered = render_transcript_entry_lines(state, view, cursor, max_w, pal);
                 rendered.push(ratatui::text::Line::from(""));
-                batches_to_insert.push(rendered);
                 cursor += 1;
-            }
-            let new_flushed = cursor;
-            if new_flushed > view.flushed_scrollback_count
-                && let Some(v_mut) = state.views.get_mut(&sid)
-            {
-                v_mut.flushed_scrollback_count = new_flushed;
+                batches_to_insert.push((cursor, rendered));
             }
         }
 
-        for lines in batches_to_insert {
-            let h = (lines.len() as u16).max(1);
-            self.terminal.insert_before(h, |buf| {
-                let area = Rect::new(
-                    buf.area.x + 1,
-                    buf.area.y,
-                    buf.area.width.saturating_sub(2),
-                    buf.area.height,
-                );
-                ratatui::widgets::Paragraph::new(lines).render(area, buf);
-            })?;
+        // Chunk each entry to `<= viewport_height` so Ratatui's `insert_before` never silently
+        // truncates tall assistant responses or diff blocks, and advance `flushed_scrollback_count`
+        // ONLY after each entry is successfully committed to scrollback.
+        let max_chunk_h = (sz.height as usize).max(1);
+        for (next_flushed, lines) in batches_to_insert {
+            for chunk in lines.chunks(max_chunk_h) {
+                let owned: Vec<ratatui::text::Line<'static>> = chunk.to_vec();
+                let h = (owned.len().min(u16::MAX as usize) as u16).max(1);
+                self.terminal.insert_before(h, |buf| {
+                    let area = Rect::new(
+                        buf.area.x + 1,
+                        buf.area.y,
+                        buf.area.width.saturating_sub(2),
+                        buf.area.height,
+                    );
+                    ratatui::widgets::Paragraph::new(owned).render(area, buf);
+                })?;
+            }
+            if let Some(sid) = active_sid.as_ref()
+                && let Some(v_mut) = state.views.get_mut(sid)
+            {
+                v_mut.flushed_scrollback_count = next_flushed;
+            }
         }
+        state.enforce_memory_bounds();
 
         Ok(())
     }
@@ -2061,15 +2173,75 @@ pub async fn run_interactive_tui_with_mode(
 
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(80));
+    let (bg_tx, mut bg_rx) = tokio::sync::mpsc::channel::<Result<ServerResponse, String>>(32);
+    let mut dirty = true;
+
+    #[cfg(unix)]
+    let mut sig_term =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    #[cfg(unix)]
+    let mut sig_hup =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
+    #[cfg(unix)]
+    let mut sig_quit =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::quit()).ok();
 
     loop {
-        guard.synchronized_draw(&mut state)?;
+        if dirty {
+            guard.synchronized_draw(&mut state)?;
+            dirty = false;
+        }
         if state.should_quit {
             break;
         }
 
+        #[cfg(unix)]
+        let term_fut = async {
+            match sig_term.as_mut() {
+                Some(s) => s.recv().await,
+                None => std::future::pending().await,
+            }
+        };
+        #[cfg(unix)]
+        let hup_fut = async {
+            match sig_hup.as_mut() {
+                Some(s) => s.recv().await,
+                None => std::future::pending().await,
+            }
+        };
+        #[cfg(unix)]
+        let quit_fut = async {
+            match sig_quit.as_mut() {
+                Some(s) => s.recv().await,
+                None => std::future::pending().await,
+            }
+        };
+        #[cfg(not(unix))]
+        let term_fut = std::future::pending::<Option<()>>();
+        #[cfg(not(unix))]
+        let hup_fut = std::future::pending::<Option<()>>();
+        #[cfg(not(unix))]
+        let quit_fut = std::future::pending::<Option<()>>();
+
         tokio::select! {
+            _ = term_fut => {
+                break;
+            }
+            _ = hup_fut => {
+                break;
+            }
+            _ = quit_fut => {
+                break;
+            }
+            Some(bg_res) = bg_rx.recv() => {
+                match bg_res {
+                    Ok(resp) => state.apply_server_response(resp),
+                    Err(msg) => state.set_toast(msg, ToastTone::Danger),
+                }
+                dirty = true;
+            }
             maybe_ev = events.next() => {
+                dirty = true;
                 match maybe_ev {
                     Some(Ok(Event::Key(key))) => {
                         let prev_drawers = (state.show_diff_drawer, state.show_pty_drawer);
@@ -2077,7 +2249,7 @@ pub async fn run_interactive_tui_with_mode(
                         if matches!(action, TuiAction::Quit) {
                             break;
                         }
-                        if matches!(action, TuiAction::SubmitPrompt(_)) {
+                        if matches!(action, TuiAction::SubmitPrompt(_)) && !fullscreen {
                             let mut out = io::stdout();
                             let _ = out.write_all(OSC_133_COMMAND_START);
                             let _ = out.flush();
@@ -2090,15 +2262,32 @@ pub async fn run_interactive_tui_with_mode(
                                 state.show_diff_drawer && state.show_pty_drawer,
                             );
                             state.resize_pty_grid(pty_r, pty_c);
+                            if state.show_pty_drawer {
+                                let _ = dispatch_tui_action(
+                                    client,
+                                    &mut state,
+                                    TuiAction::ResizeSessionPty {
+                                        rows: pty_r,
+                                        cols: pty_c,
+                                    },
+                                )
+                                .await;
+                            }
                         }
-                        dispatch_tui_action(client, &mut state, action).await?;
+                        if !try_spawn_background_tui_action(client, &mut state, &action, &bg_tx)
+                            && let Err(err) = dispatch_tui_action(client, &mut state, action).await
+                        {
+                            state.set_toast(format!("RPC error: {err}"), ToastTone::Danger);
+                        }
                         while let Ok(item) = stream_rx.try_recv() {
                             state.apply_stream_item(item);
                         }
                     }
                     Some(Ok(Event::Paste(pasted))) => {
                         let action = handle_paste_event(&mut state, &pasted);
-                        dispatch_tui_action(client, &mut state, action).await?;
+                        if let Err(err) = dispatch_tui_action(client, &mut state, action).await {
+                            state.set_toast(format!("RPC error: {err}"), ToastTone::Danger);
+                        }
                     }
                     Some(Ok(Event::Resize(w, h))) => {
                         let (pty_r, pty_c) = compute_pty_inner_size_with_drawers(
@@ -2106,38 +2295,159 @@ pub async fn run_interactive_tui_with_mode(
                             state.show_diff_drawer && state.show_pty_drawer,
                         );
                         state.resize_pty_grid(pty_r, pty_c);
+                        if state.show_pty_drawer {
+                            let _ = dispatch_tui_action(
+                                client,
+                                &mut state,
+                                TuiAction::ResizeSessionPty {
+                                    rows: pty_r,
+                                    cols: pty_c,
+                                },
+                            )
+                            .await;
+                        }
                     }
                     Some(Err(_)) | None => break,
                     _ => {}
                 }
             }
             stream_item = stream_rx.recv() => {
-                if let Ok(item) = stream_item {
-                    let is_turn_done = matches!(
-                        &item,
-                        crate::transport::ClientStreamItem::Semantic(ev)
-                            if matches!(
-                                ev.payload,
-                                nexus_protocol::SemanticEventPayload::TurnCompleted { .. }
-                                    | nexus_protocol::SemanticEventPayload::TurnFailed { .. }
-                                    | nexus_protocol::SemanticEventPayload::TurnCancelled { .. }
-                            )
-                    );
-                    state.apply_stream_item(item);
-                    if is_turn_done {
+                if let Ok(first_item) = stream_item {
+                    let mut saw_turn_done = is_terminal_turn_stream_item(&first_item);
+                    state.apply_stream_item(first_item);
+                    // Drain queued stream deltas in a batch before redrawing to avoid redraw storms.
+                    let mut batch_count = 0usize;
+                    while batch_count < 64
+                        && let Ok(next_item) = stream_rx.try_recv()
+                    {
+                        saw_turn_done |= is_terminal_turn_stream_item(&next_item);
+                        state.apply_stream_item(next_item);
+                        batch_count += 1;
+                    }
+                    if saw_turn_done && !fullscreen {
                         let mut out = io::stdout();
                         let _ = out.write_all(OSC_133_COMMAND_DONE);
                         let _ = out.flush();
                     }
+                    dirty = true;
                 }
             }
             _ = tick.tick() => {
+                let had_toast = state.toast.is_some();
+                let had_guards = state.modal_guard_ticks > 0 || state.post_modal_guard_ticks > 0;
                 state.tick();
+                if state.is_active_session_running() || had_toast || had_guards {
+                    dirty = true;
+                }
             }
         }
     }
 
     Ok(())
+}
+
+fn is_terminal_turn_stream_item(item: &crate::transport::ClientStreamItem) -> bool {
+    matches!(
+        item,
+        crate::transport::ClientStreamItem::Semantic(ev)
+            if matches!(
+                ev.payload,
+                nexus_protocol::SemanticEventPayload::TurnCompleted { .. }
+                    | nexus_protocol::SemanticEventPayload::TurnFailed { .. }
+                    | nexus_protocol::SemanticEventPayload::TurnCancelled { .. }
+            )
+    )
+}
+
+/// Offloads slow LLM/network TUI RPCs (`/btw`, `/compact`, `/web`, `/rag`, `/models --refresh`,
+/// `/skill`) to a background task so the interactive event loop never freezes or exits on timeout.
+fn try_spawn_background_tui_action(
+    client: &NexusClient,
+    state: &mut TuiState,
+    action: &TuiAction,
+    bg_tx: &tokio::sync::mpsc::Sender<Result<ServerResponse, String>>,
+) -> bool {
+    let req = match action {
+        TuiAction::AskSideQuestion { question } => {
+            let Some(sid) = state.active_session_id.clone() else {
+                return false;
+            };
+            state.set_toast(
+                match state.locale {
+                    TuiLocale::ZhCn => "正在后台请求 /btw…",
+                    TuiLocale::EnUs => "Running /btw in background…",
+                },
+                ToastTone::Neutral,
+            );
+            ClientRequest::AskSideQuestion {
+                command_id: CommandId::new(),
+                session_id: sid,
+                question: question.clone(),
+            }
+        }
+        TuiAction::CompactSession { focus_instructions } => {
+            let Some(sid) = state.active_session_id.clone() else {
+                return false;
+            };
+            state.set_toast(
+                match state.locale {
+                    TuiLocale::ZhCn => "正在后台压缩会话上下文…",
+                    TuiLocale::EnUs => "Compacting session context in background…",
+                },
+                ToastTone::Neutral,
+            );
+            ClientRequest::CompactSession {
+                command_id: CommandId::new(),
+                session_id: sid,
+                focus_instructions: focus_instructions.clone(),
+            }
+        }
+        TuiAction::ListAvailableModels { force_refresh: true } => {
+            state.set_toast(
+                match state.locale {
+                    TuiLocale::ZhCn => "正在刷新模型目录…",
+                    TuiLocale::EnUs => "Refreshing model catalog…",
+                },
+                ToastTone::Neutral,
+            );
+            ClientRequest::ListAvailableModels { force_refresh: true }
+        }
+        TuiAction::QueryRag(query) => ClientRequest::RagQuery {
+            query: query.clone(),
+            top_k: 5,
+            project_id: None,
+        },
+        TuiAction::QueryWeb(query) => ClientRequest::WebSearch {
+            query: query.clone(),
+            limit: 5,
+        },
+        TuiAction::InvokeSkill {
+            skill_id,
+            arguments,
+        } => {
+            let Some(sid) = state.active_session_id.clone() else {
+                return false;
+            };
+            ClientRequest::InvokeSkill {
+                command_id: CommandId::new(),
+                session_id: sid,
+                skill_id: skill_id.clone(),
+                arguments: arguments.clone(),
+            }
+        }
+        _ => return false,
+    };
+
+    let bg_client = client.clone();
+    let tx = bg_tx.clone();
+    tokio::spawn(async move {
+        let res = bg_client
+            .request(req)
+            .await
+            .map_err(|e| format!("Background RPC failed: {e}"));
+        let _ = tx.send(res).await;
+    });
+    true
 }
 
 #[cfg(test)]

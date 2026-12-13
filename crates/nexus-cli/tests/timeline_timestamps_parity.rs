@@ -89,7 +89,11 @@ fn cli_and_tui_timeline_timestamps_respect_v6_zero_fabrication() {
     assert_eq!(state.session_created_at_ms, None);
     let view = state.views.get(&sid).unwrap();
     let pal = TuiPalette::resolve_for(TuiThemeMode::Dark);
-    let expected_stamp = format!("[{}] ", format_period_time_ms(ts, 1_796_799_600_000, false));
+    let now_epoch_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(1_796_799_600_000);
+    let expected_stamp = format!("[{}] ", format_period_time_ms(ts, now_epoch_ms, false));
 
     let rendered: Vec<String> = view
         .messages

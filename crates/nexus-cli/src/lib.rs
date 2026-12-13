@@ -22,10 +22,32 @@ use transport::{
 pub async fn run_entrypoint() -> ExitCode {
     let parsed = Cli::parse();
     let json_mode = parsed.json;
+    let is_stdio_rpc = matches!(
+        parsed.command,
+        Some(Commands::McpServer { .. } | Commands::Acp { .. })
+    );
+    let is_run_cmd = matches!(parsed.command, Some(Commands::Run { .. }));
     match execute_cli(parsed).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            if json_mode {
+            let run_already_emitted = is_run_cmd && matches!(
+                &err,
+                TransportError::ServerError { code, .. }
+                    if matches!(
+                        code.as_str(),
+                        "ERR_HEADLESS_QUESTION_REQUIRED"
+                            | "ERR_HEADLESS_APPROVAL_REQUIRED"
+                            | "ERR_TURN_CANCELLED"
+                            | "ERR_TURN_IDLE_TIMEOUT"
+                            | "ERR_PROVIDER_STREAM"
+                            | "ERR_PROVIDER_ROUTING"
+                            | "ERR_PROVIDER_CONTENT_FILTER"
+                            | "ERR_TRUNCATED_TOOL_CALL"
+                            | "ERR_INCOMPLETE_PROVIDER_RESPONSE"
+                            | "ERR_TURN_FAILED"
+                    )
+            );
+            if json_mode && !is_stdio_rpc && !run_already_emitted {
                 let (code, message) = match &err {
                     TransportError::ServerError { code, message } => {
                         (code.as_str(), message.clone())
@@ -85,19 +107,21 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
                 ClientKind::ExternalMcp,
             )
         };
-        let connected = NexusClient::connect(ConnectConfig {
+        let cfg = ConnectConfig {
             loopback: cli.loopback,
             socket_path: mcp_socket,
             client_kind: mcp_client_kind,
             auto_spawn,
-        })
-        .await
-        .ok();
-        return commands::mcp_server::execute_mcp_server_stdio(connected.as_ref()).await;
+        };
+        return commands::mcp_server::execute_mcp_server_stdio_with_config(
+            cfg,
+            privileged_ui_socket,
+        )
+        .await;
     }
 
     let is_tui_entry = match &cli.command {
-        None => true,
+        None | Some(Commands::Tui { .. }) => true,
         Some(Commands::Attach { headless, .. }) => !*headless,
         Some(Commands::Session {
             action: SessionCommand::Attach { headless, .. },
@@ -121,6 +145,14 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
 
     let res = match &cli.command {
         None => tui::run_interactive_tui_with_mode(&client, None, cli.fullscreen).await,
+        Some(Commands::Tui { session }) => {
+            tui::run_interactive_tui_with_mode(
+                &client,
+                session.clone().map(SessionId),
+                cli.fullscreen,
+            )
+            .await
+        }
         Some(Commands::Attach {
             session_id,
             headless,
@@ -160,6 +192,7 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
             wait_approval,
             idle_timeout_ms,
             reasoning_effort,
+            no_stdin,
         }) => {
             commands::run::execute_run_with_options(
                 &client,
@@ -175,6 +208,7 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
                     wait_approval: *wait_approval,
                     idle_timeout_ms: *idle_timeout_ms,
                     reasoning_effort: reasoning_effort.as_deref(),
+                    no_stdin: *no_stdin,
                 },
             )
             .await
@@ -206,10 +240,7 @@ pub async fn execute_cli(cli: Cli) -> Result<(), TransportError> {
         Some(Commands::Status) => commands::status::execute_status(&client, cli.json).await,
         Some(Commands::Models { action }) => commands::models::execute_models_command(&client, action, cli.json).await,
         Some(Commands::Acp { .. }) => commands::acp::execute_acp_stdio(&client).await,
-        Some(Commands::McpServer { .. }) => {
-            commands::mcp_server::execute_mcp_server_stdio(Some(&client)).await
-        }
-        Some(Commands::Doctor) => unreachable!(),
+        Some(Commands::McpServer { .. }) | Some(Commands::Doctor) => unreachable!(),
     };
 
     client.shutdown().await;

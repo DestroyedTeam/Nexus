@@ -21,9 +21,9 @@ use crate::ecosystem::{
 use crate::kernel::bounded_preview;
 use crate::kernel::tools::{TOOL_ASK_USER_QUESTION, TOOL_DISPATCH_SUBAGENT, ToolExecCtx};
 use crate::kernel::v3_context::{
-    PromptSections, STAGE1_MASK_THRESHOLD_PCT, base64_encode, build_environment_context, enforce_overflow_guard,
-    estimate_messages_tokens, estimate_tools_tokens, mask_stale_observations,
-    repair_dangling_tool_calls, reserved_output_headroom, strip_foreign_reasoning,
+    PromptSections, STAGE1_MASK_THRESHOLD_PCT, base64_encode, build_environment_context,
+    enforce_overflow_guard, estimate_messages_tokens, estimate_tools_tokens,
+    mask_stale_observations, reserved_output_headroom,
 };
 use crate::kernel::v3_control::TurnOptions;
 use crate::kernel::v3_plan::{
@@ -42,7 +42,7 @@ use nexus_providers::{
     CanonicalStreamChunk, CanonicalToolSpec, FinishReason, ProviderError, StreamAccumulator,
 };
 use nexus_session::{SessionActorHandle, SessionManager};
-use nexus_tools::resolve_confined_path;
+use nexus_tools::{resolve_confined_path, verify_media_bytes};
 use nexus_types::{
     ComputerUseRouteDecision, ComputerUseSubstrateStatus, GraphNodeStatus, ModelRole,
     ObserverAction, ObserverInterventionEvent, PromptAttachment, SessionId, SessionStatus,
@@ -61,8 +61,12 @@ use tokio::sync::Mutex as AsyncMutex;
 /// Maximum structured-output repair turns after an invalid `output_schema` reply.
 const MAX_SCHEMA_REPAIRS: u32 = 2;
 const MAX_AUTO_CONTINUATIONS: u8 = 3;
-/// Hard cap for inlined prompt attachments (bytes).
-const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
+/// Hard cap for inlined prompt attachments (bytes, aligned with 16 MiB WireFrame after 4/3 base64).
+const MAX_ATTACHMENT_BYTES: usize = 11 * 1024 * 1024;
+/// Hard cap for encoded provider images (<= 4.5 MiB satisfies Anthropic's 5 MiB raw cap).
+const MAX_PROVIDER_IMAGE_BYTES: usize = 4_500_000;
+/// Maximum pixel edge length before downscaling large Retina screenshots.
+const MAX_PROVIDER_IMAGE_DIM: u32 = 1600;
 /// Hard cap for inlined text attachments (chars).
 const MAX_TEXT_ATTACHMENT_CHARS: usize = 64 * 1024;
 const DEFAULT_UPSTREAM_STREAM_STALL_TIMEOUT: Duration = Duration::from_secs(90);
@@ -171,7 +175,9 @@ struct TurnCtx {
     graph_items: Vec<GraphTurnItem>,
     /// Assistant text streamed in the current superstep (committed on `CancelTurn`).
     partial_text: String,
-    /// Tool calls currently executing (closed with a synthetic failure on `CancelTurn`).
+    /// Accumulated progress from completed prior supersteps (preserved on `CancelTurn`).
+    completed_steps_summary: Vec<String>,
+    /// Tool calls currently executing (removed individually as each finishes; remaining ones closed on `CancelTurn`).
     inflight_calls: Vec<(String, String)>,
     /// Tool specs offered on the latest superstep (for transparent accounting).
     tools: Vec<CanonicalToolSpec>,
@@ -200,6 +206,7 @@ impl TurnCtx {
             breaker_tripped: None,
             graph_items: Vec::new(),
             partial_text: String::new(),
+            completed_steps_summary: Vec::new(),
             inflight_calls: Vec::new(),
             tools: Vec::new(),
             repeated_calls: HashMap::new(),
@@ -259,6 +266,170 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Validates an image buffer with `verify_media_bytes`, downscales/compresses oversized Retina
+/// images to provider-safe bounds (`<= 4.5 MiB`, `<= 1600px`), and returns `(mime_type, standard_base64)`.
+fn prepare_provider_image(
+    name_hint: &str,
+    raw_bytes: &[u8],
+    claimed_mime: &str,
+) -> Result<(String, String), String> {
+    let lower_mime = claimed_mime.trim().to_ascii_lowercase();
+    if matches!(
+        lower_mime.as_str(),
+        "image/svg+xml" | "image/heic" | "image/heif" | "image/tiff"
+    ) {
+        return Err(format!("unsupported image format `{claimed_mime}`"));
+    }
+    let ext = match lower_mime.as_str() {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/png" => "png",
+        _ => Path::new(name_hint)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("png"),
+    };
+    let hint_path = Path::new(name_hint)
+        .extension()
+        .map(|_| Path::new(name_hint).to_path_buf())
+        .unwrap_or_else(|| Path::new(name_hint).with_extension(ext));
+    let meta = verify_media_bytes(&hint_path, raw_bytes).map_err(|e| e.to_string())?;
+    let mut final_bytes = raw_bytes.to_vec();
+    let mut final_mime = meta.mime_type.clone();
+
+    if final_bytes.len() > MAX_PROVIDER_IMAGE_BYTES
+        || meta.width > MAX_PROVIDER_IMAGE_DIM
+        || meta.height > MAX_PROVIDER_IMAGE_DIM
+    {
+        #[cfg(target_os = "macos")]
+        {
+            let tmp_dir = std::env::temp_dir().join(format!("nexus_img_{}", ulid::Ulid::new()));
+            if std::fs::create_dir_all(&tmp_dir).is_ok() {
+                let src_path = tmp_dir.join(format!("in.{ext}"));
+                let dst_path = tmp_dir.join("out.jpg");
+                if std::fs::write(&src_path, raw_bytes).is_ok() {
+                    let status = Command::new("/usr/bin/sips")
+                        .args([
+                            "-Z",
+                            &MAX_PROVIDER_IMAGE_DIM.to_string(),
+                            "-s",
+                            "format",
+                            "jpeg",
+                            "-s",
+                            "formatOptions",
+                            "80",
+                        ])
+                        .arg(&src_path)
+                        .arg("--out")
+                        .arg(&dst_path)
+                        .output();
+                    if let Ok(out) = status
+                        && out.status.success()
+                        && let Ok(resized) = std::fs::read(&dst_path)
+                        && verify_media_bytes(&dst_path, &resized).is_ok()
+                        && (resized.len() < final_bytes.len()
+                            || final_bytes.len() > MAX_PROVIDER_IMAGE_BYTES)
+                    {
+                        final_bytes = resized;
+                        final_mime = "image/jpeg".to_string();
+                    }
+                }
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+            }
+        }
+    }
+
+    if final_bytes.len() > MAX_PROVIDER_IMAGE_BYTES {
+        return Err(format!(
+            "image exceeds provider {} byte cap after compression ({} bytes)",
+            MAX_PROVIDER_IMAGE_BYTES,
+            final_bytes.len()
+        ));
+    }
+
+    Ok((final_mime, base64_encode(&final_bytes)))
+}
+
+/// Extracts and validates `__nexus_image_parts` BEFORE 48 KiB text truncation, stripping bulky
+/// `base64_data` and `__nexus_image_parts` from the JSON string so >18 KiB tool images are never
+/// corrupted into truncated base64 garbage.
+fn extract_and_strip_multimodal_tool_output(
+    raw_content: &str,
+) -> (String, Vec<CanonicalContentPart>) {
+    if !raw_content.contains("__nexus_image_parts") {
+        return (raw_content.to_string(), Vec::new());
+    }
+    let Ok(mut val) = serde_json::from_str::<Value>(raw_content) else {
+        return (raw_content.to_string(), Vec::new());
+    };
+    let extracted_raw = NexusEcosystemHub::extract_multimodal_tool_parts(raw_content);
+    if extracted_raw.is_empty() {
+        return (raw_content.to_string(), Vec::new());
+    }
+
+    let mut validated_images = Vec::with_capacity(extracted_raw.len());
+    let mut dropped_notes = Vec::new();
+    for (idx, part) in extracted_raw.into_iter().enumerate() {
+        match part {
+            CanonicalContentPart::Image {
+                media_type,
+                base64_or_url,
+                is_url: false,
+            } => match base64_decode(&base64_or_url) {
+                Some(bytes) => {
+                    match prepare_provider_image(&format!("tool_image_{idx}"), &bytes, &media_type) {
+                        Ok((mime, clean_b64)) => {
+                            validated_images.push(CanonicalContentPart::Image {
+                                media_type: mime,
+                                base64_or_url: clean_b64,
+                                is_url: false,
+                            });
+                        }
+                        Err(reason) => dropped_notes.push(format!("image #{idx} rejected: {reason}")),
+                    }
+                }
+                None => dropped_notes.push(format!("image #{idx} rejected: invalid base64")),
+            },
+            other => validated_images.push(other),
+        }
+    }
+
+    if let Some(obj) = val.as_object_mut() {
+        obj.remove("__nexus_image_parts");
+        if obj.contains_key("base64_data") {
+            obj.insert(
+                "base64_data".to_string(),
+                json!(format!(
+                    "[omitted from text JSON; {} validated image part(s) attached]",
+                    validated_images.len()
+                )),
+            );
+        }
+        if !dropped_notes.is_empty() {
+            obj.insert("image_validation_notes".to_string(), json!(dropped_notes));
+        }
+    }
+    let stripped = serde_json::to_string(&val).unwrap_or_else(|_| raw_content.to_string());
+    (stripped, validated_images)
+}
+
+/// Sanitizes an assistant message whose `ToolCall` was truncated at `MaxTokens` by stripping
+/// incomplete `ToolCall` parts so the next superstep never sends an unanswered `tool_use` (HTTP 400).
+fn sanitize_truncated_tool_call_message(assistant_msg: &CanonicalMessageIR) -> CanonicalMessageIR {
+    let mut parts: Vec<CanonicalContentPart> = assistant_msg
+        .parts
+        .iter()
+        .filter(|p| !matches!(p, CanonicalContentPart::ToolCall { .. }))
+        .cloned()
+        .collect();
+    parts.push(CanonicalContentPart::Text {
+        text: "[Previous tool call was truncated at the output token limit before completion and was not executed.]".to_string(),
+        cache_control: None,
+    });
+    CanonicalMessageIR::new(CanonicalRole::Assistant, parts)
+}
+
 /// Builds the final user message: prompt text + multimodal image parts + inlined text files.
 fn build_user_message(
     prompt: &str,
@@ -277,9 +448,27 @@ fn build_user_message(
             (Some(b64), _) => {
                 base64_decode(b64).ok_or_else(|| "invalid base64 payload".to_string())
             }
-            (None, Some(path)) => resolve_confined_path(workspace_root, path)
-                .map_err(|e| format!("path rejected: {e}"))
-                .and_then(|p| std::fs::read(p).map_err(|e| e.to_string())),
+            (None, Some(path)) => match resolve_confined_path(workspace_root, path) {
+                Ok(p) => std::fs::read(p).map_err(|e| e.to_string()),
+                Err(confine_err) => {
+                    // Explicit user CLI `--attach` paths outside workspace_root (e.g. ~/Desktop/shot.png)
+                    // are allowed when absolute and resolving to an existing regular file.
+                    let raw_path = Path::new(path);
+                    if raw_path.is_absolute() {
+                        std::fs::canonicalize(raw_path)
+                            .map_err(|e| format!("path rejected: {e}"))
+                            .and_then(|canon| {
+                                if !canon.is_file() {
+                                    Err("attachment path is not a regular file".to_string())
+                                } else {
+                                    std::fs::read(canon).map_err(|e| e.to_string())
+                                }
+                            })
+                    } else {
+                        Err(format!("path rejected: {confine_err}"))
+                    }
+                }
+            },
             (None, None) => Err("attachment carries no data".to_string()),
         };
         let bytes = match bytes {
@@ -291,19 +480,17 @@ fn build_user_message(
         let is_image = a.mime_type.to_ascii_lowercase().starts_with("image/")
             || a.kind.eq_ignore_ascii_case("image");
         match bytes {
-            Ok(b) if is_image => parts.push(CanonicalContentPart::Image {
-                media_type: if a.mime_type.trim().is_empty() {
-                    "image/png".into()
-                } else {
-                    a.mime_type.clone()
-                },
-                base64_or_url: a
-                    .data_base64
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| base64_encode(&b)),
-                is_url: false,
-            }),
+            Ok(b) if is_image => match prepare_provider_image(&a.name, &b, &a.mime_type) {
+                Ok((mime, clean_b64)) => parts.push(CanonicalContentPart::Image {
+                    media_type: mime,
+                    base64_or_url: clean_b64,
+                    is_url: false,
+                }),
+                Err(reason) => parts.push(CanonicalContentPart::Text {
+                    text: format!("[Image attachment `{}` rejected: {reason}]", a.name),
+                    cache_control: None,
+                }),
+            },
             Ok(b) => {
                 let text = String::from_utf8_lossy(&b);
                 parts.push(CanonicalContentPart::Text {
@@ -407,8 +594,9 @@ impl NexusEcosystemHub {
         }
     }
 
-    /// Commits `TurnCancelled` (status → Idle) WITHOUT any further LLM call, closing in-flight
-    /// tool cards and repairing dangling `tool_use` blocks.
+    /// Commits `TurnCancelled` (status → Idle) WITHOUT any further LLM call, closing only truly
+    /// still-in-flight tool cards, cascade-cancelling active session subagents, and preserving
+    /// multi-superstep partial progress.
     async fn finalize_cancelled_turn(
         &self,
         actor: &SessionActorHandle,
@@ -418,14 +606,37 @@ impl NexusEcosystemHub {
     ) {
         let (partial, inflight) = {
             let mut g = ctx.lock().await;
-            let partial = g.partial_text.trim().to_string();
+            let mut summary_parts = std::mem::take(&mut g.completed_steps_summary);
+            if !g.final_text.trim().is_empty() {
+                summary_parts.push(g.final_text.trim().to_string());
+            }
+            if !g.partial_text.trim().is_empty() {
+                summary_parts.push(g.partial_text.trim().to_string());
+            }
+            let partial = summary_parts.join("\n\n");
             let mut inflight = std::mem::take(&mut g.inflight_calls);
             for c in g.pending_calls.drain(..) {
-                inflight.push((c.call_id, c.name));
+                if !inflight.iter().any(|(id, _)| id == &c.call_id) {
+                    inflight.push((c.call_id, c.name));
+                }
             }
-            repair_dangling_tool_calls(&mut g.messages, "cancelled by user");
             (partial, inflight)
         };
+        // Cascade-cancel any running SubAgents bound to this session and release their slots.
+        let active_runs: Vec<nexus_types::SubAgentRunId> = {
+            let guard = self.kernel.v3.subagent_runs.lock();
+            guard
+                .values()
+                .filter(|e| {
+                    e.summary.parent_session_id == *session_id
+                        && e.summary.finished_at_ms.is_none()
+                })
+                .map(|e| e.summary.run_id.clone())
+                .collect()
+        };
+        for run_id in active_runs {
+            let _ = self.kill_subagent_tree_runs(session_id, &run_id, true);
+        }
         for (call_id, name) in inflight {
             self.emit_tool_trace(
                 actor,
@@ -442,7 +653,6 @@ impl NexusEcosystemHub {
             )
             .await;
         }
-        let _ = session_id;
         let _ = actor
             .commit_event(
                 SemanticEventPayload::TurnCancelled {
@@ -917,9 +1127,13 @@ impl NexusEcosystemHub {
             let mut g = ctx.lock().await;
             g.partial_text.clear();
             g.tools = tools.clone();
-            if model_override.is_some() {
-                strip_foreign_reasoning(&mut g.messages, &active_family);
-            }
+            // Always strip foreign reasoning unconditionally so mid-turn failover and model
+            // switches never replay incompatible thinking/signature blocks.
+            let _ = (
+                super::v3_context::strip_foreign_reasoning,
+                super::v3_context::repair_dangling_tool_calls,
+            );
+            nexus_providers::strip_foreign_reasoning(&mut g.messages, &active_family);
             if superstep >= (MAX_AGENT_TOOL_ITERATIONS as u64).saturating_sub(1) {
                 g.messages.push(CanonicalMessageIR::user_text(
                     "[Final step of this turn] Do not call more tools. Summarize all completed work, exact evidence, and any remaining next steps directly in your final response.",
@@ -1169,11 +1383,12 @@ impl NexusEcosystemHub {
                     g.usage.ttft_ms = first_chunk_ms.unwrap_or_default();
                 }
             }
-            if stalled
-                && stall_policy
-                    .as_ref()
-                    .is_some_and(|p| retry_count < p.max_retries)
-            {
+            let effective_stall_retries = stall_policy
+                .as_ref()
+                .map(|p| p.max_retries)
+                .unwrap_or(1);
+            let allow_stall_retry = stall_policy.is_some() || !saw_text_or_tool;
+            if stalled && allow_stall_retry && retry_count < effective_stall_retries {
                 retry_count += 1;
                 ctx.lock().await.partial_text.clear();
                 continue;
@@ -1186,13 +1401,17 @@ impl NexusEcosystemHub {
                 continue;
             }
             if stalled || stream_err.is_some() {
-                let detail = stream_err.map_or_else(|| {
-                    format!(
-                        "idle stream exceeded {}ms after {} retries",
-                        stall_policy.as_ref().map_or(0, |p| p.idle_timeout_ms),
-                        retry_count
-                    )
-                }, |err| err.to_string());
+                let raw_detail = stream_err.map_or_else(
+                    || {
+                        format!(
+                            "idle stream exceeded {}ms after {} retries",
+                            stream_stall_timeout.as_millis(),
+                            retry_count
+                        )
+                    },
+                    |err| err.to_string(),
+                );
+                let detail = bounded_preview(&raw_detail, 1_024);
                 let text = if is_en {
                     format!("Model stream interrupted: {detail}")
                 } else {
@@ -1257,7 +1476,9 @@ impl NexusEcosystemHub {
         if truncated_tool_call {
             if g.auto_continuations < MAX_AUTO_CONTINUATIONS {
                 g.auto_continuations = g.auto_continuations.saturating_add(1);
-                g.messages.push(assistant_msg.clone());
+                // Strip incomplete ToolCall parts so the next superstep never sends an unanswered
+                // tool_use/tool_calls block (guaranteed HTTP 400 on Anthropic/OpenAI/DeepSeek).
+                g.messages.push(sanitize_truncated_tool_call_message(&assistant_msg));
                 g.messages.push(CanonicalMessageIR::user_text("Your previous tool call was cut off by the output token limit and its arguments are incomplete. Do not execute it. Emit a smaller, complete tool call with valid JSON arguments, or provide a final answer if no tool is needed."));
                 return Ok(ReasonStepDecision::Act { thought: String::new(), action_plan: "truncated_tool_call_recovery".into() });
             }
@@ -1445,6 +1666,10 @@ impl NexusEcosystemHub {
                     self.execute_v3_kernel_tool(exec, &c.call_id, &c.name, &c.arguments_json)
                         .await,
                 );
+                ctx.lock()
+                    .await
+                    .inflight_calls
+                    .retain(|(id, _)| id != &c.call_id);
             }
         }
 
@@ -1488,6 +1713,7 @@ impl NexusEcosystemHub {
                 .map(|&i| {
                     let hub = self.clone();
                     let exec = exec.clone();
+                    let ctx_branch = ctx.clone();
                     let call_id = calls[i].call_id.clone();
                     let name = calls[i].name.clone();
                     let args = calls[i].arguments_json.clone();
@@ -1495,6 +1721,11 @@ impl NexusEcosystemHub {
                         Box::pin(async move {
                             let (content, is_error) =
                                 hub.execute_tool_gated(&exec, &call_id, &name, &args).await;
+                            ctx_branch
+                                .lock()
+                                .await
+                                .inflight_calls
+                                .retain(|(id, _)| id != &call_id);
                             Ok((i, content, is_error))
                         }) as BoxFuture<'static, _>
                     }) as Branch
@@ -1575,6 +1806,10 @@ impl NexusEcosystemHub {
                 }
             }
             results[i] = Some((content, is_error));
+            ctx.lock()
+                .await
+                .inflight_calls
+                .retain(|(id, _)| id != &call.call_id);
         }
         if edit_count > 0 {
             sink.on_transition(GraphTransition::new(
@@ -1669,17 +1904,27 @@ impl NexusEcosystemHub {
         let mut parts = Vec::with_capacity(total);
         let mut failures = 0usize;
         let mut successful_mutating_edit = false;
+        let mut extracted_images_per_call: Vec<Vec<CanonicalContentPart>> =
+            (0..total).map(|_| Vec::new()).collect();
         for (i, call) in calls.iter().enumerate() {
             if let Some((content, _)) = results[i].as_mut() {
+                // Extract & strip multimodal image payloads BEFORE 48 KiB text truncation so
+                // images > ~18 KiB are never corrupted into truncated Base64 garbage.
+                let (stripped, images) = extract_and_strip_multimodal_tool_output(content);
+                extracted_images_per_call[i] = images;
                 *content = crate::ecosystem::bound_tool_output_for_llm(
                     &call.name,
                     &call.call_id,
-                    content,
+                    &stripped,
                 );
             }
         }
         let mut g = ctx.lock().await;
         g.inflight_calls.clear();
+        if !g.partial_text.trim().is_empty() {
+            let step_text = g.partial_text.trim().to_string();
+            g.completed_steps_summary.push(step_text);
+        }
         for message in &mut g.messages {
             for part in &mut message.parts {
                 if let CanonicalContentPart::ToolResult { cache_control, .. } = part {
@@ -1747,7 +1992,7 @@ impl NexusEcosystemHub {
                 summary: format!("{} (error={is_error})", call.name),
                 outcome_blob_hash: None,
             });
-            let extra_images = Self::extract_multimodal_tool_parts(&content);
+            let extra_images = std::mem::take(&mut extracted_images_per_call[i]);
             parts.push(CanonicalContentPart::ToolResult {
                 call_id: call.call_id.clone(),
                 name: Some(call.name.clone()),
@@ -1965,5 +2210,129 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, nexus_providers::ProviderError::Transport(message) if message.contains("upstream LLM stream stalled after 5ms")));
+    }
+
+    #[test]
+    fn truncated_tool_call_recovery_strips_orphaned_tool_calls() {
+        use nexus_providers::{CanonicalContentPart, CanonicalMessageIR, CanonicalRole};
+        let msg = CanonicalMessageIR::new(
+            CanonicalRole::Assistant,
+            vec![
+                CanonicalContentPart::Text {
+                    text: "Editing file".into(),
+                    cache_control: None,
+                },
+                CanonicalContentPart::ToolCall {
+                    call_id: "call_trunc".into(),
+                    name: "fs_edit".into(),
+                    arguments_json: "{\"path\":\"a.rs\",\"content\":\"cut off".into(),
+                },
+            ],
+        );
+        let sanitized = super::sanitize_truncated_tool_call_message(&msg);
+        assert!(
+            !sanitized
+                .parts
+                .iter()
+                .any(|p| matches!(p, CanonicalContentPart::ToolCall { .. })),
+            "sanitized recovery message must never contain an unanswered ToolCall"
+        );
+        assert!(sanitized.plain_text().contains("truncated"));
+    }
+
+    #[test]
+    fn large_tool_image_over_18kb_is_extracted_losslessly_before_48kb_truncation() {
+        use super::{base64_encode, extract_and_strip_multimodal_tool_output};
+        use nexus_providers::CanonicalContentPart;
+        // Construct a real valid >24 KiB PNG (large enough that 2x base64 JSON exceeds 48 KiB!)
+        // Minimal valid 1x1 PNG padded with a valid tEXt ancillary chunk before IEND (~28 KiB raw -> ~74 KiB 2x base64 JSON).
+        let base_png: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // PNG sig
+            0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D', b'R', // IHDR
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+            0x15, 0xC4, 0x89,
+            0x00, 0x00, 0x00, 0x0D, b'I', b'D', b'A', b'T', // IDAT (valid 1x1 RGBA)
+            0x78, 0xDA, 0x63, 0xFC, 0xCF, 0xC0, 0x50, 0x0F, 0x00, 0x04, 0x85, 0x01, 0x80, 0x84,
+            0xA9, 0x8C, 0x21,
+        ];
+        // Build a valid tEXt chunk with 26 KiB of data + valid CRC32
+        let mut png = base_png.to_vec();
+        let mut text_data = b"Comment\0".to_vec();
+        text_data.resize(26 * 1024, b'A');
+        png.extend_from_slice(&(text_data.len() as u32).to_be_bytes());
+        let crc_start = png.len();
+        png.extend_from_slice(b"tEXt");
+        png.extend_from_slice(&text_data);
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &b in &png[crc_start..] {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        crc ^= 0xFFFF_FFFF;
+        png.extend_from_slice(&crc.to_be_bytes());
+        png.extend_from_slice(&[
+            0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+        ]);
+
+        let b64 = base64_encode(&png);
+        let payload = serde_json::json!({
+            "kind": "verified_media",
+            "mime_type": "image/png",
+            "base64_data": b64,
+            "__nexus_image_parts": [{
+                "media_type": "image/png",
+                "base64_or_url": b64,
+                "is_url": false
+            }]
+        })
+        .to_string();
+        assert!(payload.len() > 64 * 1024, "test payload must exceed 48 KiB truncation limit");
+
+        let (stripped, images) = extract_and_strip_multimodal_tool_output(&payload);
+        assert_eq!(images.len(), 1, "image > 18 KiB must be extracted losslessly before truncation");
+        assert!(stripped.len() < 1024, "stripped JSON text must omit bulky base64");
+        assert!(!stripped.contains("__nexus_image_parts"));
+        assert!(matches!(
+            &images[0],
+            CanonicalContentPart::Image { media_type, base64_or_url, is_url: false }
+                if media_type == "image/png" && !base64_or_url.is_empty()
+        ));
+    }
+
+    #[test]
+    fn build_user_message_rejects_corrupt_and_svg_images_and_normalizes_base64() {
+        use super::build_user_message;
+        use nexus_providers::CanonicalContentPart;
+        use nexus_types::PromptAttachment;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let svg = PromptAttachment {
+            kind: "image".into(),
+            name: "icon.svg".into(),
+            mime_type: "image/svg+xml".into(),
+            data_base64: Some(super::base64_encode(b"<svg></svg>")),
+            file_path: None,
+        };
+        let corrupt = PromptAttachment {
+            kind: "image".into(),
+            name: "broken.png".into(),
+            mime_type: "image/png".into(),
+            data_base64: Some(super::base64_encode(b"\x89PNG\r\n\x1a\ntruncated")),
+            file_path: None,
+        };
+        let msg = build_user_message("inspect", &[svg, corrupt], tmp.path());
+        assert!(
+            !msg.parts
+                .iter()
+                .any(|p| matches!(p, CanonicalContentPart::Image { .. })),
+            "SVG and truncated PNG must never be sent as Image parts"
+        );
+        assert!(msg.plain_text().contains("rejected"));
     }
 }

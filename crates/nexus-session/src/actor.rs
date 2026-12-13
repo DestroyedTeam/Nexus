@@ -81,6 +81,16 @@ enum ActorMsg {
         cols: u16,
         reply: oneshot::Sender<()>,
     },
+    ResizePty {
+        channel_id: u32,
+        rows: u16,
+        cols: u16,
+        reply: oneshot::Sender<()>,
+    },
+    ClosePty {
+        channel_id: u32,
+        reply: oneshot::Sender<()>,
+    },
     CompleteTurn {
         summary_text: String,
         usage: Option<TurnUsageSummary>,
@@ -299,6 +309,39 @@ impl SessionActorHandle {
             .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))
     }
 
+    pub async fn resize_pty(
+        &self,
+        channel_id: u32,
+        rows: u16,
+        cols: u16,
+    ) -> Result<(), SessionError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(ActorMsg::ResizePty {
+                channel_id,
+                rows,
+                cols,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))?;
+        rx.await
+            .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))
+    }
+
+    pub async fn close_pty(&self, channel_id: u32) -> Result<(), SessionError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(ActorMsg::ClosePty {
+                channel_id,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))?;
+        rx.await
+            .map_err(|_| SessionError::ActorStopped(self.session_id.clone()))
+    }
+
     pub async fn complete_turn(
         &self,
         summary_text: impl Into<String>,
@@ -427,7 +470,7 @@ pub(crate) fn spawn_session_actor(
         let mut hot_ring = HotStreamRingBuffer::with_capacity_bytes(
             hot_ring_bytes.unwrap_or(DEFAULT_HOT_RING_BYTES),
         );
-        let mut vt_shadow = VtShadowScreen::default();
+        let mut vt_shadows: BTreeMap<u32, VtShadowScreen> = BTreeMap::new();
         let mut pending_approvals: BTreeMap<ApprovalId, ApprovalRequest> = BTreeMap::new();
         let mut resolved_approvals: BTreeMap<ApprovalId, ResolvedApprovalInfo> = BTreeMap::new();
         let mut applied_commands: BTreeMap<CommandId, u64> = BTreeMap::new();
@@ -480,15 +523,35 @@ pub(crate) fn spawn_session_actor(
                                 });
                             }
                         }
-                        let (chunks, evicted_gap, earliest, last_seq) = {
+                        let (mut chunks, evicted_gap, earliest, last_seq) = {
                             let (c, gap, e) = hot_ring.slices_after(cursor.last_stream_seq);
                             (c, gap, e, hot_ring.last_stream_seq())
                         };
-                        let vt_ansi_snapshot = if cursor.last_stream_seq == 0 || evicted_gap {
-                            vt_shadow.formatted_ansi_snapshot()
-                        } else {
-                            None
-                        };
+                        let mut pty_vt_snapshots: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
+                        if cursor.last_stream_seq == 0 || evicted_gap {
+                            for (&ch_id, vt) in &vt_shadows {
+                                if ch_id == 0 {
+                                    continue;
+                                }
+                                if let Some(ansi) = vt.formatted_ansi_snapshot() {
+                                    pty_vt_snapshots.insert(ch_id, ansi);
+                                }
+                            }
+                            if !pty_vt_snapshots.is_empty() {
+                                chunks.retain(|c| {
+                                    c.tag != FrameTag::PtyStream
+                                        || !pty_vt_snapshots.contains_key(&c.channel_id)
+                                });
+                                for (&ch_id, ansi) in &pty_vt_snapshots {
+                                    chunks.push(HotStreamChunk {
+                                        stream_seq: last_seq,
+                                        tag: FrameTag::PtyStream,
+                                        channel_id: ch_id,
+                                        payload: Bytes::from(ansi.clone()),
+                                    });
+                                }
+                            }
+                        }
                         Ok(AttachSnapshot {
                             summary: summary.clone(),
                             missed_ledger_events,
@@ -497,7 +560,8 @@ pub(crate) fn spawn_session_actor(
                                 evicted_gap,
                                 earliest_retained_seq: earliest,
                                 last_stream_seq: last_seq,
-                                vt_ansi_snapshot,
+                                vt_ansi_snapshot: None,
+                                pty_vt_snapshots,
                             },
                         })
                     })();
@@ -790,14 +854,48 @@ pub(crate) fn spawn_session_actor(
                     ansi_bytes,
                     reply,
                 } => {
-                    vt_shadow.feed_pty_bytes(&ansi_bytes);
+                    // Hard human-agent terminal isolation: channel 0 is reserved/invalid for user
+                    // PTY output and must never pollute any user terminal's shadow screen or stream.
+                    if channel_id == 0 {
+                        let _ = reply.send(HotStreamChunk {
+                            stream_seq: summary.last_stream_seq,
+                            tag: FrameTag::PtyStream,
+                            channel_id: 0,
+                            payload: Bytes::new(),
+                        });
+                        continue;
+                    }
+                    vt_shadows
+                        .entry(channel_id)
+                        .or_default()
+                        .feed_pty_bytes(&ansi_bytes);
                     let chunk = hot_ring.push(FrameTag::PtyStream, channel_id, ansi_bytes);
                     summary.last_stream_seq = chunk.stream_seq;
                     let _ = hot_tx.send(chunk.clone());
                     let _ = reply.send(chunk);
                 }
                 ActorMsg::ResizeTerminal { rows, cols, reply } => {
-                    vt_shadow.resize(rows, cols);
+                    for vt in vt_shadows.values_mut() {
+                        vt.resize(rows, cols);
+                    }
+                    let _ = reply.send(());
+                }
+                ActorMsg::ResizePty {
+                    channel_id,
+                    rows,
+                    cols,
+                    reply,
+                } => {
+                    if channel_id > 0 {
+                        vt_shadows
+                            .entry(channel_id)
+                            .or_default()
+                            .resize(rows, cols);
+                    }
+                    let _ = reply.send(());
+                }
+                ActorMsg::ClosePty { channel_id, reply } => {
+                    vt_shadows.remove(&channel_id);
                     let _ = reply.send(());
                 }
                 ActorMsg::CompleteTurn {
@@ -912,6 +1010,13 @@ pub(crate) fn spawn_session_actor(
                     summary.last_ledger_seq += 1;
                     if let Some(st) = status {
                         summary.status = st;
+                    } else if matches!(
+                        &payload,
+                        SemanticEventPayload::TurnCompleted { .. }
+                            | SemanticEventPayload::TurnCancelled { .. }
+                            | SemanticEventPayload::TurnFailed { .. }
+                    ) {
+                        summary.status = SessionStatus::Idle;
                     }
                     summary.updated_at_ms = now_epoch_ms();
                     graph_state.state_rev = summary.state_rev;

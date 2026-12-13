@@ -170,14 +170,64 @@ impl NexusClient {
         }
     }
 
-    pub async fn send_pty_stdin(
+    /// Spawn a dedicated interactive user PTY bound to `session_id` and return its daemon-issued `pty_id`.
+    pub async fn spawn_session_pty(&self, session_id: SessionId) -> Result<u64, TransportError> {
+        match self.request(ClientRequest::SpawnSessionPty { session_id }).await? {
+            ServerResponse::SessionPtySpawned { pty_id, .. } => Ok(pty_id),
+            ServerResponse::Error { code, message } => Err(TransportError::ServerError { code, message }),
+            _ => Err(TransportError::UnexpectedResponse("expected SessionPtySpawned".into())),
+        }
+    }
+
+    /// Resize an explicitly bound, daemon-issued user PTY.
+    pub async fn resize_session_pty(
         &self,
-        channel_id: u32,
-        bytes: impl Into<bytes::Bytes>,
+        session_id: SessionId,
+        pty_id: u64,
+        rows: u16,
+        cols: u16,
     ) -> Result<(), TransportError> {
-        match self {
-            Self::Uds(c) => c.send_pty_stdin(channel_id, bytes).await,
-            Self::Loopback(c) => c.send_pty_stdin(channel_id, bytes).await,
+        match self
+            .request(ClientRequest::ResizeSessionPty {
+                session_id,
+                pty_id,
+                rows: rows.max(1),
+                cols: cols.max(1),
+            })
+            .await?
+        {
+            ServerResponse::CommandApplied { .. } => Ok(()),
+            ServerResponse::Error { code, message } => Err(TransportError::ServerError { code, message }),
+            _ => Err(TransportError::UnexpectedResponse("expected PTY resize acknowledgement".into())),
+        }
+    }
+
+    /// Close an explicitly bound, daemon-issued user PTY.
+    pub async fn close_session_pty(
+        &self,
+        session_id: SessionId,
+        pty_id: u64,
+    ) -> Result<(), TransportError> {
+        match self
+            .request(ClientRequest::CloseSessionPty { session_id, pty_id })
+            .await?
+        {
+            ServerResponse::CommandApplied { .. } => Ok(()),
+            ServerResponse::Error { code, message } => Err(TransportError::ServerError { code, message }),
+            _ => Err(TransportError::UnexpectedResponse("expected PTY close acknowledgement".into())),
+        }
+    }
+
+    /// Only send input to an explicitly bound, daemon-issued terminal.
+    pub async fn write_session_pty(
+        &self, session_id: SessionId, pty_id: u64, bytes: Vec<u8>,
+    ) -> Result<(), TransportError> {
+        let data = String::from_utf8(bytes)
+            .map_err(|e| TransportError::UnexpectedResponse(e.to_string()))?;
+        match self.request(ClientRequest::WriteSessionPtyStdin { session_id, pty_id, data }).await? {
+            ServerResponse::CommandApplied { .. } => Ok(()),
+            ServerResponse::Error { code, message } => Err(TransportError::ServerError { code, message }),
+            _ => Err(TransportError::UnexpectedResponse("expected PTY write acknowledgement".into())),
         }
     }
 

@@ -315,14 +315,11 @@ impl CanonicalStreamChunk {
     /// Returns `true` when this chunk carries substantive model output or terminal completion
     /// (used by the router's `FirstTokenTimeout` gate before committing to an upstream stream).
     pub fn is_substantive_or_terminal(&self) -> bool {
-        matches!(
-            self,
-            Self::TextDelta { .. }
-                | Self::ReasoningDelta { .. }
-                | Self::ToolCallStart { .. }
-                | Self::ToolCallArgumentsDelta { .. }
-                | Self::Finish { .. }
-        )
+        match self {
+            Self::TextDelta { text, .. } | Self::ReasoningDelta { text, .. } => !text.is_empty(),
+            Self::ToolCallStart { .. } | Self::ToolCallArgumentsDelta { .. } | Self::Finish { .. } => true,
+            Self::MessageStart { .. } | Self::UsageDelta { .. } => false,
+        }
     }
 }
 
@@ -377,22 +374,60 @@ impl CanonicalRequest {
     }
 }
 
-#[derive(Debug, Default)]
-enum PartialBlock {
-    #[default]
-    Empty,
-    Text(String),
-    Reasoning {
-        text: String,
-        signature: Option<String>,
-        redacted_payload: Option<String>,
-        provider_origin: Option<String>,
-    },
-    ToolCall {
-        call_id: String,
-        name: String,
-        arguments_json: String,
-    },
+/// Compare wire origins with the model families used by session overrides and routing pools.
+/// Unknown families match exactly, never just because two models use the same gateway.
+pub fn same_reasoning_family(origin: &str, target: &str) -> bool {
+    fn family(id: &str) -> &str {
+        let bare = id.rsplit('/').next().unwrap_or(id);
+        for (name, aliases) in [
+            ("claude", &["anthropic", "claude"][..]),
+            ("gpt", &["gpt", "openai_responses", "codex_cli"]),
+            ("gemini", &["gemini"]),
+            ("deepseek", &["deepseek"]),
+            ("kimi", &["kimi"]),
+            ("glm", &["glm"]),
+            ("minimax", &["minimax", "space-bunny"]),
+            ("qwen", &["qwen"]),
+            ("step", &["stepfun", "step-"]),
+            ("llama", &["llama"]),
+            ("mistral", &["mistral"]),
+        ] {
+            if aliases.iter().any(|a| bare.contains(a)) {
+                return name;
+            }
+        }
+        bare
+    }
+    !origin.trim().is_empty()
+        && family(&origin.trim().to_ascii_lowercase()) == family(&target.trim().to_ascii_lowercase())
+}
+
+/// Apply to a candidate's private request copy, never to the shared conversation history.
+pub fn strip_foreign_reasoning(messages: &mut [CanonicalMessageIR], target: &str) -> usize {
+    let mut removed = 0;
+    for message in messages {
+        let before = message.parts.len();
+        message.parts.retain(|part| match part {
+            CanonicalContentPart::Reasoning { provider_origin, signature, redacted_payload, .. } => {
+                match provider_origin {
+                    Some(origin) => same_reasoning_family(origin, target),
+                    None => signature.is_none() && redacted_payload.is_none(),
+                }
+            }
+            _ => true,
+        });
+        removed += before - message.parts.len();
+    }
+    removed
+}
+
+// A gateway may reuse a numeric index for different block types. Keep a stable lane for
+// each kind so later argument/signature deltas reach the same part without index arithmetic.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum BlockKind {
+    Reasoning,
+    Text,
+    Tool,
 }
 
 /// Reassembles a stream of [`CanonicalStreamChunk`] events back into a lossless [`CanonicalMessageIR`],
@@ -400,7 +435,7 @@ enum PartialBlock {
 #[derive(Debug, Default)]
 pub struct StreamAccumulator {
     role: Option<CanonicalRole>,
-    blocks: BTreeMap<u32, PartialBlock>,
+    blocks: BTreeMap<(u32, BlockKind), CanonicalContentPart>,
     usage: TokenUsage,
     finish_reason: Option<FinishReason>,
 }
@@ -416,32 +451,24 @@ impl StreamAccumulator {
                 self.role = Some(role);
             }
             CanonicalStreamChunk::TextDelta { index, text } => {
-                match self.blocks.entry(index).or_default() {
-                    PartialBlock::Text(buf) => buf.push_str(&text),
-                    slot @ PartialBlock::Empty => {
-                        *slot = PartialBlock::Text(text);
-                    }
-                    _ => {
-                        // Separate index fallback if upstream reuses index across distinct block types
-                        let fallback_idx =
-                            self.blocks.keys().next_back().map_or(index + 1, |k| k + 1);
-                        self.blocks.insert(fallback_idx, PartialBlock::Text(text));
-                    }
+                let slot = self.blocks.entry((index, BlockKind::Text)).or_insert_with(|| {
+                    CanonicalContentPart::Text { text: String::new(), cache_control: None }
+                });
+                if let CanonicalContentPart::Text { text: buf, .. } = slot {
+                    buf.push_str(&text);
                 }
             }
             CanonicalStreamChunk::ReasoningDelta {
-                index,
-                text,
-                signature_delta,
-                redacted_payload,
-                provider_origin,
-            } => match self.blocks.entry(index).or_default() {
-                PartialBlock::Reasoning {
-                    text: buf,
-                    signature,
-                    redacted_payload: existing_redacted,
-                    provider_origin: existing_origin,
-                } => {
+                index, text, signature_delta, redacted_payload, provider_origin,
+            } => {
+                let slot = self.blocks.entry((index, BlockKind::Reasoning)).or_insert_with(|| {
+                    CanonicalContentPart::Reasoning {
+                        text: String::new(), signature: None, redacted_payload: None, provider_origin: None,
+                    }
+                });
+                if let CanonicalContentPart::Reasoning {
+                    text: buf, signature, redacted_payload: existing_redacted, provider_origin: existing_origin,
+                } = slot {
                     buf.push_str(&text);
                     if let Some(sig) = signature_delta {
                         signature.get_or_insert_with(String::new).push_str(&sig);
@@ -449,82 +476,17 @@ impl StreamAccumulator {
                     if redacted_payload.is_some() {
                         *existing_redacted = redacted_payload;
                     }
-                    if existing_origin.is_none() && provider_origin.is_some() {
+                    if existing_origin.is_none() {
                         *existing_origin = provider_origin;
                     }
                 }
-                slot @ PartialBlock::Empty => {
-                    *slot = PartialBlock::Reasoning {
-                        text,
-                        signature: signature_delta,
-                        redacted_payload,
-                        provider_origin,
-                    };
-                }
-                _ => {
-                    let fallback_idx = self.blocks.keys().next_back().map_or(index + 1, |k| k + 1);
-                    self.blocks.insert(
-                        fallback_idx,
-                        PartialBlock::Reasoning {
-                            text,
-                            signature: signature_delta,
-                            redacted_payload,
-                            provider_origin,
-                        },
-                    );
-                }
-            },
-            CanonicalStreamChunk::ToolCallStart {
-                index,
-                call_id,
-                name,
-            } => match self.blocks.entry(index).or_default() {
-                PartialBlock::ToolCall {
-                    call_id: existing_id,
-                    name: existing_name,
-                    ..
-                } => {
-                    if existing_id.is_empty() && !call_id.is_empty() {
-                        *existing_id = call_id;
-                    }
-                    if existing_name.is_empty() && !name.is_empty() {
-                        *existing_name = name;
-                    }
-                }
-                slot => {
-                    *slot = PartialBlock::ToolCall {
-                        call_id,
-                        name,
-                        arguments_json: String::new(),
-                    };
-                }
-            },
-            CanonicalStreamChunk::ToolCallArgumentsDelta {
-                index,
-                call_id,
-                arguments_delta,
-            } => match self.blocks.entry(index).or_default() {
-                PartialBlock::ToolCall {
-                    call_id: existing_id,
-                    arguments_json,
-                    ..
-                } => {
-                    if existing_id.is_empty()
-                        && let Some(cid) = call_id
-                    {
-                        *existing_id = cid;
-                    }
-                    arguments_json.push_str(&arguments_delta);
-                }
-                slot @ PartialBlock::Empty => {
-                    *slot = PartialBlock::ToolCall {
-                        call_id: call_id.unwrap_or_default(),
-                        name: String::new(),
-                        arguments_json: arguments_delta,
-                    };
-                }
-                _ => {}
-            },
+            }
+            CanonicalStreamChunk::ToolCallStart { index, call_id, name } => {
+                self.push_tool(index, call_id, name, "");
+            }
+            CanonicalStreamChunk::ToolCallArgumentsDelta { index, call_id, arguments_delta } => {
+                self.push_tool(index, call_id.unwrap_or_default(), String::new(), &arguments_delta);
+            }
             CanonicalStreamChunk::UsageDelta { usage } => {
                 self.usage.merge_turn_snapshot(&usage);
             }
@@ -534,37 +496,25 @@ impl StreamAccumulator {
         }
     }
 
-    pub fn finish(self) -> (CanonicalMessageIR, TokenUsage, Option<FinishReason>) {
-        let mut parts = Vec::with_capacity(self.blocks.len());
-        for (_, block) in self.blocks {
-            match block {
-                PartialBlock::Empty => {}
-                PartialBlock::Text(text) => parts.push(CanonicalContentPart::Text {
-                    text,
-                    cache_control: None,
-                }),
-                PartialBlock::Reasoning {
-                    text,
-                    signature,
-                    redacted_payload,
-                    provider_origin,
-                } => parts.push(CanonicalContentPart::Reasoning {
-                    text,
-                    signature,
-                    redacted_payload,
-                    provider_origin,
-                }),
-                PartialBlock::ToolCall {
-                    call_id,
-                    name,
-                    arguments_json,
-                } => parts.push(CanonicalContentPart::ToolCall {
-                    call_id,
-                    name,
-                    arguments_json,
-                }),
+    fn push_tool(&mut self, index: u32, id: String, name: String, delta: &str) {
+        let slot = self.blocks.entry((index, BlockKind::Tool)).or_insert_with(|| {
+            CanonicalContentPart::ToolCall {
+                call_id: String::new(), name: String::new(), arguments_json: String::new(),
             }
+        });
+        if let CanonicalContentPart::ToolCall { call_id, name: existing_name, arguments_json } = slot {
+            if call_id.is_empty() {
+                *call_id = id;
+            }
+            if existing_name.is_empty() {
+                *existing_name = name;
+            }
+            arguments_json.push_str(delta);
         }
+    }
+
+    pub fn finish(self) -> (CanonicalMessageIR, TokenUsage, Option<FinishReason>) {
+        let parts = self.blocks.into_values().collect();
         let message = CanonicalMessageIR {
             role: self.role.unwrap_or(CanonicalRole::Assistant),
             parts,

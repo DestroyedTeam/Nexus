@@ -377,13 +377,87 @@ mod tests {
             .unwrap();
         assert_eq!(snap.missed_ledger_events.len(), 1);
         assert!(snap.hot_catch_up.evicted_gap);
+        assert!(
+            snap.hot_catch_up.vt_ansi_snapshot.is_none(),
+            "channel-0 composite snapshot must stay disabled"
+        );
         let ansi_repaint = snap
             .hot_catch_up
-            .vt_ansi_snapshot
-            .expect("vt100 ANSI snapshot must be provided on late attach");
+            .pty_vt_snapshots
+            .get(&1)
+            .expect("per-PTY vt100 ANSI snapshot must be provided on channel 1");
+        assert!(
+            snap.hot_catch_up
+                .chunks
+                .iter()
+                .any(|c| c.channel_id == 1 && !c.payload.is_empty()),
+            "late-attach chunks must carry channel-1 VT repaint frame"
+        );
         let mut verify_vt = VtShadowScreen::new(24, 80);
-        verify_vt.feed_pty_bytes(&ansi_repaint);
+        verify_vt.feed_pty_bytes(ansi_repaint);
         assert!(verify_vt.plain_contents().contains("BUILD_FINAL_BANNER_SUCCESS"));
+
+        // Per-PTY isolation & channel-0 rejection + targeted resize/close
+        actor1
+            .emit_pty_bytes(0, Bytes::from_static(b"AGENT_CHANNEL_ZERO_LEAK\r\n"))
+            .await
+            .unwrap();
+        actor1
+            .emit_pty_bytes(2, Bytes::from_static(b"SECOND_USER_SHELL\r\n"))
+            .await
+            .unwrap();
+        actor1.resize_pty(2, 40, 132).await.unwrap();
+        let snap2 = mgr
+            .attach_full(
+                &s1.session_id,
+                AttachCursor {
+                    last_ledger_seq: 0,
+                    last_stream_seq: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!snap2.hot_catch_up.pty_vt_snapshots.contains_key(&0));
+        assert!(snap2.hot_catch_up.pty_vt_snapshots.contains_key(&1));
+        assert!(snap2.hot_catch_up.pty_vt_snapshots.contains_key(&2));
+        let mut vt1 = VtShadowScreen::new(24, 80);
+        vt1.feed_pty_bytes(&snap2.hot_catch_up.pty_vt_snapshots[&1]);
+        assert!(!vt1.plain_contents().contains("SECOND_USER_SHELL"));
+        assert!(!vt1.plain_contents().contains("AGENT_CHANNEL_ZERO_LEAK"));
+        let mut vt2 = VtShadowScreen::new(40, 132);
+        vt2.feed_pty_bytes(&snap2.hot_catch_up.pty_vt_snapshots[&2]);
+        assert!(vt2.plain_contents().contains("SECOND_USER_SHELL"));
+        assert!(!vt2.plain_contents().contains("BUILD_FINAL_BANNER_SUCCESS"));
+
+        actor1.close_pty(2).await.unwrap();
+        let snap3 = mgr
+            .attach_full(
+                &s1.session_id,
+                AttachCursor {
+                    last_ledger_seq: 0,
+                    last_stream_seq: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!snap3.hot_catch_up.pty_vt_snapshots.contains_key(&2));
+
+        // Terminal TurnFailed with status=None must still reset Running -> Idle
+        actor1
+            .commit_event(
+                nexus_protocol::SemanticEventPayload::TurnFailed {
+                    code: "ERR_OFFLINE_MUTATION_UNSUPPORTED".into(),
+                    message: "offline".into(),
+                    partial_summary: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            actor1.summary().await.unwrap().status,
+            nexus_types::SessionStatus::Idle
+        );
 
         // Durable cross-session SessionMailbox roundtrip + ack
         let mut rx_mail = mgr.mailbox().subscribe(&s2.session_id);

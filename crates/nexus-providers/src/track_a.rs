@@ -112,39 +112,162 @@ fn join_v1_endpoint(base_url: &str, v1_subpath: &str) -> String {
     }
 }
 
-fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+fn parse_http_date_to_epoch_secs(raw: &str) -> Option<i64> {
+    // RFC 9110 IMF-fixdate: "Sun, 06 Nov 1994 08:49:37 GMT"
+    let trimmed = raw.trim();
+    let rest = trimmed.split_once(',').map_or(trimmed, |(_, r)| r.trim());
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    if parts.len() < 5 || !parts[4].eq_ignore_ascii_case("GMT") {
+        return None;
+    }
+    let day: i64 = parts[0].parse().ok()?;
+    let month: i64 = match parts[1].to_ascii_lowercase().as_str() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts[2].parse().ok()?;
+    let mut hms = parts[3].split(':');
+    let hour: i64 = hms.next()?.parse().ok()?;
+    let minute: i64 = hms.next()?.parse().ok()?;
+    let second: i64 = hms.next()?.parse().ok()?;
+    if hms.next().is_some()
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
+        return None;
+    }
+    // Howard Hinnant civil-from-days inverse (days since 1970-01-01)
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+fn parse_retry_after_ms_with_now(
+    headers: &reqwest::header::HeaderMap,
+    now_epoch_ms: u64,
+) -> Option<u64> {
     if let Some(ms_val) = headers.get("retry-after-ms")
         && let Ok(s) = ms_val.to_str()
-        && let Ok(ms) = s.trim().parse::<u64>()
     {
-        return Some(ms);
+        let s = s.trim();
+        if let Ok(ms) = s.parse::<u64>() {
+            return Some(ms);
+        }
+        if let Ok(ms_f) = s.parse::<f64>()
+            && ms_f.is_finite()
+            && ms_f >= 0.0
+        {
+            return Some(ms_f.ceil() as u64);
+        }
     }
     if let Some(sec_val) = headers.get(reqwest::header::RETRY_AFTER)
         && let Ok(s) = sec_val.to_str()
-        && let Ok(secs) = s.trim().parse::<u64>()
     {
-        return Some(secs.saturating_mul(1_000));
+        let s = s.trim();
+        if let Ok(secs) = s.parse::<u64>() {
+            return Some(secs.saturating_mul(1_000));
+        }
+        if let Ok(secs_f) = s.parse::<f64>()
+            && secs_f.is_finite()
+            && secs_f >= 0.0
+        {
+            return Some((secs_f * 1_000.0).ceil() as u64);
+        }
+        if let Some(target_secs) = parse_http_date_to_epoch_secs(s) {
+            let target_ms = target_secs.saturating_mul(1_000);
+            if target_ms <= 0 {
+                return Some(0);
+            }
+            return Some((target_ms as u64).saturating_sub(now_epoch_ms));
+        }
     }
     None
+}
+
+fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    parse_retry_after_ms_with_now(headers, now_ms)
+}
+
+fn sanitize_error_body(raw: &str) -> String {
+    const MAX_ERR_CHARS: usize = 2_048;
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let cleaned = if lower.starts_with("<!doctype html") || lower.starts_with("<html") {
+        // Extract <title> if present; avoid dumping megabytes of Cloudflare/proxy HTML markup.
+        if let Some(start) = lower.find("<title>")
+            && let Some(end_rel) = lower[start + 7..].find("</title>")
+        {
+            let title = trimmed[start + 7..start + 7 + end_rel].trim();
+            if !title.is_empty() {
+                format!("HTML error page: {title}")
+            } else {
+                "HTML error page returned by upstream".to_string()
+            }
+        } else {
+            "HTML error page returned by upstream".to_string()
+        }
+    } else {
+        trimmed.to_string()
+    };
+    if cleaned.chars().count() <= MAX_ERR_CHARS {
+        cleaned
+    } else {
+        let mut out: String = cleaned.chars().take(MAX_ERR_CHARS).collect();
+        out.push_str("… [truncated]");
+        out
+    }
 }
 
 async fn map_non_success_response(resp: reqwest::Response) -> ProviderError {
     let status = resp.status();
     let retry_after_ms = parse_retry_after_ms(resp.headers());
-    let body = resp
+    let raw_body = resp
         .text()
         .await
         .unwrap_or_else(|_| "<unreadable error body>".to_string());
+    let body = sanitize_error_body(&raw_body);
 
     if status.as_u16() == 429 {
         ProviderError::RateLimited {
             retry_after_ms,
             message: body,
         }
+    } else if status.as_u16() == 402 {
+        ProviderError::QuotaExhausted(format!("HTTP 402: {body}"))
     } else if status.is_server_error() {
-        ProviderError::Upstream5xx {
-            status: status.as_u16(),
-            message: body,
+        if let Some(ms) = retry_after_ms {
+            ProviderError::UpstreamBackoff {
+                status: status.as_u16(),
+                retry_after_ms: ms,
+                message: body,
+            }
+        } else {
+            ProviderError::Upstream5xx {
+                status: status.as_u16(),
+                message: body,
+            }
         }
     } else if matches!(status.as_u16(), 401 | 403) {
         ProviderError::AuthRefreshFailed(format!("HTTP {}: {body}", status.as_u16()))
@@ -176,12 +299,76 @@ fn tool_result_text(content: &str, is_error: bool) -> String {
     }
 }
 
+fn classify_sse_error_value(error: &Value, provider: &str) -> ProviderError {
+    let err_type = error
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let err_code = error
+        .get("code")
+        .and_then(Value::as_str)
+        .or_else(|| error.get("status").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let message = sanitize_error_body(
+        &error
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| error.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| error.to_string()),
+    );
+    let lower_msg = message.to_ascii_lowercase();
+    let combined = format!("{err_type} {err_code} {lower_msg}");
+
+    if combined.contains("overloaded") || combined.contains("capacity") {
+        ProviderError::Upstream5xx {
+            status: 529,
+            message: format!("{provider} SSE stream error: {message}"),
+        }
+    } else if combined.contains("rate_limit")
+        || combined.contains("too_many_requests")
+        || combined.contains("resource_exhausted")
+    {
+        ProviderError::RateLimited {
+            retry_after_ms: None,
+            message: format!("{provider} SSE stream error: {message}"),
+        }
+    } else if combined.contains("insufficient_quota")
+        || combined.contains("quota_exceeded")
+        || combined.contains("payment_required")
+        || combined.contains("credit_balance")
+        || combined.contains("billing")
+    {
+        ProviderError::QuotaExhausted(format!("{provider} SSE stream error: {message}"))
+    } else if combined.contains("authentication_error")
+        || combined.contains("invalid_api_key")
+        || combined.contains("permission_error")
+        || combined.contains("unauthorized")
+    {
+        ProviderError::AuthRefreshFailed(format!("{provider} SSE stream error: {message}"))
+    } else if combined.contains("server_error")
+        || combined.contains("service_unavailable")
+        || combined.contains("internal_error")
+        || combined.contains("api_error")
+        || combined.contains("unavailable")
+    {
+        ProviderError::Upstream5xx {
+            status: 503,
+            message: format!("{provider} SSE stream error: {message}"),
+        }
+    } else {
+        ProviderError::Protocol(format!("{provider} SSE stream error: {message}"))
+    }
+}
+
 fn sse_frame_error(val: &Value, provider: &str) -> Option<ProviderError> {
-    let error = val.get("error").filter(|v| !v.is_null())?;
-    let message = error.get("message").and_then(Value::as_str)
-        .or_else(|| error.as_str()).map(str::to_string)
-        .unwrap_or_else(|| error.to_string());
-    Some(ProviderError::Protocol(format!("{provider} SSE stream error: {message}")))
+    let error = val
+        .get("error")
+        .or_else(|| val.get("response").and_then(|r| r.get("error")))
+        .filter(|v| !v.is_null())?;
+    Some(classify_sse_error_value(error, provider))
 }
 
 trait SseFrameMapper: Send + 'static {
@@ -364,7 +551,13 @@ impl OpenAiCompatibleProvider {
                 } else {
                     &req.messages
                 };
-                build_openai_chat_payload(&self.cfg.model_id, messages_ref, req)
+                let allow_reasoning_content = self.cfg.vendor != OpenAiVendor::OpenAi;
+                build_openai_chat_payload(
+                    &self.cfg.model_id,
+                    messages_ref,
+                    req,
+                    allow_reasoning_content,
+                )
             }
         }
     }
@@ -415,6 +608,7 @@ fn build_openai_responses_payload(model_id: &str, req: &CanonicalRequest) -> Val
                     match part {
                         CanonicalContentPart::Reasoning {
                             text,
+                            signature,
                             redacted_payload,
                             ..
                         } => {
@@ -426,6 +620,9 @@ fn build_openai_responses_payload(model_id: &str, req: &CanonicalRequest) -> Val
                                     json!([{ "type": "summary_text", "text": text }])
                                 },
                             });
+                            if let Some(id) = signature.as_deref().filter(|s| !s.trim().is_empty()) {
+                                item["id"] = json!(id);
+                            }
                             if let Some(enc) = redacted_payload {
                                 item["encrypted_content"] = json!(enc);
                             }
@@ -554,6 +751,7 @@ fn build_openai_chat_payload(
     model_id: &str,
     messages: &[CanonicalMessageIR],
     req: &CanonicalRequest,
+    allow_reasoning_content: bool,
 ) -> Value {
     let mut wire_messages = Vec::with_capacity(messages.len());
 
@@ -649,7 +847,7 @@ fn build_openai_chat_payload(
                         json!(text_buf)
                     },
                 });
-                if !reasoning_buf.is_empty() {
+                if allow_reasoning_content && !reasoning_buf.is_empty() {
                     assistant_obj["reasoning_content"] = json!(reasoning_buf);
                 }
                 if !tool_calls.is_empty() {
@@ -747,6 +945,7 @@ struct OpenAiResponsesMapper {
     saw_tool_call: bool,
     emitted_finish: bool,
     output_item_call_ids: BTreeMap<u32, String>,
+    saw_args_delta: BTreeSet<u32>,
 }
 
 impl SseFrameMapper for OpenAiResponsesMapper {
@@ -815,9 +1014,20 @@ impl SseFrameMapper for OpenAiResponsesMapper {
                                 .insert(output_index, call_id.clone());
                             out.push_back(CanonicalStreamChunk::ToolCallStart {
                                 index: output_index,
-                                call_id,
+                                call_id: call_id.clone(),
                                 name,
                             });
+                            if let Some(initial_args) =
+                                item.get("arguments").and_then(Value::as_str)
+                                && !initial_args.is_empty()
+                            {
+                                self.saw_args_delta.insert(output_index);
+                                out.push_back(CanonicalStreamChunk::ToolCallArgumentsDelta {
+                                    index: output_index,
+                                    call_id: Some(call_id),
+                                    arguments_delta: initial_args.to_string(),
+                                });
+                            }
                         }
                         "reasoning" => {
                             if let Some(enc) = item.get("encrypted_content").and_then(Value::as_str)
@@ -867,6 +1077,9 @@ impl SseFrameMapper for OpenAiResponsesMapper {
                     .map(str::to_string)
                     .or_else(|| self.output_item_call_ids.get(&index).cloned());
                 if let Some(delta) = val.get("delta").and_then(Value::as_str) {
+                    if !delta.is_empty() {
+                        self.saw_args_delta.insert(index);
+                    }
                     out.push_back(CanonicalStreamChunk::ToolCallArgumentsDelta {
                         index,
                         call_id,
@@ -874,7 +1087,28 @@ impl SseFrameMapper for OpenAiResponsesMapper {
                     });
                 }
             }
-            "response.completed" => {
+            "response.function_call_arguments.done" => {
+                let index = val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as u32;
+                if !self.saw_args_delta.contains(&index) {
+                    let call_id = val
+                        .get("call_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| self.output_item_call_ids.get(&index).cloned());
+                    let args = val
+                        .get("arguments")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("{}");
+                    self.saw_args_delta.insert(index);
+                    out.push_back(CanonicalStreamChunk::ToolCallArgumentsDelta {
+                        index,
+                        call_id,
+                        arguments_delta: args.to_string(),
+                    });
+                }
+            }
+            "response.completed" | "response.incomplete" => {
                 let resp_obj = val.get("response").unwrap_or(&val);
                 if let Some(usage_obj) = resp_obj.get("usage") {
                     let input_tokens = usage_obj
@@ -905,10 +1139,19 @@ impl SseFrameMapper for OpenAiResponsesMapper {
                         },
                     });
                 }
-                let reason = if self.saw_tool_call {
+                let is_incomplete = event_type == "response.incomplete"
+                    || resp_obj.get("status").and_then(Value::as_str) == Some("incomplete");
+                let reason = if is_incomplete {
+                    match resp_obj
+                        .get("incomplete_details")
+                        .and_then(|d| d.get("reason"))
+                        .and_then(Value::as_str)
+                    {
+                        Some("content_filter") => FinishReason::ContentFilter,
+                        _ => FinishReason::MaxTokens,
+                    }
+                } else if self.saw_tool_call {
                     FinishReason::ToolCalls
-                } else if resp_obj.get("status").and_then(Value::as_str) == Some("incomplete") {
-                    FinishReason::MaxTokens
                 } else {
                     FinishReason::Stop
                 };
@@ -917,13 +1160,12 @@ impl SseFrameMapper for OpenAiResponsesMapper {
                 return Ok(true);
             }
             "error" | "response.failed" => {
-                let msg = val
-                    .get("error")
-                    .and_then(|e| e.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or(&data);
+                if let Some(err) = sse_frame_error(&val, "OpenAI Responses") {
+                    return Err(err);
+                }
                 return Err(ProviderError::Protocol(format!(
-                    "OpenAI Responses stream error: {msg}"
+                    "OpenAI Responses stream error: {}",
+                    sanitize_error_body(&data)
                 )));
             }
             _ => {}
@@ -1290,7 +1532,7 @@ impl AnthropicMessagesProvider {
     /// `thinking + signature`, `redacted_thinking`, and `cache_control: {"type": "ephemeral"}`.
     pub fn build_wire_payload(&self, req: &CanonicalRequest) -> Value {
         let mut system_blocks = Vec::new();
-        let mut wire_messages = Vec::new();
+        let mut wire_messages: Vec<Value> = Vec::new();
 
         for msg in &req.messages {
             match msg.role {
@@ -1340,7 +1582,26 @@ impl AnthropicMessagesProvider {
                                         "data": base64_or_url,
                                     })
                                 };
-                                content.push(json!({ "type": "image", "source": source }));
+                                let img_blk = json!({ "type": "image", "source": source });
+                                // Anthropic requires all `tool_result` blocks to precede any
+                                // non-`tool_result` blocks in a `user` message; nest images
+                                // attached to tool results inside `tool_result.content`.
+                                if msg.role == CanonicalRole::Tool
+                                    && let Some(prev) = content.last_mut()
+                                    && prev.get("type").and_then(Value::as_str)
+                                        == Some("tool_result")
+                                {
+                                    let existing = prev.get("content").cloned().unwrap_or(json!(""));
+                                    let mut nested = match existing {
+                                        Value::Array(arr) => arr,
+                                        Value::String(s) => vec![json!({ "type": "text", "text": s })],
+                                        other => vec![json!({ "type": "text", "text": other.to_string() })],
+                                    };
+                                    nested.push(img_blk);
+                                    prev["content"] = Value::Array(nested);
+                                } else {
+                                    content.push(img_blk);
+                                }
                             }
                             CanonicalContentPart::ToolResult {
                                 call_id,
@@ -1364,10 +1625,19 @@ impl AnthropicMessagesProvider {
                         }
                     }
                     if !content.is_empty() {
-                        wire_messages.push(json!({
-                            "role": "user",
-                            "content": content,
-                        }));
+                        // Anthropic forbids consecutive `user` messages (e.g., ToolResult
+                        // followed by mid-turn steering/todos); merge them cleanly.
+                        if let Some(prev) = wire_messages.last_mut()
+                            && prev.get("role").and_then(Value::as_str) == Some("user")
+                            && let Some(arr) = prev.get_mut("content").and_then(Value::as_array_mut)
+                        {
+                            arr.extend(content);
+                        } else {
+                            wire_messages.push(json!({
+                                "role": "user",
+                                "content": content,
+                            }));
+                        }
                     }
                 }
                 CanonicalRole::Assistant => {
@@ -1380,6 +1650,8 @@ impl AnthropicMessagesProvider {
                                 redacted_payload,
                                 ..
                             } => {
+                                let valid_sig =
+                                    signature.as_deref().filter(|s| !s.trim().is_empty());
                                 if let Some(redacted) = redacted_payload
                                     && text.is_empty()
                                 {
@@ -1388,11 +1660,14 @@ impl AnthropicMessagesProvider {
                                         "data": redacted,
                                     }));
                                 } else {
-                                    content.push(json!({
-                                        "type": "thinking",
-                                        "thinking": text,
-                                        "signature": signature.clone().unwrap_or_default(),
-                                    }));
+                                    // Never emit a thinking block with an empty signature (HTTP 400).
+                                    if let Some(sig) = valid_sig {
+                                        content.push(json!({
+                                            "type": "thinking",
+                                            "thinking": text,
+                                            "signature": sig,
+                                        }));
+                                    }
                                     if let Some(redacted) = redacted_payload {
                                         content.push(json!({
                                             "type": "redacted_thinking",
@@ -1505,11 +1780,28 @@ impl AnthropicMessagesProvider {
 struct AnthropicMessagesMapper {
     usage: TokenUsage,
     block_tool_ids: BTreeMap<u32, String>,
+    tool_has_args: BTreeSet<u32>,
     saw_tool_call: bool,
     emitted_finish: bool,
 }
 
 impl AnthropicMessagesMapper {
+    fn flush_missing_tool_args(&mut self, out: &mut VecDeque<CanonicalStreamChunk>) {
+        let missing: Vec<(u32, String)> = self
+            .block_tool_ids
+            .iter()
+            .filter(|(idx, _)| !self.tool_has_args.contains(idx))
+            .map(|(&idx, cid)| (idx, cid.clone()))
+            .collect();
+        for (idx, cid) in missing {
+            self.tool_has_args.insert(idx);
+            out.push_back(CanonicalStreamChunk::ToolCallArgumentsDelta {
+                index: idx,
+                call_id: Some(cid),
+                arguments_delta: "{}".to_string(),
+            });
+        }
+    }
     fn update_usage_from_json(&mut self, usage_obj: &Value) {
         if let Some(v) = usage_obj.get("input_tokens").and_then(Value::as_u64) {
             self.usage.input_tokens = v;
@@ -1586,9 +1878,19 @@ impl SseFrameMapper for AnthropicMessagesMapper {
                             self.block_tool_ids.insert(index, call_id.clone());
                             out.push_back(CanonicalStreamChunk::ToolCallStart {
                                 index,
-                                call_id,
+                                call_id: call_id.clone(),
                                 name,
                             });
+                            if let Some(input_obj) = cb.get("input").and_then(Value::as_object)
+                                && !input_obj.is_empty()
+                            {
+                                self.tool_has_args.insert(index);
+                                out.push_back(CanonicalStreamChunk::ToolCallArgumentsDelta {
+                                    index,
+                                    call_id: Some(call_id),
+                                    arguments_delta: Value::Object(input_obj.clone()).to_string(),
+                                });
+                            }
                         }
                         "redacted_thinking" => {
                             let data_str = cb
@@ -1672,6 +1974,9 @@ impl SseFrameMapper for AnthropicMessagesMapper {
                         "input_json_delta" => {
                             if let Some(partial) = delta.get("partial_json").and_then(Value::as_str)
                             {
+                                if !partial.is_empty() {
+                                    self.tool_has_args.insert(index);
+                                }
                                 out.push_back(CanonicalStreamChunk::ToolCallArgumentsDelta {
                                     index,
                                     call_id: self.block_tool_ids.get(&index).cloned(),
@@ -1683,7 +1988,20 @@ impl SseFrameMapper for AnthropicMessagesMapper {
                     }
                 }
             }
+            "content_block_stop" => {
+                let index = val.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
+                if let Some(cid) = self.block_tool_ids.get(&index).cloned()
+                    && self.tool_has_args.insert(index)
+                {
+                    out.push_back(CanonicalStreamChunk::ToolCallArgumentsDelta {
+                        index,
+                        call_id: Some(cid),
+                        arguments_delta: "{}".to_string(),
+                    });
+                }
+            }
             "message_delta" => {
+                self.flush_missing_tool_args(out);
                 if let Some(usage_obj) = val.get("usage") {
                     self.update_usage_from_json(usage_obj);
                     out.push_back(CanonicalStreamChunk::UsageDelta { usage: self.usage });
@@ -1705,6 +2023,7 @@ impl SseFrameMapper for AnthropicMessagesMapper {
                 }
             }
             "message_stop" => {
+                self.flush_missing_tool_args(out);
                 if !self.emitted_finish {
                     self.emitted_finish = true;
                     out.push_back(CanonicalStreamChunk::Finish { reason: if self.saw_tool_call { FinishReason::ToolCalls } else { FinishReason::Stop } });
@@ -1712,13 +2031,12 @@ impl SseFrameMapper for AnthropicMessagesMapper {
                 return Ok(true);
             }
             "error" => {
-                let msg = val
-                    .get("error")
-                    .and_then(|e| e.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or(&data);
+                if let Some(err) = sse_frame_error(&val, "Anthropic") {
+                    return Err(err);
+                }
                 return Err(ProviderError::Protocol(format!(
-                    "Anthropic stream error: {msg}"
+                    "Anthropic stream error: {}",
+                    sanitize_error_body(&data)
                 )));
             }
             _ => {}
@@ -1917,20 +2235,36 @@ impl GeminiProvider {
                     }
                 }
                 CanonicalRole::Assistant => {
+                    let has_tool_calls = msg
+                        .parts
+                        .iter()
+                        .any(|p| matches!(p, CanonicalContentPart::ToolCall { .. }));
+                    let mut pending_fc_sig: Option<String> = None;
                     let mut parts = Vec::new();
                     for part in &msg.parts {
                         match part {
                             CanonicalContentPart::Reasoning {
                                 text, signature, ..
                             } => {
-                                let mut p = json!({
-                                    "text": text,
-                                    "thought": true,
-                                });
-                                if let Some(sig) = signature {
-                                    p["thoughtSignature"] = json!(sig);
+                                if has_tool_calls && text.is_empty() {
+                                    // Re-attach Gemini 2.5+/3+/4 thoughtSignature directly onto
+                                    // the first functionCall part instead of an empty thought part.
+                                    if let Some(sig) = signature {
+                                        pending_fc_sig = Some(sig.clone());
+                                    }
+                                } else {
+                                    let mut p = json!({
+                                        "text": text,
+                                        "thought": true,
+                                    });
+                                    if let Some(sig) = signature {
+                                        p["thoughtSignature"] = json!(sig);
+                                        if has_tool_calls && pending_fc_sig.is_none() {
+                                            pending_fc_sig = Some(sig.clone());
+                                        }
+                                    }
+                                    parts.push(p);
                                 }
-                                parts.push(p);
                             }
                             CanonicalContentPart::Text { text, .. } => {
                                 parts.push(json!({ "text": text }));
@@ -1942,12 +2276,16 @@ impl GeminiProvider {
                             } => {
                                 let args: Value = serde_json::from_str(arguments_json)
                                     .unwrap_or_else(|_| json!({}));
-                                parts.push(json!({
+                                let mut fc_part = json!({
                                     "functionCall": {
                                         "name": name,
                                         "args": args,
                                     }
-                                }));
+                                });
+                                if let Some(sig) = pending_fc_sig.take() {
+                                    fc_part["thoughtSignature"] = json!(sig);
+                                }
+                                parts.push(fc_part);
                             }
                             _ => {}
                         }
@@ -2376,7 +2714,7 @@ impl ModelProvider for LocalInferenceProvider {
         // Verify constructed request URL also remains strictly loopback.
         validate_loopback_endpoint(&url)?;
 
-        let body = build_openai_chat_payload(&self.model_id, &req.messages, &req);
+        let body = build_openai_chat_payload(&self.model_id, &req.messages, &req, true);
         let resp = send_with_initial_timeout(self.client.post(&url).json(&body)).await?;
 
         if resp.status().is_redirection() {
@@ -2631,5 +2969,357 @@ mod wire_regression_tests {
             CanonicalStreamChunk::ToolCallStart { call_id, name, .. }
             if call_id == "call-split-id" && name == "fs_read"
         )));
+    }
+
+    #[test]
+    fn responses_mapper_handles_incomplete_mid_tool_call_and_reasoning_id_echo() {
+        let mut mapper = OpenAiResponsesMapper::default();
+        let mut out = VecDeque::new();
+        mapper
+            .map_frame(
+                SseFrame::Event {
+                    event: Some("response.output_item.added".into()),
+                    data: json!({
+                        "output_index": 0,
+                        "item": {"type": "function_call", "call_id": "fc_1", "name": "fs_edit"}
+                    })
+                    .to_string(),
+                },
+                &mut out,
+            )
+            .unwrap();
+        mapper
+            .map_frame(
+                SseFrame::Event {
+                    event: Some("response.function_call_arguments.delta".into()),
+                    data: json!({"output_index": 0, "delta": "{\"path\":\"a.rs\""}).to_string(),
+                },
+                &mut out,
+            )
+            .unwrap();
+        let done = mapper
+            .map_frame(
+                SseFrame::Event {
+                    event: Some("response.incomplete".into()),
+                    data: json!({
+                        "type": "response.incomplete",
+                        "response": {
+                            "status": "incomplete",
+                            "incomplete_details": { "reason": "max_output_tokens" }
+                        }
+                    })
+                    .to_string(),
+                },
+                &mut out,
+            )
+            .unwrap();
+        assert!(done);
+        assert!(matches!(
+            out.back(),
+            Some(CanonicalStreamChunk::Finish {
+                reason: FinishReason::MaxTokens
+            })
+        ));
+        mapper.finish_eof(&mut out).unwrap();
+
+        // Reasoning ID echo in Responses payload
+        let req = CanonicalRequest::new(
+            ModelRole::SessionPrimary,
+            vec![CanonicalMessageIR::new(
+                CanonicalRole::Assistant,
+                vec![CanonicalContentPart::Reasoning {
+                    text: "plan".into(),
+                    signature: Some("rs_012345".into()),
+                    redacted_payload: Some("enc_blob".into()),
+                    provider_origin: Some("openai_responses".into()),
+                }],
+            )],
+        );
+        let payload = build_openai_responses_payload("gpt-6.3-astra", &req);
+        assert_eq!(payload["input"][0]["id"], "rs_012345");
+        assert_eq!(payload["input"][0]["encrypted_content"], "enc_blob");
+    }
+
+    #[test]
+    fn anthropic_zero_arg_tool_nested_images_and_merged_users_conform_to_wire_spec() {
+        let mut mapper = AnthropicMessagesMapper::default();
+        let mut out = VecDeque::new();
+        mapper
+            .map_frame(
+                SseFrame::Event {
+                    event: Some("content_block_start".into()),
+                    data: json!({
+                        "index": 0,
+                        "content_block": {"type": "tool_use", "id": "tu_0", "name": "pty_list", "input": {}}
+                    })
+                    .to_string(),
+                },
+                &mut out,
+            )
+            .unwrap();
+        mapper
+            .map_frame(
+                SseFrame::Event {
+                    event: Some("content_block_stop".into()),
+                    data: json!({"index": 0}).to_string(),
+                },
+                &mut out,
+            )
+            .unwrap();
+        mapper
+            .map_frame(
+                SseFrame::Event {
+                    event: Some("message_delta".into()),
+                    data: json!({"delta": {"stop_reason": "tool_use"}}).to_string(),
+                },
+                &mut out,
+            )
+            .unwrap();
+        let mut acc = crate::StreamAccumulator::new();
+        for chunk in out {
+            acc.push(chunk);
+        }
+        let (msg, _, _) = acc.finish();
+        assert!(msg.parts.iter().any(|p| matches!(
+            p,
+            CanonicalContentPart::ToolCall { name, arguments_json, .. }
+                if name == "pty_list" && arguments_json == "{}"
+        )));
+
+        let provider = AnthropicMessagesProvider::new(AnthropicMessagesConfig {
+            id: "anth".into(),
+            model_id: "claude-sonnet".into(),
+            model_family: "claude".into(),
+            base_url: "http://127.0.0.1:1".into(),
+            cred_id: None,
+            secret_resolver: None,
+            thinking_budget_tokens: None,
+        })
+        .unwrap();
+        let req = CanonicalRequest::new(
+            ModelRole::SessionPrimary,
+            vec![
+                CanonicalMessageIR::new(
+                    CanonicalRole::Assistant,
+                    vec![
+                        // Unsigned foreign reasoning must never emit `"signature": ""`
+                        CanonicalContentPart::Reasoning {
+                            text: "foreign".into(),
+                            signature: None,
+                            redacted_payload: None,
+                            provider_origin: Some("deepseek".into()),
+                        },
+                        CanonicalContentPart::ToolCall {
+                            call_id: "c1".into(),
+                            name: "fs_read".into(),
+                            arguments_json: "{}".into(),
+                        },
+                    ],
+                ),
+                CanonicalMessageIR::new(
+                    CanonicalRole::Tool,
+                    vec![
+                        CanonicalContentPart::ToolResult {
+                            call_id: "c1".into(),
+                            name: Some("fs_read".into()),
+                            content: "ok".into(),
+                            is_error: false,
+                            cache_control: None,
+                        },
+                        CanonicalContentPart::Image {
+                            media_type: "image/png".into(),
+                            base64_or_url: "aGVsbG8=".into(),
+                            is_url: false,
+                        },
+                        CanonicalContentPart::ToolResult {
+                            call_id: "c2".into(),
+                            name: Some("grep".into()),
+                            content: "hit".into(),
+                            is_error: false,
+                            cache_control: None,
+                        },
+                    ],
+                ),
+                CanonicalMessageIR::user_text("[Live steering] focus on tests"),
+            ],
+        );
+        let payload = provider.build_wire_payload(&req);
+        let msgs = payload["messages"].as_array().unwrap();
+        // Assistant + single merged User (Tool + User steering)
+        assert_eq!(msgs.len(), 2);
+        // Unsigned thinking skipped
+        let asst_blocks = msgs[0]["content"].as_array().unwrap();
+        assert!(!asst_blocks.iter().any(|b| b["type"] == "thinking"));
+        // Merged user content: tool_result(c1 with nested image), tool_result(c2), steering text
+        let user_blocks = msgs[1]["content"].as_array().unwrap();
+        assert_eq!(user_blocks.len(), 3);
+        assert_eq!(user_blocks[0]["type"], "tool_result");
+        assert_eq!(user_blocks[0]["content"][1]["type"], "image");
+        assert_eq!(user_blocks[1]["type"], "tool_result");
+        assert_eq!(user_blocks[2]["type"], "text");
+    }
+
+    #[test]
+    fn gemini_reattaches_thought_signature_to_function_call() {
+        let provider = GeminiProvider::new(GeminiConfig {
+            id: "gem".into(),
+            model_id: "gemini-2.5-pro".into(),
+            model_family: "gemini".into(),
+            base_url: "http://127.0.0.1:1".into(),
+            cred_id: None,
+            secret_resolver: None,
+        })
+        .unwrap();
+        let req = CanonicalRequest::new(
+            ModelRole::SessionPrimary,
+            vec![CanonicalMessageIR::new(
+                CanonicalRole::Assistant,
+                vec![
+                    CanonicalContentPart::Reasoning {
+                        text: String::new(),
+                        signature: Some("sig_fc_99".into()),
+                        redacted_payload: None,
+                        provider_origin: Some("gemini".into()),
+                    },
+                    CanonicalContentPart::ToolCall {
+                        call_id: "g1".into(),
+                        name: "fs_read".into(),
+                        arguments_json: "{\"path\":\"README.md\"}".into(),
+                    },
+                ],
+            )],
+        );
+        let payload = provider.build_wire_payload(&req);
+        let parts = payload["contents"][0]["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0]["functionCall"]["name"], "fs_read");
+        assert_eq!(parts[0]["thoughtSignature"], "sig_fc_99");
+    }
+
+    #[test]
+    fn retry_after_http_date_and_sse_overloaded_error_are_failover_eligible() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::RETRY_AFTER, "2.5".parse().unwrap());
+        assert_eq!(parse_retry_after_ms_with_now(&headers, 0), Some(2_500));
+
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            "Sun, 13 Dec 2026 02:30:10 GMT".parse().unwrap(),
+        );
+        let base_ms = parse_http_date_to_epoch_secs("Sun, 13 Dec 2026 02:30:00 GMT").unwrap() as u64
+            * 1_000;
+        assert_eq!(parse_retry_after_ms_with_now(&headers, base_ms), Some(10_000));
+
+        let overloaded = sse_frame_error(
+            &json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}),
+            "Anthropic",
+        )
+        .unwrap();
+        assert!(overloaded.should_sink_and_failover());
+
+        let rate_err = sse_frame_error(
+            &json!({"error": {"code": "rate_limit_exceeded", "message": "slow down"}}),
+            "OpenAI",
+        )
+        .unwrap();
+        assert!(rate_err.should_sink_and_failover());
+
+        let quota_err = sse_frame_error(
+            &json!({"error": {"code": "insufficient_quota", "message": "no balance"}}),
+            "OpenAI",
+        )
+        .unwrap();
+        assert!(quota_err.should_sink_and_failover());
+
+        // Empty-data ping event is ignored by SseParser without crashing mappers
+        let mut parser = crate::sse::SseParser::new();
+        parser.feed_bytes(b"event: ping\n\n").unwrap();
+        assert!(parser.pop_frame().is_none());
+
+        // HTML error body is sanitized cleanly
+        let clean = sanitize_error_body("<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body>huge</body></html>");
+        assert_eq!(clean, "HTML error page: 502 Bad Gateway");
+    }
+
+    #[tokio::test]
+    async fn http_402_and_401_fail_over_across_pool_candidates() {
+        use axum::{Router, http::StatusCode, routing::post};
+        use futures_util::StreamExt;
+
+        let app = Router::new()
+            .route(
+                "/quota/v1/chat/completions",
+                post(|| async { (StatusCode::PAYMENT_REQUIRED, "insufficient credits") }),
+            )
+            .route(
+                "/auth/v1/chat/completions",
+                post(|| async { (StatusCode::UNAUTHORIZED, "expired key") }),
+            )
+            .route(
+                "/healthy/v1/chat/completions",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        [("content-type", "text/event-stream")],
+                        concat!(
+                            "data: {\"id\":\"ok1\",\"model\":\"backup\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\n",
+                            "data: [DONE]\n\n"
+                        ),
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let make = |id: &str, path: &str| {
+            Arc::new(
+                OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+                    id: id.into(),
+                    model_id: id.into(),
+                    model_family: "openai-gpt".into(),
+                    base_url: format!("http://{addr}/{path}"),
+                    wire_mode: OpenAiWireMode::ChatCompletions,
+                    vendor: OpenAiVendor::Generic,
+                    cred_id: None,
+                    secret_resolver: None,
+                })
+                .unwrap(),
+            ) as Arc<dyn ModelProvider>
+        };
+
+        let billing = Arc::new(crate::BillingLedger::new());
+        let router = crate::RoleModelRouter::new(
+            crate::RouterConfig {
+                max_retries: 0,
+                ..Default::default()
+            },
+            billing,
+        );
+        router.set_role_pool(
+            ModelRole::SessionPrimary,
+            vec![
+                make("p-402", "quota"),
+                make("p-401", "auth"),
+                make("p-ok", "healthy"),
+            ],
+        );
+
+        let req = CanonicalRequest::new(
+            ModelRole::SessionPrimary,
+            vec![CanonicalMessageIR::user_text("hi")],
+        );
+        let mut routed = router.route_stream(req).await.expect("must fail over past 402 and 401");
+        assert_eq!(routed.provider_id, "p-ok");
+        let mut text = String::new();
+        while let Some(item) = routed.stream.next().await {
+            if let Ok(CanonicalStreamChunk::TextDelta { text: t, .. }) = item {
+                text.push_str(&t);
+            }
+        }
+        assert_eq!(text, "recovered");
+        srv.abort();
     }
 }

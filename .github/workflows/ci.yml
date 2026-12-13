@@ -31,15 +31,27 @@ jobs:
         run: |
           set -euo pipefail
           DIFF_OUT="$(git diff 935f49b -- \
+            apps/desktop/src/test/t10_v3_parity.test.tsx \
             apps/desktop/src/test/t25_v4_desktop_parity.test.tsx \
+            apps/desktop/src/test/workbench.test.tsx \
+            crates/nexus-cli/tests/approval_race_tui.rs \
+            crates/nexus-cli/tests/t9_real_nexusd_cli_e2e.rs \
             crates/nexus-cli/tests/v4_p0_cli_red.rs \
-            crates/nexus-cli/tests/approval_race_tui.rs)"
+            crates/nexusd/tests/redteam_and_resilience.rs \
+            crates/nexusd/tests/t1_turn_control_e2e.rs \
+            crates/nexusd/tests/t2_btw_annotations_compaction_e2e.rs \
+            crates/nexusd/tests/t3_plan_todo_goal_undo_e2e.rs \
+            crates/nexusd/tests/t4_core_tools_and_bg_pty_e2e.rs \
+            crates/nexusd/tests/t5_skills_and_hooks_e2e.rs \
+            crates/nexusd/tests/t6_external_mcp_e2e.rs \
+            crates/nexusd/tests/t7_durable_rag_web_artifacts_subagent_e2e.rs \
+            crates/nexusd/tests/t8_rwi_deep_multimodal_e2e.rs)"
           if [[ -n "$DIFF_OUT" ]]; then
             echo "::error::Frozen test baseline (935f49b) was modified!"
             printf '%s\n' "$DIFF_OUT"
             exit 1
           fi
-          echo "PASS: Frozen test baseline 0-byte diff verified."
+          echo "PASS: All 15 frozen test baseline files verified at 0-byte diff."
 
       - name: Static guard — zero native <select> in Desktop components
         run: |
@@ -50,28 +62,38 @@ jobs:
           fi
           echo "PASS: Zero native <select> elements in apps/desktop/src/components/."
 
-      - name: Static guard — zero forbidden Antigravity model IDs
+      - name: Static guard — zero forbidden Antigravity model IDs in source
         run: |
           set -euo pipefail
           if grep -rnE 'gemini-4-neon|gemini-4-carbon|gemini-4-hydrogen|claude-opus-5-5|claude-sonnet-5-5|antigravity/' crates/ apps/desktop/src/; then
             echo "::error::Forbidden Antigravity model ID detected in source tree!"
             exit 1
           fi
-          echo "PASS: Zero forbidden Antigravity model IDs."
+          echo "PASS: Zero forbidden Antigravity model IDs in source tree."
 
-      - name: Install Rust stable toolchain (with clippy)
+      - name: Static guard — packaging and install scripts syntax check
+        run: |
+          set -euo pipefail
+          bash -n scripts/package-macos.sh
+          bash -n scripts/install-local.sh
+          bash scripts/package-macos.sh --help >/dev/null
+          bash scripts/install-local.sh --help >/dev/null
+          echo "PASS: Packaging and install scripts verified."
+
+      - name: Install Rust stable toolchain (with clippy & rustfmt)
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - name: Cache Rust workspace dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Clippy — nexusd (--lib --bins)
-        run: cargo clippy -p nexusd --lib --bins -- -D warnings
+      - name: Rustfmt check (workspace — advisory while frozen test files remain unformatted)
+        continue-on-error: true
+        run: cargo fmt --all -- --check
 
-      - name: Clippy — nexus-cli (--all-targets)
-        run: cargo clippy -p nexus-cli --all-targets -- -D warnings
+      - name: Clippy — all workspace crates (--workspace --all-targets)
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Cargo workspace test suite
         run: |
@@ -101,13 +123,27 @@ jobs:
           npm test
           npm run build
 
-      - name: Install Rust stable toolchain
+      - name: Static guard — zero forbidden Antigravity model IDs in dist/
+        run: |
+          set -euo pipefail
+          if grep -rnE 'gemini-4-neon|gemini-4-carbon|gemini-4-hydrogen|claude-opus-5-5|claude-sonnet-5-5|antigravity/' apps/desktop/dist/; then
+            echo "::error::Forbidden Antigravity model ID detected in apps/desktop/dist/!"
+            exit 1
+          fi
+          echo "PASS: Zero forbidden Antigravity model IDs in apps/desktop/dist/."
+
+      - name: Install Rust stable toolchain (with clippy)
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Tauri Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/desktop/src-tauri -> target
+
+      - name: Clippy — Tauri native crate (apps/desktop/src-tauri)
+        run: cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: Run Tauri native unit tests
         run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml

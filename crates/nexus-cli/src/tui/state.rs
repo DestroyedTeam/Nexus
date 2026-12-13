@@ -567,6 +567,7 @@ pub struct SessionViewProjection {
     pub max_transcript_scroll: Cell<u16>,
     pub pty_parser: vt100::Parser,
     pub pty_has_output: bool,
+    pub active_pty_id: Option<u64>,
     pub telemetry: TelemetrySnapshot,
     pub seen_ledger_seqs: BTreeSet<u64>,
     pub pending_approvals: BTreeMap<ApprovalId, ApprovalRequest>,
@@ -601,6 +602,7 @@ impl SessionViewProjection {
             max_transcript_scroll: Cell::new(0),
             pty_parser: vt100::Parser::new(rows.max(2), cols.max(8), 200),
             pty_has_output: false,
+            active_pty_id: None,
             telemetry: TelemetrySnapshot::default(),
             seen_ledger_seqs: BTreeSet::new(),
             pending_approvals: BTreeMap::new(),
@@ -685,10 +687,13 @@ pub struct TuiState {
     pub toast: Option<ToastBanner>,
     pub input: String,
     pub input_cursor: usize,
+    pub input_history: Vec<String>,
+    pub input_history_idx: Option<usize>,
+    pub input_history_draft: String,
     pub next_paste_id: usize,
     pub collapsed_pastes: Vec<(String, String)>,
     pub should_quit: bool,
-    pty_dims: (u16, u16),
+    pub pty_dims: (u16, u16),
     resolved_decisions: BTreeMap<ApprovalId, (ApprovalDecision, String)>,
     provisional_idempotent_pending: BTreeSet<ApprovalId>,
     last_dispatched_approval: Option<(SessionId, ApprovalId)>,
@@ -747,6 +752,9 @@ impl Default for TuiState {
             toast: None,
             input: String::new(),
             input_cursor: 0,
+            input_history: Vec::new(),
+            input_history_idx: None,
+            input_history_draft: String::new(),
             next_paste_id: 1,
             collapsed_pastes: Vec::new(),
             should_quit: false,
@@ -1023,11 +1031,17 @@ impl TuiState {
     }
 
     fn clear_pending_approvals_for_session(&mut self, sid: &SessionId) {
-        if let Some(view) = self.views.get_mut(sid) { view.pending_approvals.clear(); }
+        if let Some(view) = self.views.get_mut(sid) {
+            view.pending_approvals.clear();
+            view.pending_questions.clear();
+        }
         if self.active_approval.as_ref().is_some_and(|approval| &approval.session_id == sid) {
             self.active_approval = None;
             self.modal_diff_scroll = 0;
             self.post_modal_guard_ticks = 4;
+        }
+        if self.active_question.as_ref().is_some_and(|q| &q.request.session_id == sid) {
+            self.active_question = None;
         }
         self.promote_pending_approval();
     }
@@ -1675,6 +1689,14 @@ impl TuiState {
                         streaming: false,
                     });
                 }
+            }
+            ServerResponse::SessionPtySpawned { session_id, pty_id } => {
+                let (r, c) = self.pty_dims;
+                let view = self
+                    .views
+                    .entry(session_id)
+                    .or_insert_with(|| SessionViewProjection::with_pty_size(r, c));
+                view.active_pty_id = Some(pty_id);
             }
             ServerResponse::ArtifactList { artifacts } => {
                 let loc = self.locale;
@@ -2766,6 +2788,93 @@ impl TuiState {
             OutputDisclosureLevel::Balanced => OutputDisclosureLevel::Verbose,
             OutputDisclosureLevel::Verbose => OutputDisclosureLevel::Compact,
         };
+        // Keep `reasoning_collapsed` deterministically synced to the 3-state disclosure level
+        // (eliminating the gcd(3,2)=1 6-state phase drift).
+        let collapse_reasoning = self.output_disclosure == OutputDisclosureLevel::Compact;
+        for view in self.views.values_mut() {
+            view.reasoning_collapsed = collapse_reasoning;
+        }
+    }
+
+    pub fn active_pty_id(&self) -> Option<u64> {
+        self.active_view().and_then(|v| v.active_pty_id)
+    }
+
+    pub fn set_active_pty_id(&mut self, session_id: &SessionId, pty_id: Option<u64>) {
+        let (r, c) = self.pty_dims;
+        let view = self
+            .views
+            .entry(session_id.clone())
+            .or_insert_with(|| SessionViewProjection::with_pty_size(r, c));
+        view.active_pty_id = pty_id;
+    }
+
+    pub fn history_prev(&mut self) {
+        if self.input_history.is_empty() {
+            return;
+        }
+        let next_idx = match self.input_history_idx {
+            None => {
+                self.input_history_draft = self.input.clone();
+                self.input_history.len() - 1
+            }
+            Some(0) => 0,
+            Some(i) => i - 1,
+        };
+        self.input_history_idx = Some(next_idx);
+        self.input = self.input_history[next_idx].clone();
+        self.input_cursor = self.input.len();
+    }
+
+    pub fn history_next(&mut self) {
+        let Some(cur) = self.input_history_idx else {
+            return;
+        };
+        if cur + 1 >= self.input_history.len() {
+            self.input_history_idx = None;
+            self.input = std::mem::take(&mut self.input_history_draft);
+        } else {
+            let next_idx = cur + 1;
+            self.input_history_idx = Some(next_idx);
+            self.input = self.input_history[next_idx].clone();
+        }
+        self.input_cursor = self.input.len();
+    }
+
+    /// Bounds per-session transcript memory after scrollback flush and evicts excess idle views.
+    pub fn enforce_memory_bounds(&mut self) {
+        const MAX_RETAINED_FLUSHED: usize = 512;
+        const MAX_CACHED_VIEWS: usize = 32;
+        if let Some(sid) = self.active_session_id.clone()
+            && let Some(view) = self.views.get_mut(&sid)
+            && view.flushed_scrollback_count > MAX_RETAINED_FLUSHED
+        {
+            let drop_n = view.flushed_scrollback_count - MAX_RETAINED_FLUSHED;
+            let drop_n = drop_n.min(view.messages.len());
+            if drop_n > 0 {
+                view.messages.drain(..drop_n);
+                view.flushed_scrollback_count = view.flushed_scrollback_count.saturating_sub(drop_n);
+                let shifted: HashMap<usize, u64> = view
+                    .message_ledger_seqs
+                    .drain()
+                    .filter_map(|(idx, seq)| idx.checked_sub(drop_n).map(|new_idx| (new_idx, seq)))
+                    .collect();
+                view.message_ledger_seqs = shifted;
+            }
+        }
+        if self.views.len() > MAX_CACHED_VIEWS {
+            let active = self.active_session_id.clone();
+            let victims: Vec<SessionId> = self
+                .views
+                .keys()
+                .filter(|k| active.as_ref() != Some(*k))
+                .take(self.views.len().saturating_sub(MAX_CACHED_VIEWS))
+                .cloned()
+                .collect();
+            for v in victims {
+                self.views.remove(&v);
+            }
+        }
     }
 
     pub fn backspace_sidebar_filter(&mut self) {
@@ -2858,6 +2967,8 @@ impl TuiState {
         self.input.drain(..self.input_cursor);
         self.input_cursor = 0;
         self.autocomplete_idx = 0;
+        self.collapsed_pastes
+            .retain(|(pill, _)| self.input.contains(pill.as_str()));
     }
 
     pub fn delete_prev_word_input(&mut self) {
@@ -2913,12 +3024,20 @@ impl TuiState {
         }
         self.input.clear();
         self.input_cursor = 0;
+        self.input_history_idx = None;
+        self.input_history_draft.clear();
         self.autocomplete_idx = 0;
         self.autocomplete_dismissed_query = None;
         let trimmed = expanded.trim().to_string();
         if trimmed.is_empty() {
             None
         } else {
+            if self.input_history.last().map(String::as_str) != Some(trimmed.as_str()) {
+                self.input_history.push(trimmed.clone());
+                if self.input_history.len() > 100 {
+                    self.input_history.remove(0);
+                }
+            }
             Some(trimmed)
         }
     }
@@ -2957,18 +3076,16 @@ fn semantic_failure_preview(raw: &str) -> bool {
     semantic_failure_value(&value)
 }
 
+/// Inspects ONLY top-level tool envelope failure fields (`isError: true`, `goal_verified: false`,
+/// `ok: false`) so succeeded `fs_read`/`grep`/`bash` calls returning source code or test fixtures
+/// that happen to mention `"ok": false` are never falsely marked as Failed (red).
 fn semantic_failure_value(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Object(map) => {
             map.get("isError").and_then(serde_json::Value::as_bool) == Some(true)
                 || map.get("goal_verified").and_then(serde_json::Value::as_bool) == Some(false)
                 || map.get("ok").and_then(serde_json::Value::as_bool) == Some(false)
-                || map.values().any(semantic_failure_value)
         }
-        serde_json::Value::Array(items) => items.iter().any(semantic_failure_value),
-        serde_json::Value::String(text) => serde_json::from_str::<serde_json::Value>(text)
-            .ok()
-            .is_some_and(|nested| semantic_failure_value(&nested)),
         _ => false,
     }
 }

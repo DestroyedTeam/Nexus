@@ -159,7 +159,12 @@ fn full_width_layout_bilingual_ctrl_l_auto_theme_drawers_and_slash_commands() {
     assert!(!wide.contains("StateGraph"));
     assert!(!wide.contains("Pool Quota"));
 
-    // 2. `Ctrl+O` collapses reasoning trace from Input focus!
+    // 2. `Ctrl+O` cycles deterministic 3-state disclosure (`Balanced -> Verbose -> Compact`),
+    // collapsing reasoning trace cleanly in `Compact` with zero 6-state phase drift!
+    let _ = handle_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
+    );
     let _ = handle_key_event(
         &mut state,
         KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
@@ -351,6 +356,7 @@ async fn real_portable_pty_and_vt100_virtual_screen_drives_compiled_nexus_tui_bi
     cmd.arg(sock_path.as_os_str());
     cmd.arg("--no-auto-spawn");
     cmd.env("TERM", "xterm-256color");
+    cmd.env("TERM_PROGRAM", "WezTerm");
 
     let mut child = pair.slave.spawn_command(cmd).expect("spawn nexus in PTY");
     drop(pair.slave);
