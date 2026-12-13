@@ -735,6 +735,7 @@ pub(crate) fn discover_instruction_files(
         }
     }
     let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut seen_hashes: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
     for c in candidates {
         if !c.is_file() {
@@ -745,6 +746,10 @@ pub(crate) fn discover_instruction_files(
             continue;
         }
         if let Ok(bytes) = std::fs::read(&c) {
+            let hash = blake3::hash(&bytes).to_hex().to_string();
+            if !seen_hashes.insert(hash) {
+                continue;
+            }
             let mut text = String::from_utf8_lossy(&bytes).into_owned();
             if text.len() > MAX_INSTRUCTION_FILE_BYTES {
                 let mut cut = MAX_INSTRUCTION_FILE_BYTES;
@@ -1052,6 +1057,22 @@ impl NexusEcosystemHub {
         {
             skills_and_memory.push_str(skill.trim());
         }
+        // Progressive model-visible Skills Catalog (bounded compact metadata index so models can
+        // discover & read relevant SKILL.md files on demand without human-only InvokeSkill).
+        let catalog_skills = self.list_skills_for_workspace(workspace_root);
+        if !catalog_skills.is_empty() {
+            let mut lines = vec![
+                "[Available Skills (read SKILL.md via `fs_read` when relevant)]".to_string(),
+            ];
+            for sk in catalog_skills.iter().take(24) {
+                let desc: String = sk.description.chars().take(120).collect();
+                lines.push(format!("- {} ({}): {}", sk.name, sk.source_path, desc));
+            }
+            if !skills_and_memory.is_empty() {
+                skills_and_memory.push_str("\n\n");
+            }
+            skills_and_memory.push_str(&lines.join("\n"));
+        }
         if !memory_block.trim().is_empty() {
             if !skills_and_memory.is_empty() {
                 skills_and_memory.push_str("\n\n");
@@ -1069,13 +1090,35 @@ impl NexusEcosystemHub {
         } else {
             String::new()
         };
+        // Inject truthful per-turn [Sandbox & Boundary Policy] + latest model-visible <progress_checkpoint>.
+        let mut extra_blocks = Vec::new();
+        let cfg_view = self
+            .vault
+            .redacted_config_view()
+            .unwrap_or_else(|_| serde_json::json!({}));
+        let policy = self.session_path_policy(summary, workspace_root, &cfg_view, None);
+        let perm_mode = self.session_permission_mode(&summary.session_id, &cfg_view);
+        let approval = nexus_policy::ApprovalPolicy::from_permission_mode(perm_mode);
+        let allow_loopback = policy.sandbox_mode == nexus_policy::SandboxMode::Unsandboxed;
+        extra_blocks.push(policy.render_policy_context(approval, allow_loopback));
+        if let Some(cp_text) = self
+            .kernel
+            .v3
+            .reorientation
+            .lock()
+            .get(session_id)
+            .and_then(|eng| eng.ledger.latest_checkpoint.as_ref())
+            .map(nexus_graph::PhaseCheckpoint::render_model_visible)
+        {
+            extra_blocks.push(cp_text);
+        }
         PromptSections {
             base,
             instructions,
             annotations,
             skills_and_memory,
             compaction,
-            extra: String::new(),
+            extra: extra_blocks.join("\n\n"),
             instruction_sources,
         }
     }
@@ -1706,6 +1749,179 @@ impl NexusEcosystemHub {
         };
         Some(resp)
     }
+    /// Auto-generates a concise, human-readable title after the first substantive user prompt
+    /// whenever the session still holds a generic default title (`新会话 #...`, `New Session`, etc.).
+    /// Never overwrites a manually renamed session title.
+    pub(crate) async fn maybe_auto_name_session(
+        &self,
+        actor: &nexus_session::SessionActorHandle,
+        summary: &SessionSummary,
+        first_prompt: &str,
+    ) -> Option<String> {
+        if !is_default_session_title(&summary.title) {
+            return None;
+        }
+        let derived = derive_auto_session_title(first_prompt)?;
+        if actor.rename(derived.clone()).await.is_ok() {
+            Some(derived)
+        } else {
+            None
+        }
+    }
+}
+
+/// Returns `true` when `title` is an un-edited default placeholder created at session birth.
+pub(crate) fn is_default_session_title(title: &str) -> bool {
+    let t = title.trim();
+    if t.is_empty() {
+        return true;
+    }
+    let lower = t.to_ascii_lowercase();
+    t.starts_with("新会话")
+        || lower == "new session"
+        || lower.starts_with("new session #")
+        || lower == "untitled"
+        || lower.starts_with("session #")
+}
+
+/// Derives a crisp, clean <= 64-char session title from the first substantive user prompt.
+pub(crate) fn derive_auto_session_title(prompt: &str) -> Option<String> {
+    let cleaned = prompt
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("```") && !l.starts_with('<'))?
+        .trim_start_matches(['#', '-', '*', '>', ' '])
+        .trim();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let collapsed: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = collapsed.chars().take(60).collect();
+    if collapsed.chars().count() > 60 {
+        out.push('…');
+    }
+    Some(out)
+}
+
+/// Complete file rewind manifest recording tracked AND opted-in untracked files plus deletions
+/// so `/undo` and `RewindTurn` restore created, modified, AND deleted files atomically.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct CompleteRewindManifest {
+    pub workspace_root: String,
+    pub captured_at_ms: i64,
+    pub files: std::collections::BTreeMap<String, Option<String>>,
+    pub tracked_paths: Vec<String>,
+}
+
+/// Captures a complete snapshot (tracked + non-ignored untracked files up to 2 MiB each / 32 MiB
+/// total) storing file bytes in `shadow_dir` and returning the manifest for transactional restore.
+#[allow(dead_code)]
+pub(crate) fn capture_complete_rewind_manifest(
+    workspace_root: &Path,
+    shadow_dir: &Path,
+) -> Result<CompleteRewindManifest, String> {
+    std::fs::create_dir_all(shadow_dir).map_err(|e| e.to_string())?;
+    let out = std::process::Command::new("git")
+        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+        .current_dir(workspace_root)
+        .output()
+        .map_err(|e| format!("git ls-files failed: {e}"))?;
+    let mut files = std::collections::BTreeMap::new();
+    let mut tracked_paths = Vec::new();
+    let mut total_bytes = 0usize;
+    const MAX_FILE: usize = 2 * 1024 * 1024;
+    const MAX_TOTAL: usize = 32 * 1024 * 1024;
+
+    if out.status.success() {
+        for raw in out.stdout.split(|&b| b == 0) {
+            if raw.is_empty() {
+                continue;
+            }
+            let Ok(rel) = std::str::from_utf8(raw) else {
+                continue;
+            };
+            let full = workspace_root.join(rel);
+            let Ok(meta) = std::fs::symlink_metadata(&full) else {
+                files.insert(rel.to_string(), None);
+                tracked_paths.push(rel.to_string());
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                continue;
+            }
+            if meta.len() as usize > MAX_FILE || total_bytes + (meta.len() as usize) > MAX_TOTAL {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&full) {
+                total_bytes += bytes.len();
+                let hash = blake3::hash(&bytes).to_hex().to_string();
+                let blob_path = shadow_dir.join(&hash);
+                if !blob_path.exists() {
+                    let _ = nexus_tools::write_file_atomic(&blob_path, &bytes);
+                }
+                files.insert(rel.to_string(), Some(hash));
+                tracked_paths.push(rel.to_string());
+            }
+        }
+    }
+    Ok(CompleteRewindManifest {
+        workspace_root: workspace_root.display().to_string(),
+        captured_at_ms: now_epoch_ms(),
+        files,
+        tracked_paths,
+    })
+}
+
+/// Restores a workspace to `manifest`, recreating deleted files, reverting modified files, AND
+/// removing newly-created untracked files that did not exist at capture time.
+#[allow(dead_code)]
+pub(crate) fn restore_complete_rewind_manifest(
+    workspace_root: &Path,
+    shadow_dir: &Path,
+    manifest: &CompleteRewindManifest,
+) -> Result<Vec<String>, String> {
+    let mut touched = Vec::new();
+    // 1. Restore all files present in the manifest
+    for (rel, maybe_hash) in &manifest.files {
+        let target = workspace_root.join(rel);
+        match maybe_hash {
+            Some(hash) => {
+                let blob = shadow_dir.join(hash);
+                let bytes = std::fs::read(&blob)
+                    .map_err(|e| format!("missing rewind blob {hash} for '{rel}': {e}"))?;
+                nexus_tools::write_file_atomic(&target, &bytes).map_err(|e| e.to_string())?;
+                touched.push(format!("restored:{rel}"));
+            }
+            None => {
+                if target.exists() {
+                    let _ = std::fs::remove_file(&target);
+                    touched.push(format!("removed:{rel}"));
+                }
+            }
+        }
+    }
+    // 2. Remove any newly created non-ignored untracked files not in the manifest
+    if let Ok(out) = std::process::Command::new("git")
+        .args(["ls-files", "-z", "--others", "--exclude-standard"])
+        .current_dir(workspace_root)
+        .output()
+        && out.status.success()
+    {
+        for raw in out.stdout.split(|&b| b == 0) {
+            if raw.is_empty() {
+                continue;
+            }
+            if let Ok(rel) = std::str::from_utf8(raw)
+                && !manifest.files.contains_key(rel)
+            {
+                let full = workspace_root.join(rel);
+                if full.is_file() && std::fs::remove_file(&full).is_ok() {
+                    touched.push(format!("deleted_untracked:{rel}"));
+                }
+            }
+        }
+    }
+    Ok(touched)
 }
 
 /// Offline / provider-failure fallback: structured, bounded digest of the compacted turns.
@@ -1978,5 +2194,54 @@ mod tests {
             replayed[2].plain_text(),
             "[User Annotation] raw steering guidance"
         );
+    }
+
+    #[test]
+    fn w2_auto_session_title_names_defaults_and_preserves_custom_titles() {
+        assert!(is_default_session_title("新会话 #53"));
+        assert!(is_default_session_title("New Session"));
+        assert!(is_default_session_title("New Session #4"));
+        assert!(is_default_session_title("   "));
+        assert!(!is_default_session_title("Fix OAuth PKCE bug"));
+
+        let title = derive_auto_session_title("```ignore```\n# 修复 Nexus 沙箱逃逸与工具链稳定性\n更多细节")
+            .expect("derived title");
+        assert_eq!(title, "修复 Nexus 沙箱逃逸与工具链稳定性");
+    }
+
+    #[test]
+    fn w2_complete_rewind_manifest_restores_modified_deleted_and_removes_created_untracked() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        let shadow = dir.path().join("shadow");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run_git = |args: &[&str]| {
+            let st = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {args:?} failed");
+        };
+        run_git(&["init", "-q"]);
+        run_git(&["config", "user.email", "test@nexus.local"]);
+        run_git(&["config", "user.name", "Nexus Test"]);
+        std::fs::write(repo.join("keep.txt"), "original keep\n").unwrap();
+        std::fs::write(repo.join("delete_me.txt"), "original delete\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-q", "-m", "init"]);
+
+        let manifest = capture_complete_rewind_manifest(&repo, &shadow).unwrap();
+
+        // Simulate agent turn: modify keep.txt, delete delete_me.txt, create new_untracked.txt
+        std::fs::write(repo.join("keep.txt"), "mutated\n").unwrap();
+        std::fs::remove_file(repo.join("delete_me.txt")).unwrap();
+        std::fs::write(repo.join("new_untracked.txt"), "brand new\n").unwrap();
+
+        let restored = restore_complete_rewind_manifest(&repo, &shadow, &manifest).unwrap();
+        assert!(restored.len() >= 2, "expected >=2 restored entries, got {restored:?}");
+        assert_eq!(std::fs::read_to_string(repo.join("keep.txt")).unwrap(), "original keep\n");
+        assert_eq!(std::fs::read_to_string(repo.join("delete_me.txt")).unwrap(), "original delete\n");
+        assert!(!repo.join("new_untracked.txt").exists(), "created untracked file must be removed on rewind");
     }
 }

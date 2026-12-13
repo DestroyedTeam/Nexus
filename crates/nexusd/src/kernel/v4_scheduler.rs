@@ -330,6 +330,19 @@ pub(crate) async fn handle(
     req: &ClientRequest,
 ) -> Option<ServerResponse> {
     let p = path(h);
+    if let ClientRequest::UpsertScheduledTask { task } | ClientRequest::UpsertScheduledTaskEx { task, .. } = req
+        && human(origin)
+    {
+        let invalid = match &task.trigger {
+            ScheduleTrigger::Cron { expr } => parse_cron(expr).err(),
+            ScheduleTrigger::Interval { .. } if initial_next(&task.trigger, now_epoch_ms()).is_none() =>
+                Some("interval must be positive and fit in an epoch timestamp".into()),
+            _ => None,
+        };
+        if let Some(message) = invalid {
+            return Some(ServerResponse::Error { code: "ERR_INVALID_SCHEDULE".into(), message });
+        }
+    }
     match req {
         ClientRequest::UpsertScheduledTask { task } => {
             if !human(origin) {
@@ -773,16 +786,41 @@ async fn execute_task(
             task.title.trim()
         }
     );
-    let summary = sessions
-        .create_session_with_workspace(
-            CommandId::new(),
-            project_id,
-            title,
-            Vec::new(),
-            workspace_root,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+    let summary = if let Some(target) = meta
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Ok(actor) = sessions.get_actor(&SessionId(target.to_owned()))
+    {
+        let sid = SessionId(target.to_owned());
+        let summary = actor.summary().await.map_err(|e| e.to_string())?;
+        if meta.project_id.is_some() && summary.project_id != project_id {
+            return Err("scheduled target belongs to another project".into());
+        }
+        if h.has_active_turn(&sid)
+            || matches!(
+                summary.status,
+                nexus_types::SessionStatus::Running
+                    | nexus_types::SessionStatus::Paused
+                    | nexus_types::SessionStatus::InterruptedAwaitingApproval
+            )
+        {
+            return Err("scheduled target is busy or waiting for human input".into());
+        }
+        summary
+    } else {
+        sessions
+            .create_session_with_workspace(
+                CommandId::new(),
+                project_id,
+                title,
+                Vec::new(),
+                workspace_root,
+            )
+            .await
+            .map_err(|e| e.to_string())?
+    };
     let sid = summary.session_id.clone();
     let actor = sessions
         .get_actor(&sid)
@@ -798,7 +836,7 @@ async fn execute_task(
             rt.last_run_session_id = Some(sid.to_string());
             rt.last_run_status = Some("running".into());
             rt.last_error = None;
-            rt.project_id = Some(project_id_str.to_string());
+            rt.project_id = Some(summary.project_id.to_string());
             let snap = rt.clone();
             let _ = write(store_path, &s);
             Some(snap)
@@ -817,6 +855,7 @@ async fn execute_task(
     }
 
     let mut sem_rx = actor.subscribe_semantic();
+    h.kernel.v3.headless_sessions.lock().insert(sid.clone());
     submit_scheduled_prompt(&actor, summary.state_rev, effective_prompt.clone()).await?;
     if let Some(memory) = memory {
         h.spawn_turn_execution(
@@ -831,11 +870,25 @@ async fn execute_task(
         let task_clone = task.clone();
         let meta_clone = meta.clone();
         let sid_str = sid.to_string();
+        let scheduled_sid = sid.clone();
         tokio::spawn(async move {
             let settled = tokio::time::timeout(Duration::from_secs(600), async {
                 loop {
                     match sem_rx.recv().await {
                         Ok(ev) => match ev.payload {
+                            SemanticEventPayload::UserQuestionPending { request }
+                                if request.session_id == scheduled_sid => {
+                                let reason = "scheduled turn requires human input (fail_fast)";
+                                let mut questions = hub_clone.kernel.pending_questions.lock();
+                                if questions.get(&request.question_id).is_some_and(|p| p.session_id == scheduled_sid) {
+                                    if let Some(turn) = hub_clone.kernel.v3.active_turns.lock().get(&scheduled_sid) {
+                                        *turn.cancel_reason.lock() = Some(reason.into());
+                                        turn.token.cancel();
+                                    }
+                                    questions.remove(&request.question_id);
+                                    return ("failed", Some(reason.into()));
+                                }
+                            }
                             SemanticEventPayload::TurnCompleted { .. } => {
                                 return ("succeeded", None);
                             }
@@ -859,6 +912,7 @@ async fn execute_task(
                 Ok(pair) => pair,
                 Err(_) => ("failed", Some("scheduled turn timed out after 600s".into())),
             };
+            hub_clone.kernel.v3.headless_sessions.lock().remove(&scheduled_sid);
             record_task_outcome(
                 &hub_clone,
                 &path_clone,
@@ -872,6 +926,7 @@ async fn execute_task(
             .await;
         });
     } else {
+        h.kernel.v3.headless_sessions.lock().remove(&sid);
         // Bare unit-test path without a memory engine: mark succeeded right away.
         record_task_outcome(
             h,
@@ -886,6 +941,107 @@ async fn execute_task(
         .await;
     }
     Ok(sid)
+}
+
+/// LLM-facing read-only schedule list helper backed by the live `v4_scheduler` store.
+pub(crate) fn list_tasks_for_llm(h: &NexusEcosystemHub) -> serde_json::Value {
+    let p = path(h);
+    let _g = lock();
+    let store = read(&p);
+    let items: Vec<serde_json::Value> = store
+        .tasks
+        .values()
+        .map(|t| {
+            let rt = store.runtime.get(&t.task_id);
+            let meta = store.meta.get(&t.task_id);
+            serde_json::json!({
+                "task_id": t.task_id,
+                "title": t.title,
+                "enabled": t.enabled,
+                "trigger": t.trigger,
+                "next_run_at_ms": rt.and_then(|r| r.next_run_at_ms),
+                "prompt": meta.map(|m| m.prompt.as_str()).unwrap_or(""),
+                "project_id": meta.and_then(|m| m.project_id.as_deref()),
+                "session_id": meta.and_then(|m| m.session_id.as_deref()),
+                "last_run_status": rt.and_then(|r| r.last_run_status.as_deref()),
+                "last_error": rt.and_then(|r| r.last_error.as_deref()),
+            })
+        })
+        .collect();
+    serde_json::json!({ "ok": true, "tasks": items })
+}
+
+/// LLM-facing schedule creation helper (validates cron/interval strictly before saving).
+pub(crate) fn create_task_for_llm(
+    h: &NexusEcosystemHub,
+    title: &str,
+    prompt: &str,
+    cron_expr: Option<&str>,
+    every_ms: Option<u64>,
+    project_id: Option<String>,
+    session_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let trigger = if let Some(expr) = cron_expr.filter(|s| !s.trim().is_empty()) {
+        parse_cron(expr)?;
+        ScheduleTrigger::Cron {
+            expr: expr.trim().to_string(),
+        }
+    } else if let Some(ms) = every_ms {
+        let tr = ScheduleTrigger::Interval { every_ms: ms };
+        if initial_next(&tr, now_epoch_ms()).is_none() {
+            return Err("interval `every_ms` must be positive and fit in an epoch timestamp".into());
+        }
+        tr
+    } else {
+        return Err("schedule_create requires either `cron` or `every_ms`".into());
+    };
+    let now = now_epoch_ms();
+    let task_id = format!("tsk_{}", ulid::Ulid::new());
+    let next_run = initial_next(&trigger, now);
+    let task = ScheduledTaskRecord {
+        task_id: task_id.clone(),
+        title: title.trim().to_string(),
+        trigger,
+        enabled: true,
+    };
+    let meta = ScheduledTaskMeta {
+        task_id: task_id.clone(),
+        prompt: prompt.trim().to_string(),
+        project_id: project_id.clone(),
+        session_id,
+        updated_at_ms: now,
+    };
+    let rt = TaskRuntime {
+        next_run_at_ms: next_run,
+        project_id,
+        ..TaskRuntime::default()
+    };
+    let p = path(h);
+    let _g = lock();
+    let mut store = read(&p);
+    store.tasks.insert(task_id.clone(), task);
+    store.meta.insert(task_id.clone(), meta);
+    store.runtime.insert(task_id.clone(), rt);
+    write(&p, &store)?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "task_id": task_id,
+        "next_run_at_ms": next_run,
+    }))
+}
+
+/// LLM-facing schedule deletion helper.
+pub(crate) fn delete_task_for_llm(h: &NexusEcosystemHub, task_id: &str) -> Result<bool, String> {
+    let p = path(h);
+    let _g = lock();
+    let mut store = read(&p);
+    let existed = store.tasks.remove(task_id).is_some();
+    store.runtime.remove(task_id);
+    store.meta.remove(task_id);
+    if existed {
+        write(&p, &store)?;
+    }
+    Ok(existed)
 }
 
 fn resolve_scheduler_watch_root(hub: &NexusEcosystemHub) -> PathBuf {
@@ -1190,7 +1346,7 @@ fn glob_match_slice(p: &[char], t: &[char]) -> bool {
 /// First-fire candidate for a task with no persisted `next_run_at_ms`.
 fn initial_next(trigger: &ScheduleTrigger, now: i64) -> Option<i64> {
     match trigger {
-        ScheduleTrigger::Interval { .. } => Some(now), // fire immediately
+        ScheduleTrigger::Interval { .. } => next_after_fire(trigger, now),
         ScheduleTrigger::Once { run_at_ms } => Some(*run_at_ms),
         ScheduleTrigger::Cron { expr } => next_cron_after(expr, now),
         ScheduleTrigger::FileEvent { .. } => None,
@@ -1200,7 +1356,7 @@ fn initial_next(trigger: &ScheduleTrigger, now: i64) -> Option<i64> {
 /// Fire time after a task has just fired at `now`.
 fn next_after_fire(trigger: &ScheduleTrigger, now: i64) -> Option<i64> {
     match trigger {
-        ScheduleTrigger::Interval { every_ms } => Some(now + *every_ms as i64),
+        ScheduleTrigger::Interval { every_ms } => now.checked_add(i64::try_from(*every_ms).ok().filter(|ms| *ms > 0)?),
         ScheduleTrigger::Once { .. } => None,
         ScheduleTrigger::Cron { expr } => next_cron_after(expr, now),
         ScheduleTrigger::FileEvent { .. } => None,
@@ -1213,6 +1369,7 @@ fn next_after_fire(trigger: &ScheduleTrigger, now: i64) -> Option<i64> {
 
 #[derive(Clone)]
 struct CronSchedule {
+    offset_minutes: i64,
     minute: [bool; 60],
     hour: [bool; 24],
     dom: [bool; 32],
@@ -1225,6 +1382,7 @@ struct CronSchedule {
 impl Default for CronSchedule {
     fn default() -> Self {
         Self {
+            offset_minutes: 0,
             minute: [false; 60],
             hour: [false; 24],
             dom: [false; 32],
@@ -1258,7 +1416,29 @@ impl CronSchedule {
 }
 
 fn parse_cron(expr: &str) -> Result<CronSchedule, String> {
-    let fields: Vec<&str> = expr.split_whitespace().collect();
+    // Keep five-field expressions in UTC. An optional CRON_TZ=UTC±HH:MM
+    // prefix expresses a fixed offset without mutating the daemon's process TZ.
+    let mut words = expr.split_whitespace().peekable();
+    let mut offset_minutes = 0;
+    if let Some(zone) = words.peek().and_then(|w| w.strip_prefix("CRON_TZ=")) {
+        if zone != "UTC" {
+            let invalid = || format!("invalid fixed cron timezone: {zone}");
+            let raw = zone.strip_prefix("UTC").ok_or_else(invalid)?;
+            let sign = match raw.as_bytes().first() {
+                Some(b'+') => 1, Some(b'-') => -1, _ => return Err(invalid()),
+            };
+            let (h, m) = raw[1..].split_once(':').ok_or_else(invalid)?;
+            if h.len() != 2 || m.len() != 2 || !h.bytes().chain(m.bytes()).all(|c| c.is_ascii_digit()) {
+                return Err(invalid());
+            }
+            let hours: i64 = h.parse().map_err(|_| invalid())?;
+            let minutes: i64 = m.parse().map_err(|_| invalid())?;
+            if minutes >= 60 || hours * 60 + minutes > 840 { return Err(invalid()); }
+            offset_minutes = sign * (hours * 60 + minutes);
+        }
+        words.next();
+    }
+    let fields: Vec<&str> = words.collect();
     if fields.len() != 5 {
         return Err(format!(
             "cron expr must have 5 fields, got {}: {expr:?}",
@@ -1272,6 +1452,7 @@ fn parse_cron(expr: &str) -> Result<CronSchedule, String> {
     let dows = expand_field(fields[4], 0, 7)?;
 
     let mut cs = CronSchedule {
+        offset_minutes,
         dom_star: fields[2] == "*",
         dow_star: fields[4] == "*",
         ..CronSchedule::default()
@@ -1362,14 +1543,14 @@ fn expand_field(s: &str, min: u32, max: u32) -> Result<Vec<u32>, String> {
 /// within 8 years (e.g. an impossible date like Feb 30).
 fn next_cron_after(expr: &str, after_ms: i64) -> Option<i64> {
     let cs = parse_cron(expr).ok()?;
-    let mut ms = (after_ms.div_euclid(60_000) + 1) * 60_000;
+    let mut ms = (after_ms.div_euclid(60_000) + 1).checked_mul(60_000)?;
     let max_iter = 8 * 366 * 24 * 60; // 8 years of minutes
     for _ in 0..max_iter {
-        let (_, m, d, hour, minute, weekday) = utc_from_epoch_ms(ms);
+        let (_, m, d, hour, minute, weekday) = utc_from_epoch_ms(ms.checked_add(cs.offset_minutes * 60_000)?);
         if cs.matches(m, d, hour, minute, weekday) {
             return Some(ms);
         }
-        ms += 60_000;
+        ms = ms.checked_add(60_000)?;
     }
     None
 }
@@ -1404,6 +1585,21 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interval_delays_first_fire_and_rejects_overflow() {
+        let trigger = ScheduleTrigger::Interval { every_ms: 60_000 };
+        assert_eq!(initial_next(&trigger, 1000), Some(61_000));
+        assert_eq!(initial_next(&trigger, i64::MAX), None);
+        assert_eq!(initial_next(&ScheduleTrigger::Interval { every_ms: 0 }, 1), None);
+    }
+
+    #[test]
+    fn cron_timezone_crosses_calendar_boundaries() {
+        assert_eq!(next_cron_after("CRON_TZ=UTC+08:00 0 9 * * *", 0), Some(3_600_000));
+        assert_eq!(next_cron_after("CRON_TZ=UTC-05:30 0 19 31 12 *", 0), Some(1_800_000));
+        assert!(parse_cron("CRON_TZ=UTC+08:60 0 0 * * *").is_err());
+    }
 
     #[test]
     fn cron_parse_supports_star_step_range_list() {

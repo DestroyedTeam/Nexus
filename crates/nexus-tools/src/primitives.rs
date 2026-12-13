@@ -225,7 +225,7 @@ pub fn core_native_primitive_specs() -> Vec<NativeToolSpec> {
                 "type": "object",
                 "required": ["action", "path"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["symbols", "goto_definition", "hover"] },
+                    "action": { "type": "string", "enum": ["symbols", "goto_definition", "hover", "diagnostics"] },
                     "path": { "type": "string" },
                     "line": { "type": "integer" },
                     "column": { "type": "integer" }
@@ -245,7 +245,10 @@ pub fn core_native_primitive_specs() -> Vec<NativeToolSpec> {
                     ] },
                     "args": { "type": "array", "items": { "type": "string" } },
                     "cwd": { "type": "string" },
-                    "yield_time_ms": { "type": "integer" }
+                    "yield_time_ms": { "type": "integer" },
+                    "run_in_background": { "type": "boolean" },
+                    "sandbox_permissions": { "type": "string", "enum": ["workspace_write", "require_escalated"] },
+                    "justification": { "type": "string" }
                 }
             }),
         },

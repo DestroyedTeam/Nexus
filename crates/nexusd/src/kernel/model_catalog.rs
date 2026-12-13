@@ -86,12 +86,22 @@ fn from_live(raw: &Value) -> Vec<ModelOptionSchema> {
         }
         let reasoning = entry.get("reasoning").and_then(Value::as_bool).unwrap_or(false);
         if efforts.is_empty() && reasoning { efforts = ["low", "medium", "high"].iter().map(|s| (*s).to_string()).collect(); }
+        let explicit_cache = entry
+            .get("supports_prompt_caching")
+            .and_then(Value::as_bool);
+        let has_cache_pricing = entry.pointer("/pricing/input_cache_read").is_some();
+        let family = magpie_model_family(&id);
+        let family_supports_cache = matches!(
+            family,
+            "claude" | "anthropic" | "openai" | "gpt" | "codex" | "deepseek" | "gemini"
+        );
+        let supports_prompt_caching = explicit_cache.unwrap_or(has_cache_pricing || family_supports_cache);
         Some(ModelOptionSchema {
             model_id: id.clone(), provider: owner.clone(),
             context_window: positive_u64(entry.get("context_window")).or_else(|| positive_u64(entry.get("max_input_tokens"))).or_else(|| positive_u64(entry.get("context_length"))).unwrap_or(128_000),
             max_output_tokens: number(entry.get("max_output_tokens"), 16_384),
             reasoning_efforts: efforts.clone(), service_tiers: Vec::new(), verbosities: Vec::new(),
-            supports_thinking_budget: reasoning, supports_vision: input.iter().any(|m| m == "image"), supports_pdf: input.iter().any(|m| m == "pdf"), supports_prompt_caching: false,
+            supports_thinking_budget: reasoning, supports_vision: input.iter().any(|m| m == "image"), supports_pdf: input.iter().any(|m| m == "pdf"), supports_prompt_caching,
             display_name: text(entry.get("display_name")), owned_by: Some(owner), modalities: (!input.is_empty()).then_some(input),
             supports_reasoning: Some(reasoning), supports_tool_call: entry.get("tool_call").and_then(Value::as_bool),
             pricing_prompt: text(entry.pointer("/pricing/prompt")), pricing_completion: text(entry.pointer("/pricing/completion")), pricing_cache_read: text(entry.pointer("/pricing/input_cache_read")), catalog_source: Some("live".into()),
@@ -109,15 +119,29 @@ fn fallback_items(h: &NexusEcosystemHub) -> Vec<ModelOptionSchema> {
             model_id: model, provider, context_window: 128_000, max_output_tokens: 16_384,
             reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()], service_tiers: vec!["priority".into()], verbosities: vec!["low".into(), "medium".into(), "high".into()],
             supports_thinking_budget: !family.contains("gpt"), supports_vision: true, supports_pdf: true, supports_prompt_caching: true,
-            display_name: None, owned_by: Some(family), modalities: None, supports_reasoning: Some(true), supports_tool_call: Some(true), pricing_prompt: None, pricing_completion: None, pricing_cache_read: None, catalog_source: Some("fallback".into()),
+            display_name: None, owned_by: Some(family), modalities: None, supports_reasoning: Some(true), supports_tool_call: Some(true), pricing_prompt: None, pricing_completion: None, pricing_cache_read: None, catalog_source: Some("configured_fallback".into()),
         });
     }
-    if out.is_empty() {
-        for id in ["auto/deepseek-v4-pro", "auto/deepseek-v4.1-flash", "group/chatgpt-auto", "codex/gpt-6-luna", "group/glm-5.4", "group/kimi-k3.1-pro"] {
-            out.push(ModelOptionSchema { model_id: id.into(), provider: "magpie".into(), context_window: 128_000, max_output_tokens: 16_384, reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()], service_tiers: vec!["priority".into()], verbosities: vec!["low".into(), "medium".into(), "high".into()], supports_thinking_budget: true, supports_vision: true, supports_pdf: true, supports_prompt_caching: true, display_name: None, owned_by: Some(magpie_model_family(id).into()), modalities: None, supports_reasoning: Some(true), supports_tool_call: Some(true), pricing_prompt: None, pricing_completion: None, pricing_cache_read: None, catalog_source: Some("fallback".into()) });
-        }
-    }
+    // Never fabricate stale hardcoded slugs (e.g. `group/chatgpt-auto`) during discovery outages:
+    // if no models are configured on the router yet, return the empty catalog truthfully so
+    // pre-flight callers fail fast with `MODEL_UNAVAILABLE` instead of hitting upstream HTTP 404.
     out
+}
+
+/// Validates a requested model ID against the live (TTL-cached) catalog + configured router
+/// models before dispatching a SubAgent or vision call. Returns `Err((code, available_models))`
+/// when the slug is absent so callers never waste an upstream HTTP 404 round-trip.
+pub(crate) async fn preflight_model(
+    h: &NexusEcosystemHub,
+    requested_model: &str,
+) -> Result<ModelOptionSchema, (String, Vec<String>)> {
+    let target = requested_model.trim();
+    let catalog = list(h, false).await;
+    if let Some(found) = catalog.items.iter().find(|m| m.model_id == target) {
+        return Ok(found.clone());
+    }
+    let available: Vec<String> = catalog.items.into_iter().map(|m| m.model_id).collect();
+    Err(("MODEL_UNAVAILABLE".to_string(), available))
 }
 
 pub(crate) async fn list(h: &NexusEcosystemHub, force_refresh: bool) -> CatalogResult {

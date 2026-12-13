@@ -49,10 +49,10 @@ pub(crate) fn v3_kernel_tool_specs() -> Vec<CanonicalToolSpec> {
                 "properties": {
                     "title": { "type": "string" },
                     "markdown": { "type": "string" },
-                    "steps": { "type": "array", "items": step_schema.clone() },
+                    "steps": { "type": "array", "minItems": 1, "items": step_schema.clone() },
                     "target_execution_mode": { "type": "string", "enum": ["ask", "auto_edit", "full_access"] }
                 },
-                "required": ["title", "markdown"]
+                "required": ["title", "markdown", "steps"]
             }),
             cache_control: None,
         },
@@ -824,6 +824,7 @@ impl NexusEcosystemHub {
                         "plans require SQLite storage",
                     ));
                 };
+                let _decision = self.kernel.v3.plan_decisions.lock().await;
                 let Some(mut plan) = self.load_doc::<PlanDraftRecord>(
                     SessionDocKind::Plan,
                     session_id,
@@ -888,10 +889,12 @@ impl NexusEcosystemHub {
                     )
                     .await
                 {
-                    Ok(ev) => ServerResponse::CommandApplied {
-                        command_id: command_id.clone(),
-                        new_state_rev: ev.state_rev,
-                    },
+                    Ok(_) => {
+                        let prompt = format!("Execute the approved plan {} ({}). Follow the approved steps and verify the result.\n{}",
+                            plan.title, plan.plan_id, plan.markdown);
+                        let (_, rev) = self.enqueue_prompt(sessions, &actor, session_id, prompt, Vec::new(), None).await;
+                        ServerResponse::CommandApplied { command_id: command_id.clone(), new_state_rev: rev }
+                    }
                     Err(e) => e.to_server_error_response(),
                 }
             }
@@ -913,6 +916,7 @@ impl NexusEcosystemHub {
                         format!("session not found: {session_id}"),
                     ));
                 };
+                let _decision = self.kernel.v3.plan_decisions.lock().await;
                 let Some(mut plan) = self.load_doc::<PlanDraftRecord>(
                     SessionDocKind::Plan,
                     session_id,

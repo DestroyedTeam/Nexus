@@ -33,6 +33,7 @@ pub const MAX_SUMMARY_CARD_CHARS: usize = 280;
 
 pub use engine::{
     InjectedMemoryBundle, MemoryEngine, MemoryError, MemoryWriteRequest, SessionSearchHit,
+    extract_active_paths,
 };
 pub use glob::{
     path_matches_any_glob, path_matches_glob, strip_anchor_line_suffix,

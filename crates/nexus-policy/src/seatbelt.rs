@@ -68,7 +68,31 @@ impl CompiledSeatbeltInvocation {
 pub struct SeatbeltCompiler;
 
 impl SeatbeltCompiler {
+    /// Compiles a strict `WorkspaceWrite` Seatbelt profile protecting both `.git` and `.nexus`.
     pub fn compile(cfg: &SeatbeltConfig) -> Result<CompiledSeatbeltInvocation, PolicyError> {
+        Self::compile_with_options(cfg, true, false)
+    }
+
+    /// Compiles a `WorkspaceWrite` Seatbelt profile with configurable `.git` write protection
+    /// (`protect_git_dir = false` enables normal `git add/commit/checkout` in developer workspaces
+    /// while still hard-blocking `.nexus`, `vault.nxcfg`, `nexusd-ui.sock`, and `NEXUS_DATA_DIR`).
+    pub fn compile_workspace(
+        cfg: &SeatbeltConfig,
+        protect_git_dir: bool,
+    ) -> Result<CompiledSeatbeltInvocation, PolicyError> {
+        Self::compile_with_options(cfg, protect_git_dir, false)
+    }
+
+    /// Compiles a `ReadOnly` Seatbelt profile that blocks all filesystem writes outside `/dev/*`.
+    pub fn compile_readonly(cfg: &SeatbeltConfig) -> Result<CompiledSeatbeltInvocation, PolicyError> {
+        Self::compile_with_options(cfg, true, true)
+    }
+
+    fn compile_with_options(
+        cfg: &SeatbeltConfig,
+        protect_git_dir: bool,
+        read_only: bool,
+    ) -> Result<CompiledSeatbeltInvocation, PolicyError> {
         let exec_path = PathBuf::from(SANDBOX_EXEC_PATH);
         if !exec_path.is_file() {
             return Err(PolicyError::SeatbeltError(format!(
@@ -92,17 +116,25 @@ impl SeatbeltCompiler {
         insert_param(&mut params, "VAULT_CFG_PATH", &vault_cfg)?;
 
         let mut extra_write_clauses = String::new();
-        for (idx, extra) in cfg.extra_writable_roots.iter().enumerate() {
-            let canon = canonicalize_allowing_missing(extra)?;
-            let key = format!("EXTRA_WRITABLE_{idx}");
-            let git_key = format!("EXTRA_WRITABLE_{idx}_GIT");
-            let nex_key = format!("EXTRA_WRITABLE_{idx}_NEXUS");
-            insert_param(&mut params, &key, &canon)?;
-            insert_param(&mut params, &git_key, &canon.join(".git"))?;
-            insert_param(&mut params, &nex_key, &canon.join(".nexus"))?;
-            extra_write_clauses.push_str(&format!(
-                "\n    (require-all (subpath (param \"{key}\")) (require-not (subpath (param \"{git_key}\"))) (require-not (subpath (param \"{nex_key}\"))) (require-not (literal (param \"{git_key}\"))) (require-not (literal (param \"{nex_key}\"))))"
-            ));
+        if !read_only {
+            for (idx, extra) in cfg.extra_writable_roots.iter().enumerate() {
+                let canon = canonicalize_allowing_missing(extra)?;
+                let key = format!("EXTRA_WRITABLE_{idx}");
+                let git_key = format!("EXTRA_WRITABLE_{idx}_GIT");
+                let nex_key = format!("EXTRA_WRITABLE_{idx}_NEXUS");
+                insert_param(&mut params, &key, &canon)?;
+                insert_param(&mut params, &nex_key, &canon.join(".nexus"))?;
+                if protect_git_dir {
+                    insert_param(&mut params, &git_key, &canon.join(".git"))?;
+                    extra_write_clauses.push_str(&format!(
+                        "\n    (require-all (subpath (param \"{key}\")) (require-not (subpath (param \"{git_key}\"))) (require-not (subpath (param \"{nex_key}\"))) (require-not (literal (param \"{git_key}\"))) (require-not (literal (param \"{nex_key}\"))))"
+                    ));
+                } else {
+                    extra_write_clauses.push_str(&format!(
+                        "\n    (require-all (subpath (param \"{key}\")) (require-not (subpath (param \"{nex_key}\"))) (require-not (literal (param \"{nex_key}\"))))"
+                    ));
+                }
+            }
         }
 
         let mut denied_read_clauses = String::new();
@@ -142,6 +174,20 @@ impl SeatbeltCompiler {
             )
         };
 
+        let workspace_write_clause = if read_only {
+            String::new()
+        } else if protect_git_dir {
+            "\n    (require-all\n        (subpath (param \"WORKSPACE_ROOT\"))\n        (require-not (literal (param \"WORKSPACE_GIT_DIR\")))\n        (require-not (subpath (param \"WORKSPACE_GIT_DIR\")))\n        (require-not (literal (param \"WORKSPACE_NEXUS_DIR\")))\n        (require-not (subpath (param \"WORKSPACE_NEXUS_DIR\"))))".to_string()
+        } else {
+            "\n    (require-all\n        (subpath (param \"WORKSPACE_ROOT\"))\n        (require-not (literal (param \"WORKSPACE_NEXUS_DIR\")))\n        (require-not (subpath (param \"WORKSPACE_NEXUS_DIR\"))))".to_string()
+        };
+
+        let git_deny_lines = if protect_git_dir || read_only {
+            "\n    (literal (param \"WORKSPACE_GIT_DIR\"))\n    (subpath (param \"WORKSPACE_GIT_DIR\"))"
+        } else {
+            ""
+        };
+
         let profile = format!(
             r#"(version 1)
 (deny default)
@@ -162,25 +208,17 @@ impl SeatbeltCompiler {
     (literal (param "UI_SOCKET_PATH"))
     (subpath (param "NEXUS_DATA_DIR"))){denied_read_clauses}
 
-;; Scoped file-write*: ONLY workspace (excluding .git and .nexus) and safe ephemeral device/temp nodes
+;; Scoped file-write*: ONLY workspace and safe ephemeral device/temp nodes
 (allow file-write*
     (literal "/dev/null")
     (literal "/dev/zero")
     (literal "/dev/tty")
     (literal "/dev/dtracehelper")
     (regex #"^/dev/ttys[0-9]+$")
-    (regex #"^/dev/pty[a-z0-9]+$")
-    (require-all
-        (subpath (param "WORKSPACE_ROOT"))
-        (require-not (literal (param "WORKSPACE_GIT_DIR")))
-        (require-not (subpath (param "WORKSPACE_GIT_DIR")))
-        (require-not (literal (param "WORKSPACE_NEXUS_DIR")))
-        (require-not (subpath (param "WORKSPACE_NEXUS_DIR")))){extra_write_clauses})
+    (regex #"^/dev/pty[a-z0-9]+$"){workspace_write_clause}{extra_write_clauses})
 
-;; Extra defensive belt-and-suspenders write block on .git, .nexus, vault, and UI socket
-(deny file-write*
-    (literal (param "WORKSPACE_GIT_DIR"))
-    (subpath (param "WORKSPACE_GIT_DIR"))
+;; Extra defensive belt-and-suspenders write block on .nexus, vault, and UI socket (and .git when protected)
+(deny file-write*{git_deny_lines}
     (literal (param "WORKSPACE_NEXUS_DIR"))
     (subpath (param "WORKSPACE_NEXUS_DIR"))
     (literal (param "VAULT_CFG_PATH"))
