@@ -4721,7 +4721,7 @@ impl NexusEcosystemHub {
                     );
                 }
                 let before = std::fs::read(&canonical_target).ok();
-                let require_prior_read = (tool_name == "write")
+                let require_prior_read = matches!(tool_name, "write" | "fs_write")
                     || args_val
                         .get("require_prior_read")
                         .and_then(Value::as_bool)

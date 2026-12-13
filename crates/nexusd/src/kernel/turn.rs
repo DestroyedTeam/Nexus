@@ -1059,6 +1059,13 @@ impl NexusEcosystemHub {
                         Some(cmd) => {
                             let (ok, code, out) =
                                 run_verification_command(cmd, workspace_root).await;
+                            if !ok {
+                                self.record_verification_command_file_observations(
+                                    &session_id,
+                                    cmd,
+                                    workspace_root,
+                                );
+                            }
                             (
                                 ok,
                                 format!(
@@ -1129,6 +1136,62 @@ impl NexusEcosystemHub {
             )
             .await;
         final_text
+    }
+
+    /// Scans a failed `/goal` `verification_command` for tokens referencing existing files and
+    /// records their current on-disk BLAKE3 hashes in `observation_ledger` since the verifier just
+    /// inspected them.
+    fn record_verification_command_file_observations(
+        &self,
+        session_id: &SessionId,
+        cmd: &str,
+        workspace_root: &Path,
+    ) {
+        let mut tokens = Vec::new();
+        let mut cur = String::new();
+        let mut quote: Option<char> = None;
+        for ch in cmd.chars() {
+            match quote {
+                Some(q) if ch == q => quote = None,
+                Some(_) => cur.push(ch),
+                None if ch == '\'' || ch == '"' => quote = Some(ch),
+                None if ch.is_whitespace() => {
+                    if !cur.is_empty() {
+                        tokens.push(std::mem::take(&mut cur));
+                    }
+                }
+                None => cur.push(ch),
+            }
+        }
+        if !cur.is_empty() {
+            tokens.push(cur);
+        }
+
+        for raw in tokens {
+            let trimmed = raw.trim_matches(|c| c == '\'' || c == '"');
+            if trimmed.is_empty() || trimmed.starts_with('-') {
+                continue;
+            }
+            let p = Path::new(trimmed);
+            let candidate = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                workspace_root.join(p)
+            };
+            if !candidate.is_file() {
+                continue;
+            }
+            let canonical_path = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+            if let Ok(bytes) = std::fs::read(&canonical_path) {
+                let hash = blake3::hash(&bytes).to_hex().to_string();
+                self.kernel.v3.observation_ledger.record(
+                    session_id,
+                    &canonical_path,
+                    hash,
+                    bytes.len(),
+                );
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

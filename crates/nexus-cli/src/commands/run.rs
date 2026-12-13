@@ -234,7 +234,7 @@ pub async fn execute_run_with_options(
         }
     };
 
-    let (session_id, mut state_rev, mut baseline_ledger_seq) =
+    let (session_id, state_rev, baseline_ledger_seq) =
         if let Some(sid_raw) = opts.existing_session {
             let sid = SessionId(sid_raw.to_string());
             match client
@@ -314,7 +314,8 @@ pub async fn execute_run_with_options(
             (summary.session_id, summary.state_rev, 0)
         };
 
-    if !opts.wait_approval {
+    let marked_headless = !opts.wait_approval;
+    if marked_headless {
         // Inform `nexusd` this session is running headlessly so `ask_user_question` fast-fails
         // instead of waiting for interactive input. Bounded timeout keeps minimal mock servers
         // (which ignore unknown RPCs) snappy.
@@ -327,6 +328,290 @@ pub async fn execute_run_with_options(
         )
         .await;
     }
+
+    let result = execute_run_session_body(
+        client,
+        &opts,
+        RunSessionContext {
+            session_id: &session_id,
+            state_rev,
+            baseline_ledger_seq,
+            project_id: &project_id,
+            project_display: &project_display,
+            use_rich_submit,
+            parsed_schema,
+            parsed_attachments,
+            stdin_piped: piped_stdin.is_some(),
+            effective_prompt: &effective_prompt,
+        },
+        &mut rx,
+        &mut out_seq,
+    )
+    .await;
+
+    if marked_headless {
+        restore_headless_flag(client, &session_id).await;
+    }
+
+    result
+}
+
+struct RunSessionContext<'a> {
+    session_id: &'a SessionId,
+    state_rev: u64,
+    baseline_ledger_seq: u64,
+    project_id: &'a ProjectId,
+    project_display: &'a str,
+    use_rich_submit: bool,
+    parsed_schema: Option<serde_json::Value>,
+    parsed_attachments: Vec<PromptAttachment>,
+    stdin_piped: bool,
+    effective_prompt: &'a str,
+}
+
+async fn restore_headless_flag(client: &NexusClient, session_id: &SessionId) {
+    let _ = tokio::time::timeout(
+        Duration::from_millis(250),
+        client.request(ClientRequest::MarkSessionHeadless {
+            session_id: session_id.clone(),
+            headless: false,
+        }),
+    )
+    .await;
+}
+
+async fn auto_deny_headless_approval(
+    client: &NexusClient,
+    session_id: &SessionId,
+    request: &nexus_types::ApprovalRequest,
+) {
+    // Clean up headless approval immediately before exiting so no orphan
+    // `interrupted_awaiting_approval` session ambushes Desktop.
+    let deny_res = tokio::time::timeout(
+        Duration::from_millis(250),
+        client.request(ClientRequest::ResolveApproval {
+            command_id: CommandId::new(),
+            session_id: session_id.clone(),
+            approval_id: request.approval_id.clone(),
+            expected_state_rev: request.expected_state_rev,
+            decision: nexus_types::ApprovalDecision::Deny,
+        }),
+    )
+    .await;
+    if deny_res.is_ok() {
+        let _ = tokio::time::timeout(
+            Duration::from_millis(250),
+            client.request(ClientRequest::CancelTurn {
+                command_id: CommandId::new(),
+                session_id: session_id.clone(),
+                reason: Some("headless_approval_denied".to_string()),
+            }),
+        )
+        .await;
+    }
+}
+
+enum LagRecoveryOutcome {
+    Continue,
+    BreakLoop,
+    Finish(Result<(), TransportError>),
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn recover_after_stream_lag(
+    client: &NexusClient,
+    opts: &RunCommandOptions<'_>,
+    session_id: &SessionId,
+    state_rev: &mut u64,
+    baseline_ledger_seq: &mut u64,
+    out_seq: &mut u64,
+    saw_prompt_commit: &mut bool,
+    awaiting_approval: &mut bool,
+) -> LagRecoveryOutcome {
+    let Ok(ServerResponse::Attached {
+        summary: fresh,
+        missed_events,
+    }) = client
+        .request(ClientRequest::AttachSession {
+            session_id: session_id.clone(),
+            cursor: AttachCursor {
+                last_ledger_seq: *baseline_ledger_seq,
+                last_stream_seq: 0,
+            },
+        })
+        .await
+    else {
+        return LagRecoveryOutcome::Continue;
+    };
+
+    *state_rev = fresh.state_rev;
+    let mut pending_approval: Option<(u64, u64, nexus_types::ApprovalRequest)> = None;
+
+    for ev in missed_events {
+        if ev.ledger_seq <= *baseline_ledger_seq {
+            continue;
+        }
+        *baseline_ledger_seq = (*baseline_ledger_seq).max(ev.ledger_seq);
+        match ev.payload {
+            SemanticEventPayload::UserPromptCommitted { .. } => {
+                *saw_prompt_commit = true;
+            }
+            SemanticEventPayload::ApprovalPending { request } => {
+                pending_approval = Some((ev.state_rev, ev.ledger_seq, request));
+            }
+            SemanticEventPayload::ApprovalResolved {
+                approval_id,
+                decision,
+                resolved_by,
+            } => {
+                if pending_approval
+                    .as_ref()
+                    .is_some_and(|(_, _, req)| req.approval_id == approval_id)
+                {
+                    pending_approval = None;
+                }
+                if *awaiting_approval {
+                    *awaiting_approval = false;
+                    emit_event(
+                        out_seq,
+                        session_id,
+                        opts.json_mode,
+                        "approval_resolved",
+                        Some(ev.state_rev),
+                        Some(ev.ledger_seq),
+                        None,
+                        serde_json::json!({
+                            "approval_id": approval_id,
+                            "decision": decision,
+                            "resolved_by": resolved_by,
+                        }),
+                    );
+                }
+            }
+            SemanticEventPayload::TurnCompleted { summary, .. } => {
+                emit_event(
+                    out_seq,
+                    session_id,
+                    opts.json_mode,
+                    "turn_completed",
+                    Some(ev.state_rev),
+                    Some(ev.ledger_seq),
+                    None,
+                    serde_json::json!({ "summary": summary }),
+                );
+                emit_event(
+                    out_seq,
+                    session_id,
+                    opts.json_mode,
+                    "stream_settled",
+                    Some(ev.state_rev),
+                    None,
+                    None,
+                    serde_json::json!({ "status": "ok" }),
+                );
+                return LagRecoveryOutcome::Finish(Ok(()));
+            }
+            SemanticEventPayload::TurnFailed {
+                code,
+                message,
+                partial_summary,
+            } => {
+                let (settled_data, err) =
+                    turn_failed_settlement(&code, &message, partial_summary.as_deref());
+                emit_event(
+                    out_seq,
+                    session_id,
+                    opts.json_mode,
+                    "stream_settled",
+                    Some(ev.state_rev),
+                    None,
+                    None,
+                    settled_data,
+                );
+                return LagRecoveryOutcome::Finish(Err(err));
+            }
+            SemanticEventPayload::TurnCancelled { reason, .. } => {
+                emit_event(
+                    out_seq,
+                    session_id,
+                    opts.json_mode,
+                    "stream_settled",
+                    Some(ev.state_rev),
+                    None,
+                    None,
+                    serde_json::json!({ "status": "cancelled", "reason": reason }),
+                );
+                return LagRecoveryOutcome::Finish(Err(TransportError::ServerError {
+                    code: "ERR_TURN_CANCELLED".into(),
+                    message: format!("turn cancelled: {reason}"),
+                }));
+            }
+            SemanticEventPayload::UserQuestionPending { request } => {
+                emit_event(
+                    out_seq,
+                    session_id,
+                    opts.json_mode,
+                    "user_question_pending",
+                    Some(ev.state_rev),
+                    Some(ev.ledger_seq),
+                    None,
+                    serde_json::to_value(&request).unwrap_or_default(),
+                );
+                let (settled_data, err) = user_question_headless_error(&request);
+                emit_event(
+                    out_seq,
+                    session_id,
+                    opts.json_mode,
+                    "stream_settled",
+                    Some(ev.state_rev),
+                    None,
+                    None,
+                    settled_data,
+                );
+                return LagRecoveryOutcome::Finish(Err(err));
+            }
+            _ => {}
+        }
+    }
+
+    if let Some((ev_rev, ev_seq, request)) = pending_approval {
+        *awaiting_approval = true;
+        emit_event(
+            out_seq,
+            session_id,
+            opts.json_mode,
+            "approval_pending",
+            Some(ev_rev),
+            Some(ev_seq),
+            None,
+            serde_json::to_value(&request).unwrap_or_default(),
+        );
+        if !opts.wait_approval {
+            auto_deny_headless_approval(client, session_id, &request).await;
+            return LagRecoveryOutcome::BreakLoop;
+        }
+    }
+
+    LagRecoveryOutcome::Continue
+}
+
+async fn execute_run_session_body(
+    client: &NexusClient,
+    opts: &RunCommandOptions<'_>,
+    ctx: RunSessionContext<'_>,
+    rx: &mut tokio::sync::broadcast::Receiver<ClientStreamItem>,
+    out_seq: &mut u64,
+) -> Result<(), TransportError> {
+    let session_id = ctx.session_id;
+    let mut state_rev = ctx.state_rev;
+    let mut baseline_ledger_seq = ctx.baseline_ledger_seq;
+    let project_id = ctx.project_id;
+    let project_display = ctx.project_display;
+    let use_rich_submit = ctx.use_rich_submit;
+    let parsed_schema = ctx.parsed_schema;
+    let parsed_attachments = ctx.parsed_attachments;
+    let stdin_piped = ctx.stdin_piped;
+    let effective_prompt = ctx.effective_prompt;
 
     if let Some(effort) = opts.reasoning_effort {
         match client
@@ -394,8 +679,8 @@ pub async fn execute_run_with_options(
     }
 
     emit_event(
-        &mut out_seq,
-        &session_id,
+        out_seq,
+        session_id,
         opts.json_mode,
         "run_started",
         Some(state_rev),
@@ -407,7 +692,7 @@ pub async fn execute_run_with_options(
             "loopback": client.is_loopback(),
             "rich_submit": use_rich_submit,
             "has_output_schema": parsed_schema.is_some(),
-            "stdin_piped": piped_stdin.is_some(),
+            "stdin_piped": stdin_piped,
         }),
     );
 
@@ -416,7 +701,7 @@ pub async fn execute_run_with_options(
             command_id: CommandId::new(),
             session_id: session_id.clone(),
             expected_state_rev: state_rev,
-            prompt: effective_prompt.clone(),
+            prompt: effective_prompt.to_string(),
             attachments: parsed_attachments,
             output_schema: parsed_schema,
         }
@@ -425,7 +710,7 @@ pub async fn execute_run_with_options(
             command_id: CommandId::new(),
             session_id: session_id.clone(),
             expected_state_rev: state_rev,
-            prompt: effective_prompt.clone(),
+            prompt: effective_prompt.to_string(),
         }
     };
 
@@ -454,16 +739,51 @@ pub async fn execute_run_with_options(
     let mut last_delta_ended_with_newline = false;
 
     loop {
-        match tokio::time::timeout(idle_budget, rx.recv()).await {
+        let recv_result = tokio::select! {
+            biased;
+            ctrl_c = tokio::signal::ctrl_c() => {
+                if ctrl_c.is_ok() {
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(250),
+                        client.request(ClientRequest::CancelTurn {
+                            command_id: CommandId::new(),
+                            session_id: session_id.clone(),
+                            reason: Some("cli_ctrl_c_interrupt".to_string()),
+                        }),
+                    )
+                    .await;
+                    emit_event(
+                        out_seq,
+                        session_id,
+                        opts.json_mode,
+                        "stream_settled",
+                        Some(state_rev),
+                        None,
+                        None,
+                        serde_json::json!({
+                            "status": "cancelled",
+                            "reason": "cli_ctrl_c_interrupt",
+                        }),
+                    );
+                    return Err(TransportError::ServerError {
+                        code: "ERR_TURN_CANCELLED".to_string(),
+                        message: "turn cancelled: cli_ctrl_c_interrupt".to_string(),
+                    });
+                }
+                continue;
+            }
+            res = tokio::time::timeout(idle_budget, rx.recv()) => res,
+        };
+        match recv_result {
             Ok(Ok(item)) => match item {
                 ClientStreamItem::Semantic(ev)
                     if matches!(ev.payload, SemanticEventPayload::StreamLagged { .. })
-                        && (ev.session_id == session_id || ev.session_id.0.is_empty()) =>
+                        && (ev.session_id == *session_id || ev.session_id.0.is_empty()) =>
                 {
                     if let SemanticEventPayload::StreamLagged { skipped } = ev.payload {
                         emit_event(
-                            &mut out_seq,
-                            &session_id,
+                            out_seq,
+                            session_id,
                             opts.json_mode,
                             "stream_lagged",
                             Some(state_rev),
@@ -471,105 +791,33 @@ pub async fn execute_run_with_options(
                             None,
                             serde_json::json!({ "skipped": skipped }),
                         );
-                        if let Ok(ServerResponse::Attached {
-                            summary: fresh,
-                            missed_events,
-                        }) = client
-                            .request(ClientRequest::AttachSession {
-                                session_id: session_id.clone(),
-                                cursor: AttachCursor {
-                                    last_ledger_seq: baseline_ledger_seq,
-                                    last_stream_seq: 0,
-                                },
-                            })
-                            .await
+                        match recover_after_stream_lag(
+                            client,
+                            opts,
+                            session_id,
+                            &mut state_rev,
+                            &mut baseline_ledger_seq,
+                            out_seq,
+                            &mut saw_prompt_commit,
+                            &mut awaiting_approval,
+                        )
+                        .await
                         {
-                            state_rev = fresh.state_rev;
-                            for missed in missed_events {
-                                if missed.ledger_seq <= baseline_ledger_seq {
-                                    continue;
-                                }
-                                baseline_ledger_seq = baseline_ledger_seq.max(missed.ledger_seq);
-                                match missed.payload {
-                                    SemanticEventPayload::TurnCompleted { summary, .. } => {
-                                        emit_event(
-                                            &mut out_seq,
-                                            &session_id,
-                                            opts.json_mode,
-                                            "turn_completed",
-                                            Some(missed.state_rev),
-                                            Some(missed.ledger_seq),
-                                            None,
-                                            serde_json::json!({ "summary": summary }),
-                                        );
-                                        emit_event(
-                                            &mut out_seq,
-                                            &session_id,
-                                            opts.json_mode,
-                                            "stream_settled",
-                                            Some(missed.state_rev),
-                                            None,
-                                            None,
-                                            serde_json::json!({ "status": "ok" }),
-                                        );
-                                        return Ok(());
-                                    }
-                                    SemanticEventPayload::TurnFailed {
-                                        code,
-                                        message,
-                                        partial_summary,
-                                    } => {
-                                        let (settled_data, err) = turn_failed_settlement(
-                                            &code,
-                                            &message,
-                                            partial_summary.as_deref(),
-                                        );
-                                        emit_event(
-                                            &mut out_seq,
-                                            &session_id,
-                                            opts.json_mode,
-                                            "stream_settled",
-                                            Some(missed.state_rev),
-                                            None,
-                                            None,
-                                            settled_data,
-                                        );
-                                        return Err(err);
-                                    }
-                                    SemanticEventPayload::TurnCancelled { reason, .. } => {
-                                        emit_event(
-                                            &mut out_seq,
-                                            &session_id,
-                                            opts.json_mode,
-                                            "stream_settled",
-                                            Some(missed.state_rev),
-                                            None,
-                                            None,
-                                            serde_json::json!({
-                                                "status": "cancelled",
-                                                "reason": reason
-                                            }),
-                                        );
-                                        return Err(TransportError::ServerError {
-                                            code: "ERR_TURN_CANCELLED".into(),
-                                            message: format!("turn cancelled: {reason}"),
-                                        });
-                                    }
-                                    _ => {}
-                                }
-                            }
+                            LagRecoveryOutcome::Continue => {}
+                            LagRecoveryOutcome::BreakLoop => break,
+                            LagRecoveryOutcome::Finish(res) => return res,
                         }
                     }
                 }
                 ClientStreamItem::Semantic(ev)
-                    if ev.session_id == session_id && ev.ledger_seq > baseline_ledger_seq =>
+                    if ev.session_id == *session_id && ev.ledger_seq > baseline_ledger_seq =>
                 {
                     state_rev = ev.state_rev;
                     match &ev.payload {
                         SemanticEventPayload::SessionCreated { title } => {
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "session_created",
                                 Some(ev.state_rev),
@@ -581,8 +829,8 @@ pub async fn execute_run_with_options(
                         SemanticEventPayload::UserPromptCommitted { prompt } => {
                             saw_prompt_commit = true;
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "user_prompt_committed",
                                 Some(ev.state_rev),
@@ -592,18 +840,18 @@ pub async fn execute_run_with_options(
                             );
                         }
                         SemanticEventPayload::ReasoningSegment { superstep, segment_id, text, duration_ms } => {
-                            emit_event(&mut out_seq, &session_id, opts.json_mode, "reasoning_segment", Some(ev.state_rev), Some(ev.ledger_seq), None,
+                            emit_event(out_seq, session_id, opts.json_mode, "reasoning_segment", Some(ev.state_rev), Some(ev.ledger_seq), None,
                                 serde_json::json!({ "superstep": superstep, "segment_id": segment_id, "text": text, "duration_ms": duration_ms }));
                         }
                         SemanticEventPayload::AssistantSegment { superstep, segment_id, text, is_final } => {
-                            emit_event(&mut out_seq, &session_id, opts.json_mode, "assistant_segment", Some(ev.state_rev), Some(ev.ledger_seq), None,
+                            emit_event(out_seq, session_id, opts.json_mode, "assistant_segment", Some(ev.state_rev), Some(ev.ledger_seq), None,
                                 serde_json::json!({ "superstep": superstep, "segment_id": segment_id, "text": text, "is_final": is_final }));
                         }
                         SemanticEventPayload::ApprovalPending { request } => {
                             awaiting_approval = true;
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "approval_pending",
                                 Some(ev.state_rev),
@@ -612,30 +860,7 @@ pub async fn execute_run_with_options(
                                 serde_json::to_value(request).unwrap_or_default(),
                             );
                             if !opts.wait_approval {
-                                // Clean up headless approval immediately before exiting so no
-                                // orphan `interrupted_awaiting_approval` session ambushes Desktop.
-                                let deny_res = tokio::time::timeout(
-                                    Duration::from_millis(250),
-                                    client.request(ClientRequest::ResolveApproval {
-                                        command_id: CommandId::new(),
-                                        session_id: session_id.clone(),
-                                        approval_id: request.approval_id.clone(),
-                                        expected_state_rev: request.expected_state_rev,
-                                        decision: nexus_types::ApprovalDecision::Deny,
-                                    }),
-                                )
-                                .await;
-                                if deny_res.is_ok() {
-                                    let _ = tokio::time::timeout(
-                                        Duration::from_millis(250),
-                                        client.request(ClientRequest::CancelTurn {
-                                            command_id: CommandId::new(),
-                                            session_id: session_id.clone(),
-                                            reason: Some("headless_approval_denied".to_string()),
-                                        }),
-                                    )
-                                    .await;
-                                }
+                                auto_deny_headless_approval(client, session_id, request).await;
                                 break;
                             }
                         }
@@ -646,8 +871,8 @@ pub async fn execute_run_with_options(
                         } => {
                             awaiting_approval = false;
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "approval_resolved",
                                 Some(ev.state_rev),
@@ -685,8 +910,8 @@ pub async fn execute_run_with_options(
                                 completed_data["summary"] = serde_json::Value::String(String::new());
                             }
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "turn_completed",
                                 Some(ev.state_rev),
@@ -704,8 +929,8 @@ pub async fn execute_run_with_options(
                                 target.extend(source.clone());
                             }
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "stream_settled",
                                 Some(ev.state_rev),
@@ -727,8 +952,8 @@ pub async fn execute_run_with_options(
                                 partial_summary.as_deref(),
                             );
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "turn_failed",
                                 Some(ev.state_rev),
@@ -741,8 +966,8 @@ pub async fn execute_run_with_options(
                                 }),
                             );
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "stream_settled",
                                 Some(ev.state_rev),
@@ -754,8 +979,8 @@ pub async fn execute_run_with_options(
                         }
                         SemanticEventPayload::UserQuestionPending { request } => {
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "user_question_pending",
                                 Some(ev.state_rev),
@@ -765,8 +990,8 @@ pub async fn execute_run_with_options(
                             );
                             let (settled_data, err) = user_question_headless_error(request);
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "stream_settled",
                                 Some(ev.state_rev),
@@ -782,8 +1007,8 @@ pub async fn execute_run_with_options(
                         } => {
                             saw_terminal_event = true;
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "turn_cancelled",
                                 Some(ev.state_rev),
@@ -795,8 +1020,8 @@ pub async fn execute_run_with_options(
                                 }),
                             );
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "stream_settled",
                                 Some(ev.state_rev),
@@ -820,8 +1045,8 @@ pub async fn execute_run_with_options(
                             next_focus,
                         } => {
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "phase_checkpoint",
                                 Some(ev.state_rev),
@@ -841,8 +1066,8 @@ pub async fn execute_run_with_options(
                             guidance,
                         } => {
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "course_correction",
                                 Some(ev.state_rev),
@@ -857,8 +1082,8 @@ pub async fn execute_run_with_options(
                         }
                         SemanticEventPayload::SessionRenamed { title } => {
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "session_renamed",
                                 Some(ev.state_rev),
@@ -872,8 +1097,8 @@ pub async fn execute_run_with_options(
                             reason,
                         } => {
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "user_question_expired",
                                 Some(ev.state_rev),
@@ -887,8 +1112,8 @@ pub async fn execute_run_with_options(
                         }
                         SemanticEventPayload::StreamLagged { skipped } => {
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "stream_lagged",
                                 Some(ev.state_rev),
@@ -899,8 +1124,8 @@ pub async fn execute_run_with_options(
                         }
                         other => {
                             emit_event(
-                                &mut out_seq,
-                                &session_id,
+                                out_seq,
+                                session_id,
                                 opts.json_mode,
                                 "semantic_v3",
                                 Some(ev.state_rev),
@@ -912,12 +1137,12 @@ pub async fn execute_run_with_options(
                     }
                 }
                 ClientStreamItem::TokenDelta(tok)
-                    if tok.session_id.as_ref().is_none_or(|sid| sid == &session_id) =>
+                    if tok.session_id.as_ref().is_none_or(|sid| sid == session_id) =>
                 {
                     if opts.json_mode {
                         emit_event(
-                            &mut out_seq,
-                            &session_id,
+                            out_seq,
+                            session_id,
                             true,
                             "token_delta",
                             Some(state_rev),
@@ -944,12 +1169,12 @@ pub async fn execute_run_with_options(
                     }
                 }
                 ClientStreamItem::PtyOutput(pty)
-                    if pty.session_id.as_ref().is_none_or(|sid| sid == &session_id) =>
+                    if pty.session_id.as_ref().is_none_or(|sid| sid == session_id) =>
                 {
                     let text = String::from_utf8_lossy(&pty.data).into_owned();
                     emit_event(
-                        &mut out_seq,
-                        &session_id,
+                        out_seq,
+                        session_id,
                         opts.json_mode,
                         "pty_output",
                         Some(state_rev),
@@ -970,8 +1195,8 @@ pub async fn execute_run_with_options(
             },
             Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped))) => {
                 emit_event(
-                    &mut out_seq,
-                    &session_id,
+                    out_seq,
+                    session_id,
                     opts.json_mode,
                     "stream_lag_recovered",
                     Some(state_rev),
@@ -979,105 +1204,22 @@ pub async fn execute_run_with_options(
                     None,
                     serde_json::json!({ "skipped": skipped }),
                 );
-                // Re-attach to catch up any missed terminal ledger event so lag never hangs 120s.
-                if let Ok(ServerResponse::Attached {
-                    summary: fresh,
-                    missed_events,
-                }) = client
-                    .request(ClientRequest::AttachSession {
-                        session_id: session_id.clone(),
-                        cursor: AttachCursor {
-                            last_ledger_seq: baseline_ledger_seq,
-                            last_stream_seq: 0,
-                        },
-                    })
-                    .await
+                // Re-attach to catch up any missed terminal/approval ledger events so lag never hangs 120s.
+                match recover_after_stream_lag(
+                    client,
+                    opts,
+                    session_id,
+                    &mut state_rev,
+                    &mut baseline_ledger_seq,
+                    out_seq,
+                    &mut saw_prompt_commit,
+                    &mut awaiting_approval,
+                )
+                .await
                 {
-                    state_rev = fresh.state_rev;
-                    for ev in missed_events {
-                        if ev.ledger_seq <= baseline_ledger_seq {
-                            continue;
-                        }
-                        baseline_ledger_seq = baseline_ledger_seq.max(ev.ledger_seq);
-                        match ev.payload {
-                            SemanticEventPayload::TurnCompleted { summary, .. } => {
-                                emit_event(
-                                    &mut out_seq,
-                                    &session_id,
-                                    opts.json_mode,
-                                    "turn_completed",
-                                    Some(ev.state_rev),
-                                    Some(ev.ledger_seq),
-                                    None,
-                                    serde_json::json!({ "summary": summary }),
-                                );
-                                emit_event(
-                                    &mut out_seq,
-                                    &session_id,
-                                    opts.json_mode,
-                                    "stream_settled",
-                                    Some(ev.state_rev),
-                                    None,
-                                    None,
-                                    serde_json::json!({ "status": "ok" }),
-                                );
-                                return Ok(());
-                            }
-                            SemanticEventPayload::TurnFailed {
-                                code,
-                                message,
-                                partial_summary,
-                            } => {
-                                let (settled_data, err) = turn_failed_settlement(
-                                    &code,
-                                    &message,
-                                    partial_summary.as_deref(),
-                                );
-                                emit_event(
-                                    &mut out_seq,
-                                    &session_id,
-                                    opts.json_mode,
-                                    "stream_settled",
-                                    Some(ev.state_rev),
-                                    None,
-                                    None,
-                                    settled_data,
-                                );
-                                return Err(err);
-                            }
-                            SemanticEventPayload::TurnCancelled { reason, .. } => {
-                                emit_event(
-                                    &mut out_seq,
-                                    &session_id,
-                                    opts.json_mode,
-                                    "stream_settled",
-                                    Some(ev.state_rev),
-                                    None,
-                                    None,
-                                    serde_json::json!({ "status": "cancelled", "reason": reason }),
-                                );
-                                return Err(TransportError::ServerError {
-                                    code: "ERR_TURN_CANCELLED".into(),
-                                    message: format!("turn cancelled: {reason}"),
-                                });
-                            }
-                            SemanticEventPayload::UserQuestionPending { request } => {
-                                let (settled_data, err) = user_question_headless_error(&request);
-                                emit_event(
-                                    &mut out_seq,
-                                    &session_id,
-                                    opts.json_mode,
-                                    "stream_settled",
-                                    Some(ev.state_rev),
-                                    None,
-                                    None,
-                                    settled_data,
-                                );
-                                return Err(err);
-                            }
-                            _ => {}
-                        }
-                    }
+                    LagRecoveryOutcome::Continue => {}
+                    LagRecoveryOutcome::BreakLoop => break,
+                    LagRecoveryOutcome::Finish(res) => return res,
                 }
             }
             Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
@@ -1099,8 +1241,8 @@ pub async fn execute_run_with_options(
 
     if !saw_prompt_commit {
         emit_event(
-            &mut out_seq,
-            &session_id,
+            out_seq,
+            session_id,
             opts.json_mode,
             "user_prompt_committed",
             Some(state_rev),
@@ -1121,8 +1263,8 @@ pub async fn execute_run_with_options(
         idle_timeout_error(client.is_loopback(), saw_terminal_event, awaiting_approval)
     {
         emit_event(
-            &mut out_seq,
-            &session_id,
+            out_seq,
+            session_id,
             opts.json_mode,
             "stream_settled",
             Some(state_rev),
@@ -1134,8 +1276,8 @@ pub async fn execute_run_with_options(
     }
 
     emit_event(
-        &mut out_seq,
-        &session_id,
+        out_seq,
+        session_id,
         opts.json_mode,
         "stream_settled",
         Some(state_rev),
@@ -1420,5 +1562,319 @@ mod tests {
             err,
             TransportError::ServerError { code, .. } if code == "ERR_HEADLESS_QUESTION_REQUIRED"
         ));
+    }
+
+    #[tokio::test]
+    async fn headless_run_always_restores_headless_false_on_success_failure_and_lag_approval() {
+        use crate::transport::{ConnectConfig, NexusClient};
+        use bytes::{Bytes, BytesMut};
+        use nexus_protocol::{
+            ClientRequest, FrameTag, SemanticEvent, SemanticEventPayload, ServerResponse, WireFrame,
+        };
+        use nexus_types::{
+            ApprovalDecision, ApprovalId, ApprovalRequest, CommandId, ConfigRiskLevel,
+            PROTOCOL_VERSION, ProjectId, SessionId, SessionStatus, SessionSummary,
+        };
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::UnixListener;
+
+        #[derive(Clone, Copy)]
+        enum MockScenario {
+            Success,
+            Failure,
+            LaggedApprovalPending,
+        }
+
+        async fn run_scenario(
+            scenario: MockScenario,
+        ) -> (Result<(), TransportError>, Vec<bool>, bool, bool) {
+            let sock_dir = tempfile::TempDir::new_in("/tmp").unwrap();
+            let sock_path = sock_dir.path().join("mock-run.sock");
+            let listener = UnixListener::bind(&sock_path).unwrap();
+
+            let headless_flags = Arc::new(Mutex::new(Vec::<bool>::new()));
+            let saw_deny = Arc::new(Mutex::new(false));
+            let saw_cancel = Arc::new(Mutex::new(false));
+
+            let hf_srv = headless_flags.clone();
+            let deny_srv = saw_deny.clone();
+            let cancel_srv = saw_cancel.clone();
+
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = BytesMut::new();
+                let mut summary = SessionSummary {
+                    session_id: SessionId("ses_existing".into()),
+                    project_id: ProjectId("prj_test".into()),
+                    title: "Existing".into(),
+                    worktree_path: None,
+                    branch: None,
+                    status: SessionStatus::Idle,
+                    state_rev: 1,
+                    last_ledger_seq: 1,
+                    last_stream_seq: 0,
+                    updated_at_ms: 1,
+                };
+                let mut attach_count = 0usize;
+
+                loop {
+                    let frame = loop {
+                        if let Some(f) = WireFrame::try_decode(&mut buf).unwrap() {
+                            break Some(f);
+                        }
+                        let n = stream.read_buf(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            break None;
+                        }
+                    };
+                    let Some(frame) = frame else {
+                        break;
+                    };
+                    if frame.tag != FrameTag::ControlRpc {
+                        continue;
+                    }
+                    let req: ClientRequest = serde_json::from_slice(&frame.payload).unwrap();
+                    async fn send(
+                        stream: &mut tokio::net::UnixStream,
+                        tag: FrameTag,
+                        ch: u32,
+                        body: Vec<u8>,
+                    ) {
+                        let bytes = WireFrame {
+                            tag,
+                            channel_id: ch,
+                            payload: Bytes::from(body),
+                        }
+                        .encode()
+                        .unwrap();
+                        let _ = stream.write_all(&bytes).await;
+                    }
+                    match req {
+                        ClientRequest::Hello { .. } => {
+                            let resp = ServerResponse::HelloAck {
+                                protocol_version: PROTOCOL_VERSION,
+                                daemon_boot_id: "mock-run".into(),
+                                daemon_version: "0.3.1-test".into(),
+                            };
+                            send(
+                                &mut stream,
+                                FrameTag::ControlRpc,
+                                frame.channel_id,
+                                serde_json::to_vec(&resp).unwrap(),
+                            )
+                            .await;
+                        }
+                        ClientRequest::AttachSession { .. } => {
+                            attach_count += 1;
+                            let missed_events = if matches!(
+                                scenario,
+                                MockScenario::LaggedApprovalPending
+                            ) && attach_count >= 2
+                            {
+                                vec![SemanticEvent {
+                                    session_id: summary.session_id.clone(),
+                                    ledger_seq: 2,
+                                    state_rev: summary.state_rev,
+                                    payload: SemanticEventPayload::ApprovalPending {
+                                        request: ApprovalRequest {
+                                            approval_id: ApprovalId("apr_lag_1".into()),
+                                            session_id: summary.session_id.clone(),
+                                            expected_state_rev: summary.state_rev,
+                                            risk_level: ConfigRiskLevel::L1Sensitive,
+                                            title: "Lagged shell exec".into(),
+                                            summary: "Run destructive command".into(),
+                                            diff_preview: None,
+                                            created_at_ms: 10,
+                                            expires_at_ms: None,
+                                        },
+                                    },
+                                }]
+                            } else {
+                                Vec::new()
+                            };
+                            let resp = ServerResponse::Attached {
+                                summary: summary.clone(),
+                                missed_events,
+                            };
+                            send(
+                                &mut stream,
+                                FrameTag::ControlRpc,
+                                frame.channel_id,
+                                serde_json::to_vec(&resp).unwrap(),
+                            )
+                            .await;
+                        }
+                        ClientRequest::MarkSessionHeadless { headless, .. } => {
+                            hf_srv.lock().unwrap().push(headless);
+                            let resp = ServerResponse::CommandApplied {
+                                command_id: CommandId::new(),
+                                new_state_rev: summary.state_rev,
+                            };
+                            send(
+                                &mut stream,
+                                FrameTag::ControlRpc,
+                                frame.channel_id,
+                                serde_json::to_vec(&resp).unwrap(),
+                            )
+                            .await;
+                        }
+                        ClientRequest::SubmitPrompt { .. }
+                        | ClientRequest::SubmitPromptRich { .. } => {
+                            summary.state_rev += 1;
+                            let ack = ServerResponse::CommandApplied {
+                                command_id: CommandId::new(),
+                                new_state_rev: summary.state_rev,
+                            };
+                            send(
+                                &mut stream,
+                                FrameTag::ControlRpc,
+                                frame.channel_id,
+                                serde_json::to_vec(&ack).unwrap(),
+                            )
+                            .await;
+                            let ev = match scenario {
+                                MockScenario::Success => SemanticEvent {
+                                    session_id: summary.session_id.clone(),
+                                    ledger_seq: 2,
+                                    state_rev: summary.state_rev,
+                                    payload: SemanticEventPayload::TurnCompleted {
+                                        summary: "ok".into(),
+                                        usage: None,
+                                    },
+                                },
+                                MockScenario::Failure => SemanticEvent {
+                                    session_id: summary.session_id.clone(),
+                                    ledger_seq: 2,
+                                    state_rev: summary.state_rev,
+                                    payload: SemanticEventPayload::TurnFailed {
+                                        code: "ERR_TEST_FAIL".into(),
+                                        message: "boom".into(),
+                                        partial_summary: None,
+                                    },
+                                },
+                                MockScenario::LaggedApprovalPending => SemanticEvent {
+                                    session_id: summary.session_id.clone(),
+                                    ledger_seq: 0,
+                                    state_rev: summary.state_rev,
+                                    payload: SemanticEventPayload::StreamLagged { skipped: 5 },
+                                },
+                            };
+                            send(
+                                &mut stream,
+                                FrameTag::SemanticEvent,
+                                0,
+                                serde_json::to_vec(&ev).unwrap(),
+                            )
+                            .await;
+                        }
+                        ClientRequest::ResolveApproval { decision, .. } => {
+                            if decision == ApprovalDecision::Deny {
+                                *deny_srv.lock().unwrap() = true;
+                            }
+                            let resp = ServerResponse::CommandApplied {
+                                command_id: CommandId::new(),
+                                new_state_rev: summary.state_rev,
+                            };
+                            send(
+                                &mut stream,
+                                FrameTag::ControlRpc,
+                                frame.channel_id,
+                                serde_json::to_vec(&resp).unwrap(),
+                            )
+                            .await;
+                        }
+                        ClientRequest::CancelTurn { .. } => {
+                            *cancel_srv.lock().unwrap() = true;
+                            let resp = ServerResponse::CommandApplied {
+                                command_id: CommandId::new(),
+                                new_state_rev: summary.state_rev,
+                            };
+                            send(
+                                &mut stream,
+                                FrameTag::ControlRpc,
+                                frame.channel_id,
+                                serde_json::to_vec(&resp).unwrap(),
+                            )
+                            .await;
+                        }
+                        _ => {
+                            let resp = ServerResponse::Error {
+                                code: "ERR_UNHANDLED".into(),
+                                message: "unhandled".into(),
+                            };
+                            send(
+                                &mut stream,
+                                FrameTag::ControlRpc,
+                                frame.channel_id,
+                                serde_json::to_vec(&resp).unwrap(),
+                            )
+                            .await;
+                        }
+                    }
+                }
+            });
+
+            let client = NexusClient::connect(ConnectConfig {
+                socket_path: sock_path,
+                auto_spawn: false,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+            let res = super::execute_run_with_options(
+                &client,
+                super::RunCommandOptions {
+                    prompt: "hello",
+                    project: None,
+                    permission_mode: "ask",
+                    existing_session: Some("ses_existing"),
+                    model: None,
+                    output_schema: None,
+                    attachments: &[],
+                    json_mode: true,
+                    wait_approval: false,
+                    idle_timeout_ms: 500,
+                    reasoning_effort: None,
+                    no_stdin: true,
+                },
+            )
+            .await;
+
+            drop(client);
+            let _ = server.await;
+
+            let flags = headless_flags.lock().unwrap().clone();
+            let denied = *saw_deny.lock().unwrap();
+            let cancelled = *saw_cancel.lock().unwrap();
+            (res, flags, denied, cancelled)
+        }
+
+        // 1. Success path sets headless=true then restores headless=false.
+        let (res_ok, flags_ok, _, _) = run_scenario(MockScenario::Success).await;
+        assert!(res_ok.is_ok(), "expected Ok, got {res_ok:?}");
+        assert_eq!(flags_ok, vec![true, false]);
+
+        // 2. Failure path sets headless=true then STILL restores headless=false.
+        let (res_err, flags_err, _, _) = run_scenario(MockScenario::Failure).await;
+        assert!(matches!(
+            res_err,
+            Err(TransportError::ServerError { ref code, .. }) if code == "ERR_TEST_FAIL"
+        ));
+        assert_eq!(flags_err, vec![true, false]);
+
+        // 3. StreamLagged with missed ApprovalPending auto-denies, cancels, restores headless=false,
+        //    and returns ERR_HEADLESS_APPROVAL_REQUIRED.
+        let (res_lag, flags_lag, denied_lag, cancelled_lag) =
+            run_scenario(MockScenario::LaggedApprovalPending).await;
+        assert!(matches!(
+            res_lag,
+            Err(TransportError::ServerError { ref code, .. })
+                if code == "ERR_HEADLESS_APPROVAL_REQUIRED"
+        ));
+        assert_eq!(flags_lag, vec![true, false]);
+        assert!(denied_lag, "missed ApprovalPending on StreamLagged must be auto-denied");
+        assert!(cancelled_lag, "missed ApprovalPending on StreamLagged must cancel turn");
     }
 }

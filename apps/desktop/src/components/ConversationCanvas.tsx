@@ -25,6 +25,7 @@ import {
   Image as ImageIcon,
   ListOrdered,
   Loader2,
+  Monitor,
   Paperclip,
   PenTool,
   Pin,
@@ -275,6 +276,7 @@ export interface ConversationCanvasProps {
   projectRootPath: string | null;
   worktreePath?: string | null;
   branchLabel: string;
+  isGitRepo?: boolean;
   messages: ConversationMessage[];
   toolTraces: ToolCallTrace[];
   stagedBatches: StagedDiffBatchSummary[];
@@ -290,6 +292,7 @@ export interface ConversationCanvasProps {
   modelOptions?: SessionModelOptions;
   onChangeModelOptions?: (next: SessionModelOptions) => void;
   promptXRayOpenNonce?: number;
+  htmlCardOpenNonce?: number;
   permissionMode: PermissionMode;
   fontSizePx: number;
   rwiModeEnabled: boolean;
@@ -1410,6 +1413,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     projectRootPath,
     worktreePath = null,
     branchLabel,
+    isGitRepo,
     messages,
     toolTraces,
     stagedBatches,
@@ -1425,6 +1429,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     modelOptions: controlledModelOptions,
     onChangeModelOptions,
     promptXRayOpenNonce = 0,
+    htmlCardOpenNonce = 0,
     permissionMode,
     fontSizePx,
     rwiModeEnabled,
@@ -1475,8 +1480,6 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     onOpenScheduledTasks,
     onRetryTurn,
   } = canvasProps;
-  void onToggleRwiMode;
-  void rwiStatus;
   const [draft, setDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
@@ -1516,6 +1519,8 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     [modelOptions, onChangeModelOptions, sessionId]
   );
   const lastPromptXRayNonceRef = useRef(0);
+  const lastHtmlCardNonceRef = useRef(0);
+  const minimapEntriesRef = useRef<SessionMinimapEntry[]>([]);
   const [localDisclosure, setLocalDisclosure] = useState<"compact" | "balanced" | "verbose">("balanced");
   const disclosure = controlledDisclosure ?? localDisclosure;
   const setDisclosure = useCallback(
@@ -1818,6 +1823,12 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     }
   }, [promptXRayOpenNonce, sessionId]);
 
+  useEffect(() => {
+    if (!htmlCardOpenNonce || htmlCardOpenNonce === lastHtmlCardNonceRef.current) return;
+    lastHtmlCardNonceRef.current = htmlCardOpenNonce;
+    setHtmlDraftOpen(true);
+  }, [htmlCardOpenNonce]);
+
   const hasConversationActivity =
     messages.length > 0 ||
     toolTraces.length > 0 ||
@@ -1860,6 +1871,10 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
         scroller.scrollTop = scroller.scrollHeight;
         lastScrollTopRef.current = scroller.scrollTop;
       }
+      const lastEntry = minimapEntriesRef.current[minimapEntriesRef.current.length - 1];
+      if (lastEntry) {
+        setActiveMinimapId(lastEntry.id);
+      }
       if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
         followRafRef.current = window.requestAnimationFrame(() => {
           followRafRef.current = null;
@@ -1868,6 +1883,12 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
           if (cur.scrollHeight > 0) {
             cur.scrollTop = cur.scrollHeight;
             lastScrollTopRef.current = cur.scrollTop;
+          }
+          setShowScrollToBottom(false);
+          setUnseenActivityCount(0);
+          const latest = minimapEntriesRef.current[minimapEntriesRef.current.length - 1];
+          if (latest) {
+            setActiveMinimapId(latest.id);
           }
         });
       }
@@ -2078,6 +2099,26 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     toolTraces.some((tr) => tr.status === "running" || tr.status === "pending");
   isStreamingActiveRef.current = isStreamingActive;
 
+  const computeScrollBottomState = useCallback((scroller: HTMLElement | null) => {
+    if (!scroller) {
+      return { hasOverflow: false, distFromBottom: 0, shouldShowJump: false };
+    }
+    const hasOverflow = scroller.scrollHeight > scroller.clientHeight + 8;
+    const distFromBottom = Math.max(
+      0,
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
+    );
+    const shouldShowJump = hasOverflow && distFromBottom > 24;
+    return { hasOverflow, distFromBottom, shouldShowJump };
+  }, []);
+
+  const syncMinimapToBottom = useCallback(() => {
+    const entries = minimapEntriesRef.current;
+    if (entries.length > 0) {
+      setActiveMinimapId(entries[entries.length - 1].id);
+    }
+  }, []);
+
   const scheduleFollowLiveEdge = useCallback(() => {
     const scroller = canvasScrollRef.current;
     if (!scroller || scrollMachineRef.current.state !== "pinned") return;
@@ -2087,6 +2128,9 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     } else {
       scrollEndRef.current?.scrollIntoView({ block: "end" });
     }
+    setShowScrollToBottom(false);
+    setUnseenActivityCount(0);
+    syncMinimapToBottom();
     if (followRafRef.current !== null) return;
     if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
       followRafRef.current = window.requestAnimationFrame(() => {
@@ -2097,19 +2141,18 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
           cur.scrollTop = cur.scrollHeight;
           lastScrollTopRef.current = cur.scrollTop;
         }
+        setShowScrollToBottom(false);
+        setUnseenActivityCount(0);
+        syncMinimapToBottom();
       });
     }
-  }, []);
+  }, [syncMinimapToBottom]);
 
   const dispatchScrollAction = useCallback(
     (action: Parameters<typeof reduceScrollMachine>[1]) => {
       const next = reduceScrollMachine(scrollMachineRef.current, action);
       scrollMachineRef.current = next;
       const scroller = canvasScrollRef.current;
-      const canScroll = scroller ? scroller.scrollHeight > scroller.clientHeight + 24 : false;
-      const isDetached = next.state === "detached" && canScroll;
-      setShowScrollToBottom(isDetached);
-      setUnseenActivityCount(isDetached ? next.unseenCount : 0);
       if (next.shouldFollowLiveEdge) {
         scheduleFollowLiveEdge();
       } else if (next.shouldRestoreAnchor) {
@@ -2118,8 +2161,47 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
           lastScrollTopRef.current = scroller.scrollTop;
         }
       }
+      const { hasOverflow, distFromBottom } = computeScrollBottomState(scroller);
+      if (!hasOverflow) {
+        if (scrollMachineRef.current.state === "detached") {
+          scrollMachineRef.current = {
+            ...scrollMachineRef.current,
+            state: "pinned",
+            unseenCount: 0,
+            anchor: null,
+            shouldFollowLiveEdge: false,
+            shouldRestoreAnchor: false,
+          };
+        }
+        setShowScrollToBottom(false);
+        setUnseenActivityCount(0);
+        syncMinimapToBottom();
+        return;
+      }
+      if (action.type !== "USER_INTENT_UP" && distFromBottom <= 4) {
+        if (scrollMachineRef.current.state === "detached") {
+          scrollMachineRef.current = {
+            ...scrollMachineRef.current,
+            state: "pinned",
+            unseenCount: 0,
+            anchor: null,
+            shouldFollowLiveEdge: false,
+            shouldRestoreAnchor: false,
+          };
+        }
+        setShowScrollToBottom(false);
+        setUnseenActivityCount(0);
+        syncMinimapToBottom();
+        return;
+      }
+      const isDetachedAndAway = scrollMachineRef.current.state === "detached" && hasOverflow && distFromBottom > 4;
+      setShowScrollToBottom(isDetachedAndAway);
+      setUnseenActivityCount(isDetachedAndAway ? scrollMachineRef.current.unseenCount : 0);
+      if (!isDetachedAndAway && distFromBottom <= 24) {
+        syncMinimapToBottom();
+      }
     },
-    [scheduleFollowLiveEdge]
+    [computeScrollBottomState, scheduleFollowLiveEdge, syncMinimapToBottom]
   );
 
   const repinAndScrollToBottom = useCallback(() => {
@@ -2142,11 +2224,12 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     if (!scroller || !hasConversationActivity) return;
 
     const detachOnUserIntent = () => {
-      if (scroller.scrollHeight <= scroller.clientHeight + 24) return;
+      if (scroller.scrollHeight <= scroller.clientHeight + 8) return;
       if (followRafRef.current !== null) {
         cancelAnimationFrame(followRafRef.current);
         followRafRef.current = null;
       }
+      lastScrollTopRef.current = scroller.scrollTop;
       dispatchScrollAction({
         type: "USER_INTENT_UP",
         anchor: captureViewportAnchor(scroller),
@@ -2190,7 +2273,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (scroller.scrollHeight <= scroller.clientHeight + 24) return;
+      if (scroller.scrollHeight <= scroller.clientHeight + 8) return;
       const rect = scroller.getBoundingClientRect();
       if (rect.width > 0 && e.clientX >= rect.right - 20 && e.clientX <= rect.right + 2) {
         pointerDownOnScrollbarRef.current = true;
@@ -2208,7 +2291,8 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
       if (!annotComposerOpenRef.current) {
         setSelectionAnchor(null);
       }
-      if (scroller.scrollHeight <= scroller.clientHeight + 24) {
+      const { hasOverflow, distFromBottom, shouldShowJump } = computeScrollBottomState(scroller);
+      if (!hasOverflow) {
         lastScrollTopRef.current = scroller.scrollTop;
         if (scrollMachineRef.current.state === "detached") {
           scrollMachineRef.current = {
@@ -2222,6 +2306,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
         }
         setShowScrollToBottom(false);
         setUnseenActivityCount(0);
+        syncMinimapToBottom();
         return;
       }
       const prevTop = lastScrollTopRef.current;
@@ -2229,10 +2314,23 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
       lastScrollTopRef.current = currTop;
       const movedUp = currTop < prevTop - 1;
       const movedDown = currTop > prevTop + 1;
-      const distFromBottom = Math.max(
-        0,
-        scroller.scrollHeight - currTop - scroller.clientHeight
-      );
+      if (distFromBottom <= 4 || (!movedUp && !shouldShowJump)) {
+        // Already at bottom (<= 4px) or resting within 24px without upward scroll -> re-pin, hide jump button, sync minimap
+        if (scrollMachineRef.current.state === "detached") {
+          scrollMachineRef.current = {
+            ...scrollMachineRef.current,
+            state: "pinned",
+            unseenCount: 0,
+            anchor: null,
+            shouldFollowLiveEdge: false,
+            shouldRestoreAnchor: false,
+          };
+        }
+        setShowScrollToBottom(false);
+        setUnseenActivityCount(0);
+        syncMinimapToBottom();
+        return;
+      }
       if (movedUp) {
         dispatchScrollAction({
           type: "USER_INTENT_UP",
@@ -2272,6 +2370,13 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     window.addEventListener("pointercancel", onPointerUp, { passive: true });
     scroller.addEventListener("scroll", onScroll, { passive: true });
 
+    // Reconcile initial mount scroll visibility immediately
+    const initialState = computeScrollBottomState(scroller);
+    if (!initialState.shouldShowJump) {
+      setShowScrollToBottom(false);
+      setUnseenActivityCount(0);
+    }
+
     return () => {
       scroller.removeEventListener("wheel", onWheel);
       scroller.removeEventListener("touchstart", onTouchStart);
@@ -2283,11 +2388,12 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
       window.removeEventListener("pointercancel", onPointerUp);
       scroller.removeEventListener("scroll", onScroll);
     };
-  }, [hasConversationActivity, sessionId, dispatchScrollAction]);
+  }, [hasConversationActivity, sessionId, dispatchScrollAction, computeScrollBottomState, syncMinimapToBottom]);
 
-  // Single ResizeObserver: NEVER writes scrollTop directly; dispatches CONTENT_GROWN to state machine
+  // Single ResizeObserver: observes both stream content AND scroll viewport so shrink/drawer resize hides jump pill
   useEffect(() => {
     const streamEl = messageStreamRef.current;
+    const scroller = canvasScrollRef.current;
     if (!streamEl || !hasConversationActivity) return;
     if (typeof ResizeObserver === "undefined") return;
 
@@ -2295,6 +2401,9 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
       dispatchScrollAction({ type: "CONTENT_GROWN", newActivityDelta: 0 });
     });
     observer.observe(streamEl);
+    if (scroller && scroller !== streamEl) {
+      observer.observe(scroller);
+    }
     return () => observer.disconnect();
   }, [hasConversationActivity, sessionId, dispatchScrollAction]);
 
@@ -2341,11 +2450,12 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
       };
       setShowScrollToBottom(false);
       setUnseenActivityCount(0);
+      syncMinimapToBottom();
       scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
       return;
     }
     dispatchScrollAction({ type: "JUMP_TO_LIVE" });
-  }, [dispatchScrollAction]);
+  }, [dispatchScrollAction, syncMinimapToBottom]);
 
   useEffect(() => {
     const el = composerInputRef.current;
@@ -3632,6 +3742,38 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
                       );
                     })
                   )}
+                  {!fullAccessConfirmOpen && (
+                    <>
+                      <div className="nx-popover-divider" role="separator" />
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={rwiModeEnabled}
+                        className={`nx-popover-switch-row ${rwiModeEnabled ? "is-enabled" : ""}`}
+                        onClick={() => {
+                          onToggleRwiMode();
+                          setPermMenuOpen(false);
+                        }}
+                        {...axProps("nx-composer-btn-rwi-toggle", dict.canvas.rwiToggleAria)}
+                      >
+                        <span className="nx-popover-switch-ident">
+                          <Monitor size={13} strokeWidth={1.85} aria-hidden="true" />
+                          <span>
+                            {dict.canvas.rwiSwitchLabel}
+                            {(rwiStatus?.active_leases.length ?? 0) > 0
+                              ? ` (${rwiStatus!.active_leases.length})`
+                              : ""}
+                          </span>
+                        </span>
+                        <span
+                          className={`nx-mini-switch ${rwiModeEnabled ? "is-on" : ""}`}
+                          aria-hidden="true"
+                        >
+                          <span className="nx-mini-switch-thumb" />
+                        </span>
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -3805,6 +3947,8 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     return { turnCount, totalToolDurationMs, estimatedTokens };
   }, [messages, toolTraces]);
 
+  minimapEntriesRef.current = minimapEntries;
+
   useEffect(() => {
     if (minimapEntries.length === 0) {
       setActiveMinimapId(null);
@@ -3835,6 +3979,14 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
             visibleMap.delete(id);
           }
         }
+        const { hasOverflow, distFromBottom } = computeScrollBottomState(scroller);
+        if (!hasOverflow || distFromBottom <= 24) {
+          const latest = minimapEntriesRef.current[minimapEntriesRef.current.length - 1];
+          if (latest) {
+            setActiveMinimapId(latest.id);
+            return;
+          }
+        }
         if (visibleMap.size > 0) {
           let topMostId: string | null = null;
           let topMostY = Number.POSITIVE_INFINITY;
@@ -3856,7 +4008,7 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     return () => {
       io.disconnect();
     };
-  }, [minimapEntries.length, visibleTurnWindow]);
+  }, [sessionId, minimapEntries.length, visibleTurnWindow, computeScrollBottomState]);
 
   const handleSelectMinimapEntry = useCallback(
     (entryId: string) => {
@@ -4095,11 +4247,15 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
               <NexusLogo size={46} variant="badge" animated />
               <span className="nx-welcome-project-pill">
                 <span>{projectName}</span>
-                <span className="nx-dot-sep" aria-hidden="true">
-                  ·
-                </span>
-                <GitBranch size={11} strokeWidth={1.75} aria-hidden="true" />
-                <span>{branchLabel}</span>
+                {isGitRepo !== false && branchLabel.trim() && (
+                  <>
+                    <span className="nx-dot-sep" aria-hidden="true">
+                      ·
+                    </span>
+                    <GitBranch size={11} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{branchLabel}</span>
+                  </>
+                )}
               </span>
             </div>
 

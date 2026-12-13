@@ -844,3 +844,121 @@ async fn v031_toolchain_hygiene_and_approve_plan_full_access_guard() {
         "ApprovePlan must guard silent escalation to FullAccess and downgrade to AutoEdit"
     );
 }
+
+#[tokio::test]
+async fn v031_w_a_p0_1_fs_write_enforces_require_prior_read_on_existing_files() {
+    let h = boot_v3().await;
+    let ws = TempDir::new().unwrap();
+    let target = ws.path().join("unread_target.txt");
+    let forced_target = ws.path().join("forced_target.txt");
+    std::fs::write(&target, "original-bytes\n").unwrap();
+    std::fs::write(&forced_target, "before-force\n").unwrap();
+
+    let provider = ScriptedV3Provider::new(
+        "auto/deepseek-v4-pro",
+        "deepseek",
+        vec![
+            // 1. Overwriting an existing unread file via literal `fs_write` without force MUST fail.
+            ScriptStep::Tools(vec![(
+                "fs_write".into(),
+                json!({
+                    "path": "unread_target.txt",
+                    "content": "clobbered-before-read\n"
+                }),
+            )]),
+            // 2. Reading the file records its observation hash in `observation_ledger`.
+            ScriptStep::Tools(vec![(
+                "fs_read".into(),
+                json!({ "path": "unread_target.txt" }),
+            )]),
+            // 3. Now `fs_write` without force MUST succeed.
+            ScriptStep::Tools(vec![(
+                "fs_write".into(),
+                json!({
+                    "path": "unread_target.txt",
+                    "content": "updated-after-read\n"
+                }),
+            )]),
+            // 4. `fs_write` with `force: true` on an unread existing file MUST succeed.
+            ScriptStep::Tools(vec![(
+                "fs_write".into(),
+                json!({
+                    "path": "forced_target.txt",
+                    "content": "overwritten-with-force\n",
+                    "force": true
+                }),
+            )]),
+            ScriptStep::Text("Completed fs_write prior-read verification.".into()),
+        ],
+        "ok",
+    );
+    h.install_primary(provider.clone());
+
+    let session = h
+        .create_session_in_workspace("V031 fs_write prior read", ws.path())
+        .await;
+    let mut rx = h.subscribe();
+
+    let _ = h
+        .rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::SetSessionPermissionMode {
+                command_id: CommandId::new(),
+                session_id: session.session_id.clone(),
+                mode: PermissionMode::AutoEdit,
+            },
+        )
+        .await;
+
+    h.start_turn(&session.session_id, "Test fs_write prior-read guard")
+        .await;
+    let (_ans, events) = V3Harness::wait_turn_completed(&mut rx, &session.session_id, 10).await;
+
+    let fs_write_traces: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.payload {
+            SemanticEventPayload::ToolCallObserved { trace }
+                if trace.tool_name == "fs_write" && trace.status != ToolCallStatus::Running =>
+            {
+                Some(trace.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fs_write_traces.len(),
+        3,
+        "expected 3 completed fs_write traces, got {fs_write_traces:?}"
+    );
+    assert_eq!(
+        fs_write_traces[0].status,
+        ToolCallStatus::Failed,
+        "first fs_write on existing unread file without force must fail"
+    );
+    assert!(
+        fs_write_traces[0]
+            .output_preview
+            .as_deref()
+            .is_some_and(|p| p.contains("FS_NOT_OBSERVED")),
+        "expected FS_NOT_OBSERVED rejection on unread fs_write, got {:?}",
+        fs_write_traces[0].output_preview
+    );
+    assert_eq!(
+        fs_write_traces[1].status,
+        ToolCallStatus::Succeeded,
+        "fs_write after fs_read must succeed"
+    );
+    assert_eq!(
+        fs_write_traces[2].status,
+        ToolCallStatus::Succeeded,
+        "fs_write with force=true must succeed"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "updated-after-read\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&forced_target).unwrap(),
+        "overwritten-with-force\n"
+    );
+}

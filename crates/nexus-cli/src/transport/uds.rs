@@ -3,7 +3,8 @@
 
 use bytes::BytesMut;
 use nexus_protocol::{
-    AttachCursor, ClientKind, ClientRequest, FrameTag, SemanticEvent, ServerResponse, WireFrame,
+    AttachCursor, ClientKind, ClientRequest, FrameTag, SemanticEvent, SemanticEventPayload,
+    ServerResponse, WireFrame,
 };
 use nexus_types::{PROTOCOL_VERSION, SessionId};
 use std::collections::BTreeMap;
@@ -661,6 +662,12 @@ async fn emit_deduped_semantic(
     tracker: &Arc<Mutex<CursorTracker>>,
     stream_tx: &broadcast::Sender<ClientStreamItem>,
 ) {
+    // Ephemeral transport advisories (`StreamLagged`) are emitted by `nexusd` with
+    // `ledger_seq == 0` and must always pass through without advancing the dedup cursor.
+    if matches!(ev.payload, SemanticEventPayload::StreamLagged { .. }) {
+        let _ = stream_tx.send(ClientStreamItem::Semantic(ev));
+        return;
+    }
     let should_emit = {
         let mut guard = tracker.lock().await;
         let entry = guard

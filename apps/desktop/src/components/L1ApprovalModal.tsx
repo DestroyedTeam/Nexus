@@ -53,12 +53,63 @@ function isComputerUseTool(toolName: string): boolean {
 }
 
 function parseRawApprovalJargon(summary: string): {
-  kind: "outside_workspace" | "compound_shell" | "tool_requires_approval";
+  kind:
+    | "outside_workspace"
+    | "compound_shell"
+    | "tool_requires_approval"
+    | "daemon_file_edit"
+    | "daemon_file_edit_outside"
+    | "daemon_shell_workspace"
+    | "daemon_shell_outside"
+    | "daemon_shell_risky"
+    | "daemon_computer_use";
   toolName?: string;
   detail?: string;
 } | null {
   const trimmed = summary.trim();
   if (!trimmed) return null;
+
+  const lower = trimmed.toLowerCase();
+
+  // Match English daemon approval templates emitted by `crates/nexusd/src/kernel/tools.rs`
+  if (
+    lower.includes("wants to modify files outside the workspace") ||
+    lower.includes("modify files outside the workspace boundary")
+  ) {
+    return { kind: "daemon_file_edit_outside", toolName: "fs_write" };
+  }
+  if (
+    lower.includes("wants to modify files in the workspace") ||
+    (lower.startsWith("the assistant wants to modify") && lower.includes("review the diff"))
+  ) {
+    return { kind: "daemon_file_edit", toolName: "fs_write" };
+  }
+  if (
+    lower.includes("this terminal command may modify files, processes, or system state") ||
+    (lower.includes("terminal command may modify") && lower.includes("review the command"))
+  ) {
+    return { kind: "daemon_shell_risky", toolName: "pty_exec" };
+  }
+  if (
+    lower.includes("wants to run a terminal command outside the workspace") ||
+    lower.includes("terminal command outside the workspace boundary")
+  ) {
+    return { kind: "daemon_shell_outside", toolName: "pty_exec" };
+  }
+  if (
+    lower.includes("wants to run a terminal command in the workspace") ||
+    (lower.startsWith("the assistant wants to run a terminal command") &&
+      lower.includes("review the command"))
+  ) {
+    return { kind: "daemon_shell_workspace", toolName: "pty_exec" };
+  }
+  if (
+    lower.includes("wants to perform a sensitive desktop or browser action") ||
+    (lower.startsWith("the assistant wants to perform a sensitive") &&
+      lower.includes("review the details"))
+  ) {
+    return { kind: "daemon_computer_use", toolName: "computer_use" };
+  }
 
   const outsideMatch = /^`?([a-z0-9_.:-]+)`?\s+targets a path outside the workspace\b/i.exec(trimmed);
   if (outsideMatch) {
@@ -108,8 +159,28 @@ export function humanizeApprovalSummary(request: ApprovalRequest, dict: Dictiona
     return request.summary;
   }
 
-  if (parsed.kind === "outside_workspace") {
+  if (parsed.kind === "outside_workspace" || parsed.kind === "daemon_file_edit_outside") {
     return dict.approval.summaryOutsideWorkspace;
+  }
+
+  if (parsed.kind === "daemon_file_edit") {
+    return dict.approval.summaryFileEdit;
+  }
+
+  if (parsed.kind === "daemon_shell_risky") {
+    return dict.approval.summaryHighRiskShellCommand;
+  }
+
+  if (parsed.kind === "daemon_shell_outside") {
+    return dict.approval.summaryShellOutsideWorkspace;
+  }
+
+  if (parsed.kind === "daemon_shell_workspace") {
+    return dict.approval.summaryShellCommand;
+  }
+
+  if (parsed.kind === "daemon_computer_use") {
+    return dict.approval.summaryComputerUse;
   }
 
   if (parsed.kind === "compound_shell") {
@@ -401,6 +472,12 @@ export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
 
   const isFileEditApproval = useMemo(() => {
     if (!request) return false;
+    if (
+      parsedJargon?.kind === "daemon_file_edit" ||
+      parsedJargon?.kind === "daemon_file_edit_outside"
+    ) {
+      return true;
+    }
     if (parsedJargon?.toolName && FILE_EDIT_TOOL_NAMES.has(parsedJargon.toolName)) {
       return true;
     }
@@ -474,14 +551,24 @@ export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
     return base;
   }, [request, dict, isFileEditApproval, formattedDiff.filePath]);
 
+  const beforeColLabel = isFileEditApproval
+    ? dict.approval.beforeFileLabel
+    : dict.approval.beforeLabel;
+  const afterColLabel = isFileEditApproval
+    ? dict.approval.afterFileLabel
+    : dict.approval.afterLabel;
+  const beforeFallbackText = isFileEditApproval
+    ? dict.approval.beforeFileFallback
+    : dict.approval.beforeFallback;
+
   const comparison = useMemo(
     () =>
       deriveBeforeAfterLines(
         diffText,
-        dict.approval.beforeFallback,
+        beforeFallbackText,
         humanizedSummary
       ),
-    [diffText, dict.approval.beforeFallback, humanizedSummary]
+    [diffText, beforeFallbackText, humanizedSummary]
   );
 
   if (!request) return null;
@@ -531,7 +618,7 @@ export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
         {comparison.hasDiff && (
           <div className="nx-before-after-grid">
             <div className="nx-ba-col is-before">
-              <span className="nx-ba-label">{dict.approval.beforeLabel}</span>
+              <span className="nx-ba-label">{beforeColLabel}</span>
               {comparison.before.map((line, idx) => (
                 <code key={idx} className="nx-ba-val">
                   {line}
@@ -539,7 +626,7 @@ export const L1ApprovalModal: React.FC<L1ApprovalModalProps> = ({
               ))}
             </div>
             <div className="nx-ba-col is-after">
-              <span className="nx-ba-label">{dict.approval.afterLabel}</span>
+              <span className="nx-ba-label">{afterColLabel}</span>
               {comparison.after.map((line, idx) => (
                 <code key={idx} className="nx-ba-val">
                   {line}

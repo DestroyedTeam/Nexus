@@ -214,8 +214,6 @@ pub enum TuiAction {
         cols: u16,
     },
     SendPtyInput(Vec<u8>),
-    SimulateLoopbackL1,
-    SimulateDesktopApprove,
 }
 
 /// Tokenizes shell-like quoted words (`"cargo test -p x"` or `'...'`) without pulling external deps.
@@ -1704,35 +1702,6 @@ pub async fn dispatch_tui_action(
                 None => 1,
             };
             client.write_session_pty(sid, pty_id, bytes).await?;
-        }
-        TuiAction::SimulateLoopbackL1 => {
-            if let (Some(lb), Some(sid)) = (client.as_loopback(), state.active_session_id.clone()) {
-                let _ = lb
-                    .daemon()
-                    .inject_pending_approval(
-                        &sid,
-                        "挂载外部 SQLite MCP 服务",
-                        "授予工作区只读 SQL 查询权限并扩展 Seatbelt 文件白名单（L1 敏感变更）",
-                    )
-                    .await;
-            }
-        }
-        TuiAction::SimulateDesktopApprove => {
-            if let (Some(lb), Some(apr)) = (client.as_loopback(), state.active_approval.clone()) {
-                let _ = lb
-                    .daemon()
-                    .handle(
-                        "Nexus.app",
-                        ClientRequest::ResolveApproval {
-                            command_id: CommandId::new(),
-                            session_id: apr.session_id,
-                            approval_id: apr.approval_id,
-                            expected_state_rev: apr.expected_state_rev,
-                            decision: ApprovalDecision::ApproveOnce,
-                        },
-                    )
-                    .await;
-            }
         }
     }
     Ok(())

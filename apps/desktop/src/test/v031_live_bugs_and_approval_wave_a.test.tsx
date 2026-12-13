@@ -504,4 +504,193 @@ describe("Wave-A Lane 4: Desktop Live Bugs, Model Popover Purification, T13 Resi
     expect(popover.textContent).not.toContain(DICTIONARIES["zh-CN"].canvas.promptXRay);
     expect(popover.textContent).not.toContain(DICTIONARIES["zh-CN"].canvas.htmlCardLabel);
   });
+
+  it("7. W-A-P1-2: L1ApprovalModal localizes all daemon English templates in zh-CN/en-US and uses 变更前（原文件） for file edits vs 变更前（当前策略） for policy patches", () => {
+    const fileEditReq: ApprovalRequest = {
+      approval_id: "apr_daemon_file",
+      session_id: "ses_live",
+      expected_state_rev: 2,
+      risk_level: "l1_sensitive",
+      title: "Approve file edit",
+      summary:
+        "The assistant wants to modify files in the workspace. Review the diff below before applying changes.",
+      diff_preview: "--- a/README.md\n+++ b/README.md\n@@ -1,1 +1,1 @@\n-old line\n+new line",
+      created_at_ms: Date.now(),
+      expires_at_ms: null,
+    };
+
+    const zhFile = render(
+      <L1ApprovalModal
+        dict={DICTIONARIES["zh-CN"]}
+        locale="zh-CN"
+        request={fileEditReq}
+        onResolve={vi.fn().mockResolvedValue(undefined)}
+        onDismissModal={vi.fn()}
+      />
+    );
+    const zhSummary = zhFile.container.querySelector(".nx-dialog-summary")?.textContent ?? "";
+    expect(zhSummary).toContain("README.md");
+    expect(zhSummary).not.toContain("The assistant wants");
+    expect(zhSummary).not.toContain("Review the diff");
+    expect(zhFile.container.querySelector(".nx-ba-col.is-before .nx-ba-label")?.textContent).toBe(
+      "变更前（原文件）"
+    );
+    expect(zhFile.container.querySelector(".nx-approval-diff-header")).not.toBeNull();
+    expect(zhFile.container.querySelector(".nx-approval-diff-path")?.textContent).toBe("README.md");
+    zhFile.unmount();
+
+    const enFile = render(
+      <L1ApprovalModal
+        dict={DICTIONARIES["en-US"]}
+        locale="en-US"
+        request={fileEditReq}
+        onResolve={vi.fn().mockResolvedValue(undefined)}
+        onDismissModal={vi.fn()}
+      />
+    );
+    expect(enFile.container.querySelector(".nx-ba-col.is-before .nx-ba-label")?.textContent).toBe(
+      "Before (original file)"
+    );
+    enFile.unmount();
+
+    const shellReq: ApprovalRequest = {
+      approval_id: "apr_daemon_shell",
+      session_id: "ses_live",
+      expected_state_rev: 3,
+      risk_level: "l1_sensitive",
+      title: "Approve command execution",
+      summary:
+        "The assistant wants to run a terminal command in the workspace. Review the command below before allowing it to run.",
+      diff_preview: "$ cd . && ls -la",
+      created_at_ms: Date.now(),
+      expires_at_ms: null,
+    };
+    const zhShell = render(
+      <L1ApprovalModal
+        dict={DICTIONARIES["zh-CN"]}
+        locale="zh-CN"
+        request={shellReq}
+        onResolve={vi.fn().mockResolvedValue(undefined)}
+        onDismissModal={vi.fn()}
+      />
+    );
+    const zhShellSummary = zhShell.container.querySelector(".nx-dialog-summary")?.textContent ?? "";
+    expect(zhShellSummary).toBe(DICTIONARIES["zh-CN"].approval.summaryShellCommand);
+    expect(zhShellSummary).not.toContain("The assistant wants");
+    zhShell.unmount();
+
+    // Policy/config patch keeps `变更前（当前策略）`
+    const policyReq: ApprovalRequest = {
+      approval_id: "apr_policy",
+      session_id: "ses_live",
+      expected_state_rev: 4,
+      risk_level: "l1_sensitive",
+      title: "修改代理策略",
+      summary: "更新出站代理配置",
+      diff_preview: "-proxy = off\n+proxy = http://127.0.0.1:7890",
+      created_at_ms: Date.now(),
+      expires_at_ms: null,
+    };
+    const zhPolicy = render(
+      <L1ApprovalModal
+        dict={DICTIONARIES["zh-CN"]}
+        locale="zh-CN"
+        request={policyReq}
+        onResolve={vi.fn().mockResolvedValue(undefined)}
+        onDismissModal={vi.fn()}
+      />
+    );
+    expect(zhPolicy.container.querySelector(".nx-ba-col.is-before .nx-ba-label")?.textContent).toBe(
+      "变更前（当前策略）"
+    );
+  });
+
+  it("8. W-A-P1-3: scroll-to-bottom stays hidden on short sessions and at-bottom overflowing sessions, shows when scrolled far up, and minimap highlights latest item at bottom", () => {
+    const messages: ConversationMessage[] = [
+      { id: "u1", role: "user", content: "第一轮问题", stateRev: 1, ledgerSeq: 1 },
+      { id: "a1", role: "assistant", content: "第一轮回答", stateRev: 2, ledgerSeq: 2 },
+      { id: "u2", role: "user", content: "第二轮问题", stateRev: 3, ledgerSeq: 3 },
+      { id: "a2", role: "assistant", content: "第二轮回答", stateRev: 4, ledgerSeq: 4 },
+    ];
+    const { container } = render(<ConversationCanvas {...buildCanvasProps({ messages })} />);
+    const scroller = container.querySelector(".nx-canvas-scroll") as HTMLDivElement;
+
+    // Case A: Short non-overflowing session (scrollHeight <= clientHeight + 8) -> NEVER shown
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 604 });
+    Object.defineProperty(scroller, "scrollTop", { configurable: true, value: 0, writable: true });
+    fireEvent.wheel(scroller, { deltaY: -120 });
+    fireEvent.scroll(scroller);
+    expect(container.querySelector(".nx-scroll-bottom-btn")).toBeNull();
+
+    // Case B: Overflowing session scrolled far up (distFromBottom > 24) -> SHOWN
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 2400 });
+    scroller.scrollTop = 1800; // at bottom first
+    fireEvent.scroll(scroller);
+    expect(container.querySelector(".nx-scroll-bottom-btn")).toBeNull();
+
+    scroller.scrollTop = 200; // user scrolls far up (distFromBottom = 1600)
+    fireEvent.wheel(scroller, { deltaY: -200 });
+    fireEvent.scroll(scroller);
+    expect(container.querySelector(".nx-scroll-bottom-btn")).not.toBeNull();
+
+    // Case C: Scrolled back to bottom (distFromBottom <= 24) -> HIDDEN & minimap highlights last entry
+    scroller.scrollTop = 1790; // distFromBottom = 10 <= 24
+    fireEvent.scroll(scroller);
+    expect(container.querySelector(".nx-scroll-bottom-btn")).toBeNull();
+
+    const minimapTicks = container.querySelectorAll(".nx-minimap-tick");
+    expect(minimapTicks.length).toBeGreaterThanOrEqual(2);
+    expect(minimapTicks[minimapTicks.length - 1].className).toContain("is-active");
+  });
+
+  it("9. W-A-P1-4 & W-A-P2-1: RWI toggle is reachable in permission popover, isGitRepo=false hides welcome branch pill, and steer/queue error restores draft", async () => {
+    const onToggleRwiMode = vi.fn();
+    const { container, rerender } = render(
+      <ConversationCanvas
+        {...buildCanvasProps({
+          isGitRepo: false,
+          branchLabel: "main",
+          projectName: "scratch-dir",
+          onToggleRwiMode,
+        })}
+      />
+    );
+
+    // Non-Git directory hides `main` in center empty-state welcome pill
+    const pill = container.querySelector(".nx-welcome-project-pill") as HTMLElement;
+    expect(pill).not.toBeNull();
+    expect(pill.textContent).toContain("scratch-dir");
+    expect(pill.textContent).not.toContain("main");
+
+    // Permission popover exposes RWI toggle cleanly without toolbar clutter
+    const permBtn = container.querySelector(
+      '[data-automation-id="nx-composer-btn-permission-mode"]'
+    ) as HTMLButtonElement;
+    fireEvent.click(permBtn);
+    const rwiToggle = container.querySelector(
+      '[data-automation-id="nx-composer-btn-rwi-toggle"]'
+    ) as HTMLButtonElement;
+    expect(rwiToggle).not.toBeNull();
+    fireEvent.click(rwiToggle);
+    expect(onToggleRwiMode).toHaveBeenCalledTimes(1);
+
+    // Queue failure while running restores draft
+    const failingQueue = vi.fn().mockRejectedValue(new Error("ERR_QUEUE_FULL: Queue limit reached"));
+    rerender(
+      <ConversationCanvas
+        {...buildCanvasProps({
+          sessionStatus: "running",
+          onQueuePrompt: failingQueue,
+        })}
+      />
+    );
+    const composer = screen.getByRole("textbox", { name: "对话输入框" }) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "保留这条排队的草稿" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await waitFor(() => {
+      expect(failingQueue).toHaveBeenCalledTimes(1);
+      expect(composer.value).toBe("保留这条排队的草稿");
+    });
+  });
 });

@@ -1154,6 +1154,7 @@ export const App: React.FC = () => {
     Record<string, SessionModelOptions>
   >({});
   const [promptXRayOpenNonce, setPromptXRayOpenNonce] = useState(0);
+  const [htmlCardOpenNonce, setHtmlCardOpenNonce] = useState(0);
   const transportModeRef = useRef(bootstrap.transportMode);
   transportModeRef.current = bootstrap.transportMode;
   const knownSessionIdsRef = useRef<Set<string>>(new Set());
@@ -5282,11 +5283,22 @@ export const App: React.FC = () => {
 
   const handleSteerTurn = useStableCallback(async (guidance: string) => {
     const target = await ensureActiveSession(guidance);
-    if (!target) return;
+    if (!target) {
+      throw new Error(locale === "en-US" ? "No active session" : "当前无活跃会话");
+    }
     const resp = await nexusBridge.steerTurn(target.session_id, guidance, 1.5);
     if (resp.kind === "command_applied") {
       showToast(dictRef.current.v3.toastTurnSteered);
+      return;
     }
+    if (resp.kind === "error") {
+      const msg = `${resp.code}: ${resp.message}`;
+      showToast(msg);
+      throw new Error(msg);
+    }
+    const fallbackMsg = locale === "en-US" ? "Failed to steer turn" : "中途纠偏发送失败";
+    showToast(fallbackMsg);
+    throw new Error(fallbackMsg);
   });
 
   useEffect(() => {
@@ -5351,12 +5363,23 @@ export const App: React.FC = () => {
   const handleQueuePrompt = useStableCallback(
     async (prompt: string, attachments?: PromptAttachment[]) => {
       const target = await ensureActiveSession(prompt);
-      if (!target) return;
+      if (!target) {
+        throw new Error(locale === "en-US" ? "No active session" : "当前无活跃会话");
+      }
       const resp = await nexusBridge.queuePrompt(target.session_id, prompt, attachments ?? []);
       if (resp.kind === "queued_prompt_list") {
         setQueuedBySession((prev) => ({ ...prev, [target.session_id]: resp.items }));
         showToast(dictRef.current.v3.toastPromptQueued);
+        return;
       }
+      if (resp.kind === "error") {
+        const msg = `${resp.code}: ${resp.message}`;
+        showToast(msg);
+        throw new Error(msg);
+      }
+      const fallbackMsg = locale === "en-US" ? "Failed to queue prompt" : "加入队列失败";
+      showToast(fallbackMsg);
+      throw new Error(fallbackMsg);
     }
   );
 
@@ -6643,13 +6666,32 @@ export const App: React.FC = () => {
     [backgroundPendingApprovals]
   );
 
+  const isGitRepo =
+    gitStatus !== null
+      ? Boolean(gitStatus.is_git_repo)
+      : Boolean(activeSession?.branch?.trim() || activeProject?.git_branch?.trim());
+
   const topHeaderLane3ExtraProps = useMemo(
     () =>
       ({
-        isGitRepo: Boolean(activeSession?.branch || gitStatus?.is_git_repo),
+        isGitRepo,
       }) as Record<string, unknown>,
-    [activeSession?.branch, gitStatus?.is_git_repo]
+    [isGitRepo]
   );
+
+  const handleRunDaemonDoctor = useCallback(async (): Promise<string> => {
+    const resp = await nexusBridge.collectDiagnostics("settings_doctor", []);
+    if (resp.kind === "diagnostic_bundle_result") {
+      const b = resp.bundle;
+      return locale === "en-US"
+        ? `Doctor healthy · nexusd v${b.daemon_version} (${b.os}/${b.arch})`
+        : `自检正常 · nexusd v${b.daemon_version}（${b.os}/${b.arch}）`;
+    }
+    if (resp.kind === "error") {
+      throw new Error(`${resp.code}: ${resp.message}`);
+    }
+    return locale === "en-US" ? "Daemon doctor check passed." : "后台守护进程自检通过。";
+  }, [locale]);
 
   const settingsLane3ExtraProps = useMemo(
     () =>
@@ -7159,6 +7201,7 @@ export const App: React.FC = () => {
                   projectRootPath={activeProject?.root_path ?? null}
                   worktreePath={activeSession?.worktree_path ?? null}
                   branchLabel={branchLabel}
+                  isGitRepo={isGitRepo}
                   messages={activeMessages}
                   toolTraces={activeToolTraces}
                   stagedBatches={activeStagedBatches}
@@ -7174,6 +7217,7 @@ export const App: React.FC = () => {
                   modelOptions={activeModelOptions}
                   onChangeModelOptions={handleChangeSessionModelOptions}
                   promptXRayOpenNonce={promptXRayOpenNonce}
+                  htmlCardOpenNonce={htmlCardOpenNonce}
                   permissionMode={activePermissionMode}
                   fontSizePx={fontSizePx}
                   rwiModeEnabled={rwiModeEnabled}
@@ -7486,6 +7530,11 @@ export const App: React.FC = () => {
         onChangeGpuBudget={setGpuBudget}
         pendingRestartKeys={pendingRestartKeys}
         onRestartDaemon={handleRestartDaemon}
+        transportMode={bootstrap.transportMode}
+        connectionStatus={connectionState.status}
+        daemonVersion={bootstrap.daemonVersion || APP_VERSION}
+        daemonBootId={bootstrap.daemonBootId}
+        onRunDaemonDoctor={handleRunDaemonDoctor}
         configCatalog={configCatalog}
         subagentGovernance={subAgentGovernance}
         onSaveSubagentGovernance={handleUpdateSubAgentGovernance}
@@ -7604,6 +7653,14 @@ export const App: React.FC = () => {
         onOpenRag={() => setRagOpen(true)}
         onOpenScheduledTasks={() => setScheduledTasksViewOpen(true)}
         onOpenProjectWizard={() => setProjectWizardOpen(true)}
+        onOpenPromptXRay={() => {
+          setActiveMainView("chat");
+          setPromptXRayOpenNonce((n) => n + 1);
+        }}
+        onOpenHtmlCard={() => {
+          setActiveMainView("chat");
+          setHtmlCardOpenNonce((n) => n + 1);
+        }}
         onOpenInspector={handleOpenInspectorTab}
         onToggleLocale={toggleLocale}
         onSelectTheme={setThemePreference}

@@ -490,7 +490,10 @@ export interface Dictionary {
     closeAria: string;
     beforeLabel: string;
     afterLabel: string;
+    beforeFileLabel: string;
+    afterFileLabel: string;
     beforeFallback: string;
+    beforeFileFallback: string;
     titleFileEdit: string;
     titleShellCommand: string;
     titleComputerUse: string;
@@ -499,6 +502,7 @@ export interface Dictionary {
     summaryShellCommand: string;
     summaryHighRiskShellCommand: string;
     summaryCompoundShellCommand: string;
+    summaryShellOutsideWorkspace: string;
     summaryFileEdit: string;
     summaryFileEditTarget: (target: string) => string;
     summaryOutsideWorkspace: string;
@@ -1483,7 +1487,10 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       closeAria: "暂缓关闭确认框",
       beforeLabel: "变更前（当前策略）",
       afterLabel: "变更后（拟执行动作）",
+      beforeFileLabel: "变更前（原文件）",
+      afterFileLabel: "变更后（修改后）",
       beforeFallback: "变更前基线保持不变",
+      beforeFileFallback: "原文件无删除行（新增内容）",
       titleFileEdit: "批准文件修改",
       titleShellCommand: "批准执行终端命令",
       titleComputerUse: "批准桌面操控操作",
@@ -1495,6 +1502,8 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
         "代理请求执行高风险终端命令，可能影响系统或工作区状态。请仔细核对下方命令后再确认。",
       summaryCompoundShellCommand:
         "代理请求执行组合终端命令，包含多步串联操作。请核对下方完整命令后再决定是否允许。",
+      summaryShellOutsideWorkspace:
+        "代理请求在当前工作区之外执行终端命令。出于边界安全保护，请仔细核对下方命令后再确认。",
       summaryFileEdit:
         "代理请求写入或修改工作区文件。请核对下方变更预览后再决定是否允许。",
       summaryFileEditTarget: (target) =>
@@ -2499,7 +2508,10 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
       closeAria: "Minimize confirmation dialog",
       beforeLabel: "Before (Current Policy)",
       afterLabel: "After (Proposed Action)",
+      beforeFileLabel: "Before (original file)",
+      afterFileLabel: "After (proposed edit)",
       beforeFallback: "Current policy baseline remains unchanged",
+      beforeFileFallback: "No removed lines (new content)",
       titleFileEdit: "Approve file edit",
       titleShellCommand: "Approve shell command",
       titleComputerUse: "Approve desktop automation action",
@@ -2511,6 +2523,8 @@ export const DICTIONARIES: Record<Locale, Dictionary> = {
         "The agent wants to run a high-risk terminal command that may modify system or workspace state. Carefully review the command below before approving.",
       summaryCompoundShellCommand:
         "The agent wants to run a compound shell command chaining multiple operations. Review the full command below before approving.",
+      summaryShellOutsideWorkspace:
+        "The agent wants to run a terminal command outside the active workspace. Carefully review the command below before approving.",
       summaryFileEdit:
         "The agent wants to create or modify workspace files. Review the change preview below before approving.",
       summaryFileEditTarget: (target) =>

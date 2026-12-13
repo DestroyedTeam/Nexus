@@ -1005,15 +1005,6 @@ select:focus-visible {
   font-weight: 500;
 }
 
-.nx-count-badge {
-  font-family: var(--nx-font-mono);
-  font-size: 10px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--nx-accent-soft);
-  color: var(--nx-accent);
-}
-
 .nx-ambient-rwi-hud {
   display: inline-flex;
   align-items: center;
@@ -1471,11 +1462,6 @@ select:focus-visible {
 }
 
 /* Inline Collapsible Tool Step Chains */
-.nx-tool-chain {
-  border-left: 1px solid var(--nx-border-strong);
-  padding-left: 12px;
-}
-
 .nx-tool-name {
   font-family: var(--nx-font-mono);
   font-size: 11.5px;
@@ -1493,16 +1479,6 @@ select:focus-visible {
 }
 
 /* Inline 2PC Diff Batch Card */
-.nx-inline-diff-card {
-  border-radius: 10px;
-  border: 1px solid var(--nx-border-strong);
-  background: var(--nx-surface-elevated);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .nx-inline-file-chip {
   display: inline-flex;
   align-items: center;
@@ -4155,7 +4131,45 @@ select:focus-visible {
 .nx-ui-reduce-motion { display: inline-flex; align-items: center; gap: 8px; margin: 10px 0; }
 
 .nx-mcp-badges,.nx-rwi-pill { white-space: nowrap; flex-shrink: 0; }
-@media (max-width: 760px) { .nx-ui-personalization-grid,.nx-tool-icon-form { display: grid; grid-template-columns: 1fr; } }
+@media (max-width: 760px) { .nx-ui-personalization-grid { display: grid; grid-template-columns: 1fr; } }
+
+.nx-approval-diff-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--nx-border);
+  border-radius: 11px;
+  overflow: hidden;
+  background: var(--nx-code-bg);
+}
+
+.nx-approval-diff-header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--nx-border);
+  background: var(--nx-surface-elevated);
+  font-family: var(--nx-font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--nx-fg-secondary);
+}
+
+.nx-approval-diff-header svg {
+  flex-shrink: 0;
+  color: var(--nx-fg-muted);
+}
+
+.nx-approval-diff-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-approval-diff-card .nx-approval-diff-pre {
+  border: none;
+  border-radius: 0;
+}
 
 .nx-approval-diff-pre {
   margin: 0;
@@ -4527,37 +4541,6 @@ select:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-
-.nx-midturn-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 99px;
-  border: 1px solid var(--nx-border-strong);
-  background: var(--nx-surface-subtle);
-  color: var(--nx-fg-primary);
-  font-size: 11.5px;
-  font-weight: 500;
-}
-
-.nx-midturn-btn.is-stop {
-  background: var(--nx-danger-soft);
-  color: var(--nx-danger);
-  border-color: var(--nx-danger-soft);
-}
-
-.nx-midturn-btn.is-steer {
-  background: var(--nx-accent-soft);
-  color: var(--nx-accent);
-  border-color: var(--nx-accent-soft);
-}
-
-.nx-midturn-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .nx-queue-drawer,
@@ -5388,12 +5371,6 @@ select:focus-visible {
   color: var(--nx-fg-muted);
 }
 
-.nx-topbar-more-divider {
-  height: 1px;
-  margin: 2px 4px;
-  background: var(--nx-border);
-}
-
 .nx-topbar-more-item {
   width: 100%;
   display: flex;
@@ -5482,7 +5459,6 @@ select:focus-visible {
 .nx-composer-controls-left,
 .nx-composer-controls-right,
 .nx-composer-controls-right button,
-.nx-midturn-btn,
 .nx-mcp-badges,
 .nx-rwi-pill {
   white-space: nowrap;
@@ -5715,69 +5691,6 @@ select:focus-visible {
   font-size: 11.5px;
 }
 
-.nx-popover-disclosure-block {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.nx-popover-disclosure-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  padding: 2px 0;
-  border: none;
-  background: transparent;
-  font-size: 12px;
-  color: var(--nx-fg-secondary);
-  text-align: left;
-}
-
-.nx-popover-disclosure-head:hover {
-  color: var(--nx-fg-primary);
-}
-
-.nx-popover-disclosure-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--nx-fg-muted);
-}
-
-.nx-disclosure-segment {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 3px;
-  padding: 3px;
-  border-radius: 9px;
-  background: var(--nx-surface-hover);
-  border: 1px solid var(--nx-border);
-}
-
-.nx-disclosure-seg-btn {
-  height: 24px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--nx-fg-secondary);
-  font-size: 11.5px;
-  font-weight: 500;
-  transition: background-color 110ms ease, color 110ms ease;
-}
-
-.nx-disclosure-seg-btn:hover {
-  color: var(--nx-fg-primary);
-}
-
-.nx-disclosure-seg-btn.is-selected {
-  background: var(--nx-surface-active);
-  color: var(--nx-fg-primary);
-  font-weight: 600;
-  box-shadow: inset 0 1px 0 var(--nx-specular-rim);
-}
-
 .nx-popover-switch-row {
   width: 100%;
   display: flex;
@@ -5835,37 +5748,6 @@ select:focus-visible {
   height: 11px;
   border-radius: 999px;
   background: #ffffff;
-}
-
-.nx-popover-tool-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 5px;
-}
-
-.nx-popover-tool-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 29px;
-  padding: 0 7px;
-  border: 1px solid var(--nx-border);
-  border-radius: 8px;
-  background: var(--nx-surface-hover);
-  color: var(--nx-fg-secondary);
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-
-.nx-popover-tool-btn:hover {
-  background: var(--nx-surface-active);
-  border-color: var(--nx-border-strong);
-  color: var(--nx-fg-primary);
 }
 
 /* ============================================================================
@@ -6063,18 +5945,6 @@ select:focus-visible {
   max-height: 70vh;
   border: 0;
   overflow: auto;
-}
-
-.nx-tool-balanced-preview {
-  display: -webkit-box;
-  margin: 4px 0 8px 30px;
-  overflow: hidden;
-  color: var(--nx-fg-muted);
-  font: 10.5px/1.45 var(--nx-font-mono);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
 }
 
 .nx-read-capsule summary {
@@ -10361,35 +10231,6 @@ select:disabled {
   color: var(--nx-fg-muted);
 }
 
-/* Bounded Pretty-Printed JSON Inspection Drawer */
-.nx-activity-step-drawer {
-  padding: 8px 10px 10px;
-  border-top: 1px solid var(--nx-border);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  background: color-mix(in srgb, var(--nx-code-bg) 88%, transparent);
-  border-radius: 0 0 8px 8px;
-}
-
-.nx-activity-step-drawer .nx-tool-io-pre {
-  margin: 0;
-  padding: 8px 10px;
-  max-height: 220px;
-  overflow: auto;
-  border-radius: 6px;
-  border: 1px solid var(--nx-border);
-  background: var(--nx-code-bg);
-  font-family: var(--nx-font-mono);
-  font-size: 11px;
-  line-height: 1.48;
-  font-variant-numeric: tabular-nums;
-  white-space: pre-wrap;
-  word-break: normal;
-  overflow-wrap: break-word;
-  color: var(--nx-fg-secondary);
-}
-
 /* Compact Mode Consecutive Read Capsule */
 .nx-read-capsule {
   border-radius: 7px;
@@ -10600,17 +10441,6 @@ select:disabled {
 :root[data-theme="light"] .nx-activity-step.is-open {
   background: rgba(255, 255, 255, 0.92);
   border-color: rgba(15, 23, 42, 0.12);
-}
-
-:root[data-theme="light"] .nx-activity-step-drawer {
-  background: #f8fafc;
-  border-top-color: rgba(15, 23, 42, 0.09);
-}
-
-:root[data-theme="light"] .nx-activity-step-drawer .nx-tool-io-pre {
-  background: #ffffff;
-  border-color: rgba(15, 23, 42, 0.1);
-  color: #1e293b;
 }
 
 :root[data-theme="light"] .nx-scroll-bottom-btn {
@@ -11188,14 +11018,6 @@ select:disabled {
 
 .nx-diff-body {
   padding: 8px;
-}
-
-.nx-diff-hunk {
-  overflow: hidden;
-  margin-bottom: 10px;
-  border: 1px solid var(--nx-border);
-  border-radius: 8px;
-  background: var(--nx-code-bg);
 }
 
 .nx-diff-hunk-bar,
@@ -12112,11 +11934,6 @@ textarea:focus-visible {
     flex-shrink: 1;
     min-width: 0;
     gap: 4px;
-  }
-  .nx-topbar-btn span {
-    max-width: 68px;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 }
 

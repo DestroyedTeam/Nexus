@@ -3,15 +3,18 @@
 //! - SessionManager startup recovery resetting stuck `SessionStatus::Running` -> `Idle` (preserving `updated_at_ms`)
 //! - Server agent RPC allowlist (`ListPendingQuestions` allowed on `agent.sock`, `SetSessionBranch` / `MarkSessionHeadless` blocked)
 
+mod v3_tdd_common;
+
 use nexus_policy::{AgentProcessRegistry, PolicyEngine};
 use nexus_protocol::{ClientRequest, SemanticEvent, SemanticEventPayload, ServerResponse};
 use nexus_session::SessionManager;
 use nexus_storage::{SqliteStorage, StorageConfig};
-use nexus_types::{CommandId, ProjectId, SessionId, SessionStatus, SessionSummary};
+use nexus_types::{CallerOrigin, CommandId, ProjectId, SessionId, SessionStatus, SessionSummary};
 use nexus_vault::{InMemoryKeyProvider, NexusVault};
 use nexusd::{DaemonConfig, NexusDaemon, NexusUdsClient};
 use std::sync::Arc;
 use tempfile::TempDir;
+use v3_tdd_common::{ScriptStep, ScriptedV3Provider, V3Harness, boot_v3};
 
 fn open_test_storage(dir: &TempDir) -> SqliteStorage {
     SqliteStorage::open(StorageConfig {
@@ -260,4 +263,78 @@ async fn agent_socket_blocks_branch_and_headless_writes_while_allowing_list_pend
 
     let _ = shutdown.send(true);
     let _ = server_task.await;
+}
+
+#[tokio::test]
+async fn mark_session_headless_true_then_false_restores_ask_user_question_availability() {
+    let h = boot_v3().await;
+    let session = h.create_session("Headless Restore Check").await;
+    let mut rx = h.subscribe();
+
+    // 1. Mark headless=true -> ask_user_question MUST be omitted from tools.
+    assert!(matches!(
+        h.rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::MarkSessionHeadless {
+                session_id: session.session_id.clone(),
+                headless: true,
+            },
+        )
+        .await,
+        ServerResponse::CommandApplied { .. }
+    ));
+
+    let p_headless = ScriptedV3Provider::new(
+        "auto/deepseek-v4-pro",
+        "deepseek",
+        vec![ScriptStep::Text("headless turn ok".into())],
+        "ok",
+    );
+    h.install_primary(p_headless.clone());
+    h.start_turn(&session.session_id, "Run headless turn").await;
+    let _ = V3Harness::wait_turn_completed(&mut rx, &session.session_id, 10).await;
+    let headless_reqs = p_headless.requests();
+    let headless_tools: Vec<&str> = headless_reqs[0]
+        .tools
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    assert!(
+        !headless_tools.contains(&"ask_user_question"),
+        "ask_user_question must be omitted when headless=true"
+    );
+
+    // 2. Restore headless=false -> ask_user_question MUST be available again on the next turn.
+    assert!(matches!(
+        h.rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::MarkSessionHeadless {
+                session_id: session.session_id.clone(),
+                headless: false,
+            },
+        )
+        .await,
+        ServerResponse::CommandApplied { .. }
+    ));
+
+    let p_interactive = ScriptedV3Provider::new(
+        "auto/deepseek-v4-pro",
+        "deepseek",
+        vec![ScriptStep::Text("interactive turn ok".into())],
+        "ok",
+    );
+    h.install_primary(p_interactive.clone());
+    h.start_turn(&session.session_id, "Run interactive turn")
+        .await;
+    let _ = V3Harness::wait_turn_completed(&mut rx, &session.session_id, 10).await;
+    let interactive_reqs = p_interactive.requests();
+    let interactive_tools: Vec<&str> = interactive_reqs[0]
+        .tools
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    assert!(
+        interactive_tools.contains(&"ask_user_question"),
+        "MarkSessionHeadless(false) must restore ask_user_question availability: {interactive_tools:?}"
+    );
 }

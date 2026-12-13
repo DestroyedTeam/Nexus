@@ -93,7 +93,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
     if (!raw) return "UDS v1";
     const normalized = raw.toLowerCase();
     if (normalized === "live_uds") return isEn ? "Live UDS" : "实时 UDS";
-    if (normalized === "loopback_wire") return isEn ? "Loopback" : "本地演示";
+    if (normalized === "loopback_wire") return isEn ? "Local Preview" : "本地演示";
     if (normalized === "offline") return isEn ? "Offline" : "离线";
     return raw;
   }, [transportMode, isEn]);

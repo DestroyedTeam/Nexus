@@ -335,24 +335,21 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
     const welcomeStage = document.querySelector(".nx-welcome-stage");
     expect(welcomeStage?.querySelector(".nx-logo.is-badge")).toBeTruthy();
 
-    // Open About modal via TopHeaderBar `⋯` menu
+    // TopHeaderBar overflow menu no longer duplicates About/Feedback (Settings & ⌘K own them)
     fireEvent.click(byAx("nx-topbar-btn-more-panels"));
-    fireEvent.click(byAx("nx-topbar-btn-about"));
-    await waitFor(() => {
-      expect(byAx("nx-about-modal-dialog")).toBeTruthy();
-    });
-    expect(byAx("nx-about-modal-dialog").textContent).toContain("v0.3.0");
-    expect(byAx("nx-about-modal-dialog").textContent).toContain("65");
+    expect(queryByAx("nx-topbar-btn-about")).toBeNull();
+    expect(queryByAx("nx-topbar-btn-feedback")).toBeNull();
 
-    // Close About modal
-    fireEvent.click(byAx("nx-about-btn-close"));
-    await waitFor(() => {
-      expect(queryByAx("nx-about-modal-dialog")).toBeNull();
-    });
+    // Wave A A1 declutter: SidebarNav footer keeps only the single Settings row (no About icon clutter)
+    expect(queryByAx("nx-sidebar-btn-about")).toBeNull();
 
-    // Open Feedback modal via TopHeaderBar `⋯` menu
-    fireEvent.click(byAx("nx-topbar-btn-more-panels"));
-    fireEvent.click(byAx("nx-topbar-btn-feedback"));
+    // Open Feedback modal via CommandPalette (⌘⇧K)
+    fireEvent.keyDown(window, { key: "k", metaKey: true, shiftKey: true });
+    await waitFor(() => {
+      expect(byAx("nx-palette-input-search")).toBeTruthy();
+    });
+    fireEvent.change(byAx("nx-palette-input-search"), { target: { value: "feedback" } });
+    fireEvent.click(byAx("nx-palette-item-open-feedback"));
     await waitFor(() => {
       expect(byAx("nx-feedback-modal-dialog")).toBeTruthy();
     });
@@ -360,9 +357,6 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
     await waitFor(() => {
       expect(queryByAx("nx-feedback-modal-dialog")).toBeNull();
     });
-
-    // Wave A A1 declutter: SidebarNav footer keeps only the single Settings row (no About icon clutter)
-    expect(queryByAx("nx-sidebar-btn-about")).toBeNull();
 
     // Verify SettingsModal shows 65 MCP tools and About/Feedback shortcuts
     fireEvent.click(byAx("nx-sidebar-btn-settings"));
@@ -377,6 +371,12 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
     await waitFor(() => {
       expect(byAx("nx-about-modal-dialog")).toBeTruthy();
       expect(queryByAx("nx-settings-dialog-main")).toBeNull();
+    });
+    expect(byAx("nx-about-modal-dialog").textContent).toContain("v0.3.0");
+    expect(byAx("nx-about-modal-dialog").textContent).toContain("65");
+    fireEvent.click(byAx("nx-about-btn-close"));
+    await waitFor(() => {
+      expect(queryByAx("nx-about-modal-dialog")).toBeNull();
     });
   });
 
@@ -463,6 +463,19 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
     const enDialog = byAx("nx-about-modal-dialog");
     expect(within(enDialog).getByText("nexusd v0.3.0 · Live UDS")).toBeTruthy();
     expect(within(enDialog).getByTitle("nexusd v0.3.0 · live_uds")).toBeTruthy();
+
+    rerender(
+      <AboutModal
+        open
+        onClose={vi.fn()}
+        locale="en-US"
+        daemonVersion="0.3.0"
+        transportMode="loopback_wire"
+      />
+    );
+    const enPreviewDialog = byAx("nx-about-modal-dialog");
+    expect(within(enPreviewDialog).getByText("nexusd v0.3.0 · Local Preview")).toBeTruthy();
+    expect(enPreviewDialog.textContent).not.toContain("Loopback");
   });
 
   it("9. redactDiagnosticsText strips Slack xox*, Google AIza keys, password/client_secret/secret_key pairs, and Windows user paths", () => {
