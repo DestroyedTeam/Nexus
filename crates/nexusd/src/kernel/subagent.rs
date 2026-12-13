@@ -231,7 +231,9 @@ impl NexusEcosystemHub {
             }
         }
 
-        if let Some(actor) = &parent_actor {
+        if let Some(actor) = &parent_actor
+            && self.try_mark_subagent_completed_emitted(&run_id)
+        {
             let (succeeded, summary) = match &res {
                 Ok(r) => (
                     r.succeeded,

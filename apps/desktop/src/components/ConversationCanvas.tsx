@@ -753,43 +753,66 @@ const ThinkingBlock: React.FC<{
   );
 };
 
+type AssistantBlockRenderObserver = (
+  msgId: string,
+  props: Readonly<AssistantMessageBlockProps>
+) => void;
+type CanvasPropsObserver = (props: Readonly<ConversationCanvasProps>) => void;
+
+let assistantBlockRenderObserverForTests: AssistantBlockRenderObserver | null = null;
+let canvasPropsObserverForTests: CanvasPropsObserver | null = null;
+
+export function __setAssistantBlockRenderObserverForTests(
+  observer: AssistantBlockRenderObserver | null
+): void {
+  assistantBlockRenderObserverForTests = observer;
+}
+
+export function __setCanvasPropsObserverForTests(
+  observer: CanvasPropsObserver | null
+): void {
+  canvasPropsObserverForTests = observer;
+}
+
 const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
-  ({
-    msg,
-    dict,
-    isEn,
-    hasRunningTool,
-    sessionId,
-    inlineCtx,
-    thinkingOpen,
-    expandedThinking,
-    copied,
-    pinned,
-    canUndo,
-    turnId,
-    turnIndex,
-    turnIsActive,
-    turnTraces,
-    disclosure,
-    projectRootPath,
-    resolvedToolIcons,
-    expandedTurnActivity,
-    expandedToolIds,
-    userPromptForTurn,
-    onToggleThinking,
-    onCopyMessage,
-    onForkAtMessage,
-    onPinMessage,
-    onUndoLastTurn,
-    onCopyCliRelay,
-    onToggleTurnActivity,
-    onToggleToolId,
-    onOpenFilePreview,
-    onOpenUrlPreview,
-    onInspectToolTrace,
-    onRegenerateTurn,
-    onExportSession,
-  }) => {
+  (props) => {
+    assistantBlockRenderObserverForTests?.(props.msg.id, props);
+    const {
+      msg,
+      dict,
+      isEn,
+      hasRunningTool,
+      sessionId,
+      inlineCtx,
+      thinkingOpen,
+      expandedThinking,
+      copied,
+      pinned,
+      canUndo,
+      turnId,
+      turnIndex,
+      turnIsActive,
+      turnTraces,
+      disclosure,
+      projectRootPath,
+      resolvedToolIcons,
+      expandedTurnActivity,
+      expandedToolIds,
+      userPromptForTurn,
+      onToggleThinking,
+      onCopyMessage,
+      onForkAtMessage,
+      onPinMessage,
+      onUndoLastTurn,
+      onCopyCliRelay,
+      onToggleTurnActivity,
+      onToggleToolId,
+      onOpenFilePreview,
+      onOpenUrlPreview,
+      onInspectToolTrace,
+      onRegenerateTurn,
+      onExportSession,
+    } = props;
     const slug = msg.id.toLowerCase().replace(/[^a-z0-9-]/g, "-");
     const locale = isEn ? "en-US" : "zh-CN";
     const assistantTs =
@@ -1205,77 +1228,79 @@ const TurnActivityAccordion = React.memo<TurnActivityAccordionProps>(
 );
 TurnActivityAccordion.displayName = "TurnActivityAccordion";
 
-export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(({
-  dict,
-  sessionId,
-  sessionStatus,
-  sessionUpdatedAtMs = 0,
-  sessionCreatedAtMs = 0,
-  projectName,
-  projectRootPath,
-  worktreePath = null,
-  branchLabel,
-  messages,
-  toolTraces,
-  stagedBatches,
-  pendingQuestions,
-  answeredQuestionIds,
-  answeredQuestionsById,
-  plugins,
-  skills,
-  queuedPrompts,
-  activePlan,
-  todoSteps,
-  selectedModel,
-  modelOptions: controlledModelOptions,
-  onChangeModelOptions,
-  promptXRayOpenNonce = 0,
-  permissionMode,
-  fontSizePx,
-  rwiModeEnabled,
-  rwiStatus,
-  composerInputRef,
-  onSelectModel,
-  onSelectPermissionMode,
-  onToggleRwiMode,
-  onSubmitPrompt,
-  onCancelTurn,
-  onSteerTurn,
-  onQueuePrompt,
-  onEditQueuedPrompt,
-  onCancelQueuedPrompt,
-  onReorderQueuedPrompt,
-  onPromoteQueuedPrompt,
-  onApprovePlan,
-  onRejectPlan,
-  onPinAnnotation,
-  pendingInlineAnnotations,
-  onAddInlineAnnotation,
-  onDismissInlineAnnotation,
-  onUndoLastTurn,
-  onForkAtMessage,
-  onCopyCliRelay,
-  onInspectDiffBatch,
-  onRollbackDiffBatch,
-  onAnswerUserQuestion,
-  onOpenFilePreview,
-  onOpenUrlPreview,
-  onOpenGitPanel,
-  onOpenBottomTerminal,
-  onCopySessionId,
-  contextBudget = null,
-  sessionCost = null,
-  availableModels = [],
-  modelCatalogSource = "fallback",
-  modelCatalogLoading = false,
-  onRefreshModels,
-  renderedHtmlCards: externalRenderedHtmlCards,
-  onInspectToolTrace,
-  onRegenerateTurn,
-  onExportSession,
-  targetScrollRequest = null,
-  onTargetScrollHandled,
-}) => {
+export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo((canvasProps) => {
+  canvasPropsObserverForTests?.(canvasProps);
+  const {
+    dict,
+    sessionId,
+    sessionStatus,
+    sessionUpdatedAtMs = 0,
+    sessionCreatedAtMs = 0,
+    projectName,
+    projectRootPath,
+    worktreePath = null,
+    branchLabel,
+    messages,
+    toolTraces,
+    stagedBatches,
+    pendingQuestions,
+    answeredQuestionIds,
+    answeredQuestionsById,
+    plugins,
+    skills,
+    queuedPrompts,
+    activePlan,
+    todoSteps,
+    selectedModel,
+    modelOptions: controlledModelOptions,
+    onChangeModelOptions,
+    promptXRayOpenNonce = 0,
+    permissionMode,
+    fontSizePx,
+    rwiModeEnabled,
+    rwiStatus,
+    composerInputRef,
+    onSelectModel,
+    onSelectPermissionMode,
+    onToggleRwiMode,
+    onSubmitPrompt,
+    onCancelTurn,
+    onSteerTurn,
+    onQueuePrompt,
+    onEditQueuedPrompt,
+    onCancelQueuedPrompt,
+    onReorderQueuedPrompt,
+    onPromoteQueuedPrompt,
+    onApprovePlan,
+    onRejectPlan,
+    onPinAnnotation,
+    pendingInlineAnnotations,
+    onAddInlineAnnotation,
+    onDismissInlineAnnotation,
+    onUndoLastTurn,
+    onForkAtMessage,
+    onCopyCliRelay,
+    onInspectDiffBatch,
+    onRollbackDiffBatch,
+    onAnswerUserQuestion,
+    onOpenFilePreview,
+    onOpenUrlPreview,
+    onOpenGitPanel,
+    onOpenBottomTerminal,
+    onCopySessionId,
+    contextBudget = null,
+    sessionCost = null,
+    availableModels = [],
+    modelCatalogSource = "fallback",
+    modelCatalogLoading = false,
+    onRefreshModels,
+    renderedHtmlCards: externalRenderedHtmlCards,
+    onInspectToolTrace,
+    onRegenerateTurn,
+    onExportSession,
+    targetScrollRequest = null,
+    onTargetScrollHandled,
+  } = canvasProps;
   const [draft, setDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
@@ -1427,7 +1452,13 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
       .catch(() => setModelCapabilities([]));
   }, [sessionId]);
 
-  useEffect(() => setLocalRenderedHtmlCards(htmlCardsBySession.get(sessionId) ?? []), [sessionId]);
+  useEffect(() => {
+    const cards = htmlCardsBySession.get(sessionId);
+    setLocalRenderedHtmlCards((prev) => {
+      if (!cards) return prev.length === 0 ? prev : [];
+      return prev === cards ? prev : cards;
+    });
+  }, [sessionId]);
 
   useEffect(() => {
     if (toolTraces.length === 0) return;
@@ -1625,11 +1656,11 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     prevUserMsgCountRef.current = messages.reduce((acc, m) => acc + (m.role === "user" ? 1 : 0), 0);
     setShowScrollToBottom(false);
     setUnseenActivityCount(0);
-    setExpandedTurnActivity({});
+    setExpandedTurnActivity((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     setSelectionAnchor(null);
     setAnnotComposerOpen(false);
     setAnnotNoteDraft("");
-    setLocalInlineAnnotations([]);
+    setLocalInlineAnnotations((prev) => (prev.length === 0 ? prev : []));
   }, [sessionId]);
 
   const dismissSelectionAnnotation = useCallback(() => {

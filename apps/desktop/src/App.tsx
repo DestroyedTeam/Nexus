@@ -175,6 +175,29 @@ const MIN_BOTTOM_TERMINAL_H = 160;
 const MAX_BOTTOM_TERMINAL_H = 520;
 const DEFAULT_BOTTOM_TERMINAL_H = 260;
 
+// Stable ref-backed callback helper so handlers passed into memoized ConversationCanvas /
+// AssistantMessageBlock retain a constant identity across 60FPS streaming re-renders.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function useStableCallback<T extends (...args: any[]) => any>(fn: T): T {
+  const fnRef = useRef<T>(fn);
+  fnRef.current = fn;
+  return useCallback(
+    ((...args: Parameters<T>) => fnRef.current(...args)) as T,
+    []
+  );
+}
+
+const EMPTY_MESSAGES: ConversationMessage[] = [];
+const EMPTY_TOOL_TRACES: ToolCallTrace[] = [];
+const EMPTY_STAGED_BATCHES: StagedDiffBatchSummary[] = [];
+const EMPTY_STAGED_DIFFS: StagedFileDiff[] = [];
+const EMPTY_QUESTIONS: UserQuestionRequest[] = [];
+const EMPTY_QUEUED_PROMPTS: QueuedPromptRecord[] = [];
+const EMPTY_ANNOTATIONS: SessionAnnotation[] = [];
+const EMPTY_PENDING_INLINE_ANNOTATIONS: PendingInlineAnnotation[] = [];
+const EMPTY_TODOS: TodoStepItem[] = [];
+const EMPTY_HTML_CARDS: { id: string; title: string; html: string; height: number }[] = [];
+
 function toScheduledTriggerSpec(trigger: ScheduledTaskRecord["trigger"]): ScheduledTriggerSpec {
   if (trigger.kind === "cron" || trigger.kind === "interval" || trigger.kind === "once") {
     return trigger;
@@ -4944,113 +4967,112 @@ export const App: React.FC = () => {
     );
   }, []);
 
-  const handleSelectPermissionMode = useCallback(
-    async (mode: PermissionMode) => {
-      const target = await ensureActiveSession();
-      if (!target) return;
-      const resp = await nexusBridge.setSessionPermissionMode(target.session_id, mode);
-      if (resp.kind === "command_applied") {
-        setSessionMetaById((prev) => {
-          const cur = prev[target.session_id] ?? {
-            session_id: target.session_id,
-            section_id: null,
-            parent_session_id: null,
-            forked_from_ledger_seq: null,
-            permission_mode: mode,
-            pinned: false,
-            active_subagents: [],
-          };
-          return { ...prev, [target.session_id]: { ...cur, permission_mode: mode } };
-        });
-        showToast(dictRef.current.toasts.permissionModeUpdated(dictRef.current.permissions[mode].short));
-      }
-    },
-    [ensureActiveSession, showToast]
-  );
+  const handleSelectPermissionMode = useStableCallback(async (mode: PermissionMode) => {
+    const target = await ensureActiveSession();
+    if (!target) return;
+    const resp = await nexusBridge.setSessionPermissionMode(target.session_id, mode);
+    if (resp.kind === "command_applied") {
+      setSessionMetaById((prev) => {
+        const cur = prev[target.session_id] ?? {
+          session_id: target.session_id,
+          section_id: null,
+          parent_session_id: null,
+          forked_from_ledger_seq: null,
+          permission_mode: mode,
+          pinned: false,
+          active_subagents: [],
+        };
+        return { ...prev, [target.session_id]: { ...cur, permission_mode: mode } };
+      });
+      showToast(dictRef.current.toasts.permissionModeUpdated(dictRef.current.permissions[mode].short));
+    }
+  });
 
-  const handleSubmitPrompt = async (
-    prompt: string,
-    opts?: { enableRwi?: boolean; attachments?: PromptAttachment[] }
-  ) => {
-    const trimmed = prompt.trim();
+  const handleSubmitPrompt = useStableCallback(
+    async (
+      prompt: string,
+      opts?: { enableRwi?: boolean; attachments?: PromptAttachment[] }
+    ) => {
+      const trimmed = prompt.trim();
 
-    // Handle V3 interactive slash commands directly
-    if (trimmed.startsWith("/btw ")) {
-      setBtwOpen(true);
-      await handleAskSideQuestion(trimmed.slice(5).trim());
-      return;
-    }
-    if (trimmed === "/compact" || trimmed.startsWith("/compact ")) {
-      await handleCompactSession(trimmed.slice(8).trim() || null);
-      return;
-    }
-    if (trimmed === "/undo") {
-      await handleUndoLastTurn();
-      return;
-    }
-    if (trimmed.startsWith("/skill ")) {
-      const rest = trimmed.slice(7).trim();
-      const spaceIdx = rest.indexOf(" ");
-      const skillId = spaceIdx >= 0 ? rest.slice(0, spaceIdx) : rest;
-      const skillArgs = spaceIdx >= 0 ? rest.slice(spaceIdx + 1).trim() : null;
-      if (skillId) {
-        await handleInvokeSkill(skillId, skillArgs);
+      // Handle V3 interactive slash commands directly
+      if (trimmed.startsWith("/btw ")) {
+        setBtwOpen(true);
+        await handleAskSideQuestion(trimmed.slice(5).trim());
         return;
       }
-    }
-    if (trimmed.startsWith("/goal ")) {
-      const target = await ensureActiveSession(trimmed.slice(6));
-      if (!target) return;
-      const resp = await nexusBridge.startGoalLoop(target.session_id, trimmed.slice(6).trim());
-      if (resp.kind === "goal_status_report") {
-        setGoalBySession((prev) => ({ ...prev, [target.session_id]: resp.goal }));
+      if (trimmed === "/compact" || trimmed.startsWith("/compact ")) {
+        await handleCompactSession(trimmed.slice(8).trim() || null);
+        return;
       }
-      return;
-    }
+      if (trimmed === "/undo") {
+        await handleUndoLastTurn();
+        return;
+      }
+      if (trimmed.startsWith("/skill ")) {
+        const rest = trimmed.slice(7).trim();
+        const spaceIdx = rest.indexOf(" ");
+        const skillId = spaceIdx >= 0 ? rest.slice(0, spaceIdx) : rest;
+        const skillArgs = spaceIdx >= 0 ? rest.slice(spaceIdx + 1).trim() : null;
+        if (skillId) {
+          await handleInvokeSkill(skillId, skillArgs);
+          return;
+        }
+      }
+      if (trimmed.startsWith("/goal ")) {
+        const target = await ensureActiveSession(trimmed.slice(6));
+        if (!target) return;
+        const resp = await nexusBridge.startGoalLoop(target.session_id, trimmed.slice(6).trim());
+        if (resp.kind === "goal_status_report") {
+          setGoalBySession((prev) => ({ ...prev, [target.session_id]: resp.goal }));
+        }
+        return;
+      }
 
-    if (opts?.enableRwi) {
-      setRwiModeEnabled(true);
-    }
-    const target = await ensureActiveSession(prompt);
-    if (!target) return;
+      if (opts?.enableRwi) {
+        setRwiModeEnabled(true);
+      }
+      const target = await ensureActiveSession(prompt);
+      if (!target) return;
 
-    if (rwiModeEnabled || opts?.enableRwi) {
-      void nexusBridge.rwiRoute(prompt).catch(() => {});
-    }
+      if (rwiModeEnabled || opts?.enableRwi) {
+        void nexusBridge.rwiRoute(prompt).catch(() => {});
+      }
 
-    const resp =
-      opts?.attachments && opts.attachments.length > 0
-        ? await nexusBridge.submitPromptRich(
-            target.session_id,
-            target.state_rev,
-            prompt,
-            opts.attachments
+      const resp =
+        opts?.attachments && opts.attachments.length > 0
+          ? await nexusBridge.submitPromptRich(
+              target.session_id,
+              target.state_rev,
+              prompt,
+              opts.attachments
+            )
+          : await nexusBridge.submitPrompt(target.session_id, target.state_rev, prompt);
+
+      if (resp.kind === "command_applied") {
+        const nowMs = Date.now();
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.session_id === target.session_id
+              ? {
+                  ...s,
+                  state_rev: resp.new_state_rev,
+                  status: "running",
+                  updated_at_ms: Math.max(s.updated_at_ms || 0, nowMs),
+                }
+              : s
           )
-        : await nexusBridge.submitPrompt(target.session_id, target.state_rev, prompt);
-
-    if (resp.kind === "command_applied") {
-      const nowMs = Date.now();
-      setSessions((prev) =>
-        prev.map((s) =>
-          s.session_id === target.session_id
-            ? {
-                ...s,
-                state_rev: resp.new_state_rev,
-                status: "running",
-                updated_at_ms: Math.max(s.updated_at_ms || 0, nowMs),
-              }
-            : s
-        )
-      );
-      refreshContextAndCost(target.session_id);
-    } else if (resp.kind === "error") {
-      showToast(`${resp.code}: ${resp.message}`);
+        );
+        refreshContextAndCost(target.session_id);
+      } else if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+      }
     }
-  };
+  );
 
   // --- V3 Flagship Parity Action Handlers ---
 
-  const handleCancelTurn = async () => {
+  const handleCancelTurn = useStableCallback(async () => {
     const target = activeSession;
     if (!target) return;
     const resp = await nexusBridge.cancelTurn(target.session_id, "Stopped by user in Nexus Desktop");
@@ -5070,16 +5092,16 @@ export const App: React.FC = () => {
       );
       showToast(dictRef.current.v3.toastTurnCancelled);
     }
-  };
+  });
 
-  const handleSteerTurn = async (guidance: string) => {
+  const handleSteerTurn = useStableCallback(async (guidance: string) => {
     const target = await ensureActiveSession(guidance);
     if (!target) return;
     const resp = await nexusBridge.steerTurn(target.session_id, guidance, 1.5);
     if (resp.kind === "command_applied") {
       showToast(dictRef.current.v3.toastTurnSteered);
     }
-  };
+  });
 
   useEffect(() => {
     const timers = injectedAnnotTimersRef.current;
@@ -5091,7 +5113,7 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const handleAddInlineAnnotation = async (quote: string, note: string) => {
+  const handleAddInlineAnnotation = useStableCallback(async (quote: string, note: string) => {
     const cleanQuote = quote.replace(/\s+/g, " ").trim();
     const cleanNote = note.trim();
     if (!cleanQuote || !cleanNote) return;
@@ -5121,9 +5143,9 @@ export const App: React.FC = () => {
     } else {
       showToast(dictRef.current.canvas.selectionAnnotQueuedToast);
     }
-  };
+  });
 
-  const handleDismissInlineAnnotation = (annotationId: string) => {
+  const handleDismissInlineAnnotation = useStableCallback((annotationId: string) => {
     if (!activeSession) return;
     const timer = injectedAnnotTimersRef.current.get(annotationId);
     if (timer) {
@@ -5138,47 +5160,51 @@ export const App: React.FC = () => {
         [activeSession.session_id]: list.filter((x) => x.id !== annotationId),
       };
     });
-  };
+  });
 
-  const handleQueuePrompt = async (prompt: string, attachments?: PromptAttachment[]) => {
-    const target = await ensureActiveSession(prompt);
-    if (!target) return;
-    const resp = await nexusBridge.queuePrompt(target.session_id, prompt, attachments ?? []);
-    if (resp.kind === "queued_prompt_list") {
-      setQueuedBySession((prev) => ({ ...prev, [target.session_id]: resp.items }));
-      showToast(dictRef.current.v3.toastPromptQueued);
+  const handleQueuePrompt = useStableCallback(
+    async (prompt: string, attachments?: PromptAttachment[]) => {
+      const target = await ensureActiveSession(prompt);
+      if (!target) return;
+      const resp = await nexusBridge.queuePrompt(target.session_id, prompt, attachments ?? []);
+      if (resp.kind === "queued_prompt_list") {
+        setQueuedBySession((prev) => ({ ...prev, [target.session_id]: resp.items }));
+        showToast(dictRef.current.v3.toastPromptQueued);
+      }
     }
-  };
+  );
 
-  const handleEditQueuedPrompt = async (queueId: string, prompt: string) => {
+  const handleEditQueuedPrompt = useStableCallback(async (queueId: string, prompt: string) => {
     if (!activeSession) return;
     const resp = await nexusBridge.editQueuedPrompt(activeSession.session_id, queueId, prompt);
     if (resp.kind === "queued_prompt_list") {
       setQueuedBySession((prev) => ({ ...prev, [activeSession.session_id]: resp.items }));
     }
-  };
+  });
 
-  const handleCancelQueuedPrompt = async (queueId: string) => {
+  const handleCancelQueuedPrompt = useStableCallback(async (queueId: string) => {
     if (!activeSession) return;
     const resp = await nexusBridge.cancelQueuedPrompt(activeSession.session_id, queueId);
     if (resp.kind === "queued_prompt_list") {
       setQueuedBySession((prev) => ({ ...prev, [activeSession.session_id]: resp.items }));
     }
-  };
+  });
 
-  const handleReorderQueuedPrompt = async (queueId: string, beforeQueueId?: string | null) => {
-    if (!activeSession) return;
-    const resp = await nexusBridge.reorderQueuedPrompt(
-      activeSession.session_id,
-      queueId,
-      beforeQueueId
-    );
-    if (resp.kind === "queued_prompt_list") {
-      setQueuedBySession((prev) => ({ ...prev, [activeSession.session_id]: resp.items }));
+  const handleReorderQueuedPrompt = useStableCallback(
+    async (queueId: string, beforeQueueId?: string | null) => {
+      if (!activeSession) return;
+      const resp = await nexusBridge.reorderQueuedPrompt(
+        activeSession.session_id,
+        queueId,
+        beforeQueueId
+      );
+      if (resp.kind === "queued_prompt_list") {
+        setQueuedBySession((prev) => ({ ...prev, [activeSession.session_id]: resp.items }));
+      }
     }
-  };
+  );
 
-  const handlePromoteQueuedPrompt = async (queueId: string) => {
+  const handlePromoteQueuedPrompt = useStableCallback(async (queueId: string) => {
     if (!activeSession) return;
     await nexusBridge.promoteQueuedPromptToSteer(activeSession.session_id, queueId);
     const listResp = await nexusBridge.listQueuedPrompts(activeSession.session_id);
@@ -5186,7 +5212,7 @@ export const App: React.FC = () => {
       setQueuedBySession((prev) => ({ ...prev, [activeSession.session_id]: listResp.items }));
     }
     showToast(dictRef.current.v3.toastTurnSteered);
-  };
+  });
 
   const handleAskSideQuestion = async (question: string) => {
     const sidTarget = activeSession?.session_id ?? "default";
@@ -5230,36 +5256,38 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleUpsertAnnotation = async (
-    text: string,
-    weight = 2.0,
-    pinned = true,
-    annotationId?: string | null
-  ) => {
-    const target = await ensureActiveSession(text.slice(0, 24));
-    if (!target) return;
-    const resp = await nexusBridge.upsertAnnotation(
-      target.session_id,
-      text,
-      weight,
-      pinned,
-      "session",
-      annotationId
-    );
-    if (resp.kind === "annotation_upserted") {
-      if (typeof resp.new_state_rev === "number") {
-        activeSessionRef.current = { id: target.session_id, stateRev: resp.new_state_rev };
-        setSessions((current) => current.map((session) => session.session_id === target.session_id
-          ? { ...session, state_rev: Math.max(session.state_rev, resp.new_state_rev!) }
-          : session));
+  const handleUpsertAnnotation = useStableCallback(
+    async (
+      text: string,
+      weight = 2.0,
+      pinned = true,
+      annotationId?: string | null
+    ) => {
+      const target = await ensureActiveSession(text.slice(0, 24));
+      if (!target) return;
+      const resp = await nexusBridge.upsertAnnotation(
+        target.session_id,
+        text,
+        weight,
+        pinned,
+        "session",
+        annotationId
+      );
+      if (resp.kind === "annotation_upserted") {
+        if (typeof resp.new_state_rev === "number") {
+          activeSessionRef.current = { id: target.session_id, stateRev: resp.new_state_rev };
+          setSessions((current) => current.map((session) => session.session_id === target.session_id
+            ? { ...session, state_rev: Math.max(session.state_rev, resp.new_state_rev!) }
+            : session));
+        }
+        const listResp = await nexusBridge.listAnnotations(target.session_id);
+        if (listResp.kind === "annotation_list") {
+          setAnnotationsBySession((prev) => ({ ...prev, [target.session_id]: listResp.annotations }));
+        }
+        showToast(dictRef.current.v3.toastAnnotationSaved);
       }
-      const listResp = await nexusBridge.listAnnotations(target.session_id);
-      if (listResp.kind === "annotation_list") {
-        setAnnotationsBySession((prev) => ({ ...prev, [target.session_id]: listResp.annotations }));
-      }
-      showToast(dictRef.current.v3.toastAnnotationSaved);
     }
-  };
+  );
 
   const handleDeleteAnnotation = async (annotationId: string) => {
     if (!activeSession) return;
@@ -5272,7 +5300,7 @@ export const App: React.FC = () => {
     }));
   };
 
-  const handleApprovePlan = async (planId: string, targetMode: PermissionMode) => {
+  const handleApprovePlan = useStableCallback(async (planId: string, targetMode: PermissionMode) => {
     if (!activeSession) return;
     const resp = await nexusBridge.approvePlan(activeSession.session_id, planId, targetMode);
     if (resp.kind === "command_applied") {
@@ -5283,9 +5311,9 @@ export const App: React.FC = () => {
       });
       showToast(dictRef.current.v3.toastPlanApproved);
     }
-  };
+  });
 
-  const handleRejectPlan = async (planId: string, feedback: string) => {
+  const handleRejectPlan = useStableCallback(async (planId: string, feedback: string) => {
     if (!activeSession) return;
     const resp = await nexusBridge.rejectPlan(activeSession.session_id, planId, feedback);
     if (resp.kind === "command_applied") {
@@ -5296,9 +5324,9 @@ export const App: React.FC = () => {
       });
       showToast(dictRef.current.v3.toastPlanRejected);
     }
-  };
+  });
 
-  const handleUndoLastTurn = async () => {
+  const handleUndoLastTurn = useStableCallback(async () => {
     if (!activeSession) return;
     const resp = await nexusBridge.undoLastTurn(activeSession.session_id);
     if (resp.kind === "turn_rewound_report") {
@@ -5313,7 +5341,7 @@ export const App: React.FC = () => {
     } else if (resp.kind === "error") {
       showToast(`${resp.code}: ${resp.message}`);
     }
-  };
+  });
 
   const handleInvokeSkill = async (skillId: string, argsText?: string | null) => {
     const target = await ensureActiveSession(skillId);
@@ -5380,20 +5408,22 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleAnswerUserQuestion = async (
-    sessionId: string,
-    questionId: string,
-    answers: UserQuestionAnswer[]
-  ) => {
-    const resp = await nexusBridge.answerUserQuestion(sessionId, questionId, answers);
-    if (resp.kind === "command_applied") {
-      setAnsweredQuestionIds((prev) => (prev.includes(questionId) ? prev : [...prev, questionId]));
-      setQuestionAnswersById((prev) => ({ ...prev, [questionId]: answers }));
-      showToast(dictRef.current.toasts.questionSubmitted);
-    } else if (resp.kind === "error") {
-      showToast(`${resp.code}: ${resp.message}`);
+  const handleAnswerUserQuestion = useStableCallback(
+    async (
+      sessionId: string,
+      questionId: string,
+      answers: UserQuestionAnswer[]
+    ) => {
+      const resp = await nexusBridge.answerUserQuestion(sessionId, questionId, answers);
+      if (resp.kind === "command_applied") {
+        setAnsweredQuestionIds((prev) => (prev.includes(questionId) ? prev : [...prev, questionId]));
+        setQuestionAnswersById((prev) => ({ ...prev, [questionId]: answers }));
+        showToast(dictRef.current.toasts.questionSubmitted);
+      } else if (resp.kind === "error") {
+        showToast(`${resp.code}: ${resp.message}`);
+      }
     }
-  };
+  );
 
   const handleCreateArtifact = async (
     title: string,
@@ -5415,7 +5445,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleRollbackDiffBatch = async (batchId: string) => {
+  const handleRollbackDiffBatch = useStableCallback(async (batchId: string) => {
     if (!activeSession) return;
     const resp = await nexusBridge.rollbackDiffBatch(activeSession.session_id, batchId);
     if (resp.kind === "diff_batch_rolled_back") {
@@ -5432,7 +5462,7 @@ export const App: React.FC = () => {
     } else if (resp.kind === "error") {
       showToast(`${resp.code}: ${resp.message}`);
     }
-  };
+  });
 
   const handleSelectRoleModel = useCallback(
     (role: ModelRole, modelId: string) => {
@@ -6199,10 +6229,10 @@ export const App: React.FC = () => {
   );
 
   const sid = activeSession?.session_id ?? "";
-  const activeMessages = sid ? (messagesBySession[sid] ?? []) : [];
-  const activeToolTraces = sid ? (toolTracesBySession[sid] ?? []) : [];
-  const activeStagedBatches = sid ? (stagedBatchesBySession[sid] ?? []) : [];
-  const activeStagedDiffs = sid ? (stagedDiffsBySession[sid] ?? []) : [];
+  const activeMessages = sid ? (messagesBySession[sid] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES;
+  const activeToolTraces = sid ? (toolTracesBySession[sid] ?? EMPTY_TOOL_TRACES) : EMPTY_TOOL_TRACES;
+  const activeStagedBatches = sid ? (stagedBatchesBySession[sid] ?? EMPTY_STAGED_BATCHES) : EMPTY_STAGED_BATCHES;
+  const activeStagedDiffs = sid ? (stagedDiffsBySession[sid] ?? EMPTY_STAGED_DIFFS) : EMPTY_STAGED_DIFFS;
   const activeModelOptions =
     (sid ? modelOptionsBySession[sid] : undefined) ??
     modelOptionsBySession.__default__ ??
@@ -6220,7 +6250,7 @@ export const App: React.FC = () => {
   );
   const activePtyTabs = sid ? (ptyTabsBySession[sid] ?? []) : [];
   const activePtyId = sid ? (activePtyIdsBySession[sid] ?? activePtyTabs[0]?.ptyId ?? null) : null;
-  const activeQuestions = sid ? (questionsBySession[sid] ?? []) : [];
+  const activeQuestions = sid ? (questionsBySession[sid] ?? EMPTY_QUESTIONS) : EMPTY_QUESTIONS;
   const activeArtifacts = sid ? (artifactsBySession[sid] ?? []) : [];
   const activeGraphTransitions = sid ? (graphTransitionsBySession[sid] ?? []) : [];
   const activeSubAgentRuns = sid ? (subAgentRunsBySession[sid] ?? []) : [];
@@ -6257,13 +6287,13 @@ export const App: React.FC = () => {
       })),
     [scheduledTasks]
   );
-  const activeQueuedPrompts = sid ? (queuedBySession[sid] ?? []) : [];
-  const activeAnnotations = sid ? (annotationsBySession[sid] ?? []) : [];
-  const activePendingInlineAnnotations = sid ? (pendingAnnotationsBySession[sid] ?? []) : [];
+  const activeQueuedPrompts = sid ? (queuedBySession[sid] ?? EMPTY_QUEUED_PROMPTS) : EMPTY_QUEUED_PROMPTS;
+  const activeAnnotations = sid ? (annotationsBySession[sid] ?? EMPTY_ANNOTATIONS) : EMPTY_ANNOTATIONS;
+  const activePendingInlineAnnotations = sid ? (pendingAnnotationsBySession[sid] ?? EMPTY_PENDING_INLINE_ANNOTATIONS) : EMPTY_PENDING_INLINE_ANNOTATIONS;
   const activeContextBreakdown = contextBudgetBySession[sid || "default"] ?? null;
   const activeSessionCost = sessionCostBySession[sid || "default"] ?? null;
   const activePlan = sid ? (planBySession[sid] ?? null) : null;
-  const activeTodos = sid ? (todosBySession[sid] ?? []) : [];
+  const activeTodos = sid ? (todosBySession[sid] ?? EMPTY_TODOS) : EMPTY_TODOS;
   const _activeGoal = sid ? (goalBySession[sid] ?? null) : null;
   void _activeGoal;
   const branchLabel =
@@ -6417,7 +6447,7 @@ export const App: React.FC = () => {
     [hydrateSessionIfNeeded]
   );
   const activeHtmlCards = useMemo(
-    () => (sid ? (htmlCardsBySession[sid] ?? []) : []),
+    () => (sid ? (htmlCardsBySession[sid] ?? EMPTY_HTML_CARDS) : EMPTY_HTML_CARDS),
     [sid, htmlCardsBySession]
   );
 

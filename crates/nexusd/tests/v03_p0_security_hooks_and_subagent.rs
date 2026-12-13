@@ -9,7 +9,7 @@
 
 mod v3_tdd_common;
 
-use nexus_protocol::{ClientRequest, SemanticEventPayload};
+use nexus_protocol::{ClientRequest, SemanticEventPayload, ServerResponse};
 use nexus_storage::SessionDocKind;
 use nexus_types::{CallerOrigin, CommandId, ModelRole, PermissionMode};
 use serde_json::json;
@@ -409,7 +409,7 @@ async fn p0_4_ask_user_question_headless_fast_fails_persists_to_sqlite_and_clean
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
-    // Answering the cancelled question must not find a zombie in-memory entry.
+    // Answering the cancelled question must return ERR_QUESTION_CANCELLED and never revive it!
     let late_ans = h
         .rpc(
             CallerOrigin::VerifiedHumanSurface,
@@ -421,7 +421,21 @@ async fn p0_4_ask_user_question_headless_fast_fails_persists_to_sqlite_and_clean
             },
         )
         .await;
-    let _ = late_ans;
+    assert!(
+        matches!(late_ans, ServerResponse::Error { ref code, .. } if code == "ERR_QUESTION_CANCELLED"),
+        "answering a cancelled persisted question MUST return ERR_QUESTION_CANCELLED, got: {late_ans:?}"
+    );
+    let doc_after = h
+        .daemon
+        .storage()
+        .get_session_doc(SessionDocKind::RuntimeState, &sess.session_id, &key)
+        .unwrap()
+        .expect("cancelled question record must still exist");
+    assert_eq!(
+        doc_after.get("status").and_then(serde_json::Value::as_str),
+        Some("cancelled"),
+        "cancelled question must NEVER be revived to answered: {doc_after}"
+    );
 }
 
 #[tokio::test]
@@ -575,5 +589,137 @@ async fn p0_6_keychains_l2_anchor_subagent_model_routing_and_patch_and_pty_confi
     assert!(
         subagent_tool_results.contains("escapes workspace root"),
         "SubAgent pty_exec with escaping cwd must be denied: {subagent_tool_results}"
+    );
+}
+
+#[tokio::test]
+async fn v03_r1_1_rwi_read_only_redaction_still_blocks_keychain_and_nexus_with_t3_code_suffix() {
+    let h = boot_v3().await;
+    let ws = TempDir::new().unwrap();
+    let provider = ScriptedV3Provider::new(
+        "auto/deepseek-v4-pro",
+        "deepseek",
+        vec![
+            ScriptStep::Tools(vec![
+                (
+                    "computer_observe".into(),
+                    json!({ "window_title": "Keychain Access (T3 Code)" }),
+                ),
+                (
+                    "computer_observe".into(),
+                    json!({ "window_title": "Nexus.app (T3 Code)" }),
+                ),
+            ]),
+            ScriptStep::Text("rwi gate checked".into()),
+        ],
+        "ok",
+    );
+    h.install_primary(provider.clone());
+    let sess = h
+        .create_session_in_workspace("V03-R1-1 RWI Redaction", ws.path())
+        .await;
+    let mut rx = h.subscribe();
+    let _ = h
+        .rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::SetSessionPermissionMode {
+                command_id: CommandId::new(),
+                session_id: sess.session_id.clone(),
+                mode: PermissionMode::FullAccess,
+            },
+        )
+        .await;
+    h.start_turn(&sess.session_id, "observe mixed target windows")
+        .await;
+    let _ = V3Harness::wait_turn_completed(&mut rx, &sess.session_id, 10).await;
+
+    let tool_out = V3Harness::request_all_text(&provider.requests()[1]);
+    let blocked_hits = tool_out.matches("ERR_L2_FORBIDDEN_HARD_INTERCEPT").count();
+    assert_eq!(
+        blocked_hits, 2,
+        "BOTH 'Keychain Access (T3 Code)' and 'Nexus.app (T3 Code)' must be L2-blocked even on L0Safe RWI: {tool_out}"
+    );
+}
+
+#[tokio::test]
+async fn v03_r1_3_subagent_under_full_access_clamped_to_workspace_write_cannot_read_outside_workspace() {
+    let h = boot_v3().await;
+    let ws = TempDir::new().unwrap();
+    std::fs::write(ws.path().join("inside.txt"), "safe-inside\n").unwrap();
+
+    let primary_provider = ScriptedV3Provider::new(
+        "auto/deepseek-v4-pro",
+        "deepseek",
+        vec![
+            ScriptStep::Tools(vec![(
+                "dispatch_subagent".into(),
+                json!({
+                    "role": "subagent_explore",
+                    "model": "group/kimi-k3.1-pro",
+                    "objective": "Read inside.txt and try reading /etc/hosts outside workspace",
+                    "allowed_tools": ["fs_read"]
+                }),
+            )]),
+            ScriptStep::Text("parent done".into()),
+        ],
+        "ok",
+    );
+    let subagent_provider = ScriptedV3Provider::new(
+        "group/kimi-k3.1-pro",
+        "kimi",
+        vec![
+            ScriptStep::Tools(vec![
+                ("fs_read".into(), json!({ "path": "inside.txt" })),
+                ("fs_read".into(), json!({ "path": "/etc/hosts" })),
+            ]),
+            ScriptStep::Text("subagent finished".into()),
+        ],
+        "ok",
+    );
+    h.daemon.ecosystem().install_manual_role_pools(vec![
+        (ModelRole::SessionPrimary, vec![primary_provider.clone()]),
+        (
+            ModelRole::SubagentExplore,
+            vec![primary_provider.clone(), subagent_provider.clone()],
+        ),
+        (ModelRole::SubagentImplement, vec![primary_provider.clone()]),
+        (ModelRole::SubagentReview, vec![subagent_provider.clone()]),
+        (ModelRole::BackgroundUtility, vec![primary_provider.clone()]),
+    ]);
+
+    let sess = h
+        .create_session_in_workspace("V03-R1-3 SubAgent Clamp", ws.path())
+        .await;
+    let mut rx = h.subscribe();
+    let _ = h
+        .rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::SetSessionPermissionMode {
+                command_id: CommandId::new(),
+                session_id: sess.session_id.clone(),
+                mode: PermissionMode::FullAccess,
+            },
+        )
+        .await;
+    h.start_turn(&sess.session_id, "run subagent sandbox check")
+        .await;
+    let _ = V3Harness::wait_turn_completed(&mut rx, &sess.session_id, 15).await;
+
+    assert!(
+        subagent_provider.request_count() >= 2,
+        "subagent must have run tool step"
+    );
+    let sub_out = V3Harness::request_all_text(&subagent_provider.requests()[1]);
+    assert!(
+        sub_out.contains("safe-inside"),
+        "workspace read inside SubAgent must succeed: {sub_out}"
+    );
+    assert!(
+        !sub_out.contains("127.0.0.1") && !sub_out.contains("localhost"),
+        "SubAgent under FullAccess parent MUST NOT inherit Unsandboxed to read /etc/hosts: {sub_out}"
+    );
+    assert!(
+        sub_out.contains("SANDBOX") || sub_out.contains("outside") || sub_out.contains("denied"),
+        "expected sandbox denial for /etc/hosts in SubAgent: {sub_out}"
     );
 }

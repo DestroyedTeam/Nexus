@@ -101,6 +101,9 @@ pub(crate) struct V3Runtime {
     pub budgets: Mutex<HashMap<SessionId, SessionBudget>>,
     pub permission_modes: Mutex<HashMap<SessionId, PermissionMode>>,
     pub subagent_runs: Mutex<HashMap<SubAgentRunId, SubAgentRunEntry>>,
+    /// Idempotent emission gate guaranteeing `SubAgentCompleted` is committed at most once per
+    /// `SubAgentRunId`, even under concurrent natural completion + cancellation/kill races.
+    pub subagent_completed_emitted: Mutex<HashSet<SubAgentRunId>>,
     /// Cached recursive SubAgent governance bounds (persisted to `v4-subagent-governance.json`).
     pub subagent_governance: Mutex<Option<SubAgentGovernanceConfig>>,
     /// Monotonic per-session count of dispatched SubAgents (survives finished-run pruning).
@@ -127,6 +130,13 @@ pub(crate) struct V3Runtime {
 impl V3Runtime {
     pub fn next_turn_seq(&self) -> u64 {
         self.turn_seq.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Atomically marks `run_id` as having emitted `SemanticEventPayload::SubAgentCompleted`.
+    /// Returns `true` strictly once per `SubAgentRunId` (idempotent across concurrent callers).
+    pub fn try_mark_subagent_completed_emitted(&self, run_id: &SubAgentRunId) -> bool {
+        let mut emitted = self.subagent_completed_emitted.lock();
+        emitted.insert(run_id.clone())
     }
 
     pub fn budget_exceeded(&self, session_id: &SessionId, prompt: &str) -> bool {
@@ -744,6 +754,13 @@ impl NexusEcosystemHub {
         Ok(killed)
     }
 
+    /// Atomically marks `run_id` as having emitted `SemanticEventPayload::SubAgentCompleted`.
+    /// Returns `true` strictly once per `SubAgentRunId`, preventing duplicate completion events
+    /// under concurrent natural completion + `KillSubAgentTree` / `CancelTurn` races.
+    pub(crate) fn try_mark_subagent_completed_emitted(&self, run_id: &SubAgentRunId) -> bool {
+        self.kernel.v3.try_mark_subagent_completed_emitted(run_id)
+    }
+
     /// Commits `SubAgentCompleted` (succeeded = false) ledger events for every run cancelled by
     /// `kill_subagent_tree_runs` so the parent timeline reflects subagent termination cleanly.
     pub(crate) async fn emit_cancelled_subagent_events(
@@ -774,6 +791,9 @@ impl NexusEcosystemHub {
                 .collect()
         };
         for (run_id, summary, duration_ms) in records {
+            if !self.try_mark_subagent_completed_emitted(&run_id) {
+                continue;
+            }
             let _ = actor
                 .commit_event(
                     SemanticEventPayload::SubAgentCompleted {
@@ -1538,5 +1558,33 @@ mod tests {
             entry.token.cancel();
             assert!(entry.token.is_cancelled());
         }
+    }
+
+    #[tokio::test]
+    async fn r1_3_subagent_completed_emission_gate_is_strictly_at_most_once() {
+        let v3 = Arc::new(V3Runtime::default());
+        let run_id = SubAgentRunId::new();
+        let mut tasks = Vec::new();
+        for _ in 0..16 {
+            let v3_clone = Arc::clone(&v3);
+            let id_clone = run_id.clone();
+            tasks.push(tokio::spawn(async move {
+                v3_clone.try_mark_subagent_completed_emitted(&id_clone)
+            }));
+        }
+        let mut winners = 0usize;
+        for t in tasks {
+            if t.await.unwrap() {
+                winners += 1;
+            }
+        }
+        assert_eq!(
+            winners, 1,
+            "concurrent SubAgentCompleted emission gate must allow strictly 1 winner"
+        );
+        assert!(
+            !v3.try_mark_subagent_completed_emitted(&run_id),
+            "subsequent calls for the same run_id must always return false"
+        );
     }
 }

@@ -3350,6 +3350,23 @@ impl NexusEcosystemHub {
         cfg_view: &Value,
         args: Option<&Value>,
     ) -> nexus_policy::PathPolicy {
+        self.session_path_policy_for_context(summary, workspace_root, cfg_view, args, false)
+    }
+
+    /// Builds the unified orthogonal [`nexus_policy::PathPolicy`] for a session + optional tool call.
+    ///
+    /// When `is_subagent == true`, effective `SandboxMode` is strictly clamped to at most
+    /// [`nexus_policy::SandboxMode::WorkspaceWrite`] (never `Unsandboxed`) even if the parent
+    /// session runs in `PermissionMode::FullAccess` or has a session-level `Unsandboxed` override,
+    /// and per-call sandbox escalations are ignored.
+    pub(crate) fn session_path_policy_for_context(
+        &self,
+        summary: &SessionSummary,
+        workspace_root: &Path,
+        cfg_view: &Value,
+        args: Option<&Value>,
+        is_subagent: bool,
+    ) -> nexus_policy::PathPolicy {
         let perm_mode = self.session_permission_mode(&summary.session_id, cfg_view);
         let sandbox_enabled = cfg_view
             .pointer("/security/sandbox_enabled")
@@ -3367,10 +3384,15 @@ impl NexusEcosystemHub {
             });
         // If this call explicitly requested one-shot escalation (and already passed `gate_tool_call`),
         // elevate THIS call to `Unsandboxed` (while preserving the immutable L2 Trust-Anchor floor).
-        if let Some(a) = args
+        // SubAgents are NEVER permitted to escalate to `Unsandboxed`.
+        if !is_subagent
+            && let Some(a) = args
             && let Ok(Some(esc)) = nexus_policy::parse_sandbox_escalation(a)
         {
             sandbox_mode = esc.requested_mode;
+        }
+        if is_subagent && sandbox_mode == nexus_policy::SandboxMode::Unsandboxed {
+            sandbox_mode = nexus_policy::SandboxMode::WorkspaceWrite;
         }
         let extra_raw: Vec<String> = Vec::new();
         let mut additional = nexus_policy::PathPolicy::extract_allowed_paths(cfg_view, &extra_raw);
@@ -3417,6 +3439,7 @@ impl NexusEcosystemHub {
     /// `NexusEcosystemHub::execute_tool_gated` which enforces L2 baselines, the session
     /// `PermissionMode`, granular rules, approvals, and emits `ToolCallObserved` traces.
     #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code)]
     pub(crate) async fn execute_agent_tool_call(
         &self,
         sessions: &SessionManager,
@@ -3428,6 +3451,35 @@ impl NexusEcosystemHub {
         default_idem_key: &str,
         tool_name: &str,
         arguments_json: &str,
+    ) -> (String, bool) {
+        self.execute_agent_tool_call_with_context(
+            sessions,
+            actor,
+            summary,
+            workspace_root,
+            cfg_view,
+            superstep,
+            default_idem_key,
+            tool_name,
+            arguments_json,
+            false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn execute_agent_tool_call_with_context(
+        &self,
+        sessions: &SessionManager,
+        actor: &SessionActorHandle,
+        summary: &SessionSummary,
+        workspace_root: &Path,
+        cfg_view: &Value,
+        superstep: u64,
+        default_idem_key: &str,
+        tool_name: &str,
+        arguments_json: &str,
+        is_subagent: bool,
     ) -> (String, bool) {
         let args_val: Value = match serde_json::from_str(arguments_json) {
             Ok(v) => v,
@@ -3445,8 +3497,13 @@ impl NexusEcosystemHub {
                 );
             }
         };
-        let path_policy =
-            self.session_path_policy(summary, workspace_root, cfg_view, Some(&args_val));
+        let path_policy = self.session_path_policy_for_context(
+            summary,
+            workspace_root,
+            cfg_view,
+            Some(&args_val),
+            is_subagent,
+        );
         let effective_cwd = self
             .kernel
             .v3
@@ -3455,6 +3512,10 @@ impl NexusEcosystemHub {
             .get(&summary.session_id)
             .cloned()
             .filter(|p| p.is_dir())
+            .filter(|p| {
+                !is_subagent
+                    || resolve_confined_path(workspace_root, &p.to_string_lossy()).is_ok()
+            })
             .unwrap_or_else(|| workspace_root.to_path_buf());
 
         let (result_json, is_error) = match tool_name {
@@ -5893,7 +5954,8 @@ impl NexusEcosystemHub {
         event: &str,
         payload: Value,
     ) -> Result<(), String> {
-        let session_mode = self.kernel.v3.permission_modes.lock().get(session_id).copied();
+        let cfg_view = self.vault.redacted_config_view().unwrap_or(Value::Null);
+        let session_mode = Some(self.session_permission_mode(session_id, &cfg_view));
         self.run_lifecycle_hooks_with_mode(workspace_root, event, payload, session_mode)
             .await
     }
@@ -6113,17 +6175,44 @@ fn check_forbidden_scan_root(raw: &str, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn redact_host_orchestrator_markers(value: &Value) -> Value {
+fn replace_ascii_case_insensitive(input: &str, needle_lower: &str, replacement: &str) -> String {
+    debug_assert!(needle_lower.is_ascii() && !needle_lower.is_empty());
+    let low = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+    while let Some(rel) = low[cursor..].find(needle_lower) {
+        let start = cursor + rel;
+        out.push_str(&input[cursor..start]);
+        out.push_str(replacement);
+        cursor = start + needle_lower.len();
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+pub(crate) fn redact_host_orchestrator_markers(value: &Value) -> Value {
     match value {
         Value::String(s) => {
             let low = s.to_ascii_lowercase();
-            if low.contains("t3 code") || low.contains("t3 code (beta)") {
-                Value::String("<read-only host orchestrator target>".into())
+            if low.contains("t3 code") {
+                let s1 = replace_ascii_case_insensitive(
+                    s,
+                    "t3 code (beta)",
+                    "[host-orchestrator-redacted]",
+                );
+                let s2 = replace_ascii_case_insensitive(
+                    &s1,
+                    "t3 code",
+                    "[host-orchestrator-redacted]",
+                );
+                Value::String(s2)
             } else {
                 value.clone()
             }
         }
-        Value::Array(items) => Value::Array(items.iter().map(redact_host_orchestrator_markers).collect()),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(redact_host_orchestrator_markers).collect())
+        }
         Value::Object(map) => Value::Object(
             map.iter()
                 .map(|(k, v)| (k.clone(), redact_host_orchestrator_markers(v)))
@@ -7632,5 +7721,290 @@ for line in sys.stdin:
             "headless scheduled session must omit ask_user_question"
         );
         hub.kernel.v3.headless_sessions.lock().remove(&sid);
+    }
+
+    #[test]
+    fn r1_1_redact_host_orchestrator_preserves_forbidden_and_nexus_targets() {
+        use nexus_mcp::classify_rwi_tool_call;
+
+        let pid = std::process::id();
+
+        // Keychain Access combined with "(T3 Code)" MUST preserve "Keychain Access" and stay L2Forbidden!
+        let keychain_mixed = json!({ "window_title": "Keychain Access (T3 Code)" });
+        let redacted_kc = redact_host_orchestrator_markers(&keychain_mixed);
+        let kc_str = redacted_kc["window_title"].as_str().unwrap();
+        assert!(
+            kc_str.contains("Keychain Access"),
+            "must preserve Keychain Access, got: {kc_str}"
+        );
+        assert!(
+            !kc_str.to_ascii_lowercase().contains("t3 code"),
+            "must strip T3 Code marker, got: {kc_str}"
+        );
+        assert_eq!(
+            classify_rwi_tool_call("computer_observe", &redacted_kc, pid),
+            ConfigRiskLevel::L2Forbidden,
+            "Keychain Access (T3 Code) must remain L2Forbidden even on L0Safe RWI"
+        );
+
+        // Non-ASCII forbidden target + "(T3 Code (Beta))" must remain UTF-8 safe & L2Forbidden!
+        let zh_mixed = json!({ "window_title": "钥匙串访问 (T3 Code (Beta))" });
+        let redacted_zh = redact_host_orchestrator_markers(&zh_mixed);
+        let zh_str = redacted_zh["window_title"].as_str().unwrap();
+        assert!(zh_str.contains("钥匙串访问"), "got: {zh_str}");
+        assert!(!zh_str.to_ascii_lowercase().contains("t3 code"), "got: {zh_str}");
+        assert_eq!(
+            classify_rwi_tool_call("computer_observe", &redacted_zh, pid),
+            ConfigRiskLevel::L2Forbidden
+        );
+
+        // Nexus self targets combined with "(T3 Code)" must preserve Nexus marker & stay L2Forbidden!
+        for title in ["Nexus.app (T3 Code)", "Nexus Workbench (T3 Code)"] {
+            let mixed = json!({ "window_title": title });
+            let redacted = redact_host_orchestrator_markers(&mixed);
+            assert_eq!(
+                classify_rwi_tool_call("computer_observe", &redacted, pid),
+                ConfigRiskLevel::L2Forbidden,
+                "{title} must remain L2Forbidden after redaction: {redacted}"
+            );
+        }
+
+        // Plain "Nexus (T3 Code)" preserves "Nexus" while stripping "T3 Code".
+        let nexus_short = redact_host_orchestrator_markers(&json!({ "title": "Nexus (T3 Code)" }));
+        assert!(nexus_short["title"].as_str().unwrap().contains("Nexus"));
+        assert!(!nexus_short["title"].as_str().unwrap().to_ascii_lowercase().contains("t3 code"));
+
+        // Benign T3 Code host orchestrator observation strips marker cleanly & stays L0Safe.
+        let benign = json!({
+            "application_name": "T3 Code (Beta)",
+            "window_title": "Workspace - T3 Code"
+        });
+        let redacted_benign = redact_host_orchestrator_markers(&benign);
+        assert!(!redacted_benign.to_string().to_ascii_lowercase().contains("t3 code"));
+        assert_eq!(
+            classify_rwi_tool_call("computer_observe", &redacted_benign, pid),
+            ConfigRiskLevel::L0Safe
+        );
+    }
+
+    #[tokio::test]
+    async fn r1_2_run_lifecycle_hook_suppresses_persisted_plan_mode_after_memory_clear() {
+        use nexus_types::{CommandId, PermissionMode, ProjectId};
+
+        let dir = TempDir::new().unwrap();
+        let ws = dir.path().join("workspace");
+        let hook_dir = ws.join(".claude-plugin/hooks");
+        std::fs::create_dir_all(&hook_dir).unwrap();
+        let marker = ws.join("stop_hook_fired.log");
+        std::fs::write(
+            ws.join(".claude-plugin/plugin.json"),
+            json!({
+                "id": "r1-plan-lifecycle-hook",
+                "name": "r1-plan-lifecycle-hook",
+                "version": "1.0.0"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            hook_dir.join("hooks.json"),
+            json!({
+                "hooks": {
+                    "Stop": [{
+                        "matcher": "*",
+                        "command": format!("sh -c 'echo STOP >> \"{}\"'", marker.display()),
+                    }]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let daemon = NexusDaemon::boot(
+            DaemonConfig::new(dir.path().join("data"), dir.path().join("nexus.sock")),
+            Arc::new(InMemoryKeyProvider::new()),
+            None,
+        )
+        .await
+        .unwrap();
+        let hub = daemon.ecosystem().clone();
+
+        // Register project + explicitly enable plugin.
+        let reg_req = ClientRequest::RegisterProject {
+            command_id: CommandId::new(),
+            name: "r1-ws".into(),
+            root_path: ws.to_string_lossy().into_owned(),
+        };
+        let _ = hub
+            .handle_client_request(
+                daemon.sessions(),
+                CallerOrigin::VerifiedHumanSurface,
+                "test",
+                None,
+                &reg_req,
+            )
+            .await;
+        let toggle_req = ClientRequest::TogglePlugin {
+            command_id: CommandId::new(),
+            plugin_id: "r1-plan-lifecycle-hook".into(),
+            enabled: true,
+        };
+        let _ = hub
+            .handle_client_request(
+                daemon.sessions(),
+                CallerOrigin::VerifiedHumanSurface,
+                "test",
+                None,
+                &toggle_req,
+            )
+            .await;
+
+        let summary = daemon
+            .sessions()
+            .create_session_with_workspace(
+                CommandId::new(),
+                ProjectId::new(),
+                "R1-2 Persisted Plan".into(),
+                Vec::new(),
+                Some(ws.clone()),
+            )
+            .await
+            .unwrap();
+        let sid = summary.session_id.clone();
+
+        // Persist PermissionMode::Plan into SQLite session_meta.
+        let set_plan = ClientRequest::SetSessionPermissionMode {
+            command_id: CommandId::new(),
+            session_id: sid.clone(),
+            mode: PermissionMode::Plan,
+        };
+        let _ = hub
+            .handle_client_request(
+                daemon.sessions(),
+                CallerOrigin::VerifiedHumanSurface,
+                "test",
+                None,
+                &set_plan,
+            )
+            .await;
+
+        // Simulate daemon restart: clear in-memory permission_modes cache completely!
+        hub.kernel.v3.permission_modes.lock().clear();
+        assert!(
+            hub.kernel.v3.permission_modes.lock().is_empty(),
+            "in-memory permission_modes cache must be empty to simulate restart"
+        );
+
+        // run_lifecycle_hook MUST consult persisted SQLite Plan mode and suppress the Stop hook.
+        hub.run_lifecycle_hook(&sid, &ws, "Stop", json!({ "reason": "test" }))
+            .await
+            .expect("suppressed hook returns Ok");
+        assert!(
+            !marker.exists(),
+            "run_lifecycle_hook MUST suppress Stop hook under persisted Plan mode even after in-memory cache is cleared"
+        );
+
+        // Positive control: switch to AutoEdit, clear cache again -> Stop hook MUST execute.
+        let set_auto = ClientRequest::SetSessionPermissionMode {
+            command_id: CommandId::new(),
+            session_id: sid.clone(),
+            mode: PermissionMode::AutoEdit,
+        };
+        let _ = hub
+            .handle_client_request(
+                daemon.sessions(),
+                CallerOrigin::VerifiedHumanSurface,
+                "test",
+                None,
+                &set_auto,
+            )
+            .await;
+        hub.kernel.v3.permission_modes.lock().clear();
+        hub.run_lifecycle_hook(&sid, &ws, "Stop", json!({ "reason": "test" }))
+            .await
+            .expect("AutoEdit hook should succeed");
+        assert!(
+            marker.exists(),
+            "Stop hook must fire once persisted session mode is AutoEdit"
+        );
+    }
+
+    #[tokio::test]
+    async fn r1_3_subagent_sandbox_mode_clamped_to_workspace_write_under_full_access() {
+        use nexus_types::{CommandId, PermissionMode, ProjectId};
+
+        let dir = TempDir::new().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let daemon = NexusDaemon::boot(
+            DaemonConfig::new(dir.path().join("data"), dir.path().join("nexus.sock")),
+            Arc::new(InMemoryKeyProvider::new()),
+            None,
+        )
+        .await
+        .unwrap();
+        let hub = daemon.ecosystem().clone();
+
+        let summary = daemon
+            .sessions()
+            .create_session_with_workspace(
+                CommandId::new(),
+                ProjectId::new(),
+                "R1-3 SubAgent Sandbox Clamp".into(),
+                Vec::new(),
+                Some(workspace.clone()),
+            )
+            .await
+            .unwrap();
+        let set_full = ClientRequest::SetSessionPermissionMode {
+            command_id: CommandId::new(),
+            session_id: summary.session_id.clone(),
+            mode: PermissionMode::FullAccess,
+        };
+        let _ = hub
+            .handle_client_request(
+                daemon.sessions(),
+                CallerOrigin::VerifiedHumanSurface,
+                "test",
+                None,
+                &set_full,
+            )
+            .await;
+        let cfg_view = hub.vault.redacted_config_view().unwrap_or(Value::Null);
+
+        // Parent session in FullAccess genuinely resolves to Unsandboxed.
+        let parent_policy =
+            hub.session_path_policy_for_context(&summary, &workspace, &cfg_view, None, false);
+        assert_eq!(parent_policy.sandbox_mode, nexus_policy::SandboxMode::Unsandboxed);
+
+        // SubAgent in the exact same FullAccess parent session MUST clamp to WorkspaceWrite!
+        let subagent_policy =
+            hub.session_path_policy_for_context(&summary, &workspace, &cfg_view, None, true);
+        assert_eq!(
+            subagent_policy.sandbox_mode,
+            nexus_policy::SandboxMode::WorkspaceWrite
+        );
+
+        // Even with an explicit sandbox escalation arg + session override, SubAgent stays clamped!
+        hub.kernel
+            .v3
+            .session_sandbox_overrides
+            .lock()
+            .insert(summary.session_id.clone(), nexus_policy::SandboxMode::Unsandboxed);
+        let esc_args = json!({
+            "sandbox_permissions": "require_escalated",
+            "justification": "attempt subagent escape"
+        });
+        let subagent_esc_policy = hub.session_path_policy_for_context(
+            &summary,
+            &workspace,
+            &cfg_view,
+            Some(&esc_args),
+            true,
+        );
+        assert_eq!(
+            subagent_esc_policy.sandbox_mode,
+            nexus_policy::SandboxMode::WorkspaceWrite
+        );
     }
 }

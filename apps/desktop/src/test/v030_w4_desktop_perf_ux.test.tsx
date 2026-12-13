@@ -71,9 +71,12 @@ vi.mock("@xterm/addon-webgl", () => ({
 
 import { App } from "../App";
 import {
+  __setAssistantBlockRenderObserverForTests,
+  __setCanvasPropsObserverForTests,
   buildConversationTurns,
   ConversationCanvas,
   EMPTY_TRACES,
+  type ConversationCanvasProps,
   type ConversationMessage,
 } from "../components/ConversationCanvas";
 import { InspectorDrawer, type InspectorDrawerProps } from "../components/InspectorDrawer";
@@ -1252,5 +1255,238 @@ describe("Nexus v0.3.0 W4: Desktop 60FPS, WorkGroup L0-L2, Zero-Steal Scroll, Te
       const pathInput = container.querySelector("#nx-wizard-local-path") as HTMLInputElement;
       expect(pathInput.value).toBe("/Users/dev/native-picked-repo");
     });
+  });
+
+  it("17. V03-R2-1: keeps ALL App->ConversationCanvas->AssistantMessageBlock callbacks referentially stable and prevents historical AssistantMessageBlock re-renders (render count stays 1) across streaming deltas", async () => {
+    const activeSid = "ses_v03_r2_1_perf";
+    const sessionSummary = {
+      session_id: activeSid,
+      project_id: "prj_01JNXS0000COREHARNESS00001",
+      title: "V03-R2-1 Streaming Memo Guard",
+      worktree_path: null,
+      branch: "main",
+      status: "idle" as const,
+      state_rev: 1,
+      last_ledger_seq: 0,
+      last_stream_seq: 0,
+      updated_at_ms: Date.now(),
+    };
+    vi.spyOn(nexusBridge, "listSessions").mockResolvedValue({
+      kind: "session_list",
+      sessions: [sessionSummary],
+    });
+    vi.spyOn(nexusBridge, "attachSession").mockResolvedValue({
+      kind: "attached",
+      summary: sessionSummary,
+      missed_events: [],
+    });
+
+    let wireHandler: ((frame: DecodedWireFrame) => void) | null = null;
+    const origSub = nexusBridge.subscribeWireFrames.bind(nexusBridge);
+    vi.spyOn(nexusBridge, "subscribeWireFrames").mockImplementation(async (cb) => {
+      wireHandler = cb;
+      return origSub(cb);
+    });
+
+    const canvasSnapshots: Array<Readonly<ConversationCanvasProps>> = [];
+    const blockRenderCounts = new Map<string, number>();
+
+    __setCanvasPropsObserverForTests((props) => {
+      canvasSnapshots.push(props);
+    });
+    __setAssistantBlockRenderObserverForTests((msgId) => {
+      blockRenderCounts.set(msgId, (blockRenderCounts.get(msgId) ?? 0) + 1);
+    });
+
+    try {
+      const { container, unmount } = render(<App />);
+      await waitFor(() => {
+        expect(wireHandler).not.toBeNull();
+        expect(canvasSnapshots.length).toBeGreaterThan(0);
+        expect(canvasSnapshots[canvasSnapshots.length - 1].sessionId).toBe(activeSid);
+      });
+
+      const emitSemantic = (ev: SemanticEvent) => {
+        act(() => {
+          wireHandler?.({
+            tag: FrameTag.SemanticEvent,
+            channelId: 0,
+            payload: utf8Encoder.encode(JSON.stringify(ev)),
+          });
+        });
+      };
+      const emitTokenDelta = (delta: string, superstep: number, streamSeq: number) => {
+        act(() => {
+          wireHandler?.({
+            tag: FrameTag.TokenDelta,
+            channelId: 0,
+            payload: utf8Encoder.encode(
+              JSON.stringify({
+                session_id: activeSid,
+                lane: "assistant",
+                delta,
+                superstep,
+                stream_seq: streamSeq,
+              })
+            ),
+          });
+        });
+      };
+
+      // Turn 1: complete historical turn
+      emitSemantic({
+        session_id: activeSid,
+        ledger_seq: 1,
+        state_rev: 1,
+        payload: { event: "user_prompt_committed", prompt: "Historical turn prompt" },
+      });
+      emitTokenDelta("Historical turn answer.", 1, 1);
+      emitSemantic({
+        session_id: activeSid,
+        ledger_seq: 2,
+        state_rev: 2,
+        payload: { event: "turn_completed", summary: "Historical turn answer." },
+      });
+
+      await waitFor(() => {
+        expect(container.textContent).toContain("Historical turn answer.");
+      });
+
+      // Turn 2: begin streaming new turn (delta #1 creates Turn 2's assistant message)
+      emitSemantic({
+        session_id: activeSid,
+        ledger_seq: 3,
+        state_rev: 3,
+        payload: { event: "user_prompt_committed", prompt: "Streaming turn prompt" },
+      });
+      emitTokenDelta("Stream-init ", 2, 2);
+
+      await waitFor(() => {
+        expect(container.textContent).toContain("Stream-init");
+      });
+
+      const latestBeforeDeltas = canvasSnapshots[canvasSnapshots.length - 1];
+      const assistantMsgsBefore = latestBeforeDeltas.messages.filter((m) => m.role === "assistant");
+      expect(assistantMsgsBefore.length).toBeGreaterThanOrEqual(2);
+      const historicalMsgId = assistantMsgsBefore[assistantMsgsBefore.length - 2].id;
+      const streamingMsgId = assistantMsgsBefore[assistantMsgsBefore.length - 1].id;
+
+      const canvasSnapStartIdx = canvasSnapshots.length - 1;
+      const baselineCanvasProps = canvasSnapshots[canvasSnapStartIdx];
+      const baselineHistoricalCount = blockRenderCounts.get(historicalMsgId) ?? 0;
+      const baselineStreamingCount = blockRenderCounts.get(streamingMsgId) ?? 0;
+      expect(baselineHistoricalCount).toBeGreaterThanOrEqual(1);
+      expect(baselineStreamingCount).toBeGreaterThanOrEqual(1);
+
+      // Stream 5 consecutive token deltas on Turn 2, waiting for each render commit
+      for (let i = 1; i <= 5; i += 1) {
+        const token = `[delta-${i}] `;
+        emitTokenDelta(token, 2, 2 + i);
+        await waitFor(() => {
+          expect(container.textContent).toContain(token.trim());
+        });
+      }
+
+      // ConversationCanvas MUST have re-rendered for the 5 streaming deltas
+      const streamingCanvasFrames = canvasSnapshots.slice(canvasSnapStartIdx + 1);
+      expect(streamingCanvasFrames.length).toBeGreaterThanOrEqual(5);
+
+      // EVERY single callback prop passed from App -> ConversationCanvas MUST remain strictly ===
+      const stableCallbackKeys: Array<keyof ConversationCanvasProps> = [
+        "onSelectModel",
+        "onSelectPermissionMode",
+        "onToggleRwiMode",
+        "onSubmitPrompt",
+        "onCancelTurn",
+        "onSteerTurn",
+        "onQueuePrompt",
+        "onEditQueuedPrompt",
+        "onCancelQueuedPrompt",
+        "onReorderQueuedPrompt",
+        "onPromoteQueuedPrompt",
+        "onApprovePlan",
+        "onRejectPlan",
+        "onPinAnnotation",
+        "onAddInlineAnnotation",
+        "onDismissInlineAnnotation",
+        "onUndoLastTurn",
+        "onForkAtMessage",
+        "onCopyCliRelay",
+        "onInspectDiffBatch",
+        "onRollbackDiffBatch",
+        "onAnswerUserQuestion",
+        "onOpenFilePreview",
+        "onOpenUrlPreview",
+        "onOpenGitPanel",
+        "onOpenBottomTerminal",
+        "onCopySessionId",
+        "onRefreshModels",
+        "onInspectToolTrace",
+        "onRegenerateTurn",
+        "onExportSession",
+        "onTargetScrollHandled",
+      ];
+      for (const frame of streamingCanvasFrames) {
+        for (const key of stableCallbackKeys) {
+          expect(frame[key], `App prop ${String(key)} busted referential identity`).toBe(
+            baselineCanvasProps[key]
+          );
+        }
+      }
+
+      // Active streaming AssistantMessageBlock re-rendered for every delta...
+      expect((blockRenderCounts.get(streamingMsgId) ?? 0) - baselineStreamingCount).toBeGreaterThanOrEqual(5);
+      // ...while completed historical AssistantMessageBlock had ZERO re-renders!
+      expect(blockRenderCounts.get(historicalMsgId)).toBe(baselineHistoricalCount);
+
+      unmount();
+
+      // Part B: Direct strict render-count === 1 proof using the exact App callbacks on initial mount + 5 streaming deltas
+      const directCounts = new Map<string, number>();
+      const directCapturedProps = new Map<string, Readonly<Record<string, unknown>>>();
+      __setAssistantBlockRenderObserverForTests((msgId, props) => {
+        directCounts.set(msgId, (directCounts.get(msgId) ?? 0) + 1);
+        directCapturedProps.set(msgId, props as unknown as Readonly<Record<string, unknown>>);
+      });
+
+      const u1: ConversationMessage = { id: "u1-hist", role: "user", content: "Turn 1", stateRev: 1, ledgerSeq: 1 };
+      const a1: ConversationMessage = { id: "a1-hist", role: "assistant", content: "Completed historical answer", stateRev: 2, ledgerSeq: 2 };
+      const u2: ConversationMessage = { id: "u2-live", role: "user", content: "Turn 2", stateRev: 3, ledgerSeq: 3 };
+      const makeLiveA2 = (content: string): ConversationMessage => ({
+        id: "a2-live",
+        role: "assistant",
+        content,
+        stateRev: 4,
+        streaming: true,
+      });
+
+      const sharedCanvasProps: ConversationCanvasProps = {
+        ...baselineCanvasProps,
+        sessionStatus: "running",
+        messages: [u1, a1, u2, makeLiveA2("Token 0")],
+      };
+
+      const { rerender } = render(<ConversationCanvas {...sharedCanvasProps} />);
+      expect(directCounts.get("a1-hist")).toBe(1);
+      expect(directCounts.get("a2-live")).toBe(1);
+      const a1FirstProps = directCapturedProps.get("a1-hist")!;
+      expect(a1FirstProps.turnTraces).toBe(EMPTY_TRACES);
+
+      for (let step = 1; step <= 5; step += 1) {
+        rerender(
+          <ConversationCanvas
+            {...sharedCanvasProps}
+            messages={[u1, a1, u2, makeLiveA2(`Token 0 + delta ${step}`)]}
+          />
+        );
+      }
+
+      // Historical AssistantMessageBlock render count MUST stay strictly 1 across all 5 streaming deltas!
+      expect(directCounts.get("a1-hist")).toBe(1);
+      expect(directCounts.get("a2-live")).toBe(6);
+    } finally {
+      __setCanvasPropsObserverForTests(null);
+      __setAssistantBlockRenderObserverForTests(null);
+    }
   });
 });

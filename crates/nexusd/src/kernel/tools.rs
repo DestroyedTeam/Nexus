@@ -1471,7 +1471,7 @@ impl NexusEcosystemHub {
         }
 
         let (content, is_error) = self
-            .execute_agent_tool_call(
+            .execute_agent_tool_call_with_context(
                 &ctx.sessions,
                 &ctx.actor,
                 &ctx.summary,
@@ -1481,6 +1481,7 @@ impl NexusEcosystemHub {
                 &idem_key,
                 tool_name,
                 &args.to_string(),
+                ctx.subagent_boundary.is_some(),
             )
             .await;
 
@@ -2051,25 +2052,7 @@ fn count_diff_lines(diff: &str) -> (usize, usize) {
 }
 
 fn redact_host_orchestrator_markers(value: &Value) -> Value {
-    match value {
-        Value::String(s) => {
-            let low = s.to_ascii_lowercase();
-            if low.contains("t3 code") || low.contains("t3 code (beta)") {
-                Value::String("<read-only host orchestrator target>".into())
-            } else {
-                value.clone()
-            }
-        }
-        Value::Array(items) => {
-            Value::Array(items.iter().map(redact_host_orchestrator_markers).collect())
-        }
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(k, v)| (k.clone(), redact_host_orchestrator_markers(v)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
+    crate::ecosystem::redact_host_orchestrator_markers(value)
 }
 
 fn subagent_path_within_whitelist(path: &str, workspace_root: &Path, whitelist: &[String]) -> bool {

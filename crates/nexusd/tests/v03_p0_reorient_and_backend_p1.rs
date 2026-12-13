@@ -628,4 +628,26 @@ async fn p1_subagent_cancellation_links_parent_and_emits_subagent_completed() {
     .expect("expected SubAgentCompleted event after KillSubAgentTree");
 
     assert!(!completed, "cancelled SubAgentCompleted must have succeeded=false");
+
+    // V03-R1-3: Wait briefly for the cancelled SubAgent task to unwind and verify that
+    // `SubAgentCompleted` for `run_id` was committed STRICTLY ONCE (zero duplicates!).
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let ledger_events = h
+        .daemon
+        .storage()
+        .load_events_after(&session.session_id, 0)
+        .expect("load session ledger events");
+    let completed_count = ledger_events
+        .iter()
+        .filter(|ev| {
+            matches!(
+                &ev.payload,
+                SemanticEventPayload::SubAgentCompleted { run_id: ev_id, .. } if ev_id == &run_id
+            )
+        })
+        .count();
+    assert_eq!(
+        completed_count, 1,
+        "SubAgentCompleted for {run_id} MUST be emitted strictly once even when KillSubAgentTree races with task cancellation, got {completed_count}"
+    );
 }

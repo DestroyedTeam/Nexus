@@ -919,48 +919,63 @@ impl NexusEcosystemHub {
                         .get("status")
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or("unknown");
-                    if status == "answered" {
-                        err(
-                            "ERR_QUESTION_NOT_FOUND",
-                            format!("question {question_id} already answered"),
-                        )
-                    } else if status == "expired" {
-                        err(
-                            "ERR_QUESTION_EXPIRED",
-                            format!("question {question_id} already expired"),
-                        )
-                    } else {
-                        // Daemon restarted while question was pending: durably record answer and
-                        // enqueue a continuation turn so the human answer is never lost!
-                        self.mark_persisted_question_status(
-                            session_id,
-                            question_id,
-                            "answered",
-                            Some(answers),
-                            Some(client_label),
-                        )
-                        .await;
-                        let _ = actor
-                            .commit_event(
-                                SemanticEventPayload::UserQuestionAnswered {
-                                    question_id: question_id.clone(),
-                                    answers: answers.clone(),
-                                    answered_by: client_label.to_string(),
-                                },
-                                Some(SessionStatus::Idle),
+                    match status {
+                        "pending" => {
+                            // Daemon restarted while question was pending: durably record answer and
+                            // enqueue a continuation turn so the human answer is never lost!
+                            self.mark_persisted_question_status(
+                                session_id,
+                                question_id,
+                                "answered",
+                                Some(answers),
+                                Some(client_label),
                             )
                             .await;
-                        let resume_prompt = format!(
-                            "Resuming after answered user question {question_id}:\n{}",
-                            serde_json::to_string_pretty(answers).unwrap_or_default()
-                        );
-                        let (_, rev) = self
-                            .enqueue_prompt(sessions, &actor, session_id, resume_prompt, Vec::new(), None)
-                            .await;
-                        ServerResponse::CommandApplied {
-                            command_id: command_id.clone(),
-                            new_state_rev: rev,
+                            let _ = actor
+                                .commit_event(
+                                    SemanticEventPayload::UserQuestionAnswered {
+                                        question_id: question_id.clone(),
+                                        answers: answers.clone(),
+                                        answered_by: client_label.to_string(),
+                                    },
+                                    Some(SessionStatus::Idle),
+                                )
+                                .await;
+                            let resume_prompt = format!(
+                                "Resuming after answered user question {question_id}:\n{}",
+                                serde_json::to_string_pretty(answers).unwrap_or_default()
+                            );
+                            let (_, rev) = self
+                                .enqueue_prompt(
+                                    sessions,
+                                    &actor,
+                                    session_id,
+                                    resume_prompt,
+                                    Vec::new(),
+                                    None,
+                                )
+                                .await;
+                            ServerResponse::CommandApplied {
+                                command_id: command_id.clone(),
+                                new_state_rev: rev,
+                            }
                         }
+                        "cancelled" => err(
+                            "ERR_QUESTION_CANCELLED",
+                            format!("question {question_id} was cancelled and cannot be answered"),
+                        ),
+                        "expired" => err(
+                            "ERR_QUESTION_EXPIRED",
+                            format!("question {question_id} already expired"),
+                        ),
+                        "answered" => err(
+                            "ERR_QUESTION_NOT_FOUND",
+                            format!("question {question_id} already answered"),
+                        ),
+                        other => err(
+                            "ERR_QUESTION_NOT_FOUND",
+                            format!("question {question_id} is not pending (status={other})"),
+                        ),
                     }
                 } else {
                     err(
