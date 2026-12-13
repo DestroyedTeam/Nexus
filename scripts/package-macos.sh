@@ -263,10 +263,10 @@ if [[ "$IS_DEVELOPER_ID" -eq 1 ]]; then
   fi
 fi
 
-codesign --force "${CODESIGN_EXTRA_ARGS[@]}" --sign "$SIGN_IDENTITY" "$APP_DIR/Contents/Resources/bin/nexus"
-codesign --force "${CODESIGN_EXTRA_ARGS[@]}" --sign "$SIGN_IDENTITY" "$APP_DIR/Contents/Resources/bin/nexusd"
-codesign --force "${CODESIGN_EXTRA_ARGS[@]}" --sign "$SIGN_IDENTITY" "$APP_DIR/Contents/Resources/bin/nexus-pty-shim"
-codesign --force --deep "${CODESIGN_EXTRA_ARGS[@]}" --sign "$SIGN_IDENTITY" "$APP_DIR"
+codesign --force ${CODESIGN_EXTRA_ARGS[@]+"${CODESIGN_EXTRA_ARGS[@]}"} --sign "$SIGN_IDENTITY" "$APP_DIR/Contents/Resources/bin/nexus"
+codesign --force ${CODESIGN_EXTRA_ARGS[@]+"${CODESIGN_EXTRA_ARGS[@]}"} --sign "$SIGN_IDENTITY" "$APP_DIR/Contents/Resources/bin/nexusd"
+codesign --force ${CODESIGN_EXTRA_ARGS[@]+"${CODESIGN_EXTRA_ARGS[@]}"} --sign "$SIGN_IDENTITY" "$APP_DIR/Contents/Resources/bin/nexus-pty-shim"
+codesign --force --deep ${CODESIGN_EXTRA_ARGS[@]+"${CODESIGN_EXTRA_ARGS[@]}"} --sign "$SIGN_IDENTITY" "$APP_DIR"
 codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 
 notarize_artifact() {
