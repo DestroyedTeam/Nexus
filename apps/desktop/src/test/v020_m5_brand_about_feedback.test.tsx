@@ -113,7 +113,7 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
     expect(new Set(defIds).size).toBe(defIds.length);
   });
 
-  it("2. <AboutModal /> displays v0.3.0, friendly transport mode, 65 MCP tools, DestroyedTeam/Nexus repo, and triggers onOpenFeedback", () => {
+  it("2. <AboutModal /> displays v0.3.1, friendly transport mode, 65 MCP tools, DestroyedTeam/Nexus repo, and triggers onOpenFeedback", () => {
     const onClose = vi.fn();
     const onOpenFeedback = vi.fn();
     const onCopyDiagnostics = vi.fn();
@@ -123,8 +123,8 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
         open
         onClose={onClose}
         locale="zh-CN"
-        appVersion="0.3.0"
-        daemonVersion="0.3.0"
+        appVersion="0.3.1"
+        daemonVersion="0.3.1"
         transportMode="live_uds"
         daemonBootId="boot_01JNXS_PHASE5"
         onOpenFeedback={onOpenFeedback}
@@ -133,11 +133,11 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
     );
 
     const dialog = byAx("nx-about-modal-dialog");
-    expect(within(dialog).getAllByText("v0.3.0").length).toBeGreaterThanOrEqual(1);
+    expect(within(dialog).getAllByText("v0.3.1").length).toBeGreaterThanOrEqual(1);
     expect(within(dialog).getByText(/65 工具/)).toBeTruthy();
     expect(within(dialog).getByText("DestroyedTeam/Nexus")).toBeTruthy();
-    expect(within(dialog).getByText("nexusd v0.3.0 · 实时 UDS")).toBeTruthy();
-    expect(within(dialog).getByTitle("nexusd v0.3.0 · live_uds")).toBeTruthy();
+    expect(within(dialog).getByText("nexusd v0.3.1 · 实时 UDS")).toBeTruthy();
+    expect(within(dialog).getByTitle("nexusd v0.3.1 · live_uds")).toBeTruthy();
     expect(within(dialog).getByTitle("boot_01JNXS_PHASE5")).toBeTruthy();
 
     fireEvent.click(byAx("nx-about-btn-feedback"));
@@ -296,7 +296,7 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
     ]);
     expect(diagResp.kind).toBe("diagnostic_bundle_result");
     if (diagResp.kind === "diagnostic_bundle_result") {
-      expect(diagResp.bundle.app_version).toBe("0.3.0");
+      expect(diagResp.bundle.app_version).toBe("0.3.1");
       expect(diagResp.bundle.github_repo).toBe("DestroyedTeam/Nexus");
       expect(diagResp.bundle.markdown_summary).not.toContain("/Users/alice");
       expect(diagResp.bundle.markdown_summary).not.toContain("eyJhbGciOiJIUzI1NiJ9");
@@ -372,7 +372,7 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
       expect(byAx("nx-about-modal-dialog")).toBeTruthy();
       expect(queryByAx("nx-settings-dialog-main")).toBeNull();
     });
-    expect(byAx("nx-about-modal-dialog").textContent).toContain("v0.3.0");
+    expect(byAx("nx-about-modal-dialog").textContent).toContain("v0.3.1");
     expect(byAx("nx-about-modal-dialog").textContent).toContain("65");
     fireEvent.click(byAx("nx-about-btn-close"));
     await waitFor(() => {
@@ -434,47 +434,47 @@ describe("v0.2.1 Phase 5 — Brand Identity, About, Crash Capture & Auto-Feedbac
     expect(getUnackedCrash()).toBeNull();
   });
 
-  it("8. <AboutModal /> localizes transport modes (live_uds / loopback_wire) in zh-CN and en-US with default v0.3.0", () => {
+  it("8. <AboutModal /> localizes transport modes (live_uds / loopback_wire) in zh-CN and en-US with default v0.3.1", () => {
     const { rerender } = render(
       <AboutModal
         open
         onClose={vi.fn()}
         locale="zh-CN"
-        daemonVersion="0.3.0"
+        daemonVersion="0.3.1"
         transportMode="loopback_wire"
       />
     );
 
     const zhDialog = byAx("nx-about-modal-dialog");
-    expect(within(zhDialog).getAllByText("v0.3.0").length).toBeGreaterThanOrEqual(1);
-    expect(within(zhDialog).getByText("nexusd v0.3.0 · 本地演示")).toBeTruthy();
-    expect(within(zhDialog).getByTitle("nexusd v0.3.0 · loopback_wire")).toBeTruthy();
+    expect(within(zhDialog).getAllByText("v0.3.1").length).toBeGreaterThanOrEqual(1);
+    expect(within(zhDialog).getByText("nexusd v0.3.1 · 本地演示")).toBeTruthy();
+    expect(within(zhDialog).getByTitle("nexusd v0.3.1 · loopback_wire")).toBeTruthy();
 
     rerender(
       <AboutModal
         open
         onClose={vi.fn()}
         locale="en-US"
-        daemonVersion="0.3.0"
+        daemonVersion="0.3.1"
         transportMode="live_uds"
       />
     );
 
     const enDialog = byAx("nx-about-modal-dialog");
-    expect(within(enDialog).getByText("nexusd v0.3.0 · Live UDS")).toBeTruthy();
-    expect(within(enDialog).getByTitle("nexusd v0.3.0 · live_uds")).toBeTruthy();
+    expect(within(enDialog).getByText("nexusd v0.3.1 · Live UDS")).toBeTruthy();
+    expect(within(enDialog).getByTitle("nexusd v0.3.1 · live_uds")).toBeTruthy();
 
     rerender(
       <AboutModal
         open
         onClose={vi.fn()}
         locale="en-US"
-        daemonVersion="0.3.0"
+        daemonVersion="0.3.1"
         transportMode="loopback_wire"
       />
     );
     const enPreviewDialog = byAx("nx-about-modal-dialog");
-    expect(within(enPreviewDialog).getByText("nexusd v0.3.0 · Local Preview")).toBeTruthy();
+    expect(within(enPreviewDialog).getByText("nexusd v0.3.1 · Local Preview")).toBeTruthy();
     expect(enPreviewDialog.textContent).not.toContain("Loopback");
   });
 
