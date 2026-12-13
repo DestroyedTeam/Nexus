@@ -635,7 +635,11 @@ impl NexusEcosystemHub {
                 .collect()
         };
         for run_id in active_runs {
-            let _ = self.kill_subagent_tree_runs(session_id, &run_id, true);
+            if let Ok(killed) = self.kill_subagent_tree_runs(session_id, &run_id, true)
+                && !killed.is_empty()
+            {
+                self.emit_cancelled_subagent_events(actor, &killed).await;
+            }
         }
         for (call_id, name) in inflight {
             self.emit_tool_trace(
@@ -680,6 +684,9 @@ impl NexusEcosystemHub {
             memory_block.to_string(),
         );
         let mut extra = Vec::new();
+        if !sections.extra.trim().is_empty() {
+            extra.push(sections.extra.trim().to_string());
+        }
         if let Some(schema) = &options.output_schema {
             extra.push(format!(
                 "[Structured Output Contract]\nYour FINAL answer must be ONLY a single JSON value that conforms to this JSON Schema (no prose, no markdown fences):\n{schema}"
@@ -764,13 +771,42 @@ impl NexusEcosystemHub {
                 nexus_types::PermissionMode::AutoEdit =>
                     " File edits auto-apply (staged for one-click rollback); shell commands need approval.",
                 nexus_types::PermissionMode::FullAccess =>
-                    " Autonomous within immutable sandbox and blacklist baselines.",
+                    " Unsandboxed full workspace and host access enabled; commands and edits run autonomously subject only to L2 Trust Anchor protection.",
             }
         ));
         let memory_block = proactive
             .as_ref()
             .map(|b| b.rendered_prompt())
             .unwrap_or_default();
+
+        // Initialize or re-anchor the per-session ReorientationEngine on turn start so
+        // `observe_action` tracks tool steps and emits `<progress_checkpoint>` / pivots.
+        {
+            let criteria = self
+                .session_goal(&session_id)
+                .filter(|g| g.active)
+                .map(|g| vec![g.objective])
+                .unwrap_or_default();
+            let mut engines = self.kernel.v3.reorientation.lock();
+            match engines.get_mut(&session_id) {
+                Some(eng) => {
+                    if eng.ledger.original_request.trim().is_empty() {
+                        eng.ledger.original_request = prompt.to_string();
+                    }
+                    if eng.ledger.pivots_performed >= eng.max_auto_pivots {
+                        // A new human turn arrived after pivot budget exhaustion; reset pivot/failure counters.
+                        eng.ledger.pivots_performed = 0;
+                        eng.ledger.consecutive_failures = 0;
+                    }
+                }
+                None => {
+                    engines.insert(
+                        session_id.clone(),
+                        nexus_graph::ReorientationEngine::new(prompt, criteria),
+                    );
+                }
+            }
+        }
 
         let mut sections =
             self.build_turn_sections(summary, workspace_root, &base, &memory_block, options);
@@ -1081,6 +1117,21 @@ impl NexusEcosystemHub {
                 .supersteps
                 .max(superstep.saturating_add(1).min(u64::from(u32::MAX)) as u32);
         }
+        // --- pending reorientation checkpoints / safe-pivot guidance from ReorientationEngine ---
+        let reorient_guidance = self
+            .kernel
+            .v3
+            .pending_reorientation_guidance
+            .lock()
+            .remove(session_id)
+            .unwrap_or_default();
+        if !reorient_guidance.is_empty() {
+            let mut g = ctx.lock().await;
+            for note in reorient_guidance {
+                g.messages.push(CanonicalMessageIR::user_text(note));
+            }
+        }
+
         // --- live mid-turn steering & inline selection annotations: injected before this superstep's LLM call ---
         let steers = self.drain_steers(session_id);
         if !steers.is_empty() {

@@ -319,6 +319,8 @@ export interface ConversationCanvasProps {
   onInspectToolTrace?: (trace: ToolCallTrace) => void;
   onRegenerateTurn?: (promptText: string, ledgerSeq?: number) => Promise<void> | void;
   onExportSession?: () => Promise<void> | void;
+  targetScrollRequest?: { sessionId: string; ledgerSeq: number; nonce: number } | null;
+  onTargetScrollHandled?: (nonce: number) => void;
 }
 
 const PERMISSION_MODES: ReadonlyArray<PermissionMode> = [
@@ -534,7 +536,7 @@ const LiveStreamStatusPill: React.FC<LiveStreamStatusPillProps> = ({ phase, isEn
   );
 };
 
-interface ConversationTurn {
+export interface ConversationTurn {
   id: string;
   turnIndex: number;
   userMessage: ConversationMessage | null;
@@ -543,10 +545,13 @@ interface ConversationTurn {
   isActive: boolean;
 }
 
-function buildConversationTurns(
+export const EMPTY_TRACES: ToolCallTrace[] = Object.freeze([]) as unknown as ToolCallTrace[];
+
+export function buildConversationTurns(
   messages: ConversationMessage[],
   toolTraces: ToolCallTrace[],
-  sessionStatus: SessionStatus
+  sessionStatus: SessionStatus,
+  prevTurns?: readonly ConversationTurn[]
 ): ConversationTurn[] {
   const turns: ConversationTurn[] = [];
   let userCounter = 0;
@@ -559,7 +564,7 @@ function buildConversationTurns(
         turnIndex: userCounter,
         userMessage: msg,
         assistantMessages: [],
-        traces: [],
+        traces: EMPTY_TRACES,
         isActive: false,
       });
     } else {
@@ -570,7 +575,7 @@ function buildConversationTurns(
           turnIndex: 1,
           userMessage: null,
           assistantMessages: [msg],
-          traces: [],
+          traces: EMPTY_TRACES,
           isActive: false,
         });
       } else {
@@ -585,7 +590,7 @@ function buildConversationTurns(
       turnIndex: 1,
       userMessage: null,
       assistantMessages: [],
-      traces: [],
+      traces: EMPTY_TRACES,
       isActive: false,
     });
   }
@@ -616,7 +621,11 @@ function buildConversationTurns(
       if (!targetTurn) {
         targetTurn = turns[turns.length - 1];
       }
-      targetTurn.traces.push(trace);
+      if (targetTurn.traces === EMPTY_TRACES) {
+        targetTurn.traces = [trace];
+      } else {
+        targetTurn.traces.push(trace);
+      }
     }
   }
 
@@ -626,6 +635,42 @@ function buildConversationTurns(
       sessionStatus === "running" ||
       lastTurn.assistantMessages.some((m) => Boolean(m.streaming)) ||
       lastTurn.traces.some((tr) => tr.status === "running" || tr.status === "pending");
+  }
+
+  // Preserve referential identity of unchanged completed turns (traces, assistantMessages, and turn object)
+  // so AssistantMessageBlock React.memo is NEVER busted on historical turns while the active turn streams.
+  if (prevTurns && prevTurns.length > 0) {
+    const prevById = new Map<string, ConversationTurn>();
+    for (const prev of prevTurns) {
+      prevById.set(prev.id, prev);
+    }
+    for (let i = 0; i < turns.length; i += 1) {
+      const nextTurn = turns[i];
+      const prev = prevById.get(nextTurn.id);
+      if (!prev) continue;
+      if (
+        nextTurn.traces !== EMPTY_TRACES &&
+        prev.traces.length === nextTurn.traces.length &&
+        prev.traces.every((tr, idx) => tr === nextTurn.traces[idx])
+      ) {
+        nextTurn.traces = prev.traces;
+      }
+      if (
+        prev.assistantMessages.length === nextTurn.assistantMessages.length &&
+        prev.assistantMessages.every((m, idx) => m === nextTurn.assistantMessages[idx])
+      ) {
+        nextTurn.assistantMessages = prev.assistantMessages;
+      }
+      if (
+        prev.turnIndex === nextTurn.turnIndex &&
+        prev.userMessage === nextTurn.userMessage &&
+        prev.assistantMessages === nextTurn.assistantMessages &&
+        prev.traces === nextTurn.traces &&
+        prev.isActive === nextTurn.isActive
+      ) {
+        turns[i] = prev;
+      }
+    }
   }
 
   return turns;
@@ -666,6 +711,8 @@ interface AssistantMessageBlockProps {
   onInspectToolTrace?: (trace: ToolCallTrace) => void;
   onRegenerateTurn?: (promptText: string, ledgerSeq?: number) => Promise<void> | void;
   onExportSession?: () => Promise<void> | void;
+  targetScrollRequest?: { sessionId: string; ledgerSeq: number; nonce: number } | null;
+  onTargetScrollHandled?: (nonce: number) => void;
 }
 
 const ThinkingBlock: React.FC<{
@@ -766,6 +813,7 @@ const AssistantMessageBlock = React.memo<AssistantMessageBlockProps>(
       <article
         data-minimap-id={`msg:${msg.id}`}
         data-scroll-anchor={`msg:${msg.id}`}
+        data-ledger-seq={typeof msg.ledgerSeq === "number" && msg.ledgerSeq > 0 ? msg.ledgerSeq : undefined}
         className={`nx-msg-row is-assistant ${msg.streaming ? "is-streaming" : ""}`}
       >
         {timeline.map((item) => {
@@ -1225,6 +1273,8 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
   onInspectToolTrace,
   onRegenerateTurn,
   onExportSession,
+  targetScrollRequest = null,
+  onTargetScrollHandled,
 }) => {
   const [draft, setDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -1681,14 +1731,16 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.isComposing) {
+        event.preventDefault();
+        event.stopPropagation();
         dismissSelectionAnnotation();
       }
     };
     document.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [selectionAnchor, annotComposerOpen, dismissSelectionAnnotation]);
 
@@ -1817,7 +1869,11 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
       if (next.shouldFollowLiveEdge) {
         scheduleFollowLiveEdge();
       } else if (next.shouldRestoreAnchor) {
-        restoreViewportAnchor(canvasScrollRef.current, next.anchor);
+        const scroller = canvasScrollRef.current;
+        restoreViewportAnchor(scroller, next.anchor, lastScrollTopRef);
+        if (scroller) {
+          lastScrollTopRef.current = scroller.scrollTop;
+        }
       }
     },
     [scheduleFollowLiveEdge]
@@ -3403,10 +3459,17 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
     [dict, onOpenFilePreview, onOpenUrlPreview]
   );
 
-  const conversationTurns = useMemo(
-    () => buildConversationTurns(messages, toolTraces, sessionStatus),
-    [messages, toolTraces, sessionStatus]
-  );
+  const prevConversationTurnsRef = useRef<ConversationTurn[]>([]);
+  const conversationTurns = useMemo(() => {
+    const next = buildConversationTurns(
+      messages,
+      toolTraces,
+      sessionStatus,
+      prevConversationTurnsRef.current
+    );
+    prevConversationTurnsRef.current = next;
+    return next;
+  }, [messages, toolTraces, sessionStatus]);
 
   const minimapEntries = useMemo<SessionMinimapEntry[]>(() => {
     const list: SessionMinimapEntry[] = [];
@@ -3588,6 +3651,80 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
         : conversationTurns,
     [conversationTurns, hiddenTurnsCount]
   );
+
+  // Consume FTS5 cross-session search target ledger_seq and scroll directly to the matched message
+  useEffect(() => {
+    if (!targetScrollRequest || targetScrollRequest.sessionId !== sessionId) return;
+    if (messages.length === 0) return;
+
+    const targetSeq = targetScrollRequest.ledgerSeq;
+    let matchedMsg: ConversationMessage | undefined = messages.find(
+      (m) => typeof m.ledgerSeq === "number" && m.ledgerSeq === targetSeq
+    );
+    if (!matchedMsg) {
+      matchedMsg = messages.find(
+        (m) => typeof m.ledgerSeq === "number" && m.ledgerSeq > 0 && m.ledgerSeq >= targetSeq
+      );
+    }
+    if (!matchedMsg) {
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        const seq = messages[i].ledgerSeq;
+        if (typeof seq === "number" && seq > 0 && seq <= targetSeq) {
+          matchedMsg = messages[i];
+          break;
+        }
+      }
+    }
+
+    if (matchedMsg && hiddenTurnsCount > 0) {
+      const turnIdx = conversationTurns.findIndex(
+        (t) =>
+          t.userMessage?.id === matchedMsg!.id ||
+          t.assistantMessages.some((a) => a.id === matchedMsg!.id)
+      );
+      if (turnIdx >= 0 && turnIdx < hiddenTurnsCount) {
+        setVisibleTurnWindow(conversationTurns.length);
+        return;
+      }
+    }
+
+    const scroller = canvasScrollRef.current;
+    if (!scroller) return;
+
+    const exactEl = scroller.querySelector<HTMLElement>(`[data-ledger-seq="${targetSeq}"]`);
+    const anchorEl =
+      exactEl ??
+      (matchedMsg
+        ? scroller.querySelector<HTMLElement>(
+            `[data-scroll-anchor="msg:${CSS.escape ? CSS.escape(matchedMsg.id) : matchedMsg.id}"]`
+          )
+        : null);
+
+    if (anchorEl) {
+      if (followRafRef.current !== null) {
+        cancelAnimationFrame(followRafRef.current);
+        followRafRef.current = null;
+      }
+      const anchorId = anchorEl.dataset.scrollAnchor ?? `ledger:${targetSeq}`;
+      dispatchScrollAction({
+        type: "ANCHOR_NAVIGATE",
+        anchor: { anchorId, offsetTop: 0, scrollTop: scroller.scrollTop },
+      });
+      if (typeof anchorEl.scrollIntoView === "function") {
+        anchorEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      lastScrollTopRef.current = scroller.scrollTop;
+      onTargetScrollHandled?.(targetScrollRequest.nonce);
+    }
+  }, [
+    targetScrollRequest,
+    sessionId,
+    messages,
+    conversationTurns,
+    hiddenTurnsCount,
+    dispatchScrollAction,
+    onTargetScrollHandled,
+  ]);
 
   return (
     <main
@@ -3796,6 +3933,12 @@ export const ConversationCanvas: React.FC<ConversationCanvasProps> = React.memo(
                                 <article
                                   data-minimap-id={`msg:${turn.userMessage.id}`}
                                   data-scroll-anchor={`msg:${turn.userMessage.id}`}
+                                  data-ledger-seq={
+                                    typeof turn.userMessage.ledgerSeq === "number" &&
+                                    turn.userMessage.ledgerSeq > 0
+                                      ? turn.userMessage.ledgerSeq
+                                      : undefined
+                                  }
                                   className="nx-msg-row is-user"
                                 >
                                   <div className="nx-user-bubble">

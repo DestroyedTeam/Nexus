@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { axProps } from "../lib/axContract";
 import type { Dictionary } from "../lib/i18n";
+import { isTauriRuntime, nexusBridge } from "../lib/tauriBridge";
 import { useAppearance } from "../lib/useAppearance";
 import { WallpaperLayer } from "./WallpaperLayer";
 
@@ -126,6 +127,29 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
   const handleBrowseFolder = async (target: "git" | "local" | "blank") => {
     folderPickerTargetRef.current = target;
     setPickerHint(null);
+    try {
+      const nativePicked = await nexusBridge.pickWorkspaceDirectory(
+        isEn ? "Select workspace folder" : "选择工作区目录"
+      );
+      if (nativePicked) {
+        applyPickedFolder(target, nativePicked, true);
+        return;
+      }
+      if (isTauriRuntime()) {
+        return;
+      }
+    } catch (err) {
+      if (isTauriRuntime()) {
+        setPickerHint(
+          err instanceof Error && err.message
+            ? err.message
+            : isEn
+              ? "Could not open native folder picker."
+              : "无法打开系统目录选择器。"
+        );
+        return;
+      }
+    }
     const win = window as unknown as {
       showDirectoryPicker?: () => Promise<{ name?: string; path?: string }>;
     };
@@ -153,11 +177,13 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
     setErrorMsg(null);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !submitting) {
+        e.preventDefault();
+        e.stopPropagation();
         onClose();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [open, submitting, onClose]);
 
   if (!open) return null;

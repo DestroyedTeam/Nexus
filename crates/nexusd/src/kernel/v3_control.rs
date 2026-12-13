@@ -119,6 +119,9 @@ pub(crate) struct V3Runtime {
     pub headless_sessions: Mutex<HashSet<SessionId>>,
     /// Per-session DSH + Gemini CLI reorientation & periodic checkpoint engine.
     pub reorientation: Mutex<HashMap<SessionId, nexus_graph::ReorientationEngine>>,
+    /// Pending model-visible `<progress_checkpoint>` / `<course_correction>` guidance produced
+    /// by `ReorientationEngine::observe_action`, drained before the next superstep.
+    pub pending_reorientation_guidance: Mutex<HashMap<SessionId, Vec<String>>>,
 }
 
 impl V3Runtime {
@@ -586,6 +589,13 @@ impl NexusEcosystemHub {
         parent_run_id: Option<SubAgentRunId>,
     ) -> Result<(u8, CancellationToken), Box<ServerResponse>> {
         let cfg = self.load_subagent_governance();
+        let session_parent_token = self
+            .kernel
+            .v3
+            .active_turns
+            .lock()
+            .get(&req.parent_session_id)
+            .map(|t| t.token.clone());
         let mut runs = self.kernel.v3.subagent_runs.lock();
         let mut totals = self.kernel.v3.subagent_session_totals.lock();
         let depth = evaluate_subagent_admission(
@@ -596,7 +606,12 @@ impl NexusEcosystemHub {
             parent_run_id.as_ref(),
         )?;
 
-        let token = CancellationToken::new();
+        let token = parent_run_id
+            .as_ref()
+            .and_then(|pid| runs.get(pid))
+            .map(|parent| parent.token.child_token())
+            .or_else(|| session_parent_token.as_ref().map(CancellationToken::child_token))
+            .unwrap_or_default();
         if let Some(pid) = &parent_run_id
             && let Some(parent) = runs.get_mut(pid)
             && !parent.children.contains(&req.run_id)
@@ -727,6 +742,50 @@ impl NexusEcosystemHub {
             }
         }
         Ok(killed)
+    }
+
+    /// Commits `SubAgentCompleted` (succeeded = false) ledger events for every run cancelled by
+    /// `kill_subagent_tree_runs` so the parent timeline reflects subagent termination cleanly.
+    pub(crate) async fn emit_cancelled_subagent_events(
+        &self,
+        actor: &SessionActorHandle,
+        killed_run_ids: &[SubAgentRunId],
+    ) {
+        let records: Vec<(SubAgentRunId, String, u64)> = {
+            let runs = self.kernel.v3.subagent_runs.lock();
+            killed_run_ids
+                .iter()
+                .map(|id| {
+                    let (summary, duration_ms) = runs
+                        .get(id)
+                        .map(|e| {
+                            let s = e
+                                .summary
+                                .summary
+                                .clone()
+                                .unwrap_or_else(|| "SubAgent cancelled".into());
+                            let end = e.summary.finished_at_ms.unwrap_or_else(now_epoch_ms);
+                            let dur = end.saturating_sub(e.summary.started_at_ms).max(0) as u64;
+                            (s, dur)
+                        })
+                        .unwrap_or_else(|| ("SubAgent cancelled".into(), 0));
+                    (id.clone(), summary, duration_ms)
+                })
+                .collect()
+        };
+        for (run_id, summary, duration_ms) in records {
+            let _ = actor
+                .commit_event(
+                    SemanticEventPayload::SubAgentCompleted {
+                        run_id,
+                        succeeded: false,
+                        summary,
+                        duration_ms,
+                    },
+                    None,
+                )
+                .await;
+        }
     }
 
     // ---------------------------------------------------------------------------------------
@@ -1069,7 +1128,15 @@ impl NexusEcosystemHub {
                     ));
                 }
                 match self.kill_subagent_tree_runs(session_id, run_id, *cascade) {
-                    Ok(killed_run_ids) => ServerResponse::SubAgentTreeKilled { killed_run_ids },
+                    Ok(killed_run_ids) => {
+                        if !killed_run_ids.is_empty()
+                            && let Ok(actor) = sessions.get_actor(session_id)
+                        {
+                            self.emit_cancelled_subagent_events(&actor, &killed_run_ids)
+                                .await;
+                        }
+                        ServerResponse::SubAgentTreeKilled { killed_run_ids }
+                    }
                     Err(e) => *e,
                 }
             }

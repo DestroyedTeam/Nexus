@@ -8,17 +8,29 @@ use parking_lot::Mutex;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::{Zeroize, Zeroizing};
 
 pub const KEYCHAIN_SERVICE_STANDARD: &str = "dev.nexus.harness.vmk.standard";
 pub const KEYCHAIN_SERVICE_L2_SEAL: &str = "dev.nexus.harness.vmk.l2_seal";
 pub const KEYCHAIN_SERVICE_GENERATION: &str = "dev.nexus.harness.vault.generation";
 pub const KEYCHAIN_ACCOUNT_DEFAULT: &str = "nexusd-vault-v2";
+
+/// Default Touch ID proof freshness window (5 minutes).
+pub const DEFAULT_TOUCH_ID_MAX_AGE_MS: i64 = 5 * 60 * 1_000;
+
+pub(crate) fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
 
 const HKDF_SALT: &[u8] = b"dev.nexus.harness/nxv2/hkdf-root-salt";
 
@@ -76,6 +88,11 @@ impl TouchIdProof {
         max_age_ms: i64,
         consumed_challenges: &mut std::collections::BTreeSet<String>,
     ) -> Result<(), VaultError> {
+        if self.challenge.trim().is_empty() {
+            return Err(VaultError::TouchIdVerificationFailed(
+                "Touch ID proof challenge must not be empty".to_string(),
+            ));
+        }
         self.verify(expected_challenge, vmk_l2_seal)?;
         let age = now_ms.saturating_sub(self.authenticated_at_ms);
         if age < -30_000 || age > max_age_ms {
@@ -218,6 +235,7 @@ struct InMemoryKeyState {
     vmk_standard: Zeroizing<[u8; 32]>,
     vmk_l2_seal: Zeroizing<[u8; 32]>,
     generation: u64,
+    consumed_challenges: BTreeSet<String>,
 }
 
 impl Default for InMemoryKeyProvider {
@@ -237,6 +255,7 @@ impl InMemoryKeyProvider {
                 vmk_standard: std_key,
                 vmk_l2_seal: l2_key,
                 generation: 0,
+                consumed_challenges: BTreeSet::new(),
             }),
         }
     }
@@ -263,9 +282,16 @@ impl VaultKeyProvider for InMemoryKeyProvider {
         &self,
         proof: Option<&TouchIdProof>,
     ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
-        let guard = self.state.lock();
+        let mut guard = self.state.lock();
         if let Some(p) = proof {
-            p.verify(None, &guard.vmk_l2_seal)?;
+            let l2_key = *guard.vmk_l2_seal;
+            p.verify_fresh(
+                None,
+                &l2_key,
+                now_epoch_ms(),
+                DEFAULT_TOUCH_ID_MAX_AGE_MS,
+                &mut guard.consumed_challenges,
+            )?;
         }
         Ok(guard.vmk_l2_seal.clone())
     }
@@ -294,6 +320,7 @@ impl VaultKeyProvider for InMemoryKeyProvider {
 pub struct FileAnchorKeyProvider {
     anchor_dir: PathBuf,
     lock: Mutex<()>,
+    consumed_challenges: Mutex<BTreeSet<String>>,
 }
 
 impl FileAnchorKeyProvider {
@@ -304,6 +331,7 @@ impl FileAnchorKeyProvider {
         let provider = Self {
             anchor_dir: dir,
             lock: Mutex::new(()),
+            consumed_challenges: Mutex::new(BTreeSet::new()),
         };
         let _ = provider.load_or_create_vmk_standard()?;
         let _ = provider.load_or_create_vmk_l2_seal(None)?;
@@ -361,7 +389,14 @@ impl VaultKeyProvider for FileAnchorKeyProvider {
     ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
         let key = self.load_or_init_key_file("vmk_l2_seal.bin")?;
         if let Some(p) = proof {
-            p.verify(None, &key)?;
+            let mut consumed = self.consumed_challenges.lock();
+            p.verify_fresh(
+                None,
+                &key,
+                now_epoch_ms(),
+                DEFAULT_TOUCH_ID_MAX_AGE_MS,
+                &mut consumed,
+            )?;
         }
         Ok(key)
     }
@@ -441,6 +476,7 @@ pub fn is_missing_entitlement_error(err: &VaultError) -> bool {
 pub struct MacOsDataProtectionKeychainProvider {
     account: String,
     access_group: Option<String>,
+    consumed_challenges: Mutex<BTreeSet<String>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -449,6 +485,7 @@ impl MacOsDataProtectionKeychainProvider {
         Self {
             account: account.into(),
             access_group,
+            consumed_challenges: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -550,7 +587,14 @@ impl VaultKeyProvider for MacOsDataProtectionKeychainProvider {
     ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
         let key = self.load_or_create_32b_item(KEYCHAIN_SERVICE_L2_SEAL, true)?;
         if let Some(p) = proof {
-            p.verify(None, &key)?;
+            let mut consumed = self.consumed_challenges.lock();
+            p.verify_fresh(
+                None,
+                &key,
+                now_epoch_ms(),
+                DEFAULT_TOUCH_ID_MAX_AGE_MS,
+                &mut consumed,
+            )?;
         }
         Ok(key)
     }

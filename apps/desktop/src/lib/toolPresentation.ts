@@ -517,12 +517,46 @@ export function formatToolStepPresentation(
   };
 }
 
+const RAW_INTERNAL_TOOL_PREFIX_RE =
+  /^(?:fs_edit_cas|fs_write|fs_read|apply_patch|file_batch|file_op|edit_file|write_file|pty_exec|shell_exec|mcp__[a-z0-9_.-]+)\s*[·•:\-|]\s*/i;
+const RAW_INTERNAL_TOOL_ONLY_RE =
+  /^(?:fs_edit_cas|fs_write|fs_read|apply_patch|file_batch|file_op|edit_file|write_file|pty_exec|shell_exec|mcp__[a-z0-9_.-]+)$/i;
+const MACHINE_DIFF_COUNT_STEP_RE =
+  /^\d+\s*file\(s\)(?:\s*[·•:\-|]\s*step\s+\d+)?$/i;
+const RAW_INTERNAL_TOOL_TOKEN_RE =
+  /\b(?:fs_edit_cas|fs_write|fs_read|apply_patch|file_batch|file_op|pty_exec|shell_exec|mcp__[a-z0-9_.-]+)\b/gi;
+
 /**
- * Strips internal `|nexus-hunks:{...}` metadata suffixes appended by the daemon
- * from staged diff batch labels before displaying in UI chips or Inspector headers.
+ * Strips internal `|nexus-hunks:{...}` metadata suffixes and raw internal tool names
+ * (such as `fs_edit_cas · 2 file(s) · step 19` or `fs_write · path`) from staged diff
+ * batch labels before displaying in Turn Diff capsules or Inspector chips.
  */
 export function formatStagedBatchLabel(raw?: string | null, fallback = ""): string {
   if (!raw) return fallback;
-  const cleaned = raw.replace(/\s*\|nexus-hunks:[\s\S]*$/, "").trim();
+  let cleaned = raw.replace(/\s*\|nexus-hunks:[\s\S]*$/, "").trim();
+  if (!cleaned) return fallback;
+
+  if (RAW_INTERNAL_TOOL_ONLY_RE.test(cleaned)) {
+    return fallback;
+  }
+  if (RAW_INTERNAL_TOOL_PREFIX_RE.test(cleaned)) {
+    cleaned = cleaned.replace(RAW_INTERNAL_TOOL_PREFIX_RE, "").trim();
+    if (!cleaned || MACHINE_DIFF_COUNT_STEP_RE.test(cleaned)) {
+      return fallback;
+    }
+  }
+  if (RAW_INTERNAL_TOOL_TOKEN_RE.test(cleaned)) {
+    cleaned = cleaned
+      .replace(RAW_INTERNAL_TOOL_TOKEN_RE, "")
+      .replace(/`+\s*`+/g, "")
+      .replace(/\(\s*\)/g, "")
+      .replace(/\s*[·•:\-|]\s*(?=[·•:\-|]|$)/g, "")
+      .replace(/^[·•:\-|]\s*/, "")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+    if (!cleaned || MACHINE_DIFF_COUNT_STEP_RE.test(cleaned)) {
+      return fallback;
+    }
+  }
   return cleaned || fallback;
 }

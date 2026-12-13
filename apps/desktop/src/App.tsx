@@ -1226,6 +1226,12 @@ export const App: React.FC = () => {
     attempt: number;
   }>({ status: "connected", error: null, attempt: 0 });
   const [unreadSessionIds, setUnreadSessionIds] = useState<Record<string, number>>({});
+  const [pendingScrollTarget, setPendingScrollTarget] = useState<{
+    sessionId: string;
+    ledgerSeq: number;
+    nonce: number;
+  } | null>(null);
+  const scrollTargetNonceRef = useRef(0);
   const [htmlCardsBySession, setHtmlCardsBySession] = useState<
     Record<string, { id: string; title: string; html: string; height: number }[]>
   >({});
@@ -2911,10 +2917,20 @@ export const App: React.FC = () => {
   );
 
   const handleSelectSession = useCallback(
-    (id: string, _targetLedgerSeq?: number) => {
+    (id: string, targetLedgerSeq?: number) => {
       setActiveSessionId(id);
       activeSessionRef.current = { ...activeSessionRef.current, id };
       setActiveMainView("chat");
+      if (typeof targetLedgerSeq === "number" && targetLedgerSeq > 0) {
+        scrollTargetNonceRef.current += 1;
+        setPendingScrollTarget({
+          sessionId: id,
+          ledgerSeq: targetLedgerSeq,
+          nonce: scrollTargetNonceRef.current,
+        });
+      } else {
+        setPendingScrollTarget(null);
+      }
       setUnreadSessionIds((prev) => {
         if (!prev[id]) return prev;
         const next = { ...prev };
@@ -2925,6 +2941,10 @@ export const App: React.FC = () => {
     },
     [hydrateSessionIfNeeded]
   );
+
+  const handleTargetScrollHandled = useCallback((nonce: number) => {
+    setPendingScrollTarget((prev) => (prev && prev.nonce === nonce ? null : prev));
+  }, []);
 
   const handleIncomingWireFrame = useCallback(
     (frame: DecodedWireFrame) => {
@@ -3687,7 +3707,7 @@ export const App: React.FC = () => {
       );
       if (resp.kind === "session_forked") {
         const sidForked = resp.summary.session_id;
-        const sourceMsgs = messagesBySession[source.session_id] ?? [];
+        const sourceMsgs = messagesBySessionRef.current[source.session_id] ?? [];
         const truncatedMsgs =
           typeof atLedgerSeq === "number" && atLedgerSeq > 0
             ? sourceMsgs.filter(
@@ -3736,7 +3756,7 @@ export const App: React.FC = () => {
         showToast(`${resp.code}: ${resp.message}`);
       }
     },
-    [messagesBySession, showToast, applyAttachedSessionResponse]
+    [showToast, applyAttachedSessionResponse]
   );
 
   const handleRenameSession = useCallback(
@@ -6847,6 +6867,12 @@ export const App: React.FC = () => {
                   onInspectToolTrace={handleCanvasInspectToolTrace}
                   onRegenerateTurn={handleCanvasRegenerateTurn}
                   onExportSession={handleCanvasExportSession}
+                  targetScrollRequest={
+                    pendingScrollTarget && pendingScrollTarget.sessionId === sid
+                      ? pendingScrollTarget
+                      : null
+                  }
+                  onTargetScrollHandled={handleTargetScrollHandled}
                 />
               )}
 

@@ -163,7 +163,8 @@ export function captureViewportAnchor(scroller: HTMLElement | null): ScrollAncho
  */
 export function restoreViewportAnchor(
   scroller: HTMLElement | null,
-  anchor: ScrollAnchorSnapshot | null
+  anchor: ScrollAnchorSnapshot | null,
+  lastScrollTopRef?: { current: number }
 ): number {
   if (!scroller || !anchor) return 0;
   if (!anchor.anchorId) return 0;
@@ -176,6 +177,9 @@ export function restoreViewportAnchor(
   const drift = currentOffset - anchor.offsetTop;
   if (Math.abs(drift) > 0.5) {
     scroller.scrollTop += drift;
+    if (lastScrollTopRef) {
+      lastScrollTopRef.current = scroller.scrollTop;
+    }
   }
   return Math.abs(drift);
 }

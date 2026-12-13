@@ -151,10 +151,12 @@ impl InProcessMcpRouter {
             metrics: metrics.clone(),
         };
 
-        router.register(Arc::new(NexusConfigServer::with_vault_and_metrics(
-            backends.secret_vault,
-            metrics.clone(),
-        )));
+        let mut config_server =
+            NexusConfigServer::with_vault_and_metrics(backends.secret_vault, metrics.clone());
+        if let Some(backing) = backends.config_vault_backing {
+            config_server = config_server.with_vault_backing(backing);
+        }
+        router.register(Arc::new(config_server));
         router.register(Arc::new(NexusMemoryServer::new(backends.memory)));
         router.register(Arc::new(NexusSessionServer::new(backends.session)));
         router.register(Arc::new(NexusGitPrServer::new(backends.git_pr)));

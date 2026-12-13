@@ -1469,6 +1469,8 @@ impl ModelProvider for OpenAiCompatibleProvider {
             OpenAiWireMode::ChatCompletions => {
                 let origin = if self.is_deepseek_target() {
                     "deepseek"
+                } else if !self.cfg.model_family.trim().is_empty() {
+                    self.cfg.model_family.as_str()
                 } else {
                     self.cfg.vendor.default_family()
                 };
@@ -2734,9 +2736,14 @@ impl ModelProvider for LocalInferenceProvider {
         }
 
         let sse = response_into_sse_stream(resp);
+        let origin = if !self.model_family.trim().is_empty() {
+            self.model_family.as_str()
+        } else {
+            self.engine_kind.default_family()
+        };
         Ok(Box::pin(MappedSseStream::new(
             sse,
-            OpenAiChatMapper::new(self.engine_kind.default_family()),
+            OpenAiChatMapper::new(origin),
         )))
     }
 

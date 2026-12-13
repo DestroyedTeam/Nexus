@@ -70,12 +70,23 @@ vi.mock("@xterm/addon-webgl", () => ({
 }));
 
 import { App } from "../App";
-import { ConversationCanvas } from "../components/ConversationCanvas";
+import {
+  buildConversationTurns,
+  ConversationCanvas,
+  EMPTY_TRACES,
+  type ConversationMessage,
+} from "../components/ConversationCanvas";
+import { InspectorDrawer, type InspectorDrawerProps } from "../components/InspectorDrawer";
+import { ProjectWizardModal } from "../components/ProjectWizardModal";
+import { SessionDetailCard } from "../components/SessionDetailCard";
+import { SidebarNav } from "../components/SidebarNav";
+import { TopHeaderBar } from "../components/TopHeaderBar";
 import { MarkdownProse, parseWorkspaceFileRef } from "../components/MarkdownProse";
 import { VirtualizedDiffPanel } from "../components/VirtualizedDiffPanel";
 import { CommandPalette } from "../components/CommandPalette";
 import { XtermTerminalPanel, type XtermHandle } from "../components/XtermTerminalPanel";
 import { DICTIONARIES, MODEL_OPTIONS } from "../lib/i18n";
+import { formatStagedBatchLabel } from "../lib/toolPresentation";
 import {
   buildWorkGroupProjection,
   coalesceTurnChangeSummary,
@@ -823,5 +834,423 @@ describe("Nexus v0.3.0 W4: Desktop 60FPS, WorkGroup L0-L2, Zero-Steal Scroll, Te
     for (const opt of MODEL_OPTIONS) {
       expect(opt.id).not.toMatch(bannedPattern);
     }
+  });
+
+  it("11. V03-P0-5: buildConversationTurns uses shared EMPTY_TRACES and keeps historical turns referentially stable across streaming deltas", () => {
+    const u1: ConversationMessage = { id: "u1", role: "user", content: "Turn 1 prompt", stateRev: 1, ledgerSeq: 1 };
+    const a1: ConversationMessage = { id: "a1", role: "assistant", content: "Turn 1 answer", stateRev: 2, ledgerSeq: 2 };
+    const u2: ConversationMessage = { id: "u2", role: "user", content: "Turn 2 with trace", stateRev: 3, ledgerSeq: 3 };
+    const a2: ConversationMessage = { id: "a2", role: "assistant", content: "Turn 2 answer", stateRev: 4, ledgerSeq: 4 };
+    const u3: ConversationMessage = { id: "u3", role: "user", content: "Turn 3 streaming", stateRev: 5, ledgerSeq: 5 };
+    const a3Delta1: ConversationMessage = { id: "a3", role: "assistant", content: "Streaming token 1", stateRev: 6, streaming: true };
+    const a3Delta2: ConversationMessage = { id: "a3", role: "assistant", content: "Streaming token 1 + token 2", stateRev: 6, streaming: true };
+    const turn2Trace: ToolCallTrace = {
+      call_id: "call_t2_read",
+      tool_name: "fs_read",
+      summary: "Read src/App.tsx",
+      arguments_preview: '{"path":"src/App.tsx"}',
+      output_preview: '{"ok":true}',
+      status: "succeeded",
+      duration_ms: 12,
+      turnIndex: 2,
+      ledgerSeq: 3,
+    };
+
+    const frame1 = buildConversationTurns([u1, a1, u2, a2, u3, a3Delta1], [turn2Trace], "running");
+    expect(frame1).toHaveLength(3);
+    // Turn 1 and Turn 3 have no traces -> MUST share exact module-level EMPTY_TRACES
+    expect(frame1[0].traces).toBe(EMPTY_TRACES);
+    expect(frame1[2].traces).toBe(EMPTY_TRACES);
+    expect(frame1[1].traces).toEqual([turn2Trace]);
+
+    // Streaming delta on Turn 3 with prevTurns -> Turn 1 & Turn 2 MUST remain referentially identical!
+    const frame2 = buildConversationTurns([u1, a1, u2, a2, u3, a3Delta2], [turn2Trace], "running", frame1);
+    expect(frame2[0]).toBe(frame1[0]);
+    expect(frame2[0].traces).toBe(EMPTY_TRACES);
+    expect(frame2[1]).toBe(frame1[1]);
+    expect(frame2[1].traces).toBe(frame1[1].traces);
+    expect(frame2[1].assistantMessages).toBe(frame1[1].assistantMessages);
+    expect(frame2[2]).not.toBe(frame1[2]);
+    expect(frame2[2].traces).toBe(EMPTY_TRACES);
+
+    // Even without prevTurns, EMPTY_TRACES is strictly shared across independent calls
+    const frame3 = buildConversationTurns([u1, a1, u3, a3Delta2], [], "running");
+    expect(frame3[0].traces).toBe(EMPTY_TRACES);
+    expect(frame3[1].traces).toBe(EMPTY_TRACES);
+  });
+
+  it("12. keeps InspectorDrawer and right-docked xterm.js terminal mounted (CSS hidden, 0 dispose) when collapsed", () => {
+    const termRef = createRef<XtermHandle>();
+    const baseProps: InspectorDrawerProps = {
+      open: true,
+      widthPx: 420,
+      activeTab: "terminal",
+      dict: DICTIONARIES["zh-CN"],
+      resolvedTheme: "dark",
+      artifacts: [],
+      selectedArtifactId: null,
+      previewArtifact: null,
+      diffs: [],
+      stagedBatches: [],
+      rwiStatus: null,
+      terminalRef: termRef,
+      terminalTabs: [{ ptyId: 11, title: "终端 1", outputChunks: [] }],
+      activePtyId: 11,
+      graphTransitions: [],
+      subAgentRuns: [],
+      liveSubAgents: [],
+      backgroundTasks: [],
+      annotations: [],
+      providerHealth: [],
+      totalCostUsd: 0,
+      onSelectTab: vi.fn(),
+      onClose: vi.fn(),
+      onSelectArtifact: vi.fn(),
+      onCreateArtifact: vi.fn(),
+      onOpenHtmlInPreview: vi.fn(),
+      onClearPreviewArtifact: vi.fn(),
+      onRollbackDiffBatch: vi.fn(async () => {}),
+      onHunkDecision: vi.fn(async () => {}),
+      onPtyStdin: vi.fn(),
+      onSelectPty: vi.fn(),
+      onCreatePty: vi.fn(),
+      onClosePty: vi.fn(),
+      onResizePty: vi.fn(),
+      terminalDockPosition: "right",
+      onRefreshRwi: vi.fn(),
+      onEmergencyStopRwi: vi.fn(),
+      onRefreshHealth: vi.fn(),
+      onRefreshTasks: vi.fn(),
+      onKillBackgroundTask: vi.fn(async () => {}),
+      onMessageSubAgent: vi.fn(async () => {}),
+      onKillSubAgent: vi.fn(async () => {}),
+      onUpsertAnnotation: vi.fn(async () => {}),
+      onDeleteAnnotation: vi.fn(async () => {}),
+    };
+
+    const { container, rerender } = render(<InspectorDrawer {...baseProps} />);
+    expect(xtermOpenSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("complementary", { name: "右侧工作台检查器" })).not.toBeNull();
+
+    // Collapse InspectorDrawer -> hidden via CSS (NOT unmounted), 0 xterm dispose, complementary role hidden
+    rerender(<InspectorDrawer {...baseProps} open={false} />);
+    expect(xtermDisposeSpy).not.toHaveBeenCalled();
+    const drawerAside = container.querySelector("aside.nx-inspector-drawer") as HTMLElement | null;
+    expect(drawerAside).not.toBeNull();
+    expect(drawerAside?.hidden).toBe(true);
+    expect(drawerAside?.getAttribute("aria-hidden")).toBe("true");
+    expect(drawerAside?.style.display).toBe("none");
+    expect(screen.queryByRole("complementary", { name: "右侧工作台检查器" })).toBeNull();
+    expect(container.querySelector(".nx-terminal-pane.is-hidden")).not.toBeNull();
+
+    // Re-expand InspectorDrawer -> reuses the EXACT same xterm instance without re-creating or disposing
+    rerender(<InspectorDrawer {...baseProps} open={true} />);
+    expect(xtermOpenSpy).toHaveBeenCalledTimes(1);
+    expect(xtermDisposeSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole("complementary", { name: "右侧工作台检查器" })).not.toBeNull();
+  });
+
+  it("13. scrubs raw fs_edit_cas and fs_write internal tool names from Turn Diff capsule and staged batch labels", () => {
+    expect(formatStagedBatchLabel("fs_edit_cas · 2 file(s) · step 19", "")).toBe("");
+    expect(formatStagedBatchLabel("fs_edit_cas · 1 file(s) · step 3", "变更批次")).toBe("变更批次");
+    expect(formatStagedBatchLabel("fs_write · apps/desktop/src/App.tsx", "")).toBe(
+      "apps/desktop/src/App.tsx"
+    );
+    expect(formatStagedBatchLabel("fs_edit_cas", "")).toBe("");
+
+    const rawBatches: StagedDiffBatchSummary[] = [
+      {
+        batch_id: "dfb_raw_1",
+        session_id: "ses_v030_w4",
+        label: "fs_edit_cas · 2 file(s) · step 19",
+        rollback_available: true,
+        created_at_ms: 1_700_000_000_000,
+        files: [
+          {
+            path: "apps/desktop/src/App.tsx",
+            before_sha256: "aaa",
+            after_sha256: "bbb",
+            unified_diff: "@@ -1 +1 @@\n-a\n+b",
+            added_lines: 1,
+            removed_lines: 1,
+          },
+          {
+            path: "apps/desktop/src/lib/workGroups.ts",
+            before_sha256: "ccc",
+            after_sha256: "ddd",
+            unified_diff: "@@ -1 +1 @@\n-c\n+d",
+            added_lines: 1,
+            removed_lines: 1,
+          },
+        ],
+      },
+    ];
+
+    const summary = coalesceTurnChangeSummary("turn-scrub", rawBatches);
+    expect(summary).not.toBeNull();
+    expect(summary!.label).not.toContain("fs_edit_cas");
+    expect(summary!.label).toBe("");
+
+    const { container } = render(
+      <ConversationCanvas
+        {...buildBaseCanvasProps({
+          messages: [
+            { id: "u1", role: "user", content: "修改文件", stateRev: 1, ledgerSeq: 1 },
+            { id: "a1", role: "assistant", content: "已完成。", stateRev: 2, ledgerSeq: 2 },
+          ],
+          stagedBatches: rawBatches,
+        })}
+      />
+    );
+
+    const pill = container.querySelector(".nx-turn-change-pill");
+    expect(pill).not.toBeNull();
+    expect(pill!.textContent).not.toContain("fs_edit_cas");
+    expect(pill!.textContent).not.toContain("step 19");
+  });
+
+  it("14. stops Escape event propagation across ProjectWizardModal, TopHeaderBar, SessionDetailCard, and SidebarNav", () => {
+    const outerBubbleSpy = vi.fn();
+    window.addEventListener("keydown", outerBubbleSpy);
+    try {
+      // 14a. ProjectWizardModal Escape closes modal and stops propagation
+      const onCloseWizard = vi.fn();
+      const wiz = render(
+        <ProjectWizardModal
+          open={true}
+          dict={DICTIONARIES["zh-CN"]}
+          onClose={onCloseWizard}
+          onSubmitInit={vi.fn()}
+        />
+      );
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(onCloseWizard).toHaveBeenCalledTimes(1);
+      expect(outerBubbleSpy).not.toHaveBeenCalled();
+      wiz.unmount();
+
+      // 14b. TopHeaderBar more menu Escape closes menu and stops propagation
+      const topBar = render(
+        <TopHeaderBar
+          dict={DICTIONARIES["zh-CN"]}
+          sessionTitle="Test"
+          branchLabel="main"
+          sidebarCollapsed={false}
+          inspectorOpen={false}
+          inspectorTab="git"
+          rwiModeEnabled={false}
+          rwiStatus={null}
+          pendingApprovalCount={0}
+          diffCount={0}
+          artifactCount={0}
+          contextPopoverOpen={false}
+          contextBreakdown={null}
+          sessionCost={null}
+          selectedModel="auto/deepseek-v4-pro"
+          btwOpen={false}
+          onToggleSidebar={vi.fn()}
+          onToggleInspector={vi.fn()}
+          onEmergencyStopRwi={vi.fn()}
+          onOpenPendingApproval={vi.fn()}
+          onToggleInspectorTab={vi.fn()}
+          onToggleContextPopover={vi.fn()}
+          onCloseContextPopover={vi.fn()}
+          onCompactSession={vi.fn(async () => {})}
+          onSwitchSessionModel={vi.fn(async () => {})}
+          onToggleBtw={vi.fn()}
+        />
+      );
+      const moreBtn = topBar.container.querySelector(
+        '[data-automation-id="nx-topbar-btn-more-panels"]'
+      ) as HTMLButtonElement;
+      expect(moreBtn).not.toBeNull();
+      fireEvent.click(moreBtn);
+      expect(topBar.container.querySelector(".nx-topbar-more-popover.is-open")).not.toBeNull();
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(topBar.container.querySelector(".nx-topbar-more-popover.is-open")).toBeNull();
+      expect(outerBubbleSpy).not.toHaveBeenCalled();
+      topBar.unmount();
+
+      // 14c. SessionDetailCard Escape closes popover and stops propagation
+      const detail = render(
+        <SessionDetailCard
+          dict={DICTIONARIES["zh-CN"]}
+          sessionId="ses_esc_test"
+          sessionStatus="idle"
+          selectedModelLabel="deepseek-v4-pro"
+          reasoningEffort="medium"
+          projectName="nexus"
+          projectRootPath="/Users/dev/nexus"
+          worktreePath={null}
+          branchLabel="main"
+          turnCount={1}
+          toolCallCount={0}
+          totalToolDurationMs={0}
+          estimatedTokens={120}
+          onCopySessionId={vi.fn()}
+        />
+      );
+      const trigger = detail.container.querySelector(
+        '[data-automation-id="nx-session-detail-trigger"]'
+      ) as HTMLButtonElement;
+      expect(trigger).not.toBeNull();
+      fireEvent.click(trigger);
+      expect(detail.container.querySelector(".nx-session-detail-popover")).not.toBeNull();
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(detail.container.querySelector(".nx-session-detail-popover")).toBeNull();
+      expect(outerBubbleSpy).not.toHaveBeenCalled();
+      detail.unmount();
+
+      // 14d. SidebarNav thread context menu Escape closes menu and stops propagation
+      const side = render(
+        <SidebarNav
+          collapsed={false}
+          widthPx={260}
+          dict={DICTIONARIES["zh-CN"]}
+          locale="zh-CN"
+          themePreference="dark"
+          transportMode="live_uds"
+          projects={[
+            {
+              project_id: "prj_esc",
+              name: "nexus",
+              root_path: "/Users/dev/nexus",
+              git_branch: "main",
+              updated_at_ms: Date.now(),
+            },
+          ]}
+          sections={[]}
+          sessions={[
+            {
+              session_id: "ses_esc_side",
+              project_id: "prj_esc",
+              title: "Sidebar Esc Thread",
+              worktree_path: null,
+              branch: "main",
+              status: "idle",
+              state_rev: 1,
+              last_ledger_seq: 1,
+              last_stream_seq: 0,
+              updated_at_ms: Date.now(),
+            },
+          ]}
+          sessionMetaById={{}}
+          activeSessionId="ses_esc_side"
+          searchInputRef={createRef<HTMLInputElement>()}
+          onToggleSidebar={vi.fn()}
+          onSelectSession={vi.fn()}
+          onCreateSession={vi.fn()}
+          onForkSession={vi.fn()}
+          onTogglePinSession={vi.fn()}
+          onMoveSessionToSection={vi.fn()}
+          onCreateSection={vi.fn(async () => {})}
+          onToggleSectionCollapse={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onOpenMarketplace={vi.fn()}
+          onOpenRag={vi.fn()}
+          onToggleLocale={vi.fn()}
+          onSelectTheme={vi.fn()}
+        />
+      );
+      const menuTrigger = side.container.querySelector(".nx-thread-menu-trigger") as HTMLButtonElement;
+      expect(menuTrigger).not.toBeNull();
+      fireEvent.click(menuTrigger);
+      expect(document.querySelector(".nx-thread-context-menu")).not.toBeNull();
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(document.querySelector(".nx-thread-context-menu")).toBeNull();
+      expect(outerBubbleSpy).not.toHaveBeenCalled();
+      side.unmount();
+    } finally {
+      window.removeEventListener("keydown", outerBubbleSpy);
+    }
+  });
+
+  it("15. consumes FTS5 targetScrollRequest to scroll to data-ledger-seq and keeps lastScrollTopRef synced in restoreViewportAnchor", () => {
+    // 15a. restoreViewportAnchor synchronizes lastScrollTopRef when compensating drift
+    const scroller = document.createElement("div");
+    let scrollTopVal = 300;
+    Object.defineProperty(scroller, "scrollTop", {
+      configurable: true,
+      get: () => scrollTopVal,
+      set: (v: number) => {
+        scrollTopVal = v;
+      },
+    });
+    scroller.getBoundingClientRect = () =>
+      ({ top: 100, bottom: 700, left: 0, right: 800, width: 800, height: 600 } as DOMRect);
+
+    const anchorEl = document.createElement("div");
+    anchorEl.setAttribute("data-scroll-anchor", "msg:a1");
+    anchorEl.getBoundingClientRect = () =>
+      ({ top: 240, bottom: 300, left: 0, right: 800, width: 800, height: 60 } as DOMRect);
+    scroller.appendChild(anchorEl);
+
+    const lastScrollTopRef = { current: 300 };
+    const drift = restoreViewportAnchor(
+      scroller,
+      { anchorId: "msg:a1", offsetTop: 100, scrollTop: 300 },
+      lastScrollTopRef
+    );
+    expect(drift).toBe(40);
+    expect(scroller.scrollTop).toBe(340);
+    expect(lastScrollTopRef.current).toBe(340);
+
+    // 15b. ConversationCanvas scrolls directly to matched data-ledger-seq and notifies onTargetScrollHandled
+    const scrollIntoViewSpy = vi.fn();
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy;
+    try {
+      const onHandled = vi.fn();
+      const { container } = render(
+        <ConversationCanvas
+          {...buildBaseCanvasProps({
+            sessionId: "ses_fts_jump",
+            messages: [
+              { id: "u1", role: "user", content: "First question", stateRev: 1, ledgerSeq: 5 },
+              { id: "a1", role: "assistant", content: "Matched target answer", stateRev: 2, ledgerSeq: 19 },
+              { id: "u2", role: "user", content: "Later question", stateRev: 3, ledgerSeq: 25 },
+            ],
+            targetScrollRequest: { sessionId: "ses_fts_jump", ledgerSeq: 19, nonce: 1 },
+            onTargetScrollHandled: onHandled,
+          })}
+        />
+      );
+      const targetArticle = container.querySelector('article[data-ledger-seq="19"]');
+      expect(targetArticle).not.toBeNull();
+      expect(scrollIntoViewSpy).toHaveBeenCalled();
+      expect(onHandled).toHaveBeenCalledWith(1);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+
+  it("16. wires ProjectWizardModal Browse button to native nexusBridge.pickWorkspaceDirectory", async () => {
+    const pickSpy = vi
+      .spyOn(nexusBridge, "pickWorkspaceDirectory")
+      .mockResolvedValue("/Users/dev/native-picked-repo");
+
+    const { container } = render(
+      <ProjectWizardModal
+        open={true}
+        dict={DICTIONARIES["zh-CN"]}
+        onClose={vi.fn()}
+        onSubmitInit={vi.fn()}
+      />
+    );
+
+    const localTab = container.querySelector(
+      '[data-automation-id="nx-wizard-source-local"]'
+    ) as HTMLButtonElement;
+    fireEvent.click(localTab);
+
+    const browseBtn = container.querySelector(
+      '[data-automation-id="nx-wizard-btn-browse-local"]'
+    ) as HTMLButtonElement;
+    fireEvent.click(browseBtn);
+
+    await waitFor(() => {
+      expect(pickSpy).toHaveBeenCalledTimes(1);
+      const pathInput = container.querySelector("#nx-wizard-local-path") as HTMLInputElement;
+      expect(pathInput.value).toBe("/Users/dev/native-picked-repo");
+    });
   });
 });

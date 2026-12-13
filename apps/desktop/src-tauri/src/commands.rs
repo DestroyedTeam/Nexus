@@ -154,25 +154,111 @@ pub async fn rpc_list_sessions(
     uds.send_rpc(ClientRequest::ListSessions).await
 }
 
+pub(crate) fn apply_fallback_session_branch(
+    response: ServerResponse,
+    branch: Option<String>,
+) -> ServerResponse {
+    let normalized_branch = branch
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    match response {
+        ServerResponse::SessionCreated { mut summary } => {
+            if summary.branch.is_none()
+                && let Some(branch_name) = normalized_branch
+            {
+                summary.branch = Some(branch_name);
+            }
+            ServerResponse::SessionCreated { summary }
+        }
+        other => other,
+    }
+}
+
 #[tauri::command]
 pub async fn rpc_create_session(
     project_id: String,
     title: String,
     workspace_root: Option<String>,
+    branch: Option<String>,
     state: State<'_, Arc<DesktopShellState>>,
 ) -> Result<ServerResponse, String> {
     let uds = state.uds.read().await.clone();
-    uds.send_rpc(ClientRequest::CreateSession {
-        command_id: CommandId::new(),
-        project_id: ProjectId(project_id),
-        title,
-        workspace_root: workspace_root
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .map(std::path::PathBuf::from),
-        permission_mode: None,
-    })
-    .await
+    let response = uds
+        .send_rpc(ClientRequest::CreateSession {
+            command_id: CommandId::new(),
+            project_id: ProjectId(project_id),
+            title,
+            workspace_root: workspace_root
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from),
+            permission_mode: None,
+        })
+        .await?;
+    Ok(apply_fallback_session_branch(response, branch))
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn build_macos_folder_picker_script(prompt: Option<&str>) -> String {
+    let prompt_text = prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Select workspace folder");
+    let sanitized: String = prompt_text
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect();
+    let escaped = sanitized.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("POSIX path of (choose folder with prompt \"{escaped}\")")
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn normalize_picked_directory_output(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.len() > 1 {
+        Some(trimmed.trim_end_matches('/').to_string())
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn pick_workspace_directory(prompt: Option<String>) -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = build_macos_folder_picker_script(prompt.as_deref());
+        let output = tokio::task::spawn_blocking(move || {
+            std::process::Command::new("osascript")
+                .arg("-e")
+                .arg(&script)
+                .output()
+        })
+        .await
+        .map_err(|err| format!("directory picker task join failed: {err}"))?
+        .map_err(|err| format!("failed to launch macOS folder picker: {err}"))?;
+
+        if output.status.success() {
+            let raw = String::from_utf8_lossy(&output.stdout);
+            Ok(normalize_picked_directory_output(&raw))
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("-128") || stderr.to_ascii_lowercase().contains("user canceled") {
+                Ok(None)
+            } else {
+                Err(format!("folder picker failed: {}", stderr.trim()))
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = prompt;
+        Ok(None)
+    }
 }
 
 #[tauri::command]
@@ -2771,5 +2857,71 @@ mod tests {
         assert_eq!(parse_lockfile_pid("pid=0\n"), None);
         assert_eq!(parse_lockfile_pid("pid=-1\n"), None);
         assert_eq!(parse_lockfile_pid("invalid_lock_content\n"), None);
+    }
+
+    #[test]
+    fn apply_fallback_session_branch_preserves_branch_without_overwriting_daemon_branch() {
+        let base_summary = nexus_types::SessionSummary {
+            session_id: SessionId("ses_branch_test".into()),
+            project_id: ProjectId("prj_test".into()),
+            title: "Branch Test".into(),
+            worktree_path: None,
+            branch: None,
+            status: nexus_types::SessionStatus::Idle,
+            state_rev: 1,
+            last_ledger_seq: 1,
+            last_stream_seq: 0,
+            updated_at_ms: 0,
+        };
+
+        let applied = apply_fallback_session_branch(
+            ServerResponse::SessionCreated {
+                summary: base_summary.clone(),
+            },
+            Some("  feat/native-picker  ".into()),
+        );
+        match applied {
+            ServerResponse::SessionCreated { summary } => {
+                assert_eq!(summary.branch.as_deref(), Some("feat/native-picker"));
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+
+        let mut daemon_summary = base_summary;
+        daemon_summary.branch = Some("main".into());
+        let preserved = apply_fallback_session_branch(
+            ServerResponse::SessionCreated {
+                summary: daemon_summary,
+            },
+            Some("feat/other".into()),
+        );
+        match preserved {
+            ServerResponse::SessionCreated { summary } => {
+                assert_eq!(summary.branch.as_deref(), Some("main"));
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn macos_folder_picker_helpers_escape_prompt_and_normalize_path() {
+        let script = build_macos_folder_picker_script(Some("Pick \"Repo\" \\ dir\n"));
+        assert_eq!(
+            script,
+            "POSIX path of (choose folder with prompt \"Pick \\\"Repo\\\" \\\\ dir\")"
+        );
+        assert_eq!(
+            build_macos_folder_picker_script(None),
+            "POSIX path of (choose folder with prompt \"Select workspace folder\")"
+        );
+        assert_eq!(
+            normalize_picked_directory_output("/Users/dev/nexus/\n"),
+            Some("/Users/dev/nexus".to_string())
+        );
+        assert_eq!(
+            normalize_picked_directory_output("/\n"),
+            Some("/".to_string())
+        );
+        assert_eq!(normalize_picked_directory_output("   \n"), None);
     }
 }

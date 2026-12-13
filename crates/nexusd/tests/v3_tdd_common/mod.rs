@@ -252,12 +252,25 @@ pub async fn boot_v3() -> V3Harness {
     .await
     .unwrap();
     daemon.ecosystem().set_env_secret_fallback(false);
-    V3Harness {
+    let harness = V3Harness {
         sock,
         data,
         keys,
         daemon: DaemonSlot(Some(daemon)),
-    }
+    };
+    // Explicit opt-in ONLY for the frozen T5 hook fixture (`v3-hook-guard`) so default-deny
+    // on `plugins.enabled = []` remains strictly enforced for all other plugins.
+    let _ = harness
+        .rpc(
+            CallerOrigin::VerifiedHumanSurface,
+            ClientRequest::TogglePlugin {
+                command_id: CommandId::new(),
+                plugin_id: "v3-hook-guard".into(),
+                enabled: true,
+            },
+        )
+        .await;
+    harness
 }
 
 impl V3Harness {

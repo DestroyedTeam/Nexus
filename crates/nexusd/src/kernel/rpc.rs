@@ -1582,8 +1582,6 @@ pub(crate) fn validate_git_remote_url(raw: &str) -> Result<(), Box<ServerRespons
 impl NexusEcosystemHub {
     /// Durably persists a pending `ask_user_question` record into SQLite (`session_runtime_state`)
     /// so daemon restarts or disconnected UI clients can still reconcile & answer it.
-    /// Cross-track integration hook for `kernel/tools.rs` (`execute_ask_user_question_tool`).
-    #[allow(dead_code)]
     pub(crate) async fn persist_pending_question(
         &self,
         session_id: &SessionId,

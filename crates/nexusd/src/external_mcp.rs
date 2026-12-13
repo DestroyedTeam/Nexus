@@ -82,6 +82,70 @@ fn validate_external_http_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Returns `true` if an external MCP `env` or HTTP `header` entry carries a secret/credential
+/// that MUST NOT be persisted in plaintext to `external_mcp_servers.json` on disk.
+pub(crate) fn is_sensitive_mcp_secret(key: &str, value: &str) -> bool {
+    let lower_k = key.trim().to_ascii_lowercase();
+    let sensitive_key = lower_k == "authorization"
+        || lower_k == "proxy-authorization"
+        || lower_k == "cookie"
+        || lower_k == "set-cookie"
+        || lower_k.ends_with("_key")
+        || lower_k.ends_with("-key")
+        || lower_k.contains("secret")
+        || lower_k.contains("token")
+        || lower_k.contains("password")
+        || lower_k.contains("passwd")
+        || lower_k.contains("api_key")
+        || lower_k.contains("api-key")
+        || lower_k.contains("apikey")
+        || lower_k.contains("auth")
+        || lower_k.contains("bearer")
+        || lower_k.contains("credential")
+        || lower_k.contains("private_key")
+        || lower_k.contains("private-key")
+        || lower_k.contains("signing_key")
+        || lower_k.contains("signing-key")
+        || lower_k.contains("access_key")
+        || lower_k.contains("access-key");
+    if sensitive_key {
+        return true;
+    }
+    let trimmed_v = value.trim();
+    let lower_v = trimmed_v.to_ascii_lowercase();
+    lower_v.starts_with("bearer ")
+        || lower_v.starts_with("basic ")
+        || trimmed_v.starts_with("sk-")
+        || trimmed_v.starts_with("sk_")
+        || trimmed_v.starts_with("ghp_")
+        || trimmed_v.starts_with("gho_")
+        || trimmed_v.starts_with("github_pat_")
+        || trimmed_v.starts_with("glpat-")
+        || trimmed_v.starts_with("xoxb-")
+        || trimmed_v.starts_with("xoxp-")
+        || trimmed_v.starts_with("AIza")
+        || trimmed_v.starts_with("AKIA")
+        || trimmed_v.starts_with("-----BEGIN ")
+}
+
+/// Returns a disk-safe clone of `cfg` with sensitive `env` / HTTP `headers` stripped so
+/// `external_mcp_servers.json` never persists plaintext credentials while in-memory configs stay
+/// usable for the active daemon session.
+pub(crate) fn sanitize_config_for_persistence(
+    cfg: &ExternalMcpServerConfig,
+) -> ExternalMcpServerConfig {
+    let mut sanitized = cfg.clone();
+    match &mut sanitized.transport {
+        ExternalMcpTransport::Stdio { env, .. } => {
+            env.retain(|k, v| !is_sensitive_mcp_secret(k, v));
+        }
+        ExternalMcpTransport::StreamableHttp { headers, .. } => {
+            headers.retain(|k, v| !is_sensitive_mcp_secret(k, v));
+        }
+    }
+    sanitized
+}
+
 /// Atomically writes `bytes` to `path` with strict `0o600` permissions + `sync_all` + rename.
 fn atomic_write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -275,8 +339,12 @@ impl ExternalMcpRegistry {
     }
 
     fn persist_configs(&self) {
-        let configs: Vec<ExternalMcpServerConfig> =
-            self.configs.lock().values().cloned().collect();
+        let configs: Vec<ExternalMcpServerConfig> = self
+            .configs
+            .lock()
+            .values()
+            .map(sanitize_config_for_persistence)
+            .collect();
         if let Ok(bytes) = serde_json::to_vec_pretty(&configs) {
             let _ = atomic_write_private(&self.persist_path, &bytes);
         }

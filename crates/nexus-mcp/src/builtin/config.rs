@@ -300,10 +300,52 @@ impl NexusConfigServer {
 
     pub fn with_vault_backing(mut self, backing: Arc<dyn ConfigVaultBacking>) -> Self {
         self.vault_backing = Some(backing);
+        let mut guard = self.state.write();
+        let _ = self.sync_from_vault_backing_locked(&mut guard);
+        drop(guard);
         self
     }
 
+    fn sync_from_vault_backing_locked(&self, guard: &mut ConfigServerState) -> Result<(), McpError> {
+        let Some(backing) = &self.vault_backing else {
+            return Ok(());
+        };
+        let view = backing.read_canonical_view()?;
+        if let Some(rev) = view.pointer("/_meta/revision").and_then(Value::as_u64) {
+            guard.revision = rev;
+        }
+        let mut flattened = BTreeMap::new();
+        let mut prefix = Vec::new();
+        flatten_canonical_view(&mut prefix, &view, &mut flattened);
+
+        let mut synced_values = BTreeMap::new();
+        for spec in &self.schema {
+            let dot = spec.meta.path.join(".");
+            if !spec.meta.is_secret
+                && let Some(default_val) = &spec.default_value
+            {
+                synced_values.insert(dot, default_val.clone());
+            }
+        }
+        for (dot, val) in flattened {
+            let segs: Vec<String> = dot.split('.').map(String::from).collect();
+            if !self.resolve_field_spec(&segs).meta.is_secret
+                && val.as_str() != Some("<REDACTED>")
+            {
+                synced_values.insert(dot, val);
+            }
+        }
+        guard.values = synced_values;
+        Ok(())
+    }
+
     pub fn current_revision(&self) -> u64 {
+        if let Some(backing) = &self.vault_backing
+            && let Ok(view) = backing.read_canonical_view()
+            && let Some(rev) = view.pointer("/_meta/revision").and_then(Value::as_u64)
+        {
+            return rev;
+        }
         self.state.read().revision
     }
 
@@ -462,6 +504,10 @@ impl NexusConfigServer {
             self.schema.clone()
         };
 
+        if self.vault_backing.is_some() {
+            let mut guard = self.state.write();
+            self.sync_from_vault_backing_locked(&mut guard)?;
+        }
         let guard = self.state.read();
         let mut entries = Vec::with_capacity(target_specs.len());
         for spec in target_specs {
@@ -535,6 +581,10 @@ impl NexusConfigServer {
             None => String::new(),
         };
 
+        if self.vault_backing.is_some() {
+            let mut guard = self.state.write();
+            self.sync_from_vault_backing_locked(&mut guard)?;
+        }
         let guard = self.state.read();
         let mut tree = Map::new();
         let mut secrets_map = BTreeMap::new();
@@ -652,6 +702,7 @@ impl NexusConfigServer {
 
         let staged_ops = self.prepare_staged_ops(parsed.ops)?;
         let mut guard = self.state.write();
+        self.sync_from_vault_backing_locked(&mut guard)?;
 
         // Step 2: Optimistic CAS check on `expected_revision`.
         if parsed.expected_revision != guard.revision {
@@ -740,12 +791,26 @@ impl NexusConfigServer {
         let mut candidate = guard.clone();
         let applied_paths = self.apply_staged_ops_locked(&mut candidate, &staged_ops)?;
         let prev_rev = candidate.revision;
+        let plain_ops: Vec<ConfigPatchOp> = staged_ops
+            .iter()
+            .filter_map(|op| match op {
+                StagedConfigPatchOp::Plain(p) => Some(p.clone()),
+                StagedConfigPatchOp::SecretSet { .. } => None,
+            })
+            .collect();
+        let next_rev = if let Some(backing) = &self.vault_backing
+            && !plain_ops.is_empty()
+        {
+            backing.apply_canonical_ops(prev_rev, &plain_ops)?
+        } else {
+            prev_rev + 1
+        };
         candidate.rollback_stack.push(snapshot);
         if candidate.rollback_stack.len() > MAX_ROLLBACK_STACK_LEN {
             let overflow = candidate.rollback_stack.len() - MAX_ROLLBACK_STACK_LEN;
             candidate.rollback_stack.drain(..overflow);
         }
-        candidate.revision += 1;
+        candidate.revision = next_rev;
         *guard = candidate;
 
         let restart_keys: Vec<String> = applied_paths
@@ -804,6 +869,7 @@ impl NexusConfigServer {
             })?;
 
         let mut guard = self.state.write();
+        self.sync_from_vault_backing_locked(&mut guard)?;
         let now_ms = now_epoch_ms();
         guard
             .pending_l1
@@ -841,13 +907,28 @@ impl NexusConfigServer {
                 };
                 let mut candidate = guard.clone();
                 let applied_paths = self.apply_staged_ops_locked(&mut candidate, &staged.ops)?;
+                let plain_ops: Vec<ConfigPatchOp> = staged
+                    .ops
+                    .iter()
+                    .filter_map(|op| match op {
+                        StagedConfigPatchOp::Plain(p) => Some(p.clone()),
+                        StagedConfigPatchOp::SecretSet { .. } => None,
+                    })
+                    .collect();
+                let next_rev = if let Some(backing) = &self.vault_backing
+                    && !plain_ops.is_empty()
+                {
+                    backing.apply_canonical_ops(guard.revision, &plain_ops)?
+                } else {
+                    candidate.revision + 1
+                };
                 candidate.pending_l1.remove(&parsed.approval_id);
                 candidate.rollback_stack.push(snapshot);
                 if candidate.rollback_stack.len() > MAX_ROLLBACK_STACK_LEN {
                     let overflow = candidate.rollback_stack.len() - MAX_ROLLBACK_STACK_LEN;
                     candidate.rollback_stack.drain(..overflow);
                 }
-                candidate.revision += 1;
+                candidate.revision = next_rev;
                 *guard = candidate;
                 let restart_keys: Vec<String> = applied_paths
                     .iter()
@@ -911,6 +992,7 @@ impl NexusConfigServer {
             })?;
 
         let mut guard = self.state.write();
+        self.sync_from_vault_backing_locked(&mut guard)?;
         if let Some(expected) = parsed.expected_revision
             && expected != guard.revision
         {
@@ -1031,10 +1113,30 @@ impl NexusConfigServer {
         }
 
         let restored_from_revision = snapshot.revision;
+        let next_rev = if let Some(backing) = &self.vault_backing
+            && !differing_value_keys.is_empty()
+        {
+            let rollback_ops: Vec<ConfigPatchOp> = differing_value_keys
+                .iter()
+                .map(|dot| {
+                    let path: Vec<String> = dot.split('.').map(String::from).collect();
+                    match snapshot.values.get(dot) {
+                        Some(val) => ConfigPatchOp::Set {
+                            path,
+                            value: val.clone(),
+                        },
+                        None => ConfigPatchOp::Unset { path },
+                    }
+                })
+                .collect();
+            backing.apply_canonical_ops(guard.revision, &rollback_ops)?
+        } else {
+            guard.revision + 1
+        };
         guard.rollback_stack.truncate(snap_pos);
         guard.values = snapshot.values;
         guard.secret_sidecars = snapshot.secret_sidecars;
-        guard.revision += 1;
+        guard.revision = next_rev;
 
         let restart_keys: Vec<String> = all_differing_keys
             .iter()
@@ -1319,6 +1421,37 @@ fn validate_config_path_segments(
         }
     }
     Ok(())
+}
+
+fn flatten_canonical_view(
+    prefix: &mut Vec<String>,
+    value: &Value,
+    out: &mut BTreeMap<String, Value>,
+) {
+    if let Value::Object(map) = value {
+        if prefix.is_empty() {
+            for (k, v) in map {
+                if k == "_meta" || k == "credentials" {
+                    continue;
+                }
+                prefix.push(k.clone());
+                flatten_canonical_view(prefix, v, out);
+                prefix.pop();
+            }
+            return;
+        }
+        if !map.is_empty() {
+            for (k, v) in map {
+                prefix.push(k.clone());
+                flatten_canonical_view(prefix, v, out);
+                prefix.pop();
+            }
+            return;
+        }
+    }
+    if !prefix.is_empty() {
+        out.insert(prefix.join("."), value.clone());
+    }
 }
 
 fn op_path(op: &ConfigPatchOp) -> &[String] {

@@ -3,9 +3,9 @@
 //! `NexusVault`, `PolicyEngine`, `SqliteStorage`, `MemoryEngine`, `StateGraph`, and `SessionManager`.
 
 use nexus_mcp::builtin::{
-    ControlledPreviewTab, DEFAULT_FETCH_MAX_BYTES, GitStatusSummary, GitTurnSnapshot,
-    HttpWebBackend, PrChecksAndReviews, PrReviewReplyReceipt, RagMcpBackend, TieredMemoryEntry,
-    WebMcpBackend, WorktreeInfo, html_to_markdown,
+    ConfigVaultBacking, ControlledPreviewTab, DEFAULT_FETCH_MAX_BYTES, GitStatusSummary,
+    GitTurnSnapshot, HttpWebBackend, PrChecksAndReviews, PrReviewReplyReceipt, RagMcpBackend,
+    TieredMemoryEntry, WebMcpBackend, WorktreeInfo, html_to_markdown,
 };
 use nexus_mcp::{
     ArtifactStore, ArtifactsMcpBackend, BuiltinBackends, ComputerUseIntentRouter,
@@ -575,6 +575,41 @@ impl SecretVaultSink for VaultSecretSinkAdapter {
             Ok(()) | Err(nexus_vault::VaultError::CredentialNotFound(_)) => Ok(()),
             Err(e) => Err(McpError::BackendError(e.to_string())),
         }
+    }
+}
+
+/// Bridges `nexus-mcp`'s `ConfigVaultBacking` onto `T1`'s canonical encrypted `NexusVault` so
+/// `NexusConfigServer` reads and writes canonical vault state without ephemeral RAM divergence.
+struct VaultConfigBackingAdapter {
+    vault: Arc<NexusVault>,
+}
+
+impl ConfigVaultBacking for VaultConfigBackingAdapter {
+    fn read_canonical_view(&self) -> Result<Value, McpError> {
+        self.vault
+            .redacted_config_view()
+            .map_err(|e| McpError::BackendError(e.to_string()))
+    }
+
+    fn apply_canonical_ops(
+        &self,
+        expected_revision: u64,
+        ops: &[nexus_types::ConfigPatchOp],
+    ) -> Result<u64, McpError> {
+        let res = match self.vault.apply_l0_patch(expected_revision, ops) {
+            Ok(rev) => Ok(rev),
+            Err(nexus_vault::VaultError::ForbiddenRiskTier {
+                actual: ConfigRiskLevel::L1Sensitive,
+                ..
+            }) => self.vault.apply_approved_l1_patch(expected_revision, ops),
+            Err(e) => Err(e),
+        };
+        res.map_err(|e| match e {
+            nexus_vault::VaultError::RevisionConflict { expected, actual } => {
+                McpError::RevisionConflict { expected, actual }
+            }
+            other => McpError::BackendError(other.to_string()),
+        })
     }
 }
 
@@ -1694,6 +1729,9 @@ impl NexusEcosystemHub {
         live_web.set_offline_local_only(offline_lock);
         let mut backends = BuiltinBackends::default()
             .with_secret_vault(Arc::new(VaultSecretSinkAdapter {
+                vault: vault.clone(),
+            }))
+            .with_config_vault_backing(Arc::new(VaultConfigBackingAdapter {
                 vault: vault.clone(),
             }))
             .with_git_pr(Arc::new(LiveGitPrMcpAdapter::new()))
@@ -5029,33 +5067,63 @@ impl NexusEcosystemHub {
         };
 
         {
-            let mut engines = self.kernel.v3.reorientation.lock();
-            if let Some(engine) = engines.get_mut(&summary.session_id) {
-                let mutated = match tool_name {
-                    "edit" | "fs_write" | "write" | "apply_patch" | "fs_edit_cas" if !is_error => {
-                        let p = args_val
-                            .get("path")
-                            .or_else(|| args_val.get("file_path"))
-                            .and_then(Value::as_str)
-                            .map(str::to_string);
-                        p.into_iter().collect()
+            let guidance: Option<String> = {
+                let mut engines = self.kernel.v3.reorientation.lock();
+                if let Some(engine) = engines.get_mut(&summary.session_id) {
+                    let mutated = match tool_name {
+                        "edit" | "fs_write" | "write" | "apply_patch" | "fs_edit_cas" if !is_error => {
+                            let p = args_val
+                                .get("path")
+                                .or_else(|| args_val.get("file_path"))
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                            p.into_iter().collect()
+                        }
+                        _ => Vec::new(),
+                    };
+                    let args_sig = blake3::hash(arguments_json.as_bytes()).to_hex().to_string();
+                    let diag = if is_error {
+                        Some(result_json.chars().take(240).collect())
+                    } else {
+                        None
+                    };
+                    match engine.observe_action(nexus_graph::ActionObservation {
+                        step: superstep.max(1),
+                        tool_name: tool_name.to_string(),
+                        args_signature: args_sig,
+                        succeeded: !is_error,
+                        mutated_paths: mutated,
+                        diagnostic: diag,
+                    }) {
+                        nexus_graph::DriftAction::Continue => None,
+                        nexus_graph::DriftAction::EmitCheckpoint(cp) => {
+                            let rendered = cp.render_model_visible();
+                            engine.ledger.latest_checkpoint = Some(cp);
+                            Some(rendered)
+                        }
+                        nexus_graph::DriftAction::SafePivot(cc) => {
+                            engine.ledger.latest_checkpoint = Some(cc.checkpoint);
+                            Some(cc.model_prompt_injection)
+                        }
+                        nexus_graph::DriftAction::StopAndAskUser { reason, checkpoint } => {
+                            let rendered = checkpoint.render_model_visible();
+                            engine.ledger.latest_checkpoint = Some(checkpoint);
+                            Some(format!(
+                                "<reorientation_stop_and_ask>\nReason: {reason}\n{rendered}\nInstruction: Automatic pivot budget is exhausted. Stop retrying the failing loop, summarize blockers clearly, and ask the user for direction.\n</reorientation_stop_and_ask>"
+                            ))
+                        }
                     }
-                    _ => Vec::new(),
-                };
-                let args_sig = blake3::hash(arguments_json.as_bytes()).to_hex().to_string();
-                let diag = if is_error {
-                    Some(result_json.chars().take(240).collect())
                 } else {
                     None
-                };
-                let _ = engine.observe_action(nexus_graph::ActionObservation {
-                    step: superstep.max(1),
-                    tool_name: tool_name.to_string(),
-                    args_signature: args_sig,
-                    succeeded: !is_error,
-                    mutated_paths: mutated,
-                    diagnostic: diag,
-                });
+                }
+            };
+            if let Some(note) = guidance {
+                let mut pending = self.kernel.v3.pending_reorientation_guidance.lock();
+                let queue = pending.entry(summary.session_id.clone()).or_default();
+                if queue.len() >= 4 {
+                    queue.remove(0);
+                }
+                queue.push(note);
             }
         }
 
@@ -5143,7 +5211,7 @@ impl NexusEcosystemHub {
                         message: message.to_string(),
                         partial_summary: None,
                     },
-                    None,
+                    Some(nexus_types::SessionStatus::Idle),
                 )
                 .await;
             let _ = offline_local_only;
@@ -5820,12 +5888,14 @@ impl NexusEcosystemHub {
     #[allow(dead_code)]
     pub(crate) async fn run_lifecycle_hook(
         &self,
-        _session_id: &SessionId,
+        session_id: &SessionId,
         workspace_root: &Path,
         event: &str,
         payload: Value,
     ) -> Result<(), String> {
-        self.run_lifecycle_hooks(workspace_root, event, payload).await
+        let session_mode = self.kernel.v3.permission_modes.lock().get(session_id).copied();
+        self.run_lifecycle_hooks_with_mode(workspace_root, event, payload, session_mode)
+            .await
     }
 
     /// Seam for V3-B multimodal tool outputs (`fs_read` PNG / `computer.capture_visual`) -> V3-A `turn.rs`.

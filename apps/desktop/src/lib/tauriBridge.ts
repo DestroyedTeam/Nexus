@@ -524,6 +524,16 @@ export const nexusBridge = {
     return (await getPreviewFallback()).listSessions();
   },
 
+  async pickWorkspaceDirectory(prompt?: string): Promise<string | null> {
+    if (isTauriRuntime()) {
+      const picked = await invoke<string | null>("pick_workspace_directory", {
+        prompt: prompt ?? null,
+      });
+      return typeof picked === "string" && picked.trim().length > 0 ? picked.trim() : null;
+    }
+    return null;
+  },
+
   async createSession(
     projectId: string,
     title: string,

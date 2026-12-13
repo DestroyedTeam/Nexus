@@ -26,11 +26,23 @@ const PRIVILEGED_ONLY_TOOLS: &[&str] = &[
     "theme_set",
     "appearance_set",
     "wallpaper_set",
+    "session_create",
+    "session_prompt",
+    "session_fork",
+    "prompt_xray",
+    "output_disclosure_set",
+    "set_session_model_options",
     "tool_icon_upsert",
+    "render_html_card",
+    "preview_html_card",
     "subagent_governance_set",
     "subagent_tree_kill",
+    "project_create",
+    "project_workspace_config_get",
+    "marketplace_search",
     "marketplace_install",
     "git_defaults_set",
+    "git_status",
     "git_worktree_create",
     "git_worktree_merge",
     "git_branch_prune",
@@ -39,10 +51,13 @@ const PRIVILEGED_ONLY_TOOLS: &[&str] = &[
     "scheduled_task_delete",
     "scheduled_task_upsert_ex",
     "scheduled_task_run_now_ex",
+    "pr_list",
+    "pr_detail",
     "pr_create",
     "pr_comment",
     "pr_link_session",
     "pr_checkout_worktree",
+    "issue_list",
     "issue_create",
     "issue_comment",
     "issue_set_state",
@@ -267,11 +282,17 @@ pub async fn execute_mcp_server_stdio_with_config(
     cfg: ConnectConfig,
     privileged_ui_socket: bool,
 ) -> Result<(), TransportError> {
+    let effective_privileged = privileged_ui_socket
+        || cfg
+            .socket_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|name| name == "nexusd-ui.sock");
     let initial = NexusClient::connect(cfg.clone()).await.ok();
     let state = Arc::new(McpServerState {
         client: Mutex::new(initial),
         reconnect_cfg: Some(cfg),
-        privileged_ui_socket,
+        privileged_ui_socket: effective_privileged,
         stdout: Mutex::new(tokio::io::stdout()),
         inflight: Mutex::new(HashMap::new()),
         mutation_lock: Mutex::new(()),
@@ -2142,11 +2163,40 @@ mod tests {
         assert!(tool_schema("render_html_card")["properties"]["card"]["properties"].is_object());
         assert!(tool_schema("set_session_model_options")["properties"]["options"]["properties"].is_object());
 
-        // ExternalMcp hides privileged-only mutating tools while keeping read-only tools visible
-        assert!(!is_tool_visible_for_origin("git_worktree_merge", false));
-        assert!(!is_tool_visible_for_origin("config_rollback", false));
-        assert!(is_tool_visible_for_origin("config_get", false));
-        assert!(is_tool_visible_for_origin("session_create", false));
-        assert!(is_tool_visible_for_origin("git_worktree_merge", true));
+        // ExternalMcp on agent.sock hides all privileged/agent.sock-denied tools while keeping allowed read-only tools visible
+        for denied in [
+            "git_worktree_merge",
+            "config_rollback",
+            "session_create",
+            "session_prompt",
+            "session_fork",
+            "prompt_xray",
+            "output_disclosure_set",
+            "set_session_model_options",
+            "render_html_card",
+            "preview_html_card",
+            "project_create",
+            "project_workspace_config_get",
+            "marketplace_search",
+            "git_status",
+            "pr_list",
+            "pr_detail",
+            "issue_list",
+        ] {
+            assert!(
+                !is_tool_visible_for_origin(denied, false),
+                "agent.sock must hide denied tool '{denied}'"
+            );
+            assert!(
+                is_tool_visible_for_origin(denied, true),
+                "privileged ui.sock must expose '{denied}'"
+            );
+        }
+        for allowed in ["config_get", "session_list", "mcp_list", "skill_list", "project_list"] {
+            assert!(
+                is_tool_visible_for_origin(allowed, false),
+                "agent.sock must keep allowed read-only tool '{allowed}' visible"
+            );
+        }
     }
 }

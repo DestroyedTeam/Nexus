@@ -227,8 +227,12 @@ mod tests {
         assert_eq!(vault.current_generation().unwrap(), 1);
 
         // Human updates L2 policy with valid Touch ID proof -> advances to generation 2
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
         let proof = provider
-            .issue_touch_id_proof("enable-strict-offline", 1_700_000_999)
+            .issue_touch_id_proof("enable-strict-offline", now_ms)
             .unwrap();
         let rev = vault.current_revision().unwrap();
         vault

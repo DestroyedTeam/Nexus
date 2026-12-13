@@ -25,8 +25,8 @@ pub use computer_use::{
     rwi_args_hit_self_tamper,
 };
 pub use config::{
-    ConfigExplainEntry, ConfigPatchOutcome, InMemorySecretVaultSink, NexusConfigServer,
-    SecretPresenceSidecar, SecretVaultSink, TamperAuditAlert,
+    ConfigExplainEntry, ConfigPatchOutcome, ConfigVaultBacking, InMemorySecretVaultSink,
+    NexusConfigServer, SecretPresenceSidecar, SecretVaultSink, TamperAuditAlert,
 };
 pub use git_pr::{
     GitPrMcpBackend, GitStatusSummary, GitTurnSnapshot, InMemoryGitPrBackend, NexusGitPrServer,
@@ -66,6 +66,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct BuiltinBackends {
     pub secret_vault: Arc<dyn SecretVaultSink>,
+    pub config_vault_backing: Option<Arc<dyn ConfigVaultBacking>>,
     pub memory: Arc<dyn MemoryMcpBackend>,
     pub session: Arc<dyn SessionMcpBackend>,
     pub git_pr: Arc<dyn GitPrMcpBackend>,
@@ -83,6 +84,7 @@ impl Default for BuiltinBackends {
         let metrics = Arc::new(Mutex::new(BenchmarkMetrics::default()));
         Self {
             secret_vault: Arc::new(InMemorySecretVaultSink::new()),
+            config_vault_backing: None,
             memory: Arc::new(InMemoryMemoryBackend::new()),
             session: Arc::new(InMemorySessionBackend::new()),
             git_pr: Arc::new(InMemoryGitPrBackend::new()),
@@ -100,6 +102,14 @@ impl Default for BuiltinBackends {
 impl BuiltinBackends {
     pub fn with_secret_vault(mut self, sink: Arc<dyn SecretVaultSink>) -> Self {
         self.secret_vault = sink;
+        self
+    }
+
+    pub fn with_config_vault_backing(
+        mut self,
+        backing: Arc<dyn ConfigVaultBacking>,
+    ) -> Self {
+        self.config_vault_backing = Some(backing);
         self
     }
 

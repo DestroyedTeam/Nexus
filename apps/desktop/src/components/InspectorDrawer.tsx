@@ -273,10 +273,6 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
     }
   }, [open, activeTab, terminalDockPosition]);
 
-  if (!open) {
-    return null;
-  }
-
   const activeBatch =
     stagedBatches.find((b) => b.batch_id === selectedBatchId) ?? stagedBatches[0] ?? null;
   const activeBatchFile =
@@ -344,49 +340,53 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
 
   return (
     <aside
-      className="nx-inspector-drawer"
-      style={{ width: `${widthPx}px`, minWidth: `${widthPx}px` }}
+      className={`nx-inspector-drawer${open ? "" : " is-collapsed"}`}
+      hidden={!open}
+      aria-hidden={!open ? true : undefined}
+      style={open ? { width: `${widthPx}px`, minWidth: `${widthPx}px` } : { display: "none" }}
       {...axProps("nx-inspector-region-drawer", dict.inspector.regionAria)}
     >
-      <header className="nx-inspector-header">
-        <h2 className="nx-inspector-title" style={{ margin: 0, flex: 1, minWidth: 0, fontSize: 12, fontWeight: 600 }}>
-          {activeTabLabel}
-        </h2>
-        <div
-          role="tablist"
-          className="nx-inspector-tabs"
-          {...axProps("nx-inspector-tablist-main", dict.inspector.tablistAria)}
-        >
-          {tabs.map((tab) => {
-            const selected = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                className={`nx-inspector-tab ${selected ? "is-selected" : ""}`}
-                onClick={() => onSelectTab(tab.id)}
-                {...axProps(`nx-inspector-tab-${tab.id}`, tab.label)}
-              >
-                {tab.icon}
-              </button>
-            );
-          })}
-        </div>
+      {open && (
+        <header className="nx-inspector-header">
+          <h2 className="nx-inspector-title" style={{ margin: 0, flex: 1, minWidth: 0, fontSize: 12, fontWeight: 600 }}>
+            {activeTabLabel}
+          </h2>
+          <div
+            role="tablist"
+            className="nx-inspector-tabs"
+            {...axProps("nx-inspector-tablist-main", dict.inspector.tablistAria)}
+          >
+            {tabs.map((tab) => {
+              const selected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  className={`nx-inspector-tab ${selected ? "is-selected" : ""}`}
+                  onClick={() => onSelectTab(tab.id)}
+                  {...axProps(`nx-inspector-tab-${tab.id}`, tab.label)}
+                >
+                  {tab.icon}
+                </button>
+              );
+            })}
+          </div>
 
-        <button
-          type="button"
-          className="nx-icon-btn"
-          onClick={onClose}
-          {...axProps("nx-inspector-btn-close", dict.inspector.closeAria)}
-        >
-          <X size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-        </button>
-      </header>
+          <button
+            type="button"
+            className="nx-icon-btn"
+            onClick={onClose}
+            {...axProps("nx-inspector-btn-close", dict.inspector.closeAria)}
+          >
+            <X size={14} strokeWidth={1.75} aria-hidden="true" focusable="false" />
+          </button>
+        </header>
+      )}
 
       <div className="nx-inspector-body">
-        {activeTab === "git" && (
+        {open && activeTab === "git" && (
           <GitWorktreePanel
             dict={dict}
             status={gitStatus}
@@ -417,7 +417,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
           />
         )}
 
-        {activeTab === "artifacts" && (
+        {open && activeTab === "artifacts" && (
           <ArtifactsPanel
             dict={dict}
             artifacts={artifacts}
@@ -428,7 +428,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
           />
         )}
 
-        {activeTab === "preview" &&
+        {open && activeTab === "preview" &&
           (filePreview ? (
             <div className="nx-inspector-file-preview-wrap">
               <div className="nx-preview-mode-strip">
@@ -470,7 +470,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
             />
           ))}
 
-        {activeTab === "diff" && (
+        {open && activeTab === "diff" && (
           <div className="nx-diff-2pc-panel" {...axProps("nx-inspector-diff-pane", dict.inspector.tabDiff)}>
             {stagedBatches.length > 0 && activeBatch ? (
               <>
@@ -488,7 +488,16 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                           setSelectedFilePath(b.files[0]?.path ?? null);
                         }}
                       >
-                        <span>{formatStagedBatchLabel(b.label, b.batch_id)}</span>
+                        <span>
+                          {formatStagedBatchLabel(
+                            b.label,
+                            b.files.length === 1
+                              ? b.files[0].path.split(/[\\/]/).pop() || b.files[0].path
+                              : b.files.length > 1
+                                ? `${b.files.length} files`
+                                : b.batch_id
+                          )}
+                        </span>
                       </button>
                     ))}
                   </div>
@@ -654,8 +663,9 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
           </div>
         )}
 
-        {/* Lazily mount right-docked XtermTerminalPanel on first open, then keep alive via CSS hide across tab switches */}
-        {terminalDockPosition === "right" && (activeTab === "terminal" || rightTerminalMounted) && (
+        {/* Lazily mount right-docked XtermTerminalPanel on first open, then keep alive via CSS hide across tab switches and drawer collapses */}
+        {terminalDockPosition === "right" &&
+          ((open && activeTab === "terminal") || rightTerminalMounted) && (
           <XtermTerminalPanel
             dict={dict}
             terminalRef={terminalRef}
@@ -670,11 +680,11 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
             getBufferedChunks={getBufferedPtyChunks}
             dockPosition="right"
             onToggleDock={onToggleTerminalDock}
-            visible={activeTab === "terminal"}
+            visible={open && activeTab === "terminal"}
           />
         )}
 
-        {activeTab === "subagents" && (
+        {open && activeTab === "subagents" && (
           <SubAgentTreePanel
             dict={dict}
             nodes={subAgentTreeNodes}
@@ -696,7 +706,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
           />
         )}
 
-        {activeTab === "rwi" && (
+        {open && activeTab === "rwi" && (
           <div className="nx-rwi-panel">
             <div className="nx-rwi-panel-head">
               <span className="nx-rwi-panel-title">{dict.inspector.rwiHeaderTitle}</span>
@@ -795,7 +805,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
           </div>
         )}
 
-        {activeTab === "trace" && (
+        {open && activeTab === "trace" && (
           <TraceHealthPanel
             dict={dict}
             graphTransitions={graphTransitions}

@@ -448,6 +448,7 @@ pub fn run() {
             commands::reconnect_daemon_socket,
             commands::rpc_list_sessions,
             commands::rpc_create_session,
+            commands::pick_workspace_directory,
             commands::rpc_attach_session,
             commands::rpc_get_session_timeline_meta,
             commands::rpc_submit_prompt,

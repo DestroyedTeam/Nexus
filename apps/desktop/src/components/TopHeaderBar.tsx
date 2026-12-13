@@ -125,6 +125,8 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
     if (!moreMenuOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
         setMoreMenuOpen(false);
       }
     };
@@ -133,10 +135,10 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
         setMoreMenuOpen(false);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     document.addEventListener("pointerdown", onPointerDown);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
       document.removeEventListener("pointerdown", onPointerDown);
     };
   }, [moreMenuOpen]);

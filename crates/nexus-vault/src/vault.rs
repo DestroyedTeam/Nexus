@@ -4,15 +4,18 @@
 use crate::VaultError;
 use crate::envelope::{CredentialSidecar, SealedCredentialRecord};
 use crate::format::{decode_vault_container, encode_vault_container};
-use crate::keys::{KeyHierarchy, TouchIdProof, VaultKeyProvider, full_fsync_file};
+use crate::keys::{
+    DEFAULT_TOUCH_ID_MAX_AGE_MS, KeyHierarchy, TouchIdProof, VaultKeyProvider, full_fsync_file,
+    now_epoch_ms,
+};
 use crate::schema::{
     REDACTED_SECRET_SENTINEL, classify_patch_ops, domain_for_path,
 };
 use nexus_types::{ConfigPatchOp, ConfigRiskLevel};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -54,6 +57,7 @@ pub struct NexusVault {
     provider: Arc<dyn VaultKeyProvider>,
     keys: KeyHierarchy,
     locked_down: AtomicBool,
+    consumed_touch_id_challenges: Mutex<BTreeSet<String>>,
     inner: RwLock<VaultInner>,
 }
 
@@ -91,6 +95,7 @@ impl NexusVault {
                 provider,
                 keys,
                 locked_down: AtomicBool::new(false),
+                consumed_touch_id_challenges: Mutex::new(BTreeSet::new()),
                 inner: RwLock::new(initial),
             };
             vault.persist_locked(&mut vault.inner.write(), &l2_seal_key)?;
@@ -130,6 +135,7 @@ impl NexusVault {
             provider,
             keys,
             locked_down: AtomicBool::new(false),
+            consumed_touch_id_challenges: Mutex::new(BTreeSet::new()),
             inner: RwLock::new(VaultInner {
                 generation: decoded.generation,
                 revision: decoded.revision,
@@ -455,6 +461,16 @@ impl NexusVault {
         self.ensure_not_locked_down()?;
         let _ = classify_patch_ops(ops)?;
         let vmk_l2 = self.provider.load_or_create_vmk_l2_seal(Some(proof))?;
+        {
+            let mut consumed = self.consumed_touch_id_challenges.lock();
+            proof.verify_fresh(
+                None,
+                &vmk_l2,
+                now_epoch_ms(),
+                DEFAULT_TOUCH_ID_MAX_AGE_MS,
+                &mut consumed,
+            )?;
+        }
         let l2_seal_key = KeyHierarchy::derive_l2_seal_key(&vmk_l2);
 
         let mut live = self.inner.write();
@@ -1062,5 +1078,63 @@ mod w1_vault_tests {
         vault.delete_secret("a").unwrap();
         let reopened = NexusVault::open(path, provider).unwrap();
         assert!(reopened.list_credential_sidecars().unwrap().is_empty());
+    }
+
+    #[test]
+    fn touch_id_proof_rejects_replay_and_stale_timestamps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.nxcfg");
+        let provider = Arc::new(crate::keys::InMemoryKeyProvider::new());
+        let vault = NexusVault::open(&path, provider.clone()).unwrap();
+
+        let now = now_epoch_ms();
+        let fresh = provider.issue_touch_id_proof("challenge-fresh-1", now);
+        let rev = vault.current_revision().unwrap();
+        let rev2 = vault
+            .apply_touch_id_l2_patch(
+                rev,
+                &[ConfigPatchOp::Set {
+                    path: vec!["security".into(), "offline_local_only".into()],
+                    value: json!(true),
+                }],
+                &fresh,
+            )
+            .expect("fresh TouchIdProof must succeed");
+
+        // Replaying the exact same proof MUST be rejected.
+        let replay_err = vault
+            .apply_touch_id_l2_patch(
+                rev2,
+                &[ConfigPatchOp::Set {
+                    path: vec!["security".into(), "offline_local_only".into()],
+                    value: json!(false),
+                }],
+                &fresh,
+            )
+            .expect_err("replayed TouchIdProof must be rejected");
+        assert!(
+            matches!(replay_err, VaultError::TouchIdVerificationFailed(ref msg) if msg.contains("replay")),
+            "expected replay rejection, got: {replay_err:?}"
+        );
+
+        // Stale/expired proof (> 5 minutes old) MUST be rejected.
+        let expired = provider.issue_touch_id_proof(
+            "challenge-expired-2",
+            now - DEFAULT_TOUCH_ID_MAX_AGE_MS - 60_000,
+        );
+        let expired_err = vault
+            .apply_touch_id_l2_patch(
+                rev2,
+                &[ConfigPatchOp::Set {
+                    path: vec!["security".into(), "offline_local_only".into()],
+                    value: json!(false),
+                }],
+                &expired,
+            )
+            .expect_err("expired TouchIdProof must be rejected");
+        assert!(
+            matches!(expired_err, VaultError::TouchIdVerificationFailed(ref msg) if msg.contains("expired")),
+            "expected freshness rejection, got: {expired_err:?}"
+        );
     }
 }

@@ -197,6 +197,13 @@ impl L2TrustAnchor {
             anchor.ui_socket_path =
                 canonicalize_allowing_missing(&dir.join("nexusd-ui.sock")).ok();
         }
+        if let Some(home) = std::env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from)
+            && let Ok(keychains) = canonicalize_allowing_missing(&home.join("Library/Keychains"))
+        {
+            anchor.extra_l2_denied.push(keychains);
+        }
         anchor
     }
 
@@ -962,6 +969,13 @@ mod tests {
             .check_write("/Applications/Nexus.app/Contents/Info.plist")
             .unwrap_err();
         assert_eq!(app_w.code, crate::ERR_L2_FORBIDDEN_HARD_INTERCEPT);
+        if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+            let kc_path = PathBuf::from(home).join("Library/Keychains/login.keychain-db");
+            let kc_r = full.check_read(kc_path.to_str().unwrap()).unwrap_err();
+            assert_eq!(kc_r.code, crate::ERR_L2_FORBIDDEN_HARD_INTERCEPT);
+            let kc_w = full.check_write(kc_path.to_str().unwrap()).unwrap_err();
+            assert_eq!(kc_w.code, crate::ERR_L2_FORBIDDEN_HARD_INTERCEPT);
+        }
     }
 
     #[test]

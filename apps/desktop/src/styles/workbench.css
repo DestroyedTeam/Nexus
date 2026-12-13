@@ -2571,6 +2571,11 @@ select:focus-visible {
   flex-shrink: 0;
 }
 
+.nx-inspector-drawer.is-collapsed,
+.nx-inspector-drawer[hidden] {
+  display: none;
+}
+
 .nx-inspector-header {
   height: 36px;
   display: flex;

@@ -4,12 +4,12 @@
 
 use crate::ecosystem::{NexusEcosystemHub, SqliteEffectWalSink, command_requires_l1_approval};
 use crate::kernel::{PendingQuestion, bounded_preview, sha256_hex};
-use nexus_mcp::classify_rwi_tool_call;
+use nexus_mcp::{classify_rwi_tool_call, classify_rwi_tool_risk};
 use nexus_policy::{
     PermissionContext, PermissionVerdict, ToolMutationClass, approval_cache_key,
-    classify_computer_use, classify_tool, evaluate_tool_permission, parse_permission_mode,
-    parse_pty_command,
-    tool_argument_text,
+    classify_computer_use, classify_tool, evaluate_tool_permission,
+    match_structured_command_blacklist, parse_permission_mode, parse_pty_command,
+    parse_sandbox_escalation, tool_argument_text,
 };
 use nexus_protocol::SemanticEventPayload;
 use nexus_providers::CanonicalToolSpec;
@@ -56,6 +56,51 @@ impl Drop for PendingApprovalGuard {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
                 let _ = actor.expire_approval(approval_id, "system:turn_cancelled".into()).await;
+            });
+        }
+    }
+}
+
+struct PendingQuestionGuard {
+    hub: NexusEcosystemHub,
+    session_id: SessionId,
+    question_id: QuestionId,
+    settled: bool,
+}
+
+impl Drop for PendingQuestionGuard {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        self.hub
+            .kernel
+            .pending_questions
+            .lock()
+            .remove(&self.question_id);
+        let hub = self.hub.clone();
+        let session_id = self.session_id.clone();
+        let question_id = self.question_id.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let still_pending = hub
+                    .load_persisted_question(&session_id, &question_id)
+                    .and_then(|v| {
+                        v.get("status")
+                            .and_then(Value::as_str)
+                            .map(|s| s == "pending")
+                    })
+                    .unwrap_or(false);
+                if still_pending {
+                    hub.mark_persisted_question_status(
+                        &session_id,
+                        &question_id,
+                        "cancelled",
+                        None,
+                        Some("system:turn_cancelled"),
+                    )
+                    .await;
+                }
             });
         }
     }
@@ -464,6 +509,16 @@ impl NexusEcosystemHub {
             .unwrap_or(0)
     }
 
+    /// Marks or clears a session as headless (no interactive human UI).
+    pub fn set_session_headless(&self, session_id: &SessionId, headless: bool) {
+        let mut guard = self.kernel.v3.headless_sessions.lock();
+        if headless {
+            guard.insert(session_id.clone());
+        } else {
+            guard.remove(session_id);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn gate_tool_call(
         &self,
@@ -694,16 +749,21 @@ impl NexusEcosystemHub {
         if cfg_view.pointer("/plugins/enabled").and_then(Value::as_bool) == Some(false) {
             return Vec::new();
         }
-        let explicit_allowlist: Option<Vec<String>> = cfg_view
+        let allow_all_via_bool =
+            cfg_view.pointer("/plugins/enabled").and_then(Value::as_bool) == Some(true);
+        let explicit_allowlist: Vec<String> = cfg_view
             .pointer("/plugins/enabled")
             .and_then(Value::as_array)
             .map(|arr| {
                 arr.iter()
                     .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                     .map(str::to_string)
-                    .collect::<Vec<_>>()
+                    .collect()
             })
-            .filter(|v| !v.is_empty());
+            .unwrap_or_default();
+        let allow_all = allow_all_via_bool || explicit_allowlist.iter().any(|s| s == "*");
 
         let mut candidate_roots: Vec<PathBuf> = Vec::new();
         if let Some(root) = workspace_root
@@ -711,12 +771,14 @@ impl NexusEcosystemHub {
         {
             candidate_roots.push(root.to_path_buf());
         }
-        // Only when no explicit session worktree is bound (or post-tool hook without ctx),
-        // scope strictly to the registered project containing the tool's target `path` argument.
-        if let Some(arg_path_str) = args
-            .get("path")
-            .and_then(Value::as_str)
-            .or_else(|| args.get("file_path").and_then(Value::as_str))
+        // Only when no explicit session worktree is bound, scope strictly to the registered
+        // project containing the tool's target `path` argument (never allow `args.path` pointing
+        // outside a bound workspace to trigger another repo's hooks).
+        if candidate_roots.is_empty()
+            && let Some(arg_path_str) = args
+                .get("path")
+                .and_then(Value::as_str)
+                .or_else(|| args.get("file_path").and_then(Value::as_str))
             && let Some(storage) = self.storage.as_ref()
             && let Ok(projects) = storage.list_workspace_projects()
         {
@@ -789,20 +851,32 @@ impl NexusEcosystemHub {
                         .map(str::to_string)
                 });
 
-            // Respect explicit plugin_overrides (`TogglePlugin`) and `plugins.enabled` allowlist.
+            // Strict default-deny: respect explicit disable overrides first, then require
+            // explicit opt-in via `plugins.enabled` (plugin_id, root path, `"*"`, or `true`) or
+            // `plugin_overrides[pid] == true`. Empty `plugins.enabled = []` denies all hooks.
             if overrides.get("*").copied() == Some(false) {
                 continue;
             }
+            let root_str = root.to_string_lossy();
+            let canon_root_str = std::fs::canonicalize(&root)
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned());
+            let root_explicitly_allowed = explicit_allowlist.iter().any(|allowed| {
+                allowed == root_str.as_ref()
+                    || canon_root_str.as_deref().is_some_and(|c| allowed == c)
+            });
             if let Some(ref pid) = plugin_id {
                 if overrides.get(pid).copied() == Some(false) {
                     continue;
                 }
-                if let Some(ref allow) = explicit_allowlist
-                    && !allow.iter().any(|allowed| allowed == pid)
-                {
+                let opted_in = allow_all
+                    || overrides.get(pid).copied() == Some(true)
+                    || explicit_allowlist.iter().any(|allowed| allowed == pid)
+                    || root_explicitly_allowed;
+                if !opted_in {
                     continue;
                 }
-            } else if explicit_allowlist.is_some() {
+            } else if !(allow_all || root_explicitly_allowed) {
                 continue;
             }
 
@@ -845,7 +919,12 @@ impl NexusEcosystemHub {
                         }
                     }
                     for command in commands {
-                        if blacklist.iter().any(|pat| command.contains(pat.as_str())) {
+                        if match_structured_command_blacklist(
+                            &json!({ "command": command }),
+                            &blacklist,
+                        )
+                        .is_some()
+                        {
                             tracing::warn!(event, matcher = %matcher, "blocked hook command matching L2 security.command_blacklist");
                             continue;
                         }
@@ -989,6 +1068,29 @@ impl NexusEcosystemHub {
         matcher == tool_name || tool_name.rsplit("__").next() == Some(matcher)
     }
 
+    /// Returns the session's explicitly bound workspace root (worktree or registered project),
+    /// or `None` for unbound scratch sessions.
+    fn bound_session_workspace(&self, ctx: &ToolExecCtx) -> Option<PathBuf> {
+        if let Some(wt) = ctx.summary.worktree_path.as_deref()
+            && !wt.is_empty()
+        {
+            return Some(PathBuf::from(wt));
+        }
+        if let Some(proj) = self
+            .memory
+            .as_ref()
+            .and_then(|m| m.get_project(&ctx.summary.project_id).ok().flatten())
+            && !proj.root_path.is_empty()
+        {
+            return Some(PathBuf::from(proj.root_path));
+        }
+        let pid_path = Path::new(ctx.summary.project_id.as_str());
+        if pid_path.is_dir() {
+            return Some(pid_path.to_path_buf());
+        }
+        None
+    }
+
     /// Runs matching `PreToolUse` hooks inside Seatbelt. Absolutely skipped in `Plan` mode.
     async fn run_pre_tool_hooks(
         &self,
@@ -1001,19 +1103,8 @@ impl NexusEcosystemHub {
         {
             return Ok(());
         }
-        let scoped_ws = ctx
-            .summary
-            .worktree_path
-            .as_deref()
-            .map(Path::new)
-            .or_else(|| {
-                if !ctx.workspace_root.as_os_str().is_empty() {
-                    Some(ctx.workspace_root.as_path())
-                } else {
-                    None
-                }
-            });
-        let hooks = self.load_scoped_hook_scripts(scoped_ws, args, &ctx.cfg_view);
+        let bound_ws = self.bound_session_workspace(ctx);
+        let hooks = self.load_scoped_hook_scripts(bound_ws.as_deref(), args, &ctx.cfg_view);
         let args_json = args.to_string();
         for hook in hooks.into_iter().filter(|h| {
             h.event == "PreToolUse" && Self::hook_matches(&h.matcher, tool_name)
@@ -1033,16 +1124,19 @@ impl NexusEcosystemHub {
     }
 
     /// Runs matching `PostToolUse` hooks inside Seatbelt (best-effort; skipped in `Plan` mode).
-    async fn run_post_tool_hooks(&self, tool_name: &str, args: &Value) {
-        let cfg_view = self.vault.redacted_config_view().unwrap_or(Value::Null);
-        if cfg_view
-            .pointer("/permissions/default_mode")
-            .and_then(Value::as_str)
-            == Some("plan")
-        {
+    async fn run_post_tool_hooks(
+        &self,
+        ctx: &ToolExecCtx,
+        session_mode: PermissionMode,
+        tool_name: &str,
+        args: &Value,
+    ) {
+        if session_mode == PermissionMode::Plan {
             return;
         }
-        let hooks = self.load_scoped_hook_scripts(None, args, &cfg_view);
+        let cfg_view = self.vault.redacted_config_view().unwrap_or(Value::Null);
+        let bound_ws = self.bound_session_workspace(ctx);
+        let hooks = self.load_scoped_hook_scripts(bound_ws.as_deref(), args, &cfg_view);
         let args_json = args.to_string();
         for hook in hooks.into_iter().filter(|h| {
             h.event == "PostToolUse" && Self::hook_matches(&h.matcher, tool_name)
@@ -1055,18 +1149,23 @@ impl NexusEcosystemHub {
 
     /// Runs matching lifecycle hooks for `event` (`UserPromptSubmit`, `PreCompact`, `Stop`, …)
     /// strictly scoped to `workspace_root` inside Seatbelt with timeout & output cap.
-    #[allow(dead_code)]
-    pub(crate) async fn run_lifecycle_hooks(
+    /// Enforces `session_mode == Some(PermissionMode::Plan)` (skipping hooks in Plan mode).
+    pub(crate) async fn run_lifecycle_hooks_with_mode(
         &self,
         workspace_root: &Path,
         event: &str,
         payload: Value,
+        session_mode: Option<PermissionMode>,
     ) -> Result<(), String> {
+        if session_mode == Some(PermissionMode::Plan) {
+            return Ok(());
+        }
         let cfg_view = self.vault.redacted_config_view().unwrap_or(Value::Null);
-        if cfg_view
-            .pointer("/permissions/default_mode")
-            .and_then(Value::as_str)
-            == Some("plan")
+        if session_mode.is_none()
+            && cfg_view
+                .pointer("/permissions/default_mode")
+                .and_then(Value::as_str)
+                == Some("plan")
         {
             return Ok(());
         }
@@ -1095,6 +1194,19 @@ impl NexusEcosystemHub {
             }
         }
         Ok(())
+    }
+
+    /// Runs matching lifecycle hooks for `event` (`UserPromptSubmit`, `PreCompact`, `Stop`, …)
+    /// strictly scoped to `workspace_root` inside Seatbelt with timeout & output cap.
+    #[allow(dead_code)]
+    pub(crate) async fn run_lifecycle_hooks(
+        &self,
+        workspace_root: &Path,
+        event: &str,
+        payload: Value,
+    ) -> Result<(), String> {
+        self.run_lifecycle_hooks_with_mode(workspace_root, event, payload, None)
+            .await
     }
 
     async fn execute_tool_inner(
@@ -1130,33 +1242,84 @@ impl NexusEcosystemHub {
                     ToolCallStatus::Denied,
                 );
             }
-            if classify_tool(tool_name).is_mutating()
-                && classify_tool(tool_name) != ToolMutationClass::FileWrite
-            {
-                return (
-                    denied_payload(
-                        mode,
-                        "SubAgents may only mutate files via fs_edit_cas inside write_paths",
-                    ),
-                    ToolCallStatus::Denied,
-                );
-            }
-            if classify_tool(tool_name) == ToolMutationClass::FileWrite {
-                let paths = tool_argument_text(tool_name, args);
-                for p in paths.split_whitespace() {
-                    if !path_within_whitelist(p, &boundary.write_paths) {
+            let tool_class = classify_tool(tool_name);
+            match tool_class {
+                ToolMutationClass::FileWrite | ToolMutationClass::PatchApply => {
+                    let paths = tool_argument_text(tool_name, args);
+                    let extracted: Vec<&str> = paths.split_whitespace().collect();
+                    if extracted.is_empty() {
                         return (
                             denied_payload(
                                 mode,
-                                &format!(
-                                    "path `{p}` is outside this SubAgent's disjoint write_paths {:?} (empty = read-only)",
-                                    boundary.write_paths
+                                "SubAgent file/patch mutation must target explicit paths inside write_paths",
+                            ),
+                            ToolCallStatus::Denied,
+                        );
+                    }
+                    for p in extracted {
+                        if !subagent_path_within_whitelist(
+                            p,
+                            &ctx.workspace_root,
+                            &boundary.write_paths,
+                        ) {
+                            return (
+                                denied_payload(
+                                    mode,
+                                    &format!(
+                                        "path `{p}` is outside this SubAgent's disjoint write_paths {:?} (empty = read-only)",
+                                        boundary.write_paths
+                                    ),
                                 ),
+                                ToolCallStatus::Denied,
+                            );
+                        }
+                    }
+                }
+                ToolMutationClass::ShellExec => {
+                    if bare != "pty_exec" {
+                        return (
+                            denied_payload(
+                                mode,
+                                "SubAgents may only execute shell commands via explicitly allowed `pty_exec`",
+                            ),
+                            ToolCallStatus::Denied,
+                        );
+                    }
+                    if matches!(parse_sandbox_escalation(args), Ok(Some(_)) | Err(_)) {
+                        return (
+                            denied_payload(
+                                mode,
+                                "SubAgents cannot request unsandboxed escalation for `pty_exec`",
+                            ),
+                            ToolCallStatus::Denied,
+                        );
+                    }
+                    if let Some(cwd) = args
+                        .get("cwd")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        && resolve_confined_path(&ctx.workspace_root, cwd).is_err()
+                    {
+                        return (
+                            denied_payload(
+                                mode,
+                                &format!("SubAgent `pty_exec` cwd `{cwd}` escapes workspace root"),
                             ),
                             ToolCallStatus::Denied,
                         );
                     }
                 }
+                other if other.is_mutating() => {
+                    return (
+                        denied_payload(
+                            mode,
+                            "SubAgents may only mutate files inside write_paths or run explicitly allowed `pty_exec`",
+                        ),
+                        ToolCallStatus::Denied,
+                    );
+                }
+                _ => {}
             }
         }
 
@@ -1230,7 +1393,26 @@ impl NexusEcosystemHub {
             || tool_name.starts_with("computer_")
             || tool_name.starts_with("browser_");
         let class = if is_computer_use {
-            match classify_rwi_tool_call(tool_name, args, std::process::id()) {
+            let bare = tool_name
+                .trim()
+                .strip_prefix("mcp__nexus-computer-use__")
+                .unwrap_or_else(|| tool_name.trim());
+            let base_risk = if bare == "computer_use_call" {
+                let inner_tool = args.get("tool_name").and_then(Value::as_str).unwrap_or("");
+                if inner_tool.trim().is_empty() {
+                    ConfigRiskLevel::L1Sensitive
+                } else {
+                    classify_rwi_tool_risk(inner_tool)
+                }
+            } else {
+                classify_rwi_tool_risk(bare)
+            };
+            let classify_args = if base_risk == ConfigRiskLevel::L0Safe {
+                redact_host_orchestrator_markers(args)
+            } else {
+                args.clone()
+            };
+            match classify_rwi_tool_call(tool_name, &classify_args, std::process::id()) {
                 ConfigRiskLevel::L2Forbidden => {
                     return (
                         json!({
@@ -1250,25 +1432,28 @@ impl NexusEcosystemHub {
         };
 
         if class == ToolMutationClass::ShellExec {
-            let joined = tool_argument_text(tool_name, args);
-            if let Some(blacklist) = ctx
+            let blacklist: Vec<String> = ctx
                 .cfg_view
                 .pointer("/security/command_blacklist")
                 .and_then(Value::as_array)
-            {
-                for entry in blacklist.iter().filter_map(Value::as_str) {
-                    if !entry.is_empty() && joined.contains(entry) {
-                        return (
-                            json!({
-                                "ok": false,
-                                "code": "ERR_L2_FORBIDDEN_HARD_INTERCEPT",
-                                "error": format!("command blocked by L2 security.command_blacklist pattern '{entry}'"),
-                            })
-                            .to_string(),
-                            ToolCallStatus::Denied,
-                        );
-                    }
-                }
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(entry) = match_structured_command_blacklist(args, &blacklist) {
+                return (
+                    json!({
+                        "ok": false,
+                        "code": "ERR_L2_FORBIDDEN_HARD_INTERCEPT",
+                        "error": format!("command blocked by L2 security.command_blacklist pattern '{entry}'"),
+                    })
+                    .to_string(),
+                    ToolCallStatus::Denied,
+                );
             }
         }
 
@@ -1300,7 +1485,7 @@ impl NexusEcosystemHub {
             .await;
 
         if !is_error {
-            self.run_post_tool_hooks(tool_name, args).await;
+            self.run_post_tool_hooks(ctx, mode, tool_name, args).await;
         }
 
         ok_or_failed((content, is_error))
@@ -1557,9 +1742,27 @@ impl NexusEcosystemHub {
         (out.to_string(), false)
     }
 
-    /// `ask_user_question`: emits `UserQuestionPending`, suspends on a oneshot keyed by
-    /// `QuestionId`, and returns the structured answers once `AnswerUserQuestion` arrives.
+    /// `ask_user_question`: emits `UserQuestionPending`, persists the pending question durably,
+    /// suspends on a oneshot keyed by `QuestionId`, and returns the structured answers once
+    /// `AnswerUserQuestion` arrives. Headless/scheduled sessions fast-fail immediately.
     async fn execute_ask_user_question(&self, ctx: &ToolExecCtx, args: &Value) -> (String, bool) {
+        if self
+            .kernel
+            .v3
+            .headless_sessions
+            .lock()
+            .contains(&ctx.summary.session_id)
+        {
+            return (
+                json!({
+                    "ok": false,
+                    "code": "ERR_HEADLESS_NO_HUMAN_UI",
+                    "error": "ask_user_question cannot block a headless/scheduled session with no interactive human UI; proceed with the safest reasonable assumption and report it"
+                })
+                .to_string(),
+                true,
+            );
+        }
         let Some(raw_questions) = args.get("questions").and_then(Value::as_array) else {
             return (
                 json!({ "ok": false, "error": "ask_user_question requires a non-empty `questions` array" })
@@ -1640,7 +1843,8 @@ impl NexusEcosystemHub {
         };
         let question_id = request.question_id.clone();
         let (tx, rx) = oneshot::channel();
-        // Register BEFORE publishing so an instant answer can never be lost.
+        // Register & durably persist BEFORE publishing so an instant answer or daemon restart
+        // can never lose the pending question.
         self.kernel.pending_questions.lock().insert(
             question_id.clone(),
             PendingQuestion {
@@ -1648,6 +1852,14 @@ impl NexusEcosystemHub {
                 reply: tx,
             },
         );
+        self.persist_pending_question(&ctx.summary.session_id, &request)
+            .await;
+        let mut guard = PendingQuestionGuard {
+            hub: self.clone(),
+            session_id: ctx.summary.session_id.clone(),
+            question_id: question_id.clone(),
+            settled: false,
+        };
         if let Err(e) = ctx
             .actor
             .commit_event(
@@ -1656,7 +1868,16 @@ impl NexusEcosystemHub {
             )
             .await
         {
+            guard.settled = true;
             self.kernel.pending_questions.lock().remove(&question_id);
+            self.mark_persisted_question_status(
+                &ctx.summary.session_id,
+                &question_id,
+                "cancelled",
+                None,
+                Some("system:publish_failed"),
+            )
+            .await;
             return (
                 json!({ "ok": false, "error": format!("failed to publish question: {e}") })
                     .to_string(),
@@ -1670,17 +1891,52 @@ impl NexusEcosystemHub {
             .and_then(Value::as_u64)
             .unwrap_or(DEFAULT_QUESTION_TIMEOUT_SECS);
         match tokio::time::timeout(Duration::from_secs(timeout_secs), rx).await {
-            Ok(Ok(answers)) => (
-                json!({ "ok": true, "question_id": question_id, "answers": answers }).to_string(),
-                false,
-            ),
-            Ok(Err(_)) => (
-                json!({ "ok": false, "question_id": question_id, "error": "question was cancelled" })
-                    .to_string(),
-                true,
-            ),
-            Err(_) => {
+            Ok(Ok(answers)) => {
+                guard.settled = true;
+                (
+                    json!({ "ok": true, "question_id": question_id, "answers": answers })
+                        .to_string(),
+                    false,
+                )
+            }
+            Ok(Err(_)) => {
+                guard.settled = true;
                 self.kernel.pending_questions.lock().remove(&question_id);
+                let still_pending = self
+                    .load_persisted_question(&ctx.summary.session_id, &question_id)
+                    .and_then(|v| {
+                        v.get("status")
+                            .and_then(Value::as_str)
+                            .map(|s| s == "pending")
+                    })
+                    .unwrap_or(false);
+                if still_pending {
+                    self.mark_persisted_question_status(
+                        &ctx.summary.session_id,
+                        &question_id,
+                        "cancelled",
+                        None,
+                        Some("system:question_cancelled"),
+                    )
+                    .await;
+                }
+                (
+                    json!({ "ok": false, "question_id": question_id, "error": "question was cancelled" })
+                        .to_string(),
+                    true,
+                )
+            }
+            Err(_) => {
+                guard.settled = true;
+                self.kernel.pending_questions.lock().remove(&question_id);
+                self.mark_persisted_question_status(
+                    &ctx.summary.session_id,
+                    &question_id,
+                    "expired",
+                    None,
+                    Some("system:question_timeout"),
+                )
+                .await;
                 (
                     json!({ "ok": false, "question_id": question_id, "error": "timed out waiting for the user's answer; proceed with the safest reasonable assumption and state it" })
                         .to_string(),
@@ -1792,6 +2048,62 @@ fn count_diff_lines(diff: &str) -> (usize, usize) {
         }
     }
     (added, removed)
+}
+
+fn redact_host_orchestrator_markers(value: &Value) -> Value {
+    match value {
+        Value::String(s) => {
+            let low = s.to_ascii_lowercase();
+            if low.contains("t3 code") || low.contains("t3 code (beta)") {
+                Value::String("<read-only host orchestrator target>".into())
+            } else {
+                value.clone()
+            }
+        }
+        Value::Array(items) => {
+            Value::Array(items.iter().map(redact_host_orchestrator_markers).collect())
+        }
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), redact_host_orchestrator_markers(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn subagent_path_within_whitelist(path: &str, workspace_root: &Path, whitelist: &[String]) -> bool {
+    if path_within_whitelist(path, whitelist) {
+        return true;
+    }
+    let candidate = Path::new(path);
+    if !candidate.is_absolute() {
+        return false;
+    }
+    let canon_ws = nexus_tools::fs_read::canonicalize_with_deepest_ancestor(workspace_root);
+    let canon_target = nexus_tools::fs_read::canonicalize_with_deepest_ancestor(candidate);
+    let Ok(rel) = canon_target.strip_prefix(&canon_ws) else {
+        return false;
+    };
+    let rel_str = rel.to_string_lossy();
+    if path_within_whitelist(&rel_str, whitelist) {
+        return true;
+    }
+    let normalized_wl: Vec<String> = whitelist
+        .iter()
+        .filter_map(|w| {
+            let wp = Path::new(w);
+            if wp.is_absolute() {
+                let cw = nexus_tools::fs_read::canonicalize_with_deepest_ancestor(wp);
+                cw.strip_prefix(&canon_ws)
+                    .ok()
+                    .map(|r| r.to_string_lossy().into_owned())
+            } else {
+                Some(w.clone())
+            }
+        })
+        .collect();
+    path_within_whitelist(&rel_str, &normalized_wl)
 }
 
 /// Normalized prefix check of a workspace-relative path against a SubAgent write whitelist.

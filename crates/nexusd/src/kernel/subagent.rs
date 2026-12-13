@@ -371,6 +371,20 @@ impl NexusEcosystemHub {
         };
 
         let router = self.router();
+        let preferred_provider_id: Option<String> = run_opts.model.as_deref().map(|model_id| {
+            // Register a live Magpie provider for this model when using vault/Magpie pools;
+            // otherwise resolve against already-configured/registered providers in the router.
+            if let Some(pid) = self.register_session_magpie_provider(&cfg_view, model_id) {
+                return pid;
+            }
+            let magpie_id = nexus_providers::magpie_provider_id(model_id);
+            router
+                .configured_models()
+                .into_iter()
+                .find(|(pid, mid, _)| pid == model_id || mid == model_id || pid == &magpie_id)
+                .map(|(pid, _, _)| pid)
+                .unwrap_or_else(|| model_id.to_string())
+        });
         let mut input_tokens = 0u64;
         let mut output_tokens = 0u64;
         let mut final_text = String::new();
@@ -398,12 +412,15 @@ impl NexusEcosystemHub {
                     .pointer("/security/offline_local_only")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
-                primary_model_family: run_opts.model.as_deref().map(|m| {
-                    nexus_providers::magpie_model_family(m).to_string()
-                }),
+                // Preserve heterogeneous review when no explicit model override was requested;
+                // when `run_opts.model` is explicitly requested, prevent heterogeneous demotion
+                // so `preferred_provider_id` remains index 0 even on `SubagentReview`.
+                primary_model_family: preferred_provider_id
+                    .as_ref()
+                    .map(|_| "__explicit_subagent_override__".to_string()),
             };
             let mut routed = router
-                .route_stream(creq)
+                .route_stream_with_preferred_provider(creq, preferred_provider_id.as_deref())
                 .await
                 .map_err(|e| GraphError::JoinFailure(format!("SubAgent routing failed: {e}")))?;
             let mut acc = StreamAccumulator::new();

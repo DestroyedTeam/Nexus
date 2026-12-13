@@ -126,6 +126,7 @@ impl NexusEcosystemHub {
 
         router.update_config(|c| {
             c.project_offline_local_only = offline_local_only;
+            c.first_token_timeout = Duration::from_millis(u64::from(policy.first_token_timeout_ms));
             c.max_retries = policy.max_retries;
             c.circuit_breaker_threshold = policy.circuit_breaker_threshold.max(1);
         });
@@ -294,5 +295,41 @@ impl NexusEcosystemHub {
         let id = provider.id().to_string();
         self.kernel.router.register_provider(provider);
         Some(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nexus_vault::{InMemoryKeyProvider, NexusVault};
+    use tempfile::TempDir;
+
+    #[test]
+    fn refresh_router_pools_wires_first_token_timeout_ms() {
+        let dir = TempDir::new().unwrap();
+        let vault = Arc::new(
+            NexusVault::open(
+                dir.path().join("vault.nxcfg"),
+                Arc::new(InMemoryKeyProvider::new()),
+            )
+            .unwrap(),
+        );
+        let hub = NexusEcosystemHub::new(vault);
+        hub.set_env_secret_fallback(false);
+        let cfg = json!({
+            "routing": {
+                "first_token_timeout_ms": 12345,
+                "max_retries": 2,
+                "circuit_breaker_threshold": 4
+            },
+            "security": {
+                "offline_local_only": true
+            }
+        });
+        hub.refresh_router_pools(&cfg);
+        let rc = hub.router().config();
+        assert_eq!(rc.first_token_timeout, Duration::from_millis(12_345));
+        assert_eq!(rc.max_retries, 2);
+        assert_eq!(rc.circuit_breaker_threshold, 4);
     }
 }
