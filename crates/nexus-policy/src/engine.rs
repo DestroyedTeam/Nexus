@@ -151,7 +151,8 @@ impl PolicyEngine {
         }
 
         let risk = classify_patch_ops(&ops)?;
-        let detail_json = serde_json::to_string(&ops).unwrap_or_else(|_| "[]".into());
+        let redacted_ops = redact_patch_ops(&ops);
+        let detail_json = serde_json::to_string(&redacted_ops).unwrap_or_else(|_| "[]".into());
 
         match risk {
             ConfigRiskLevel::L0Safe => {
@@ -173,7 +174,7 @@ impl PolicyEngine {
             ConfigRiskLevel::L1Sensitive => {
                 self.l1_intercept_count.fetch_add(1, Ordering::Relaxed);
                 let sid = session_id.unwrap_or_default();
-                let diff_preview = serde_json::to_string_pretty(&ops).ok();
+                let diff_preview = serde_json::to_string_pretty(&redacted_ops).ok();
                 let req = ApprovalRequest {
                     approval_id: ApprovalId::new(),
                     session_id: sid,
@@ -344,8 +345,98 @@ impl PolicyEngine {
             "config.apply_l2_touch_id",
             ConfigRiskLevel::L2Forbidden,
             "APPLIED_L2_TOUCH_ID",
-            serde_json::to_string(ops).unwrap_or_default(),
+            serde_json::to_string(&redact_patch_ops(ops)).unwrap_or_default(),
         )?;
         Ok(new_rev)
     }
+}
+
+fn is_sensitive_key_segment(seg: &str) -> bool {
+    let low = seg.to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "api_key"
+            | "apikey"
+            | "token"
+            | "access_token"
+            | "refresh_token"
+            | "secret"
+            | "client_secret"
+            | "password"
+            | "passwd"
+            | "private_key"
+            | "authorization"
+            | "cookie"
+            | "credentials"
+            | "env"
+            | "headers"
+    ) || low.contains("secret")
+        || low.contains("token")
+        || low.contains("api_key")
+        || low.contains("password")
+        || low.contains("private_key")
+}
+
+fn looks_like_secret_str(s: &str) -> bool {
+    let trimmed = s.trim();
+    trimmed.starts_with("sk-")
+        || trimmed.starts_with("ghp_")
+        || trimmed.starts_with("gho_")
+        || trimmed.starts_with("ghu_")
+        || trimmed.starts_with("github_pat_")
+        || trimmed.starts_with("xoxb-")
+        || trimmed.starts_with("xoxp-")
+        || trimmed.starts_with("AKIA")
+        || trimmed.starts_with("AIza")
+        || trimmed.starts_with("Bearer ")
+        || trimmed.starts_with("bearer ")
+        || trimmed.contains("-----BEGIN ")
+        || (trimmed.contains("://") && trimmed.contains('@'))
+}
+
+fn redact_json_value(v: &serde_json::Value, force_redact: bool) -> serde_json::Value {
+    match v {
+        serde_json::Value::String(s) => {
+            if force_redact || looks_like_secret_str(s) {
+                serde_json::Value::String("[REDACTED]".into())
+            } else {
+                serde_json::Value::String(s.clone())
+            }
+        }
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, val) in map {
+                let sens = force_redact || is_sensitive_key_segment(k);
+                out.insert(k.clone(), redact_json_value(val, sens));
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(arr) => serde_json::Value::Array(
+            arr.iter()
+                .map(|item| redact_json_value(item, force_redact))
+                .collect(),
+        ),
+        other => {
+            if force_redact {
+                serde_json::Value::String("[REDACTED]".into())
+            } else {
+                other.clone()
+            }
+        }
+    }
+}
+
+fn redact_patch_ops(ops: &[ConfigPatchOp]) -> Vec<ConfigPatchOp> {
+    ops.iter()
+        .map(|op| match op {
+            ConfigPatchOp::Set { path, value } => {
+                let path_sensitive = path.iter().any(|seg| is_sensitive_key_segment(seg));
+                ConfigPatchOp::Set {
+                    path: path.clone(),
+                    value: redact_json_value(value, path_sensitive),
+                }
+            }
+            ConfigPatchOp::Unset { path } => ConfigPatchOp::Unset { path: path.clone() },
+        })
+        .collect()
 }

@@ -1773,7 +1773,11 @@ impl NexusEcosystemHub {
                     let sid = exec.summary.session_id.clone();
                     let root = exec.workspace_root.clone();
                     let data_dir = self.vault.vault_path().parent().unwrap_or(&root).to_path_buf();
-                    let result = tokio::task::spawn_blocking(move || capture_shadow_manifest(&sid, &root, &data_dir)).await;
+                    let storage = self.storage.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        capture_shadow_manifest(&sid, &root, &data_dir, storage.as_ref())
+                    })
+                    .await;
                     if !matches!(result, Ok(Ok(()))) {
                         let mut state = ctx.lock().await;
                         state.shadow_manifest_captured = false;
@@ -2074,7 +2078,12 @@ pub(crate) fn is_narration_only_premature_stop(text: &str) -> bool {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ShadowManifestEntry { path: String, digest: String, mode: u32 }
 
-pub(crate) fn capture_shadow_manifest(session_id: &SessionId, root: &Path, data_dir: &Path) -> Result<(), String> {
+pub(crate) fn capture_shadow_manifest(
+    session_id: &SessionId,
+    root: &Path,
+    data_dir: &Path,
+    storage: Option<&nexus_storage::SqliteStorage>,
+) -> Result<(), String> {
     let output = Command::new("git")
         .args(["ls-files", "-z"])
         .current_dir(root)
@@ -2094,13 +2103,18 @@ pub(crate) fn capture_shadow_manifest(session_id: &SessionId, root: &Path, data_
         let content = std::fs::read(path).map_err(|e| e.to_string())?;
         if total_bytes.saturating_add(content.len()) > 32 * 1024 * 1024 { continue; }
         total_bytes += content.len();
-        let digest = blake3::hash(&content).to_hex().to_string();
-        let blob = dir.join(format!("{digest}.blob"));
-        if !blob.exists() {
-            let tmp_blob = dir.join(format!(".{digest}.{}.tmp", ulid::Ulid::new()));
-            std::fs::write(&tmp_blob, &content).map_err(|e| e.to_string())?;
-            std::fs::rename(tmp_blob, blob).map_err(|e| e.to_string())?;
-        }
+        let digest = if let Some(st) = storage {
+            st.shadow_rewind_put_blob(&content).map_err(|e| e.to_string())?
+        } else {
+            let digest = blake3::hash(&content).to_hex().to_string();
+            let blob = dir.join(format!("{digest}.blob"));
+            if !blob.exists() {
+                let tmp_blob = dir.join(format!(".{digest}.{}.tmp", ulid::Ulid::new()));
+                std::fs::write(&tmp_blob, &content).map_err(|e| e.to_string())?;
+                std::fs::rename(tmp_blob, blob).map_err(|e| e.to_string())?;
+            }
+            digest
+        };
         #[cfg(unix)] let mode = { use std::os::unix::fs::PermissionsExt; meta.permissions().mode() };
         #[cfg(not(unix))] let mode = 0;
         files.push(ShadowManifestEntry { path: rel.to_string(), digest, mode });
@@ -2117,6 +2131,7 @@ pub(crate) fn restore_shadow_manifest(
     session_id: &SessionId,
     root: &Path,
     data_dir: &Path,
+    storage: Option<&nexus_storage::SqliteStorage>,
 ) -> Result<Vec<String>, String> {
     let dir = data_dir
         .join("shadow-rewind")
@@ -2131,8 +2146,13 @@ pub(crate) fn restore_shadow_manifest(
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let blob_path = dir.join(format!("{}.blob", entry.digest));
-        let content = std::fs::read(&blob_path).map_err(|e| e.to_string())?;
+        let content = match storage.and_then(|st| st.shadow_rewind_get_blob(&entry.digest).ok()) {
+            Some(bytes) => bytes,
+            None => {
+                let blob_path = dir.join(format!("{}.blob", entry.digest));
+                std::fs::read(&blob_path).map_err(|e| e.to_string())?
+            }
+        };
         let actual_digest = blake3::hash(&content).to_hex().to_string();
         if actual_digest != entry.digest {
             return Err(format!("shadow snapshot blob digest mismatch for {}", entry.path));

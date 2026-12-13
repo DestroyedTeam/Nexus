@@ -82,10 +82,10 @@ async fn t15_observer_stall_policy_detects_repeated_tool_and_idle_sse() {
         .await;
     let found = tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
-            if let Ok(event) = events.recv().await {
-                if let SemanticEventPayload::ObserverIntervention { intervention } = event.payload {
-                    break intervention;
-                }
+            if let Ok(event) = events.recv().await
+                && let SemanticEventPayload::ObserverIntervention { intervention } = event.payload
+            {
+                break intervention;
             }
         }
     })

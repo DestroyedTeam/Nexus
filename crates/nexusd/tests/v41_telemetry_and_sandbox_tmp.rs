@@ -205,7 +205,6 @@ async fn pty_json_argv_is_normalized_and_dangerous_shell_command_stays_blocked()
 #[test]
 fn seatbelt_allows_only_the_session_tmp_root() {
     use nexus_policy::{SeatbeltCompiler, SeatbeltConfig};
-    use std::process::Command;
 
     let root = TempDir::new().unwrap();
     let data = root.path().join("data");

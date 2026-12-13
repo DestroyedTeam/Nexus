@@ -54,12 +54,11 @@ async fn t17_html_card_preview_and_render_reject_external_script_exfiltration() 
     );
     let event = tokio::time::timeout(std::time::Duration::from_millis(500), async {
         loop {
-            if let Ok(ev) = rx.recv().await {
-                if ev.session_id == session.session_id
-                    && matches!(ev.payload, SemanticEventPayload::HtmlCardRendered { .. })
-                {
-                    break ev;
-                }
+            if let Ok(ev) = rx.recv().await
+                && ev.session_id == session.session_id
+                && matches!(ev.payload, SemanticEventPayload::HtmlCardRendered { .. })
+            {
+                break ev;
             }
         }
     })

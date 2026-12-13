@@ -1087,7 +1087,12 @@ impl NexusEcosystemHub {
                             .as_ref()
                             .map(|m| crate::ecosystem::resolve_session_workspace_root(&summary, m))
                             .unwrap_or_else(crate::ecosystem::safe_default_workspace_root);
-                        if let Ok(files) = super::turn::restore_shadow_manifest(session_id, &root, &data_dir) {
+                        if let Ok(files) = super::turn::restore_shadow_manifest(
+                            session_id,
+                            &root,
+                            &data_dir,
+                            self.storage.as_ref(),
+                        ) {
                             for f in files {
                                 if !restored.contains(&f) {
                                     restored.push(f);

@@ -570,9 +570,11 @@ impl SecretVaultSink for VaultSecretSinkAdapter {
         })
     }
 
-    fn delete_secret(&self, _cred_id: &str) -> Result<(), McpError> {
-        // Vault credentials are strictly write-only and revoked via Touch ID L2 path.
-        Ok(())
+    fn delete_secret(&self, cred_id: &str) -> Result<(), McpError> {
+        match self.vault.delete_secret(cred_id) {
+            Ok(()) | Err(nexus_vault::VaultError::CredentialNotFound(_)) => Ok(()),
+            Err(e) => Err(McpError::BackendError(e.to_string())),
+        }
     }
 }
 
@@ -2149,6 +2151,7 @@ impl NexusEcosystemHub {
                     Ok(tools) => {
                         let tools = self.add_external_resource_reader(&config.server_id, tools).await;
                         let tool_count = tools.len();
+                        self.remove_external_tools(&config.server_id);
                         self.register_external_tools(&tools);
                         Some(ServerResponse::ExternalMcpServerSaved {
                             config: config.clone(),
@@ -4964,6 +4967,7 @@ impl NexusEcosystemHub {
                                     if let Some(tools) =
                                         self.external_mcp.take_refreshed_tools(&server_id)
                                     {
+                                        self.remove_external_tools(&server_id);
                                         self.register_external_tools(&tools);
                                     }
                                     (text, false)
